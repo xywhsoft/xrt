@@ -35693,3 +35693,57 @@ release acceptance remains open. Ordinary maturity passed.
 Archived inputs, runner and pilot logs, native and
 fixed-clock traces, and independent replay are under
 D:/XRT-results/service-extensions/xcron-shared-wake-319083ea/.
+
+## 2026-11-29 xcron binary and four-way deadline heaps
+
+An external four-way heap kept the same deadline keys,
+slot map, allocations, comparator and API. It changed
+the parent index and selected the earliest of up to four
+children when sifting down. Registration, removal and
+the equal-deadline wave path used the same storage.
+The product source stayed at f2e53091.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX compiled both
+scheduler arms separately with GNU -O2. One pinned owner
+alternated their execution order inside each wave. The
+binary/binary control used identical source in two
+translation units. Both arms checked callback count,
+context, registration order and the next deadline. The
+fixed-clock series used seven trials of 8,192 waves in
+each cell. The real-clock series paired both heaps after
+one native XRT timer wake, with 48 measured waves in
+each sparse registration order on each host.
+
+Independent replay verified the archive, fixture and
+binary identities, 917,696 paired waves and 528,965,632
+callbacks across both hosts. The table gives median
+fixed-clock finish P99 ratios from the seven trials.
+
+| Host | Registration | Binary control / binary | Four-way / binary |
+| --- | --- | ---: | ---: |
+| Windows | One due | 1.000 | 1.000 |
+| Windows | 64 due before 960 dormant | 1.000 | 1.548 |
+| Windows | 960 dormant before 64 due | 1.000 | 1.205 |
+| Windows | 1,024 due | 1.000 | 0.923 |
+| Ubuntu | One due | 1.000 | 1.000 |
+| Ubuntu | 64 due before 960 dormant | 0.941 | 1.005 |
+| Ubuntu | 960 dormant before 64 due | 0.931 | 1.045 |
+| Ubuntu | 1,024 due | 0.927 | 0.965 |
+
+The Windows sparse P99.9 ratios were 1.255 and 1.169.
+For the live sparse cohorts, P95 dispatch increased
+from 11.1 to 15.6 us and 11.5 to 13.1 us on Windows,
+and from 6.933 to 9.087 us and 8.486 to 9.017 us in
+Ubuntu. The shorter native samples describe dispatch
+after the common wake. The four-way heap raised sparse
+dispatch latency in both native samples on each host,
+so the existing binary heap stays in the product.
+Ordinary maturity passed and the strict tail gate
+remains open.
+
+The first guest preparation rejected a CRLF checksum
+record before launching the benchmark. Preparation
+verified a separately supplied digest of the same
+archive and then launched the campaign successfully.
+Inputs, builds, traces and independent replay are under
+D:/XRT-results/service-extensions/xcron-heap-arity-f2e53091/.
