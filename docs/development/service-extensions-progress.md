@@ -36902,3 +36902,62 @@ matched performance and full endurance gates remain open.
 Build receipts, public certificate digests, images, logs and
 replay are under
 D:/XRT-results/service-extensions/xmqtt-paho-secure-a7b56926/.
+
+## 2026-11-30 xrpc TCP comparison within one APP process
+
+The diagnostic built the e2b9a46b TCP APP with an external
+per-connection selector. A single setup byte before warmup
+assigns one of two dispatch-only controls or the Duplex
+path. The byte is consumed by the APP fixture. The same
+native observer schedules and checks all request and
+response bytes. The three arms each use ten connections
+on the same APP executor and two observer shards. The
+diagnostic leaves the product runtime inputs unchanged.
+
+Each host ran six permutations per rate, so all arms
+rotated through the same staggered arrival positions.
+The two APP worker threads use one two-CPU mask and the
+observer owns a separate two-CPU mask. Each four-second
+trial offers 15,000 or 60,000 calls/s in groups of eight.
+Replay checked all 24 trials, 3,600,000 byte-exact replies
+and the completed request counts for all three arms.
+Both native builds passed the ordinary, untagged wire
+fixtures and all 12 native observer tests.
+
+| Host and offered rate | Control A / Duplex / control B P99, us | Duplex / mean control P99 | Control B / A P99 |
+| --- | ---: | ---: | ---: |
+| Windows, 15,000/s | 200.8 / 242.1 / 218.9 | 1.144 | 1.036 |
+| Windows, 60,000/s | 180.4 / 200.6 / 176.5 | 1.130 | 0.999 |
+| Ubuntu, 15,000/s | 1,065.9 / 1,144.8 / 1,104.3 | 1.004 | 1.023 |
+| Ubuntu, 60,000/s | 2,592.0 / 2,591.6 / 2,672.2 | 1.012 | 1.017 |
+
+The arm columns give medians of trial quantiles. Ratio
+columns give medians of within-trial ratios. At 60,000/s
+on Windows, both scheduled-origin P99 ratios met
+repeatability. The individual Duplex ratios were
+1.104 to 1.139. With actual send as the origin the
+Duplex ratio was 1.127 and the control ratio was 1.003,
+also repeatable. This Windows profile exceeds the 10%
+P99 criterion within the simultaneous workload.
+
+On Ubuntu x64 QEMU/WHPX at 60,000/s both actual-send
+P99 ratios met repeatability at 1.014 and 1.011.
+The scheduled-origin Duplex ratio exceeded variation
+limits. Neither host had a P99.9 profile with both
+repeatable candidate and control ratios. The shared
+queue and ongoing host workloads remain part of these
+observations. Strict TCP and release acceptance remain open.
+
+The first Windows compiler archive omitted the common
+observer header. The supplemental archive comes from
+the same commit and both builds include its verified
+bytes. The first capture script misread a single-line
+guest digest. The terminal ledger matched the guest
+after correcting the verifier. Captures and raw traces
+remain in the local mirror. Verified duplicate guest
+traces released 10,077,080 bytes while the older MQTT
+endurance supervisor stayed live.
+
+Ordinary xrpc maturity passed. Compiled inputs, the
+control fixture and raw replay are under
+D:/XRT-results/service-extensions/xrpc-tcp-tagged-e2b9a46b/.
