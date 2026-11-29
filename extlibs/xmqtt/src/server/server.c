@@ -5634,23 +5634,26 @@ XMQTT_API bool xmqttServerRestoreSessions(xmqttserver* Server, const xmqttserver
 static void xmqttServerPeerClosed(xmqttserverpeer* Peer)
 {
 	Peer->Closing = true;
-	xrtAtomic32Store(&Peer->OutgoingStopped, 1, XMEMORY_RELAXED);
+	xmqttserversession* Session = Peer->Session;
+	bool Persistent = Session && Session->Persistent;
+	if (!Persistent) xrtAtomic32Store(&Peer->OutgoingStopped, 1, XMEMORY_RELAXED);
 	xmqttServerCancelTimer(Peer);
 #if defined(XMQTT_FEATURE_XMQTT_SERVER_AUTH)
 	xmqttServerAuthCancelTimer(Peer);
 #endif
-	xmqttserversession* Session = Peer->Session;
 	if (!Session) return;
 	Peer->ClosedAt = xrtTimer();
 	bool Replaced = xrtAtomic32Load(&Peer->TakenOver, XMEMORY_ACQUIRE) != 0;
 	uint32 Expiry = xrtAtomic32Load(&Peer->SessionExpiry, XMEMORY_RELAXED);
-	if (!Session->Persistent) {
+	if (!Persistent) {
 		xrtAtomic32Store(&Session->State, XMQTT_SERVER_SEALED, XMEMORY_RELEASE);
 		return;
 	}
 
 	/* Transport closure starts expiry even while a post still pins its owner. */
 	xrtMutexLock(&Session->Gate);
+	/* Routing must observe the transport stop and persistent state together. */
+	xrtAtomic32Store(&Peer->OutgoingStopped, 1, XMEMORY_RELAXED);
 	Session->Expires = !Peer->Online && Peer->Resumed ? Peer->ResumeExpiry :
 		(Expiry == UINT32_MAX ? INFINITY : Peer->ClosedAt + Expiry);
 #if defined(XMQTT_FEATURE_XMQTT_SERVER_STORE)
