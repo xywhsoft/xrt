@@ -36961,3 +36961,68 @@ endurance supervisor stayed live.
 Ordinary xrpc maturity passed. Compiled inputs, the
 control fixture and raw replay are under
 D:/XRT-results/service-extensions/xrpc-tcp-tagged-e2b9a46b/.
+
+## 2026-11-30 xrpc TCP reply phases and Windows APP CPU placement
+
+At 60,000 scheduled calls/s, the original tagged TCP APP
+and a separate instrumented build used the same 30 peers,
+two executor workers, two APP CPUs and two observer shards.
+Each build ran the six arrival-order permutations with run
+order reversed in alternating pairs. The observer and
+ordinary untagged wire reports verified both builds. The
+instrumented owner timed one out of every 32 measured
+Duplex records, staggering the sampled record offset by
+connection. It left request and reply validation enabled.
+
+Replay checked 12 complete trials and 2,880,000 byte-exact
+replies. It matched 15,000 phase samples to connection and
+request ordinals in the observer traces, including 166 in
+the slowest 1% of each trial's Duplex replies. These are
+medians of trial means in microseconds for the slow sample.
+
+| Owner phase | Time |
+| --- | ---: |
+| Request receive and admission | 1.52 |
+| Reply decode, shape and ID validation | 0.77 |
+| Output quota and allocation | 0.10 |
+| Reply retirement and queue publication | 0.16 |
+| Output selection and mark-start | 0.09 |
+
+The measured owner phases together averaged 2.64 us in the
+median trial, around 0.78% of scheduled latency for those
+sampled slow replies. The measurement excludes the causal
+effects of queue contention. Cross-build P99 ratios exceeded
+the variation limits for both Duplex and the dispatch controls.
+Within the stock build the Duplex/mean-control ratio was
+1.135 from scheduled arrival and 1.148 from actual send.
+The respective control ratios were 1.006 and 1.001.
+All four within-build P99 ratios met repeatability.
+
+A second twelve-trial campaign held the stock executable,
+two workers, observer CPUs 7 and 9 and the arrival schedule
+fixed. It alternated APP masks 3,5 and 1,3,5,11, rotating
+the same three simultaneous arms. Replay verified another
+2,880,000 exact replies. Other host workloads continued on
+their recorded affinities.
+
+| APP logical CPUs | Scheduled P99 Duplex / control | Scheduled P99 control B / A | Send-to-reply P99 Duplex / control | Send-to-reply P99 control B / A |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 1.076 | 0.994 | 1.093 | 1.013 |
+| 4 | 1.087 | 1.046 | 1.084 | 1.046 |
+
+Only control B/A for scheduled P99 with four CPUs exceeded
+the within-mask P99 variation limits. All across-mask tail
+comparisons exceeded the limits. Every mask had at least
+one unstable P99.9 ratio in each latency origin. The
+two-CPU P99 ratios passed repeatability within both campaigns
+and fell on opposite sides of the 10% criterion. These
+results leave the Windows TCP release gate open and point
+toward executor and connection scheduling for follow-up.
+Ordinary maturity passed. The production runtime inputs
+are unchanged.
+
+The first phase replay used a different name for the raw
+trace digest. The corrected replay verified the original
+captures. Source and fixture identity, samples and both
+replays are under
+D:/XRT-results/service-extensions/xrpc-tcp-reply-phases-80908cf6/.
