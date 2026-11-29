@@ -35857,3 +35857,54 @@ The Windows parallel pilot exhausted compiler memory.
 The serial runs and the native Ubuntu logs are under
 D:/XRT-results/service-extensions/xmqtt-client-absolute-timer-e0883cd3/.
 The source-bound 72-hour campaigns are still running.
+
+## 2026-11-29 xrpc inline encoding scratch for one submission item
+
+Call, Notify and one-item Batch use a caller-stack
+descriptor and generated-ID buffer during synchronous
+encoding. Multi-item submissions use the existing heap
+workspace. The endpoint still reserves the same bounded
+amount across concurrent constructors. The output and
+Future keep their existing owned bytes and lifetime.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX counted direct
+xrtMalloc calls from the extension during admission.
+Each host checked 512 submissions per operation and arm.
+The call, notification and one-item batch each saved
+one allocation and 144 bytes per admission. The
+two-item mixed batch used five allocations and 888
+requested bytes in each arm. The first Windows
+allocation fixture found varying decimal identifier
+widths. The final fixture holds both arms to the same
+width while retaining fresh IDs.
+
+Each host passed 11 optimized modular and 12
+single-header regressions. The Ubuntu duplex test also
+passed ASan and UBSan with leak checking. The generated
+header matched byte for byte on both hosts. Ordinary
+maturity passed. The initial Ubuntu build ran out of
+space on the guest's test tmpfs. Extending that mount
+in place restored headroom while the four MQTT
+endurance services continued. The retry used the same
+candidate and stock sources.
+
+The paired memory-transport campaign ran 3,640,000
+calls per host across seven rotations for 1, 4 and
+8 producers. Each producer held one outstanding call.
+Median paired throughput ratios were 0.998, 1.010 and
+1.001 on Windows, and 0.977, 1.003 and 1.007 in Ubuntu.
+The Ubuntu initial one-producer P99 ratio was 1.116
+with a 20.8% central spread. A second campaign used
+nine groups of four runs, 100,000 calls per run, with
+the same binaries and a repeated-stock control
+between two stock reference runs. Its median P99
+ratios relative to those reference runs were 0.970
+for the stock control and 0.998 for the candidate.
+P99 central spread was 20.21% and 41.53% respectively.
+The follow-up did not reproduce a median increase over
+10%. The tests establish the allocation reduction and
+leave repeatable tail and strict release acceptance open.
+
+Archive identities, compiler receipts, allocator
+counts, test logs, measured trials and replay are under
+D:/XRT-results/service-extensions/xrpc-inline-admission-6e1f0e91/.

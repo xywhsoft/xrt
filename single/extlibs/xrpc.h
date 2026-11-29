@@ -3594,13 +3594,21 @@ static xrpcduplexadmission xrpcDuplexSubmit(xrpcduplex* D,const xrpcduplexitem* 
     xrtMutexUnlock(&D->Gate);
     bool Limited=false;xrpcduplexadmission Result=XRPC_DUPLEX_ERROR;
     xrpcduplexrequest* R=xrpcResultQuotaAlloc(D->Control,Bytes,&Limited);
-    xrpcduplexoutput* O=NULL;xrpcoutgoing* V=NULL;
+    xrpcduplexoutput* O=NULL;
+    xrpcoutgoing Inline, *Heap=NULL, *V=&Inline;
+    char InlineId[24];
+    char* Ids=InlineId;
     if(!R){if(Limited)Result=XRPC_DUPLEX_OVERLOADED;else goto Memory;goto Rollback;}
     memset(R,0,Bytes);R->Duplex=D;R->Count=Count;R->Replies=Replies;R->Batch=Batch;
     xrtAtomic32Init(&R->References,1);
     xrtAtomic32FetchAdd(&D->References,1,XMEMORY_RELAXED); /* Request/context pin. */
-    V=xrtMalloc(TempBytes);if(!V)goto Memory;
-    memset(V,0,Count*sizeof(*V));char* Ids=(char*)(V+Count);
+    if(Count>1){
+        Heap=xrtMalloc(TempBytes);
+        if(!Heap)goto Memory;
+        V=Heap;
+        Ids=(char*)(Heap+Count);
+    }
+    memset(V,0,Count*sizeof(*V));
     for(size_t I=0;I<Count;++I){V[I].Kind=Items[I].Notify?XRPC_MESSAGE_NOTIFICATION:XRPC_MESSAGE_CALL;
         V[I].Method=Items[I].Method;V[I].Params=Items[I].Params;
         R->Entries[I].Request=R;R->Entries[I].Index=I;
@@ -3613,7 +3621,8 @@ static xrpcduplexadmission xrpcDuplexSubmit(xrpcduplex* D,const xrpcduplexitem* 
     if(!O){if(Limited){Result=XRPC_DUPLEX_OVERLOADED;goto Rollback;}goto Memory;}
     char* Data=(char*)(O+1);
     if(!xrpcEncodeWrite(Data,WireBytes,V,Count,Batch,&D->Config.Encode,NULL))goto Rollback;
-    xrtFree(V);V=NULL;O->Wire=(xstrview){Data,WireBytes};O->Request=R;R->Output=O;
+    if(Heap){xrtFree(Heap);Heap=NULL;}
+    O->Wire=(xstrview){Data,WireBytes};O->Request=R;R->Output=O;
     xrpccallconfig C;xrpcCallConfigInit(&C);C.Timeout=Timeout;C.Wake=xrpcDuplexCallWake;C.Drop=xrpcDuplexDrop;C.User=R;
     xfuture* F=NULL;
     if(!xrpcCallCreateQuota(&C,Batch?Count:0,&R->Call,&F,Entered,D->Results,&Limited)){
@@ -3629,7 +3638,8 @@ static xrpcduplexadmission xrpcDuplexSubmit(xrpcduplex* D,const xrpcduplexitem* 
 Memory:
     xrpcDuplexReport(XERR_MEMORY,XRPC_DUPLEX_MEMORY,"RPC duplex admission allocation failed");
 Rollback:
-    xrtFree(V);xrpcDuplexOutputRelease(O);if(R)xrpcDuplexDrop(R);
+    if(Heap)xrtFree(Heap);
+    xrpcDuplexOutputRelease(O);if(R)xrpcDuplexDrop(R);
     xrtMutexLock(&D->Gate);--D->Operations;D->PendingCalls-=Replies;--D->Constructing;D->TemporaryBytes-=TempBytes;
     if(Result==XRPC_DUPLEX_OVERLOADED)++D->Rejected;
     xrtMutexUnlock(&D->Gate);xrpcDuplexConstructionReturn(D);return Result;
