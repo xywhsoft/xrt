@@ -35840,3 +35840,20 @@ D:/XRT-results/service-extensions/xmqtt-client-timer-endurance-a63805e6/.
 The active Linux journals remain in the matching guest
 stage until capture. Extended Ubuntu validation is under
 D:/XRT-results/service-extensions/xmqtt-client-absolute-timer-e0883cd3/.
+
+## 2026-11-29 completed Windows runtime suite for the MQTT timer fix
+
+The serial Windows build completed the xmqtt_tests and
+xmqtt_client_receive_tests selection on the a63805e6
+runtime. It passed 38 modular and 67 single-header
+programs. The separate Windows TLS selection passed
+three modular and four single-header programs. The
+corresponding combined Ubuntu selection passed 39
+modular and 68 single-header programs, with the native
+TLS sanitizer check also passing. The totals describe
+program executions within each selection.
+
+The Windows parallel pilot exhausted compiler memory.
+The serial runs and the native Ubuntu logs are under
+D:/XRT-results/service-extensions/xmqtt-client-absolute-timer-e0883cd3/.
+The source-bound 72-hour campaigns are still running.
