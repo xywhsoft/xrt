@@ -37510,3 +37510,40 @@ D:/XRT-results/service-extensions/xcron-native-alternating-a812f465/.
 The thread CPU fixture and supplementary evidence
 are under
 D:/XRT-results/service-extensions/xcron-native-cpu-54754f77/.
+
+## 2026-11-30 Native xcron thread CPU during alternating-rule dispatch
+
+Both native CPU runs completed 360 shared timer waves.
+Each wave verified the same 1,024 due jobs on all
+three schedulers, with alternating rule masks. Replay
+checked 2,211,840 callbacks, both compiler-input and
+binary identities, the terminal reports and the guest
+artifact hashes. Every execution order occurred 30
+times among the 180 sampled waves and 30 times among
+the 180 elapsed-only waves.
+
+| Platform | Thread CPU, current / mean controls | Poll elapsed, counter sampled | Poll elapsed, elapsed only |
+| --- | ---: | ---: | ---: |
+| Windows | 0.355 | 0.355 | 0.353 |
+| Ubuntu QEMU/WHPX | 0.373 | 0.371 | 0.369 |
+
+Entries are medians of ratios computed within each
+wave. Windows sampled thread cycles and Ubuntu
+sampled thread CPU nanoseconds. Both counters bracket
+Poll on the calling thread. Elapsed time begins after
+the shared timer wake. The two sampled cohorts ran on
+Windows CPU 8 and Ubuntu CPU 3.
+[Windows thread cycle counter](https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-querythreadcycletime)
+[Linux thread CPU clock](https://man7.org/linux/man-pages/man2/clock_gettime.2.html)
+
+The current scheduler's P99 elapsed times were
+458.8 and 292.1 us on the Windows sampled and
+elapsed-only cohorts, and 251.7 and 116.5 us on
+Ubuntu. Eight of the sampled candidate elapsed
+P95 waves on each host also reached its thread CPU
+P95. The shorter experiment verifies the median CPU
+reduction for alternating rules. Upper-tail variation
+and strict release acceptance remain open.
+
+Terminal captures and replay are under
+D:/XRT-results/service-extensions/xcron-native-cpu-54754f77/.
