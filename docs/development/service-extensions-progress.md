@@ -38039,3 +38039,50 @@ endurance runs continued.
 
 Trace captures, build receipts and independent replay are under
 D:/XRT-results/service-extensions/xmqtt-broker-trace-5acc36dd/.
+
+## 2026-11-30 xrpc retires validated replies by the existing pending tokens
+
+The Duplex owner checks every response ID, verifies that the complete
+reply belongs to one sent request, and takes an owned response snapshot.
+The common finish path then retires the request's pending tokens.
+This removes the second ID parse and tree lookup. Snapshot failure still
+leaves the pending calls available for retry.
+
+The Windows and Ubuntu QEMU/WHPX GCC O2 xrpc suites passed in modular
+and single-header mode. The focused Ubuntu Duplex suite also passed
+ASan, UBSan and leak checks. Independent TCP peers verified 14 cases
+per mode on both hosts, including 7,936 credited replies per mode
+under backpressure and separate Duplex cases for mixed records and tokens.
+
+The pinned receive comparison used 32 simultaneous operations and
+reverse response order. Each result's value and its batch index were
+checked, and every block returned the live counters to zero. Seven
+measured pairs alternated build order after a warmup. Independent replay
+verified the captures and receipts for 245,760 response documents and
+5,980,160 response items, including warmup.
+
+| Host | Calls per document | Median paired candidate/stock elapsed ratio | Relative MAD | Inner relative range |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 1 | 0.853 | 12.7% | 30.0% |
+| Windows | 8 | 0.837 | 6.3% | 15.8% |
+| Windows | 64 | 0.834 | 1.9% | 6.1% |
+| Ubuntu | 1 | 0.618 | 13.0% | 72.5% |
+| Ubuntu | 8 | 0.789 | 3.0% | 19.6% |
+| Ubuntu | 64 | 0.803 | 2.3% | 4.9% |
+
+Only the Ubuntu 64-call profile met the 3% relative MAD and 6% inner
+range limits. The timer brackets reply processing on the owner thread.
+TCP P99/P99.9 and strict release qualification remain open.
+
+The full xrpc package consumers passed for static and shared libraries on both hosts. The isolated Duplex static
+build produced its libraries on both hosts. Its package consumer failed
+to compile the shared APP dispatch example because that example expects
+the separate Dispatch module. The minimal shared verification was
+not reached in that attempt.
+
+The Windows test suite moved to the explicit Windows target output
+after the default output path collided with an existing object. The
+initial Windows package run could not write the compiler temporary
+assembly to the default directory. Logs, build inputs, raw metrics and
+capture digests are under
+D:/XRT-results/service-extensions/xrpc-reply-retire-eba50a32/.

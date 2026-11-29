@@ -452,8 +452,8 @@ static xrpcduplexadmission xrpcDuplexResponse(xrpcduplex* D,xstrview Input,const
     xrpcresponsestatus S=xrpcResponsesReadQuota(Input,&D->Config.Response,D->Scratch,
         Decode->MaxMessages,Decoded,&Responses,D->Results);
     if(S!=XRPC_RESPONSE_DONE)return S==XRPC_RESPONSE_LOCAL_ERROR?XRPC_DUPLEX_ERROR:xrpcDuplexProtocol(D);
-    if(!xrpcPendingTakeBatch(D->Pending,D->CorrelationIds,Count,D->Resolutions)){xrpcResponsesRelease(Responses);return XRPC_DUPLEX_ERROR;}
-    for(size_t N=0;N<Count;++N){xrpcduplexentry* E=D->Resolutions[N].Call.User;E->Token.Serial=0;}
+    /* The owner validated the complete group before retaining the snapshot.
+     * Finish retires these same pending entries by their existing tokens. */
     R->Responses=Responses;
     size_t At=xrpcDuplexMap(R)[0];xrpccallstatus Status=R->Batch?XRPC_CALL_BATCH_DONE:
         D->Scratch[At].Kind==XRPC_MESSAGE_ERROR?XRPC_CALL_REMOTE_ERROR:XRPC_CALL_OK;
