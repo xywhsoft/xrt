@@ -37250,3 +37250,53 @@ release gates remain open.
 Build receipts, the terminal command ledger, raw traces,
 perf recordings and replay are under
 D:/XRT-results/service-extensions/xredis-tls-cpu-48000-a7b8e79e/.
+
+## 2026-11-30 Windows 10,000 connections against HiveMQ CE
+
+The native Windows wildcard QoS 2 comparison completed
+its six scheduled trials. Each trial used 9,991 verified
+idle peers, eight active subscribers and one publisher
+at 500 scheduled publications/s. It used the same TLS
+1.3 certificate and cipher, receive windows of 16 and
+separate matched two-CPU masks for broker and observer.
+The pinned HiveMQ CE and Temurin release assets, xmqtt
+binary and observer digest matched the pilot receipts.
+
+| Broker | Complete trials | Confirmations in complete trials | Delivery records in complete trials | Delivery P99, ms per complete trial |
+| --- | ---: | ---: | ---: | --- |
+| xmqtt | 3 of 3 | 6,000 | 48,000 | 1.778, 3.631, 2.025 |
+| HiveMQ CE | 2 of 3 | 4,000 | 32,000 | 160.962, 19.612 |
+
+All six trials passed the initial idle-peer PING barrier.
+The failed HiveMQ trial completed 2,000 publisher
+confirmations. The observer recorded 9,503 verified
+deliveries before ending on subscriber sequence
+gaps and did not finish the final PING barrier.
+The partial count comes from the observer's error
+ledger. The other five trials verified all 16,000
+expected deliveries and both PING barriers. The paired
+tail comparison remains incomplete.
+
+A follow-up enabled HiveMQ's dropped-message logger
+and recorded JVM GC pauses for the same observer
+interval. The controlled slow-subscriber case recorded
+all four expected queue-full events while retaining the
+first 256 ordered payloads. This validated the log
+capture independently of the stock timing run.
+[Queue drop logging](https://github.com/hivemq/hivemq-community-edition/blob/2026.5/src/main/java/com/hivemq/mqtt/message/dropping/MessageDroppedServiceImpl.java)
+
+Two subsequent 10,000-peer HiveMQ repetitions both
+verified 2,000 confirmations and 16,000 deliveries,
+with zero drop events and P99 of 12.915 and 20.208 ms.
+The JVM recorded pauses between 0.066 and 23.494 ms
+inside their observer intervals. The original sequence
+failure did not repeat in the logged trials. Its cause
+remains undetermined. The logged runs are diagnostic
+and the release tail gate remains open.
+
+The four current MQTT TCP and TLS endurance prefixes
+replayed about 5.2 awake hours on Windows and Ubuntu
+QEMU/WHPX. Their supervisors remained active. Ordinary
+maturity passed. The original and diagnostic samples,
+source identities, logs and replays are under
+D:/XRT-results/service-extensions/xmqtt-windows-hivemq-2026.5/.
