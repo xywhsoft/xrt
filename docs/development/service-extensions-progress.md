@@ -36349,3 +36349,30 @@ qualification remain open.
 
 The candidate, account checks, raw traces and replay are at
 D:/XRT-results/service-extensions/xrpc-host-admission-gate-1fb86a85/.
+
+## 2026-11-29 NanoMQ Windows reference capability check
+
+The official NanoMQ 0.25.6 Windows x64 release archive
+matched its published SHA-256. The fixture retained the
+package and executable hashes. The observer matched the
+binary used for the Mosquitto comparison.
+
+An isolated loopback TLS listener used the same test CA
+and localhost certificate format as the existing Windows
+comparison. NanoMQ exited during listener creation and
+reported that the TLS listener was unsupported. The
+separate plaintext run verified both loopback listeners
+and completed the shared QoS 2 workload with 128
+confirmations and 256 deliveries. The exact and wildcard
+runs failed on subscriber sequence gaps with the same
+bounded configuration. Both broker processes retired.
+
+These capability checks leave the pinned Mosquitto results
+as the existing matched reference and leave its Windows
+high-capacity TLS comparison open.
+
+The archive identity, configurations, and capability logs
+are under
+D:/XRT-results/service-extensions/xmqtt-windows-reference-nanomq-0.25.6/.
+The checksum is published with the
+[NanoMQ 0.25.6 release assets](https://github.com/nanomq/nanomq/releases/expanded_assets/0.25.6).
