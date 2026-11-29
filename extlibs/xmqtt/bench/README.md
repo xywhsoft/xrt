@@ -465,6 +465,12 @@ P50/P95/P99/P99.9, offer lag, broker CPU through connection and warmup,
 and peak resident memory. Each throughput and P99 series has a sample
 noise verdict using 3% relative MAD and 6% trimmed central range.
 
+Use a distinct report path for each run. The driver atomically updates
+a sibling `<report>.partial` file after every trial, including failed trials.
+It contains settled trial records and keeps `complete` false. The driver
+writes the final report before removing the checkpoint. After a force-stop,
+the last checkpoint stays available for inspection.
+
 For a network worker comparison, use the same CPU set for each worker
 count. With the plaintext server example, run separate cohorts with
 `--xmqtt-workers 1`, `--xmqtt-workers 2` and `--xmqtt-workers 4`.

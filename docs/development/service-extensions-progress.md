@@ -37427,3 +37427,31 @@ Disk readings, mirror digests, unchanged service
 identities and journal replays are under
 D:/XRT-results/service-extensions/service-disk-headroom-ca89c181/.
 The 72-hour and strict release requirements remain open.
+
+## 2026-11-30 Per-trial checkpoints for the MQTT broker comparison
+
+The native broker comparison publishes a sibling
+partial JSON after each settled trial, including
+observer failures and their verified progress counters.
+A same-directory replacement publishes each snapshot
+outside the timed sample. The terminal report keeps
+its existing schema and exit status. The runner
+removes the partial file after publishing the final
+report. A force-stop preserves the last checkpoint.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX each verified
+twelve-row success and reported-failure fixtures. A
+force-stop during the third trial retained the first
+two complete records, including the second trial's
+verified failure counters. Both platforms exercised a
+blocked replacement and replayed the previous bytes.
+The previous runner failed the new checkpoint control.
+
+A small live Windows TLS 1.3 shared QoS 2 comparison
+completed all six trials with 300 exact confirmations,
+600 deliveries and both idle PING barriers per trial.
+Ordinary maturity passed. The active 10,000-peer run
+continues with its archived runner and initial inputs.
+
+Evidence and the forced-stop fixture are under
+D:/XRT-results/service-extensions/xmqtt-report-checkpoints-ca3e4c1e/.

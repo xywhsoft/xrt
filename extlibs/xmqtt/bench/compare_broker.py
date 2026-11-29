@@ -362,6 +362,17 @@ def run_sample(args, implementation, workload, directory, idle_progress=None):
     return result
 
 
+def write_report(path, report):
+    descriptor, temporary = tempfile.mkstemp(prefix=".xmqtt-report-", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            json.dump(report, output, indent=2)
+            output.write("\n")
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 def fingerprint(path):
     return {"path": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
@@ -487,6 +498,8 @@ def main():
         summaries += PUBLISHER_METRICS
     if args.count_quota_rejections:
         summaries += ("publish_confirmed", "publish_rejected", "warmup_rejected")
+    checkpoint = args.report.with_name(args.report.name + ".partial")
+    write_report(checkpoint, report)
     try:
         for workload in args.workload:
             group = {"filter": workload[0], "subscribers": workload[1], "scheduled_rate": workload[2], "samples": []}
@@ -516,6 +529,7 @@ def main():
                                 size = output.seek(0, os.SEEK_END)
                                 output.seek(max(0, size - BROKER_LOG_TAIL_BYTES))
                                 row["broker_log_tail"] = output.read(BROKER_LOG_TAIL_BYTES).decode("utf-8", errors="replace")
+                    write_report(checkpoint, report)
                     print(workload, repeat, label, row.get("failure", row.get("delivery_p99_us")), flush=True)
             if not any("failure" in row for row in group["samples"]):
                 group_metrics = summaries
@@ -528,7 +542,8 @@ def main():
                 }
         report["complete"] = all("summary" in group for group in report["workloads"])
     finally:
-        args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        write_report(args.report, report)
+        checkpoint.unlink(missing_ok=True)
     return 0 if report["complete"] else 1
 
 
