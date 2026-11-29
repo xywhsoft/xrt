@@ -35747,3 +35747,54 @@ verified a separately supplied digest of the same
 archive and then launched the campaign successfully.
 Inputs, builds, traces and independent replay are under
 D:/XRT-results/service-extensions/xcron-heap-arity-f2e53091/.
+
+## 2026-11-29 MQTT client absolute timer arming
+
+The client owner now passes its original monotonic
+deadline to the existing absolute XRT timer entry.
+This removes the conversion to whole relative
+milliseconds and the second deadline origin. The client
+still owns one timer, keeps the earliest requested
+deadline, and releases the timer reference through the
+same callback and cancellation paths.
+
+The TLS fixture pauses the peer after one complete
+publication and proves it received plaintext from the
+following 8 MiB QoS 1 frame. The single-header test
+checks the live timer on its owning worker while that
+frame is partial. On e0883cd3 the timer was armed
+573.100 us late on Windows x64 and 957.367 us late
+in the Ubuntu x64 QEMU/WHPX guest. The patched timer
+matches the original request deadline on both platforms.
+
+The stalled publication expires with a nonzero partial
+byte count, an assigned packet ID, no PUBACK and an
+uncertain delivery result. A second admitted
+publication behind it returns unsent with zero bytes.
+The connection reports the original timeout, retires the
+accepted requests, and releases their outgoing quotas.
+The peer completes exactly the first publication.
+
+The Windows TLS suite passed with all three modular
+and four single-header tests. The Ubuntu modular and
+focused single-header regressions passed. The generated
+header and the two modified compiler inputs matched
+byte for byte on both hosts, and ordinary maturity
+passed. The first parallel Windows build exhausted
+compiler memory. The serial TLS run passed. The first
+guest generator stopped before compiling because the
+archive lacked LICENSE. The retry extracted that file
+from the same Git commit and regenerated successfully.
+The larger runtime suites and Linux sanitizer remain
+in progress at this checkpoint.
+
+The older da8da5d3 TCP and TLS mixed-load runs continue
+with their own binaries and journals. These tests
+isolate a timer arming discrepancy. The earlier
+Windows TLS terminal timeout still lacks a causal
+trace. Final candidate endurance and strict acceptance
+remain open.
+
+Source archive, both baseline failures, focused test
+logs and running-journal replay are under
+D:/XRT-results/service-extensions/xmqtt-client-absolute-timer-e0883cd3/.

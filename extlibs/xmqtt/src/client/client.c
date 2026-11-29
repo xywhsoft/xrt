@@ -1488,7 +1488,7 @@ static void xmqttClientSchedule(xmqttclient* C,double At)
     if(C->Timer && C->TimerAt<=At)return;
     if(C->Timer){uint64 Id=C->Timer;C->Timer=0;(void)xrtNetEngineTimerCancelCurrent(C->Engine,Id);}
     C->TimerAt=At;if(!isfinite(At))return;
-    xmqttClientRef(C);C->Timer=xrtNetEngineAfter(C->Engine,xrtNetWorkerIndex(C->Worker),xmqttClientRemaining(At),xmqttClientTimer,C);
+    xmqttClientRef(C);C->Timer=__xrtNetEngineSchedule(C->Engine,xrtNetWorkerIndex(C->Worker),At,xmqttClientTimer,C);
     if(!C->Timer){xmqttClientDrop(C);xmqttClientFail(C,XMQTT_STATUS_LIMIT,xrtGetError());xmqttClientWake(C);}
 }
 static bool xmqttClientGrow(xmqttclient* C,size_t Capacity)

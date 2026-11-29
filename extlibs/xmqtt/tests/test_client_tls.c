@@ -29,9 +29,42 @@ static void tlsResumePeer(xnetworker* W,ptr Data)
     testRequire(xrtNetSocketSet(xrtNetStreamSocket(xrtTlsStreamTransport(S)),XNET_OPTION_RECEIVE_BUFFER,4*1024*1024),"restore receive window after observed backpressure");
     mqttTlsRead(S,NULL,P);
 }
+#if defined(XMQTT_IMPLEMENTATION_ONCE) && defined(XRT_IMPLEMENTATION_ONCE)
+typedef struct tlsPublishTimerCheck {
+    xmqttclient* Client;
+    xatomic32 Checked;
+} tlsPublishTimerCheck;
+
+static void tlsCheckPublishTimer(xnetworker* Worker,ptr Data)
+{
+    tlsPublishTimerCheck* Test=Data;
+    xmqttclient* Client=Test->Client;
+    const xmqttrequest* Request=Client->Requests;
+    const __xrt_net_engine_timer* Timer=__xrtNetEngineTimerFind(Worker,Client->Timer);
+    testRequire(Request && !Request->Next && Request->Qos==1 && Request->Offset &&
+        Request->Offset<xmqttRequestWireBytes(Request) && Timer,"partially sent PUBLISH owns the armed timer");
+    if(Timer->Deadline!=Request->Deadline){
+        fprintf(stderr,"PUBLISH timer offset from original deadline (us): %.3f\n",
+            (Timer->Deadline-Request->Deadline)*1e6);
+        testRequire(false,"PUBLISH timer keeps the original absolute deadline");
+    }
+    xrtAtomic32Store(&Test->Checked,1,XMEMORY_RELEASE);
+}
+
+static void tlsExpectPublishDeadline(xmqttclient* Client)
+{
+    tlsPublishTimerCheck Test={.Client=Client};
+    xrtAtomic32Init(&Test.Checked,0);
+    xnetpost Check;
+    testRequire(xrtNetPostInit(&Check) && xrtNetPost(Client->Worker,&Check,tlsCheckPublishTimer,&Test),
+        "inspect the active timer on its owning worker");
+    mqttTlsWait(&Test.Checked,1,"active timer was inspected");
+}
+#endif
 static void tlsPrefix(void)
 {
-    for(unsigned Mode=0;Mode<3;++Mode){mqttTlsPeer P;mqttTlsStart(&P,XMQTT_VERSION_5,MQTT_TLS_PAUSE);xmqttclienttlsconfig T;char Name[12],Alpn[4];xstrview Protocol;
+    for(unsigned Mode=0;Mode<4;++Mode){mqttTlsPeer P;mqttTlsStart(&P,XMQTT_VERSION_5,MQTT_TLS_PAUSE);xmqttclienttlsconfig T;char Name[12],Alpn[4];xstrview Protocol;
+        bool Expires=Mode==3;
     xtlsverifier* V=mqttTlsConfigure(&P,&T,Name,&Protocol,Alpn);xmqttclient* C=NULL;xmqttpacket Q=tlsConnect();
     xmqttclientconfig K;xmqttClientConfigInit(&K);
     K.Codec.MaxPacketBytes=K.MaxOutgoingBytes=K.MaxPrivateBytes=MQTT_TLS_PREFIX_LIMIT;
@@ -41,7 +74,8 @@ static void tlsPrefix(void)
     xmqttPacketInit(XMQTT_PACKET_PUBLISH,&Q);Q.Body.Publish.Topic=XRT_STR_LITERAL("p");Q.Body.Publish.Payload=XRT_BYTES_LITERAL("first");xfuture *First=NULL,*Later=NULL;
     testRequire(xmqttClientPublishAsync(C,&Q,15000,&First)==XMQTT_ADMISSION_ACCEPTED,"first prefix admission");
     size_t N=MQTT_TLS_PREFIX_PAYLOAD;unsigned char* Bytes=xrtMalloc(N);testRequire(Bytes!=NULL,"large caller payload");memset(Bytes,0x6b,N);Q.Body.Publish.Payload=(xbytesview){Bytes,N};
-    testRequire(xmqttClientPublishAsync(C,&Q,15000,&Later)==XMQTT_ADMISSION_ACCEPTED,"later bounded output admission");memset(Bytes,0,N);xrtFree(Bytes);
+    if(Expires)Q.Flags=2;
+    testRequire(xmqttClientPublishAsync(C,&Q,Expires?3000:15000,&Later)==XMQTT_ADMISSION_ACCEPTED,"later bounded output admission");memset(Bytes,0,N);xrtFree(Bytes);
     testRequire(((const xmqttwriteresult*)tlsFuture(First))->Status==XMQTT_STATUS_OK,"first QoS0 retires independently of later output");
     mqttTlsWait(&P.PausedPrefix,1,"peer received plaintext beyond the first publication");
     double RetireBy=xrtTimer()+15;xmqttclientinfo I;
@@ -54,6 +88,27 @@ static void tlsPrefix(void)
     }
     if(!Mode){xrtAtomic32Store(&P.Resume,1,XMEMORY_RELEASE);testRequire(xrtNetEnginePost(P.Engine,0,tlsResumePeer,&P),"explicit slow-reader application resume");
         testRequire(((const xmqttwriteresult*)tlsFuture(Later))->Status==XMQTT_STATUS_OK,"later cut eventually retires");mqttTlsWait(&P.Publishes,2,"both plaintext frames arrive");}
+    else if(Expires){
+#if defined(XMQTT_IMPLEMENTATION_ONCE) && defined(XRT_IMPLEMENTATION_ONCE)
+        tlsExpectPublishDeadline(C);
+#endif
+        xfuture* Queued=NULL;
+        Q.Body.Publish.Payload=XRT_BYTES_LITERAL("queued");
+        testRequire(xmqttClientPublishAsync(C,&Q,15000,&Queued)==XMQTT_ADMISSION_ACCEPTED,
+            "admit another publication behind the partial frame");
+        const xmqttwriteresult* R=tlsFuture(Later);
+        testRequire(R->Status==XMQTT_STATUS_TIMEOUT && R->Delivery==XMQTT_MAY_HAVE_REACHED_PEER &&
+            R->Identifier && R->AcceptedBytes && R->AcceptedBytes<I.OutgoingBytes && !R->Puback,
+            "partially accepted QoS1 publication expires with an uncertain outcome");
+        R=tlsFuture(Queued);
+        testRequire(R->Status==XMQTT_STATUS_TIMEOUT && R->Delivery==XMQTT_NOT_SENT && !R->AcceptedBytes,
+            "publication queued behind an expired partial frame remains unsent");
+        testRequire(xmqttClientWaitFor(C,15000)==XWAIT_OK && xmqttClientInfo(C,&I) &&
+            I.CloseStatus==XMQTT_STATUS_TIMEOUT && !I.Requests && !I.OutgoingBytes && I.Accepted==I.Completed &&
+            xrtAtomic32Load(&P.Publishes,XMEMORY_ACQUIRE)==1,"timeout retires every write and the connection");
+        xrtFutureDestroy(Queued);
+        puts("[PASS] MQTT TLS: QoS1 partial write timeout, unsent successor and retirement");
+    }
     else {testRequire(Mode==1?xrtFutureCancel(Later):xmqttClientClose(C),"interrupt pending ciphertext prefix");const xmqttwriteresult* R=tlsFuture(Later);
         testRequire(R->Status==(Mode==1?XMQTT_STATUS_CANCELLED:XMQTT_STATUS_CLOSED) && R->AcceptedBytes &&
             R->AcceptedBytes<I.OutgoingBytes && R->Delivery==XMQTT_MAY_HAVE_REACHED_PEER,"accepted partial TLS output remains uncertain after interruption");}
