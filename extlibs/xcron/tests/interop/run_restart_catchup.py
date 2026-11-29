@@ -80,11 +80,13 @@ def verify_checkpoint_failure(program, checkpoint):
     assert checkpoint.read_bytes() == b"3000\n"
 
 
-def verify_process_interrupt(program, checkpoint):
+def verify_process_interrupt(program, checkpoint, interrupt_program=None):
     assert run(program, checkpoint, "seed", "1000").returncode == 0
-    command = [str(program.resolve()), "replay", str(checkpoint), "1001000", "1000"]
-    # Leave the remaining output unread so a fast child cannot finish this replay.
-    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    target = interrupt_program or program
+    command = [str(target.resolve()), "replay", str(checkpoint), "1001000", "1000"]
+    # Without the gate, unread output keeps a fast replay from finishing.
+    gate_input = subprocess.PIPE if interrupt_program else None
+    with subprocess.Popen(command, stdin=gate_input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           bufsize=0, pipesize=4096) as process:
         watchdog = threading.Timer(10, process.kill)
         watchdog.start()
@@ -92,6 +94,9 @@ def verify_process_interrupt(program, checkpoint):
             first = process.stdout.readline()
             second = process.stdout.readline()
             assert first.rstrip() == b"ran 2000" and second.rstrip() == b"ran 3000", (first, second)
+            if interrupt_program:
+                assert process.stdout.readline().rstrip() == b"checkpoint held before 3000"
+                assert checkpoint.read_bytes() == b"2000\n"
             assert process.poll() is None, "replay finished before interruption"
             process.kill()
             remaining, errors = process.communicate(timeout=5)
@@ -107,6 +112,8 @@ def verify_process_interrupt(program, checkpoint):
     saved = int(checkpoint.read_bytes())
     assert checkpoint.read_bytes() == f"{saved}\n".encode("ascii")
     assert 2000 <= saved <= emitted and emitted - saved <= 1000, (saved, emitted)
+    if interrupt_program:
+        assert (saved, emitted) == (2000, 3000)
 
     resumed = run(program, checkpoint, "replay", str(saved + 3000), "2")
     assert resumed.returncode == 0 and resumed.stdout.splitlines() == [
@@ -117,7 +124,7 @@ def verify_process_interrupt(program, checkpoint):
             "replay_started_ms": saved + 1000, "committed_after_replay_ms": saved + 2000}
 
 
-def verify(program):
+def verify(program, interrupt_program=None):
     with tempfile.TemporaryDirectory() as work:
         checkpoint = Path(work) / "cron checkpoint.txt"
         assert run(program, checkpoint, "seed", "1000").returncode == 0
@@ -144,7 +151,7 @@ def verify(program):
         assert checkpoint.read_bytes() == b"9000\0\n"
         assert run(program, checkpoint, "seed", "1000").returncode == 0
         verify_checkpoint_failure(program, checkpoint)
-        forced_stop = verify_process_interrupt(program, checkpoint)
+        forced_stop = verify_process_interrupt(program, checkpoint, interrupt_program)
     return {"persisted_last_ms": 5000, "retried_ms": 3000, "budgeted": True, "clock_rollback": True,
             "rejected_corrupt_checkpoint": True, "checkpoint_failure_retried_ms": 2000,
             "forced_stop": forced_stop}
@@ -154,8 +161,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("program", type=Path)
     parser.add_argument("report", type=Path)
+    parser.add_argument("--interrupt-program", type=Path, metavar="EXECUTABLE",
+                        help="use the checkpoint gate fixture for the forced interruption")
     args = parser.parse_args()
-    result = verify(args.program)
+    result = verify(args.program, args.interrupt_program)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print("[pass] cross-process cron catch-up, retry, bounded replay, clock rollback, invalid checkpoint, checkpoint write refusal and forced process interruption")

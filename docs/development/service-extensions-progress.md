@@ -36529,3 +36529,26 @@ single-header parity passed.
 
 Source snapshots, raw traces, native SDKs and replay are at
 D:/XRT-results/service-extensions/xcron-mixed-recurrence-2ed3d85a/.
+
+## 2026-11-29 xcron APP recovery after an uncommitted action
+
+The normal process-interruption probe exercised a committed
+action on one host and an uncommitted action on the other.
+A test-only checkpoint gate now holds the APP at the
+existing atomic write call after the 3,000 ms occurrence has
+been printed. The independent driver waits for the gate,
+checks the previous checkpoint bytes and terminates the
+owned process. The regular example then opens the same
+checkpoint in a fresh process.
+
+Five Windows and five Ubuntu runs all observed a last
+committed occurrence at 2,000 ms and a printed occurrence
+at 3,000 ms. Restart retried the 3,000 ms occurrence and
+committed 4,000 ms within the two-action budget. The two
+default ungated runs also passed. Supplying the ordinary
+APP in place of the gate on Windows failed at the gate
+marker check. The fixture is compiled from the ordinary
+example source and targets its checkpoint write.
+
+Binaries, exact input checksums, reports and replay are at
+D:/XRT-results/service-extensions/xcron-mixed-recurrence-2ed3d85a/.

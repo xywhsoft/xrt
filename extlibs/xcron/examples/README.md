@@ -62,6 +62,11 @@ python extlibs/xcron/tests/interop/run_restart_catchup.py out/gcc/native/xcron_e
 ```
 
 Use the built executable's path and include the `.exe` suffix on Windows.
+For a deterministic stop after an action and before its checkpoint, build
+the [checkpoint gate fixture](../tests/interop/restart_interrupt_gate.c)
+with the example's compiler options and pass it as
+`--interrupt-program EXECUTABLE`. The driver restarts the ordinary APP
+and verifies the uncommitted occurrence is replayed.
 
 For a packaged catch-up APP, build the `xcron,file_whole` suite.
 
