@@ -13,6 +13,7 @@ static const xstrview Direct = XRT_STR_LITERAL("xrt/soak/direct/binary");
 static const xstrview Shared = XRT_STR_LITERAL("xrt/soak/shared/binary");
 static const xstrview Retained = XRT_STR_LITERAL("xrt/soak/state");
 static const xstrview DirectFilter = XRT_STR_LITERAL("xrt/soak/direct/+");
+static const xstrview DirectMultiLevelFilter = XRT_STR_LITERAL("xrt/soak/direct/#");
 static const xstrview SharedFilter = XRT_STR_LITERAL("$share/soak/xrt/soak/shared/+");
 static const uint64 Ns = UINT64_C(1000000000);
 
@@ -263,7 +264,7 @@ static int load(unsigned Port, unsigned Seconds, unsigned Pause)
 	xmqttclient* Client[CLIENTS];
 	for (unsigned Index = 0; Index < CLIENTS; ++Index) Client[Index] = connectClient(Engine, &Address, Ids[Index], Index % 2);
 	subscribe(Client[0], DirectFilter, 6); /* QoS 2, No Local. */
-	subscribe(Client[DIRECT], DirectFilter, 2);
+	subscribe(Client[DIRECT], DirectMultiLevelFilter, 2);
 	for (unsigned Index = 0; Index < MEMBERS; ++Index) subscribe(Client[2 + Index], SharedFilter, 2);
 	uint64 Rounds = 0, Replays = 0, SharedCount[MEMBERS] = {0};
 	size_t Count = 0;
