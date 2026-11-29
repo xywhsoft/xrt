@@ -1396,6 +1396,23 @@ xrpcresponsestatus xrpcResponsesReadQuota(xstrview Input,const xrpcresponseconfi
 
 
 /* ========================================================================== */
+/* internal: extlibs/xrpc/src/internal/xrpc_encode_internal.h */
+/* ========================================================================== */
+
+#if defined(XRPC_FEATURE_XRPC_ENCODE)
+#ifndef XRPC_ENCODE_INTERNAL_H
+#define XRPC_ENCODE_INTERNAL_H
+#if defined(XRPC_FEATURE_XRPC_ENCODE)
+/* Internal emission into a disjoint buffer. Messages and Config must be the
+ * same immutable inputs already measured and validated for exactly Bytes. */
+bool xrpcEncodeWriteMeasured(ptr Output, size_t Bytes, const xrpcoutgoing* Messages,
+    size_t Count, bool Batch, const xrpcencodeconfig* Config);
+#endif
+#endif
+#endif
+
+
+/* ========================================================================== */
 /* internal: extlibs/xrpc/src/internal/xrpc_string.h */
 /* ========================================================================== */
 
@@ -2156,6 +2173,17 @@ XRPC_API bool xrpcEncodeSize(const xrpcoutgoing* Messages, size_t Count, bool Ba
 	*Required = Context.Bytes; return true;
 }
 
+bool xrpcEncodeWriteMeasured(ptr Output, size_t Bytes, const xrpcoutgoing* Messages,
+    size_t Count, bool Batch, const xrpcencodeconfig* Config)
+{
+	xrpcencodecontext Context = {.Config = *Config, .Output = Output};
+	Context.Config.MaxOutputBytes = Bytes;
+	if (!xrpcEncodeRun(&Context, Messages, Count, Batch)) return false;
+	if (Context.Bytes != Bytes)
+		return xrpcEncodeFail(XERR_STATE, XRPC_CODEC_ARGUMENT, "RPC emission size changed after measurement");
+	return true;
+}
+
 XRPC_API bool xrpcEncodeWrite(ptr Output, size_t Capacity, const xrpcoutgoing* Messages, size_t Count, bool Batch,
 	const xrpcencodeconfig* Config, size_t* Written)
 {
@@ -2169,10 +2197,7 @@ XRPC_API bool xrpcEncodeWrite(ptr Output, size_t Capacity, const xrpcoutgoing* M
 	if (Written != NULL && (!xrpcEncodeOutputSafe(Written, sizeof(*Written), Messages, Count, Config) ||
 		xrtMemRangesOverlap(Output, Bytes, Written, sizeof(*Written))))
 		return xrpcEncodeFail(XERR_ARGUMENT, XRPC_CODEC_ARGUMENT, "RPC written-size output overlaps wire or inputs");
-	Context.Output = (unsigned char*)Output; Context.Bytes = 0;
-	/* All failure conditions were checked; immutable/nonoverlapping inputs make
-	 * the identical emission pass infallible. No user callbacks run here. */
-	(void)xrpcEncodeRun(&Context, Messages, Count, Batch);
+	if (!xrpcEncodeWriteMeasured(Output, Bytes, Messages, Count, Batch, &Context.Config)) return false;
 	if (Written != NULL) *Written = Bytes;
 	return true;
 }
@@ -3620,7 +3645,7 @@ static xrpcduplexadmission xrpcDuplexSubmit(xrpcduplex* D,const xrpcduplexitem* 
     O=xrpcDuplexOutputCreate(D,WireBytes,WireBytes,&Limited);
     if(!O){if(Limited){Result=XRPC_DUPLEX_OVERLOADED;goto Rollback;}goto Memory;}
     char* Data=(char*)(O+1);
-    if(!xrpcEncodeWrite(Data,WireBytes,V,Count,Batch,&D->Config.Encode,NULL))goto Rollback;
+    if(!xrpcEncodeWriteMeasured(Data,WireBytes,V,Count,Batch,&D->Config.Encode))goto Rollback;
     if(Heap){xrtFree(Heap);Heap=NULL;}
     O->Wire=(xstrview){Data,WireBytes};O->Request=R;R->Output=O;
     xrpccallconfig C;xrpcCallConfigInit(&C);C.Timeout=Timeout;C.Wake=xrpcDuplexCallWake;C.Drop=xrpcDuplexDrop;C.User=R;

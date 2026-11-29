@@ -36405,3 +36405,46 @@ The detached service completed, and replay verified exact
 source, binary and TLS public identities and all nine
 observer ledgers. Reports and replay are under
 D:/XRT-results/service-extensions/xmqtt-tls-quota-pressure-0df78168/.
+
+## 2026-11-29 xrpc emits the measured duplex request once
+
+Duplex submission validates and measures immutable inputs,
+reserves the existing wire quota and emits into its newly
+owned buffer. The shared internal emitter checks the exact
+measured output bound. The public writer still validates
+input, capacity and overlap before invoking that emitter.
+The request scan count fell from four to two per call,
+from two to one per notification and from six to three
+per mixed Call/Notify batch. Both fixtures verified the
+emitted wire and rollback on invalid JSON.
+
+Each host ran seven repeated-control groups per payload
+size. Every timing block contains 32 submissions followed
+by verified cancellation outside the timed interval.
+Replay checked 688,128 accepted and retired calls per
+host, source and binary hashes and the raw block timing arrays.
+
+| Host | Parameter bytes | Median admission ratio, candidate / stock | P99 block ratio |
+| --- | ---: | ---: | ---: |
+| Windows x64 | 17 | 0.671 | 0.674 |
+| Windows x64 | 1,025 | 0.485 | 0.510 |
+| Ubuntu x64 QEMU/WHPX | 17 | 0.649 | 0.713 |
+| Ubuntu x64 QEMU/WHPX | 1,025 | 0.501 | 0.534 |
+
+These ratios cover submission only. Their controls retain
+host scheduling variation. The end-to-end TCP tail gate
+remains open.
+
+Windows passed 11 modular and 12 single-header tests.
+Ubuntu passed the standalone encoder and duplex tests
+in both optimized and ASan/UBSan builds with leak checks.
+The first Windows single-test selector omitted its
+owning suite. The full xrpc test selection included
+that test and passed. Both hosts passed the independent
+TCP APP fixture and each verified the static and shared
+xrpc SDK consumers. The internal emitter was absent
+from both shared export tables. Ordinary maturity passed.
+
+Exact source inputs, SDK receipts, wire fixtures, timing
+data and replay are under
+D:/XRT-results/service-extensions/xrpc-encode-measured-c5f23525/.

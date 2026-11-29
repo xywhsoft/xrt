@@ -1,4 +1,4 @@
-#include <xrpc/encode.h>
+#include "../internal/xrpc_encode_internal.h"
 #include "../internal/xrpc_json.h"
 #include <xrt/memory.h>
 #include <string.h>
@@ -224,6 +224,17 @@ XRPC_API bool xrpcEncodeSize(const xrpcoutgoing* Messages, size_t Count, bool Ba
 	*Required = Context.Bytes; return true;
 }
 
+bool xrpcEncodeWriteMeasured(ptr Output, size_t Bytes, const xrpcoutgoing* Messages,
+    size_t Count, bool Batch, const xrpcencodeconfig* Config)
+{
+	xrpcencodecontext Context = {.Config = *Config, .Output = Output};
+	Context.Config.MaxOutputBytes = Bytes;
+	if (!xrpcEncodeRun(&Context, Messages, Count, Batch)) return false;
+	if (Context.Bytes != Bytes)
+		return xrpcEncodeFail(XERR_STATE, XRPC_CODEC_ARGUMENT, "RPC emission size changed after measurement");
+	return true;
+}
+
 XRPC_API bool xrpcEncodeWrite(ptr Output, size_t Capacity, const xrpcoutgoing* Messages, size_t Count, bool Batch,
 	const xrpcencodeconfig* Config, size_t* Written)
 {
@@ -237,10 +248,7 @@ XRPC_API bool xrpcEncodeWrite(ptr Output, size_t Capacity, const xrpcoutgoing* M
 	if (Written != NULL && (!xrpcEncodeOutputSafe(Written, sizeof(*Written), Messages, Count, Config) ||
 		xrtMemRangesOverlap(Output, Bytes, Written, sizeof(*Written))))
 		return xrpcEncodeFail(XERR_ARGUMENT, XRPC_CODEC_ARGUMENT, "RPC written-size output overlaps wire or inputs");
-	Context.Output = (unsigned char*)Output; Context.Bytes = 0;
-	/* All failure conditions were checked; immutable/nonoverlapping inputs make
-	 * the identical emission pass infallible. No user callbacks run here. */
-	(void)xrpcEncodeRun(&Context, Messages, Count, Batch);
+	if (!xrpcEncodeWriteMeasured(Output, Bytes, Messages, Count, Batch, &Context.Config)) return false;
 	if (Written != NULL) *Written = Bytes;
 	return true;
 }

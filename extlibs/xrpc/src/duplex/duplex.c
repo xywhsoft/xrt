@@ -1,5 +1,6 @@
 #include <xrpc/duplex.h>
 #include "../internal/xrpc_call_internal.h"
+#include "../internal/xrpc_encode_internal.h"
 #include "../internal/xrpc_pending_internal.h"
 #include "../internal/xrpc_result_quota.h"
 #include "../internal/xrpc_string.h"
@@ -259,7 +260,7 @@ static xrpcduplexadmission xrpcDuplexSubmit(xrpcduplex* D,const xrpcduplexitem* 
     O=xrpcDuplexOutputCreate(D,WireBytes,WireBytes,&Limited);
     if(!O){if(Limited){Result=XRPC_DUPLEX_OVERLOADED;goto Rollback;}goto Memory;}
     char* Data=(char*)(O+1);
-    if(!xrpcEncodeWrite(Data,WireBytes,V,Count,Batch,&D->Config.Encode,NULL))goto Rollback;
+    if(!xrpcEncodeWriteMeasured(Data,WireBytes,V,Count,Batch,&D->Config.Encode))goto Rollback;
     if(Heap){xrtFree(Heap);Heap=NULL;}
     O->Wire=(xstrview){Data,WireBytes};O->Request=R;R->Output=O;
     xrpccallconfig C;xrpcCallConfigInit(&C);C.Timeout=Timeout;C.Wake=xrpcDuplexCallWake;C.Drop=xrpcDuplexDrop;C.User=R;

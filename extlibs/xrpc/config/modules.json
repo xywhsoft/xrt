@@ -253,6 +253,7 @@
         "extlibs/xrpc/include/xrpc/types.h"
       ],
       "internal_headers": [
+        "extlibs/xrpc/src/internal/xrpc_encode_internal.h",
         "extlibs/xrpc/src/internal/xrpc_json.h"
       ],
       "sources": [
