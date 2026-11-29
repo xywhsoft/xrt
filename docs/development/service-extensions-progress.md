@@ -37128,3 +37128,67 @@ maturity passed.
 Build and wire receipts, the digest-checked native Linux
 mirror, raw timings and both replays are under
 D:/XRT-results/service-extensions/xrpc-tcp-execution-lanes-a812f465/.
+
+## 2026-11-30 Windows HiveMQ CE reference capability
+
+Mosquitto 2.1.2 sizes its Windows poll table from the C
+runtime stdio limit. Startup requests 8,192 slots and
+the listener occupies one. This source behavior aligns
+with the first failed TLS handshake at idle peer 8,192
+in the existing one-listener captures.
+[Poll table](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.1.2/src/mux_poll.c)
+[Startup](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.1.2/src/mosquitto.c)
+
+The alternative standalone broker is the unmodified
+HiveMQ CE 2026.5 Windows release with portable Temurin
+21.0.13.1+2. Both archives matched the SHA-256 published
+by their release services. Replay independently matched
+the executable JVM image and the broker JAR to their
+archive entries. The native observer is the same binary
+used in the Mosquitto comparison. The xmqtt broker
+binary and its current production inputs were verified.
+[HiveMQ release asset](https://github.com/hivemq/hivemq-community-edition/releases/expanded_assets/2026.5)
+[Temurin release](https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.13.1%2B2)
+
+On Windows x64 the pilot pinned the broker to two CPUs
+and the observer to another two. HiveMQ used a loopback
+TLS 1.3 AES-128-GCM listener, the verified localhost
+leaf, in-memory persistence, receive maximum 64, and
+a 16 KiB packet limit. Each of the three profiles
+verified 991 idle TLS peers plus nine active connections
+and both idle PING barriers. Exact and wildcard QoS 2
+and shared QoS 1 completed 480 confirmations and 2,880
+deliveries in total.
+
+A separate wire probe recorded SUBACK grants of 2, 2 and
+1 for exact, wildcard and shared subscriptions requested
+at QoS 2. The previous shared QoS 2 benchmark halted at
+subscription as expected with this grant. HiveMQ is a
+candidate reference for exact and wildcard QoS 2. Shared
+QoS 2 keeps its existing reference requirement.
+[HiveMQ shared subscription behavior](https://github.com/hivemq/hivemq-community-edition/wiki/Shared-Subscriptions#shared-subscriptions--qos-levels)
+
+The queue probe held one unacknowledged delivery while
+the publisher completed 260 QoS 2 exchanges. HiveMQ
+then returned the first 256 binary payloads in order,
+followed by an empty receive interval. A new QoS 2
+delivery completed after credit was reclaimed. The
+configured 256 includes the held delivery. The broker
+reported success for publications whose downstream
+copies it discarded. Comparisons under quota exhaustion
+must account for that outcome.
+
+The initial download timed out and the authenticated
+release asset retry matched its published digest. The
+startup parser and byte literals for the extra probe
+were corrected in subsequent runs. Every pilot broker
+retired and the temporary certificate keys were removed.
+The six-sample 10,000-connection wildcard QoS 2 campaign
+started after the verified pilot. It keeps the CPU masks,
+client credits, packet limit, TLS identity and observer
+workload fixed. It has no terminal evidence yet.
+Ordinary maturity passed. Strict performance and
+endurance gates remain open.
+
+Source receipts and captures are under
+D:/XRT-results/service-extensions/xmqtt-windows-hivemq-2026.5/.
