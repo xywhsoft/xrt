@@ -78,7 +78,12 @@ The service-extensions workflow measures the TCP example on Windows and Linux
 with the same fixed-arrival schedule and separate observer and APP CPU masks.
 The report includes each mask, the executable and observer hashes, and per-call
 timestamps. With `--auto-affinity`, the observer takes one available logical CPU
-and the APP takes up to two others.
+and the APP takes up to two others. `--arrival-depth` sets the number of calls
+per scheduled write group (1 to 8, default 8). The offered rate counts calls.
+Use `--arrival-depth 1 --window-batches 128` and `--arrival-depth 8
+--window-batches 16` to compare arrival groups with the same 128-call window per
+connection. Warmup keeps its eight-call groups. Reports record the window in
+groups and calls, and the raw trace records the measured group depth.
 
 ## Concurrent admission benchmark
 

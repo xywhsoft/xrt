@@ -14,7 +14,6 @@ typedef int benchsocket;
 #endif
 
 enum { TCP_GROUP_DEPTH = 8, TCP_MAX_PEERS = 32 };
-#define TCP_PERIOD_NS UINT64_C(8000000000)
 /* Leave one coarse Winsock timeout interval before a scheduled offer. */
 #if defined(_WIN32)
 #define TCP_SELECT_GUARD_NS UINT64_C(16000000)
@@ -112,10 +111,12 @@ BENCH_EXPORT uint64_t xrpcTcpObserverNow(void)
 /* The coordinator owns all storage and sockets through this synchronous call.
  * Return 0 on verified EOF, 1 for an invalid plan, 2 for missed deadlines,
  * 3 for I/O, and 4 for a mismatching reply or premature EOF. */
-BENCH_EXPORT int xrpcTcpObserve(tcppeer* Peers, size_t Count, size_t Window, uint64_t Rate,
-    uint64_t Start, uint64_t End, uint64_t Deadline)
+BENCH_EXPORT int xrpcTcpObserveAtDepth(tcppeer* Peers, size_t Count, size_t Window, size_t Depth,
+    uint64_t Rate, uint64_t Start, uint64_t End, uint64_t Deadline)
 {
-    if (!Count || Count > TCP_MAX_PEERS || !Window || !Rate || End <= Start || !Deadline) return 1;
+    if (!Count || Count > TCP_MAX_PEERS || !Window || !Depth || Depth > TCP_GROUP_DEPTH ||
+        !Rate || End <= Start || !Deadline) return 1;
+    uint64_t Period = Depth * UINT64_C(1000000000);
     tcpstate State[TCP_MAX_PEERS] = {0};
     char Data[65536];
     for (size_t I = 0; I < Count; ++I) {
@@ -127,7 +128,7 @@ BENCH_EXPORT int xrpcTcpObserve(tcppeer* Peers, size_t Count, size_t Window, uin
         for (size_t J = 0; J < Peer->Count; ++J) {
             const tcpgroup* Group = &Peer->Groups[J];
             if (!Group->WireSize || Group->WireSize > INT_MAX || !Group->ReplySize ||
-                !Group->Calls || Group->Calls > TCP_GROUP_DEPTH ||
+                !Group->Calls || Group->Calls > Depth ||
                 Group->Ends[Group->Calls - 1] != Group->ReplySize) return 1;
             Calls += Group->Calls;
         }
@@ -156,7 +157,7 @@ BENCH_EXPORT int xrpcTcpObserve(tcppeer* Peers, size_t Count, size_t Window, uin
 
             if (!Connection->Writing && Connection->Offered < Peer->Count) {
                 size_t Index = Connection->Offered;
-                uint64_t Due = Start + Peer->Phase + Index * TCP_PERIOD_NS / Rate;
+                uint64_t Due = Start + Peer->Phase + Index * Period / Rate;
                 size_t Used = Index - Connection->Completed;
                 if (Due > Now) {
                     if (Due < Next) Next = Due;
@@ -176,7 +177,7 @@ BENCH_EXPORT int xrpcTcpObserve(tcppeer* Peers, size_t Count, size_t Window, uin
                     Connection->SendOffset = 0;
                     Connection->Writing = true;
                     if (!tcpFlush(Peer, Connection)) return 3;
-                    Due = Start + Peer->Phase + (Index + 1) * TCP_PERIOD_NS / Rate;
+                    Due = Start + Peer->Phase + (Index + 1) * Period / Rate;
                     if (Due < Next) Next = Due;
                 }
             }

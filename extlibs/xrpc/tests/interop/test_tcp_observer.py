@@ -146,7 +146,8 @@ class NativeObserverTest(unittest.TestCase):
             peers = self.observer.prepare(streams, sum(count for _, _, count in batches))
             start = time.perf_counter_ns()
             try:
-                self.observer.drive(peers, window, 100000, start, start + 2_000_000_000, 2_000_000_000)
+                self.observer.drive(peers, window, 100000, start, start + 2_000_000_000, 2_000_000_000,
+                                    depth=SATURATION_DEPTH)
             finally:
                 responding.result()
             self.observer.collect(peers, streams)
@@ -161,12 +162,18 @@ class NativeObserverTest(unittest.TestCase):
         self.assertEqual(peer.peak, 3)
 
     def test_shards_preserve_peer_order_and_common_schedule(self):
+        for depth in (1, 3, SATURATION_DEPTH):
+            with self.subTest(depth=depth):
+                self.check_shards(depth)
+
+    def check_shards(self, depth):
         cpus = sorted(cpu for cpu in process_affinity() if cpu < 64)[:2]
         if len(cpus) < 2:
             self.skipTest("two available CPUs required")
         calls, connections, rate = 9, 3, 4000
-        settings = dict(calls=calls, connections=connections, rate=rate, window=3,
-                        batch_documents=False, stagger_arrivals=True)
+        window = (calls + depth - 1) // depth
+        settings = dict(calls=calls, connections=connections, rate=rate, window=window,
+                        batch_documents=False, stagger_arrivals=True, depth=depth)
 
         def reply(responder, batches):
             with responder.makefile("rb") as stream:
@@ -183,7 +190,7 @@ class NativeObserverTest(unittest.TestCase):
                 observer.setblocking(False)
                 responder.settimeout(5)
                 first = index * (calls + SATURATION_WARMUP) + SATURATION_WARMUP + 1
-                batches = list(saturation_batches(calls, SATURATION_DEPTH, first, False))
+                batches = list(saturation_batches(calls, depth, first, False))
                 replies.append(pool.submit(reply, responder, batches))
 
             results, start, cpu_seconds = saturation_sharded(
@@ -194,9 +201,12 @@ class NativeObserverTest(unittest.TestCase):
         self.assertEqual(len(cpu_seconds), len(cpus))
         self.assertEqual(len(results), connections)
         for index, peer in enumerate(results):
-            phase = index * SATURATION_DEPTH * 1_000_000_000 // (rate * connections)
+            phase = index * depth * 1_000_000_000 // (rate * connections)
             self.assertEqual(peer.phase_ns, phase)
-            self.assertGreaterEqual(peer.sent_at[0], start + phase)
+            self.assertEqual(len(peer.sent_at), (calls + depth - 1) // depth)
+            for group, sent in enumerate(peer.sent_at):
+                due = start + phase + group * depth * 1_000_000_000 // rate
+                self.assertGreaterEqual(sent, due)
             self.assertEqual(len(peer.times), calls)
             self.assertEqual(peer.times, sorted(peer.times))
 

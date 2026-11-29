@@ -37833,3 +37833,53 @@ endurance and release requirements remain open.
 
 Raw results and independent replays are under
 D:/XRT-results/service-extensions/xredis-arrival-report-ffa1e80f/.
+
+## 2026-11-30 xrpc TCP arrival depth in the fixed-rate runner
+
+The TCP example runner accepts a scheduled arrival depth of one to eight
+calls. The Python and native observers use that depth for group size,
+stagger, schedule, reply counts and trace metadata. The original eight-call
+default and warmup are retained. The report records both group credit
+and the corresponding call credit. The native observer and its binding
+must be built from the same checkout.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX ran the same mainline APP sources
+with GCC warnings treated as errors. On each host the independent TCP
+peer passed 14 cases per mode, including the 32-peer reset workload.
+All 12 observer tests passed, including schedule checks at depths 1, 3
+and 8. Additional fixed-rate trials covered the unsharded Python path,
+sharded Python path, unsharded native path, partial final groups,
+JSON-RPC batch documents and invalid depth/credit. Both binaries and
+the source inputs were checked against the run receipts. The offline
+replay reconciled scheduled time, first send offer, credit wait and final
+reply timestamps with the measured quantiles for 1,329,008 verified calls.
+
+Each host ran five trials per depth with eight connections, two
+executor workers, two observer shards and 4,003 measured calls per
+connection. Each connection offered 4,000 calls/s with a 128-call
+window. Depth order alternated. Each pair within a depth ran Duplex
+and then direct Dispatch in separate APP processes. These are medians
+of the five trial results.
+
+| Host | Arrival depth | Duplex calls/s | Dispatch calls/s | Duplex scheduled P99, ms | Dispatch scheduled P99, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | 1 | 31,997 | 31,998 | 7.265 | 3.070 |
+| Windows | 8 | 31,965 | 31,966 | 0.446 | 0.375 |
+| Ubuntu | 1 | 31,838 | 31,924 | 34.313 | 31.464 |
+| Ubuntu | 8 | 31,960 | 31,947 | 28.982 | 18.172 |
+
+All throughput series met the variation limits. Scheduled P99 and
+P99.9 exceeded those limits in every individual arm. The Windows
+depth-one Duplex median offer-lag P99 was 3.692 ms. The depth-eight
+median was 6.8 us. The host placement and sequential APP trials leave
+the TCP tail and strict release gates open. Ordinary xrpc maturity passed.
+
+The first observer test used fewer credits than a socket peer that waits
+for EOF needed. The retry sized each test window to its group count.
+A subsequent direct-checkout build passed the wire and observer tests
+and failed the byte identity check. The differing unmodified source
+inputs were verified to differ solely in line endings. The final
+campaign used the same source bytes on both platforms.
+
+Receipts, raw captures, replay and the two initial Windows attempts are under
+D:/XRT-results/service-extensions/xrpc-arrival-depth-8747a9d1/.

@@ -571,18 +571,18 @@ class SaturationPeer:
         return True
 
 
-def saturation_streams(indexed_peers, calls, connections, rate, window, batch_documents, stagger_arrivals):
+def saturation_streams(indexed_peers, calls, connections, rate, window, batch_documents, stagger_arrivals, depth):
     streams = {}
     for index, peer in indexed_peers:
         first = index * (calls + SATURATION_WARMUP) + SATURATION_WARMUP + 1
-        groups = list(saturation_batches(calls, SATURATION_DEPTH, first, batch_documents))
-        phase = index * SATURATION_DEPTH * 1_000_000_000 // (rate * connections) if stagger_arrivals else 0
+        groups = list(saturation_batches(calls, depth, first, batch_documents))
+        phase = index * depth * 1_000_000_000 // (rate * connections) if stagger_arrivals else 0
         streams[peer] = SaturationPeer(peer, groups, window, phase)
     return streams
 
 
-def saturation_drive(streams, start, rate, end, deadline_ns):
-    period = SATURATION_DEPTH * 1_000_000_000
+def saturation_drive(streams, start, rate, end, deadline_ns, *, depth):
+    period = depth * 1_000_000_000
     while streams:
         now = time.perf_counter_ns()
         if now >= end:
@@ -621,9 +621,10 @@ def saturation_shard(channel, indexed_peers, settings, cpu, native_path):
             start, end, deadline_ns = channel.recv()
             used = time.process_time_ns()
             if native is None:
-                saturation_drive(streams, start, settings["rate"], end, deadline_ns)
+                saturation_drive(streams, start, settings["rate"], end, deadline_ns, depth=settings["depth"])
             else:
-                native.drive(native_peers, settings["window"], settings["rate"], start, end, deadline_ns)
+                native.drive(native_peers, settings["window"], settings["rate"], start, end, deadline_ns,
+                             depth=settings["depth"])
             channel.send(("done", (time.process_time_ns() - used) / 1e9))
             # Wait until all shards finish measuring before collecting and
             # serializing the per-reply observations.
@@ -696,10 +697,10 @@ def saturation_sharded(peers, settings, cpus, bounds, native_path=None):
         return results, start, cpu_seconds
 
 
-def write_saturation_samples(path, start, rate, streams):
+def write_saturation_samples(path, start, rate, streams, depth):
     with gzip.open(path, "xt", compresslevel=3, encoding="utf-8", newline="\n") as output:
         header = {"version": 1, "start_ns": start, "rate_per_connection": rate,
-                  "batch_depth": SATURATION_DEPTH}
+                  "batch_depth": depth}
         output.write(json.dumps(header) + "\n")
         for stream in streams:
             data = {"phase_ns": stream.phase_ns, "sent_ns": stream.sent_at,
@@ -709,8 +710,10 @@ def write_saturation_samples(path, start, rate, streams):
 
 def saturation_sample(executable, mode, calls, connections, workers, rate, window, app_cpus, observer_cpus,
                       batch_documents=False, stagger_arrivals=False, observer_shards=1, native_observer=None,
-                      *, raw_samples=None):
-    depth, warmup, deadline_ns = SATURATION_DEPTH, SATURATION_WARMUP, 5_000_000_000
+                      *, depth=SATURATION_DEPTH, raw_samples=None):
+    if not 1 <= depth <= SATURATION_DEPTH:
+        raise ValueError("invalid saturation arrival depth")
+    warmup, deadline_ns = SATURATION_WARMUP, 5_000_000_000
     period = depth * 1_000_000_000
     batch_count = (calls + depth - 1) // depth
     if observer_shards < 1 or (observer_shards > 1 and observer_shards > min(connections, len(observer_cpus or ()))):
@@ -720,7 +723,7 @@ def saturation_sample(executable, mode, calls, connections, workers, rate, windo
     cpu_seconds = []
     results = []
     settings = dict(calls=calls, connections=connections, rate=rate, window=window,
-                    batch_documents=batch_documents, stagger_arrivals=stagger_arrivals)
+                    batch_documents=batch_documents, stagger_arrivals=stagger_arrivals, depth=depth)
 
     def bounds(start):
         last_phase = (connections - 1) * period // (rate * connections) if stagger_arrivals else 0
@@ -733,7 +736,7 @@ def saturation_sample(executable, mode, calls, connections, workers, rate, windo
             first = index * (calls + warmup) + 1
             # Preserve bytes beyond the warmup replies for the measured reader.
             with peer.makefile("rb", buffering=0) as stream:
-                for wire, replies, _ in saturation_batches(warmup, depth, first, batch_documents):
+                for wire, replies, _ in saturation_batches(warmup, SATURATION_DEPTH, first, batch_documents):
                     list(checked_batch(peer, stream, wire, replies))
             peer.setblocking(False)
         if shard_cpus:
@@ -746,16 +749,16 @@ def saturation_sample(executable, mode, calls, connections, workers, rate, windo
             used = time.process_time_ns()
             start = time.perf_counter_ns() + 20_000_000
             if native_peers is None:
-                saturation_drive(streams, start, rate, *bounds(start))
+                saturation_drive(streams, start, rate, *bounds(start), depth=depth)
             else:
-                native_observer.drive(native_peers, window, rate, start, *bounds(start))
+                native_observer.drive(native_peers, window, rate, start, *bounds(start), depth=depth)
             cpu_seconds = [(time.process_time_ns() - used) / 1e9]
             if native_peers is not None:
                 native_observer.collect(native_peers, streams)
         elapsed = max(stream.times[-1] for stream in results) - start
 
     status, report = multi_exchange(executable, mode, connections, workers, drive, app_cpus, observer_cpus)
-    documents_per_peer = batch_count + warmup // depth if batch_documents else calls + warmup
+    documents_per_peer = batch_count + warmup // SATURATION_DEPTH if batch_documents else calls + warmup
     documents = documents_per_peer * connections
     if status != 0 or report != {"connections": connections, "workers": workers, "requests": documents}:
         raise RuntimeError(f"APP completion ledger mismatch (status={status}, report={report})")
@@ -796,7 +799,7 @@ def saturation_sample(executable, mode, calls, connections, workers, rate, windo
                             ("credit_wait_", credit_wait)):
         stats.update(percentiles(samples, prefix))
     if raw_samples is not None:
-        write_saturation_samples(raw_samples, start, rate, results)
+        write_saturation_samples(raw_samples, start, rate, results, depth)
         stats["raw_samples"] = raw_samples.name
     return stats
 
@@ -930,8 +933,10 @@ def measure_saturation(executable, report, args, raw_dir=None):
     data = {"platform": platform.platform(), "machine": platform.machine(), "python": platform.python_version(),
             "binary_sha256": hashlib.sha256(executable.read_bytes()).hexdigest(),
             "runner_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-            "calls_per_connection": args.calls, "warmup_per_connection": 64, "batch_depth": 8,
+            "calls_per_connection": args.calls, "warmup_per_connection": SATURATION_WARMUP,
+            "batch_depth": args.arrival_depth, "warmup_batch_depth": SATURATION_DEPTH,
             "connections": args.connections, "workers": args.workers, "window_batches": args.window_batches,
+            "window_calls": args.window_batches * args.arrival_depth,
             "request_framing": "json-rpc-batch" if args.batch_documents else "single-records",
             "observer_pacing": "native-select" if native_observer else "multiplexed-nonblocking",
             "observer_library_sha256": hashlib.sha256(args.observer_native.read_bytes()).hexdigest()
@@ -959,7 +964,8 @@ def measure_saturation(executable, report, args, raw_dir=None):
                         run[name] = saturation_sample(executable, MODES[name], args.calls, args.connections,
                                                       args.workers, rate, args.window_batches, args.app_cpus,
                                                       args.cpus, args.batch_documents, args.stagger_arrivals,
-                                                      args.observer_shards, native_observer, raw_samples=raw_samples)
+                                                      args.observer_shards, native_observer,
+                                                      depth=args.arrival_depth, raw_samples=raw_samples)
                     except (OSError, AssertionError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
                         run[name] = {"failure": str(error)}
             entry["summary"] = {}
@@ -997,6 +1003,8 @@ def main():
     parser.add_argument("--rates", type=lambda value: tuple(map(int, value.split(","))), default=(1600, 4000, 8000, 16000))
     parser.add_argument("--connections", type=int, default=8)
     parser.add_argument("--workers", type=int, default=2)
+    parser.add_argument("--arrival-depth", type=int, choices=range(1, SATURATION_DEPTH + 1),
+                        help="calls per scheduled TCP write group in saturation mode (default: 8)")
     parser.add_argument("--window-batches", type=int, default=16)
     parser.add_argument("--observer-shards", type=int, default=1,
                         help="split the saturation observer across this many processes and CPUs")
@@ -1017,6 +1025,10 @@ def main():
         parser.error("batch documents, staggered arrivals and observer options require --saturation")
     if args.raw_dir is not None and not args.saturation:
         parser.error("--raw-dir requires --saturation")
+    if args.arrival_depth is not None and not args.saturation:
+        parser.error("--arrival-depth requires --saturation")
+    if args.arrival_depth is None:
+        args.arrival_depth = SATURATION_DEPTH
     available = sorted(cpu for cpu in process_affinity() if cpu < 64) if args.saturation else []
     if args.auto_affinity:
         if not args.saturation or args.cpus is not None or args.app_cpus is not None:
@@ -1035,8 +1047,10 @@ def main():
             parser.error("observer shards need distinct CPUs and at least one connection each")
         if not all(1 <= rate <= 100000 and args.calls <= rate * 15 for rate in args.rates):
             parser.error("saturation offers must fit a 15 second horizon at each rate")
-        if not (1 <= args.connections <= APP_PEER_LIMIT and 1 <= args.workers <= 8 and 1 <= args.window_batches <= 64):
-            parser.error("saturation allows 1..32 connections, 1..8 workers and 1..64 batches in flight")
+        if not (1 <= args.connections <= APP_PEER_LIMIT and 1 <= args.workers <= 8):
+            parser.error("saturation allows 1..32 connections and 1..8 workers")
+        if not 1 <= args.window_batches <= (64 * SATURATION_DEPTH) // args.arrival_depth:
+            parser.error("saturation needs a positive group window with at most 512 calls in flight per connection")
     for cpus in (args.cpus, args.app_cpus):
         if cpus and not all(0 <= index < 64 for index in cpus):
             parser.error("CPU indices must be in 0..63")

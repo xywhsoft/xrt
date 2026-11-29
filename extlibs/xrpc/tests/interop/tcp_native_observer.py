@@ -32,8 +32,8 @@ class NativeObserver:
         after = time.perf_counter_ns()
         if not before - 1000 <= sample <= after + 1000:
             raise RuntimeError("native observer uses a different monotonic clock")
-        self.observe = self.library.xrpcTcpObserve
-        self.observe.argtypes = [ctypes.POINTER(Peer), ctypes.c_size_t, ctypes.c_size_t,
+        self.observe = self.library.xrpcTcpObserveAtDepth
+        self.observe.argtypes = [ctypes.POINTER(Peer), ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
                                  ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
         self.observe.restype = ctypes.c_int
 
@@ -50,8 +50,8 @@ class NativeObserver:
                               sent, credit, received, 0, 0))
         return (Peer * len(peers))(*peers)
 
-    def drive(self, peers, window, rate, start, end, deadline):
-        status = self.observe(peers, len(peers), window, rate, start, end, deadline)
+    def drive(self, peers, window, rate, start, end, deadline, *, depth):
+        status = self.observe(peers, len(peers), window, depth, rate, start, end, deadline)
         if status:
             detail = {1: "invalid plan", 2: "deadline", 3: "socket I/O", 4: "reply or EOF mismatch"}
             raise RuntimeError(f"native observer failed: {detail.get(status, status)}")
