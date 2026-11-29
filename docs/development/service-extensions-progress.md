@@ -37679,3 +37679,61 @@ Windows tail and strict release gates remain open.
 
 The fixture, terminal captures and replay are under
 D:/XRT-results/service-extensions/xmqtt-win-shared-rate-ad949174/.
+
+## 2026-11-30 xredis fixed-arrival generator with an absolute wait
+
+The Ubuntu x64 QEMU/WHPX diagnostic held the xredis
+runtime, TLS 1.3 AES-128-GCM profile, eight RESP3
+connections, 256 credits, 1 KiB mixed GET/SET and
+Redis 8.0.5 peer fixed. The candidate changed the
+benchmark generator's wait. It waited until 5 us
+before the original due time when at least 7 us
+remained. It temporarily used one-nanosecond Linux
+timer slack on the generator thread. The worker
+already existed and kept its scheduling configuration.
+The request offer still checked the original due time.
+[Absolute monotonic wait](https://man7.org/linux/man-pages/man2/clock_nanosleep.2.html)
+[Per-thread timer slack](https://man7.org/linux/man-pages/man2/PR_SET_TIMERSLACK.2const.html)
+
+The peer ran on guest CPU 1 and the client processes
+used CPUs 2 and 3. One warmup and five measured
+repetitions at each rate rotated stock xredis, the
+absolute-wait observer and Hiredis 1.3.0. Replay
+checked 36 trials, 1,980,000 scheduled offers,
+1,945,632 byte-exact replies, 34,368 harness credit
+refusals and every Redis command count. Every admitted
+request completed within its deadline. The Hiredis
+OpenSSL dependencies matched the pinned hashes.
+
+| Offers/s | Client | Goodput/s | P99, ms | Process CPU us per reply | Generator CPU us per reply |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 12,000 | Stock xredis observer | 12,000 | 8.577 | 117.38 | 82.97 |
+| 12,000 | Absolute-wait xredis observer | 11,999 | 2.100 | 49.16 | 11.76 |
+| 12,000 | Hiredis | 12,000 | 7.318 | 83.34 | 83.32 |
+| 48,000 | Stock xredis observer | 46,383 | 9.644 | 34.40 | 18.86 |
+| 48,000 | Absolute-wait xredis observer | 47,733 | 4.427 | 21.06 | 4.11 |
+| 48,000 | Hiredis | 47,657 | 4.626 | 20.98 | 20.98 |
+
+Paired process CPU ratios met repeatability at 0.421
+and 0.610. The generator CPU ratios were 0.142 and
+0.218 and also met repeatability. CPU outside the
+generator at 48,000/s was 15.51 us per reply for
+stock and 17.01 us for the candidate. Goodput ratios
+met repeatability at 1.000 and 1.033. P99 and P99.9
+ratios exceeded the variation limits. The candidate
+exists in the Linux benchmark fixture. Production
+and the cross-platform release comparison continue
+using their prior sources.
+
+The first stage rejected CRLF input in its patch
+preflight. The next stage preserved the input line
+endings and compiled in the larger guest. A trailing
+CR reached the terminal checksum filename. Its
+contents verified all three files before the collector
+published the corrected filename and replayed the
+original trial artifacts. The private peer retired.
+Ordinary maturity passed. Performance and strict
+release acceptance remain open.
+
+Source-bound inputs, raw traces and replay are under
+D:/XRT-results/service-extensions/xredis-tls-pacer-4366a7c1/.
