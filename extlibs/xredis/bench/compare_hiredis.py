@@ -6,6 +6,7 @@ import argparse
 from contextlib import ExitStack
 import csv
 import hashlib
+from heapq import heappush, heapreplace
 import json
 import math
 import os
@@ -22,8 +23,10 @@ ROOT = BENCH.parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 from measure_performance import _metric_summary, _parse_facts, _parse_metrics
 
-REJECTIONS = {"harness_capacity", "client_overloaded", "client_closed",
-              "admission_error", "expired_before_admission"}
+# Rejection codes 2 through 6 in openloop_schedule.h.
+TRACE_REJECTIONS = ("harness_capacity", "client_overloaded", "client_closed",
+                    "admission_error", "expired_before_admission")
+REJECTIONS = set(TRACE_REJECTIONS)
 COUNTS = REJECTIONS | {"offered", "accepted", "successful", "unsuccessful", "corrupt",
                        "deadline_missed", "accepted_get", "accepted_set"}
 CPU_SCOPES = ("process", "generator")
@@ -40,13 +43,16 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def arrival_shape(path: Path, count: int, rate: int) -> dict[str, int]:
-    """Check the planned clock and describe the observer's actual submission times."""
+def analyze_trace(path: Path, count: int, rate: int) -> dict:
+    """Verify the offer ledger and attribute the same successful tails."""
     nanoseconds = 1_000_000_000
     late = short_gaps = seen = 0
     origin = previous = None
     bursts = []
     burst = 0
+    counts = dict.fromkeys(("accepted", "successful", "corrupt", *TRACE_REJECTIONS), 0)
+    slowest = []
+    tail_limit = (count + 99) // 100
     header = ["due_ns", "submitted_ns", "finished_ns", "outcome", "status", "valid"]
     with path.open(encoding="ascii", newline="") as trace:
         rows = csv.reader(trace, strict=True)
@@ -55,12 +61,28 @@ def arrival_shape(path: Path, count: int, rate: int) -> dict[str, int]:
         for index, row in enumerate(rows):
             if index >= count or len(row) != len(header):
                 raise ValueError(f"unexpected trace row {index + 1}")
-            due, submitted, finished = map(int, row[:3])
+            due, submitted, finished, outcome, status, valid = map(int, row)
             if origin is None:
                 origin = due
             if due != origin + index * nanoseconds // rate or not 0 <= due <= submitted <= finished:
                 raise ValueError(f"invalid scheduled or submission timestamp at offer {index + 1}")
-            late += (submitted - due) * rate >= nanoseconds
+            lag = submitted - due
+            late += lag * rate >= nanoseconds
+            if outcome == 1 and status >= 0 and valid in (0, 1):
+                counts["accepted"] += 1
+                counts["corrupt"] += not valid
+                if status == 0 and valid:
+                    counts["successful"] += 1
+                    # Equal durations retain the earlier offer first.
+                    entry = (finished - due, -index, lag)
+                    if len(slowest) < tail_limit:
+                        heappush(slowest, entry)
+                    elif entry > slowest[0]:
+                        heapreplace(slowest, entry)
+            elif 2 <= outcome < 2 + len(TRACE_REJECTIONS) and status == 0 and valid == 1:
+                counts[TRACE_REJECTIONS[outcome - 2]] += 1
+            else:
+                raise ValueError(f"invalid trace outcome at offer {index + 1}")
             if previous is not None:
                 gap = submitted - previous
                 if gap < 0:
@@ -80,9 +102,19 @@ def arrival_shape(path: Path, count: int, rate: int) -> dict[str, int]:
     bursts.append(burst)
     bursts.sort()
     rank = (95 * len(bursts) + 99) // 100 - 1
-    return {"offers_late_one_period": late, "gaps_under_half_period": short_gaps,
-            "submission_bursts": len(bursts), "burst_records_p95": bursts[rank],
-            "burst_records_max": bursts[-1]}
+    shape = {"offers_late_one_period": late, "gaps_under_half_period": short_gaps,
+             "submission_bursts": len(bursts), "burst_records_p95": bursts[rank],
+             "burst_records_max": bursts[-1]}
+    slowest.sort(reverse=True)
+    tails = {}
+    for label, denominator in (("slowest_1_percent", 100), ("slowest_0_1_percent", 1000)):
+        size = (counts["successful"] + denominator - 1) // denominator
+        tail = slowest[:size]
+        elapsed = sum(total for total, _, _ in tail)
+        lag = sum(delay for _, _, delay in tail)
+        tails[label] = {"replies": size, "elapsed_ns": elapsed,
+                        "submission_lag_ns": lag, "response_ns": elapsed - lag}
+    return {"arrival_shape": shape, "trace_counts": counts, "successful_tails": tails}
 
 
 def sample(args, client: Path, name: str, command: list[str], raw_path: Path | None = None,
@@ -112,7 +144,7 @@ def sample(args, client: Path, name: str, command: list[str], raw_path: Path | N
             return sample | {"verified": False, "error": "missing requested open-loop trace"}
         try:
             sample["raw_samples"] = {"name": raw_path.name, "sha256": digest(raw_path)}
-            sample["arrival_shape"] = arrival_shape(raw_path, args.count, args.rate)
+            sample.update(analyze_trace(raw_path, args.count, args.rate))
         except (OSError, ValueError, csv.Error) as error:
             return sample | {"verified": False, "error": f"invalid open-loop trace: {error}"}
     transport = "tls13_aes128gcm_x25519" if getattr(args, "tls_ca", None) else "tcp"
@@ -135,6 +167,8 @@ def sample(args, client: Path, name: str, command: list[str], raw_path: Path | N
         metrics = _parse_metrics(result.stdout, metric_names)
     except SystemExit as error:
         return sample | {"verified": False, "error": str(error)}
+    if raw_path is not None and any(metrics[key] != count for key, count in sample["trace_counts"].items()):
+        return sample | {"verified": False, "error": "open-loop trace outcomes disagree with observer counters"}
     if CPU_SPLIT <= metrics.keys():
         for scope in CPU_SCOPES:
             parts = [metrics[f"{scope}_window_{mode}_cpu_seconds"] for mode in CPU_MODES]

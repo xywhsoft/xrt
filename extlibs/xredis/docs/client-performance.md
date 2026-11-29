@@ -53,9 +53,9 @@ deadline admission.
 
 ## Limits and instrumentation
 
-The harness allocates its bounded record, slot, index, payload and sample
-buffers before the measured window. The xredis generator checks only slots
-with outstanding Futures and returns each slot after watch retirement. Count is at most 1,000,000; at most 4096
+The harness allocates its bounded record, slot, payload and sample buffers
+before the measured window. The xredis generator checks completed Futures
+and reuses each slot after watch retirement. Count is at most 1,000,000; at most 4096
 observer slots; payload 8..256 KiB; slot-count times payload at most 64 MiB.
 The arrival horizon is at most 30 seconds, intended timeout at most 10 seconds,
 and fault injection stall at most 5 seconds. Held-fixture responses additionally
@@ -252,9 +252,13 @@ bursts. The driver checks the exact scheduled timestamps and offer count
 before reporting these values. Compare actual arrival shapes when
 interpreting CPU and tail latency across observer configurations.
 
-To attribute tail latency, select the slowest offers by finish minus due
-and sum the two intervals for those same offers. Submit through finish
-includes socket, server and client reply handling.
+The runner verifies trace outcome counts against the observer's counters.
+For the slowest 1% and 0.1% of byte-verified successful replies,
+`successful_tails` sums planned-arrival-to-submission and
+submission-to-completion time for the same records. Each group rounds up
+to a whole reply. Equal latencies prefer the earlier scheduled offer.
+Submission through completion includes socket, server and client reply
+handling. Credit refusals stay visible in the offer shape and counts.
 [Numeric outcome definitions](../bench/openloop_schedule.h).
 
 At high connection counts, `xredisclientconfig.Replies.Reader.MaxDepth`

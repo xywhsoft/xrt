@@ -5,17 +5,21 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from compare_hiredis import arrival_shape, fixture_expected_commands
+from compare_hiredis import analyze_trace, fixture_expected_commands
 
 
-class RedisArrivalShapeTest(unittest.TestCase):
-    def analyze(self, stamps, count, rate=100_000_000):
+class RedisTraceTest(unittest.TestCase):
+    def trace(self, rows, count, rate=100_000_000):
         with TemporaryDirectory() as directory:
             trace = Path(directory) / "offers.csv"
             data = "due_ns,submitted_ns,finished_ns,outcome,status,valid\n"
-            data += "".join(f"{due},{sent},{sent + 100},1,0,1\n" for due, sent in stamps)
+            data += "".join(",".join(map(str, row)) + "\n" for row in rows)
             trace.write_text(data, encoding="ascii")
-            return arrival_shape(trace, count, rate)
+            return analyze_trace(trace, count, rate)
+
+    def analyze(self, stamps, count, rate=100_000_000):
+        rows = [(due, sent, sent + 100, 1, 0, 1) for due, sent in stamps]
+        return self.trace(rows, count, rate)["arrival_shape"]
 
     def test_keeps_late_offers_and_short_gaps_visible(self):
         report = self.analyze([(100, 120), (110, 121), (120, 122), (130, 130)], 4)
@@ -38,6 +42,32 @@ class RedisArrivalShapeTest(unittest.TestCase):
         ):
             with self.subTest(times=times, count=count), self.assertRaises(ValueError):
                 self.analyze(times, count)
+
+    def test_tail_uses_success_population_and_keeps_submission_with_its_reply(self):
+        rows = [(100, 102, 1100, 1, 0, 1), (110, 114, 1110, 1, 0, 1)]
+        rows.extend((due, due, due + 100, 1, 0, 1) for due in range(120, 1110, 10))
+        rows.extend([(1110, 2110, 3110, 2, 0, 1),
+                     (1120, 2120, 3120, 1, 2, 1),
+                     (1130, 2130, 3130, 1, 0, 0)])
+        report = self.trace(rows, len(rows))
+        self.assertEqual(report["trace_counts"]["accepted"], 103)
+        self.assertEqual(report["trace_counts"]["harness_capacity"], 1)
+        self.assertEqual(report["trace_counts"]["corrupt"], 1)
+        self.assertEqual(report["trace_counts"]["successful"], 101)
+        self.assertEqual(report["successful_tails"], {
+            "slowest_1_percent": {"replies": 2, "elapsed_ns": 2000, "submission_lag_ns": 6, "response_ns": 1994},
+            "slowest_0_1_percent": {"replies": 1, "elapsed_ns": 1000, "submission_lag_ns": 2, "response_ns": 998},
+        })
+
+    def test_tracks_empty_success_tail(self):
+        row = self.trace([(100, 101, 102, 2, 0, 1)], 1)
+        for tail in row["successful_tails"].values():
+            self.assertEqual(tail, {"replies": 0, "elapsed_ns": 0, "submission_lag_ns": 0, "response_ns": 0})
+
+    def test_rejects_invalid_terminal_outcomes(self):
+        for suffix in ((0, 0, 1), (7, 0, 1), (2, 1, 1), (2, 0, 0), (1, 0, 2), (1, -1, 1)):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                self.trace([(100, 101, 102, *suffix)], 1)
 
 
 class RedisFixtureLedgerTest(unittest.TestCase):

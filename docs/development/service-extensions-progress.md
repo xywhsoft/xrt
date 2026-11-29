@@ -38470,3 +38470,62 @@ reached about 33.7 awake hours on each host and MQTT TCP/TLS reached
 after retiring 60 verified duplicate captures and 128 duplicate
 source files. Source identities, raw captures and replay are under
 D:/XRT-results/service-extensions/xrpc-tcp-boundaries-371b4122/.
+
+## 2026-11-30 xredis attributes the successful tails to the same offers
+
+The comparison report now ranks verified successful replies by
+scheduled-arrival-to-completion time. It reports the summed submission
+lag and response interval for the same slowest 1% and 0.1%. The trace
+ledger must reconcile with the observer's accepted, successful,
+corrupt and rejection counters. Capacity refusals remain in the offer
+shape and outcome counts. Analysis runs after measurement.
+
+Nine comparator tests passed on Windows x64 and Ubuntu x64 QEMU/WHPX.
+They cover ties, a different count of successful replies and total
+offers, empty success groups and invalid outcomes. The first Windows
+run hit a full system-volume temporary directory. It passed with test
+scratch on D:. The first Ubuntu fixture launch used a relative Redis
+path. The retry used the checksum-pinned executable's absolute path.
+
+The two hosts used the same source-bound xredis and Hiredis binaries
+as the completion-chain campaign and the same pinned Redis 8.0.5
+executable. Each ran five alternating TLS pairs per 128- or 1,024-credit
+window with eight RESP3 connections, 1 KiB mixed GET/SET values and
+48,000 offers/s. The private peer ran on guest CPU 1. Windows used a
+scoped SSH loopback relay. The TLS 1.3 AES-128-GCM and trust checks
+remained in force. The private fixture retired after both campaigns.
+
+Independent sort and replay checked 40 new and 79 archived traces.
+The new runs accounted for 1,920,000 offers, 1,837,025 byte-exact
+replies, 82,975 capacity refusals and every Redis command. The full
+119-trace replay reconciled 5,456,000 offers. No new trial reported a
+corrupt reply or missed deadline.
+
+| Host | Credits | Scheduled successful P99, xredis / Hiredis in ms | Share before submission in the slowest 1%, xredis / Hiredis |
+| --- | ---: | ---: | ---: |
+| Windows | 128 | 10.465 / 6.270 | 0.107% / 0.260% |
+| Windows | 1,024 | 22.742 / 22.188 | 0.058% / 0.152% |
+| Ubuntu | 128 | 4.200 / 1.312 | 0.016% / 0.523% |
+| Ubuntu | 1,024 | 5.875 / 2.016 | 0.010% / 0.161% |
+
+Entries are medians of per-trial statistics. At 1,024 credits the
+Windows median fraction of all offers issued at least a period late
+was 8.69% for xredis and 64.36% for Hiredis. Despite different arrival
+shapes, over 99.4% of the median successful tail interval in each live
+profile accrued after submission. That interval includes request
+queueing, transport, Redis and client completion.
+
+The four paired goodput ratios met repeatability. At 1,024 credits they
+were 0.990 on Windows and 1.000 on Ubuntu. Both Ubuntu arms completed
+all 48,000 offers in all five trials at that window. Scheduled and
+post-submission paired P99 and scheduled P99.9 exceeded the variation
+limits on both hosts. The Windows 128-credit goodput ratio was 0.914.
+Ordinary maturity passed. Matched performance and strict release
+acceptance remain open.
+
+All six live endurance prefixes passed. Redis TLS reached about 33.9
+awake hours and MQTT TCP/TLS 10.25 hours on each host. The task retired
+20 archived guest trace copies and 250 mirrored input files after
+checking their hashes. The journal mount had 137,261,056 bytes free.
+The evidence is under
+D:/XRT-results/service-extensions/xredis-success-tail-217585c3/.
