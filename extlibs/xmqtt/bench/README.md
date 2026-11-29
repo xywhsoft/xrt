@@ -761,8 +761,12 @@ after receiving each negative acknowledgement. [MQTT 5.0, sections 3.5.2 and 4.3
 The peer drains all queued payloads in order and verifies a new
 publication on the reclaimed credit before the final healthy phase.
 The report includes healthy throughput and tail latency, broker CPU and
-resident memory, and verified refusals and their largest gap during the
-observer lifetime. Each repeat opens a fresh broker. The default uses
+resident memory, and verified refusals during both the observer lifetime
+and the measured traffic. The measurement starts after warmup and ends
+at the last observed delivery or publisher acknowledgement. The report
+includes the measured refusal count and largest gap, including the
+interval boundaries. Use an observer built from the same checkout.
+Each repeat opens a fresh broker. The default uses
 1,000 additional idle connections and 4,000 healthy publications/s for
 three seconds per phase.
 
@@ -773,6 +777,10 @@ three seconds per phase.
 Use disjoint available CPUs and a fresh report path. Append `.exe` to the
 binary paths on Windows. The broker and observer builds match the
 plaintext external comparison above.
+
+Add `--raw-dir DIRECTORY` to retain a verified publication trace for
+each phase and the monotonic timestamps of the verified quota refusals.
+The report includes the corresponding file digests.
 
 For verified TLS 1.3, select the TLS broker APP and the TLS-enabled
 observer from the external comparison. Add `--tls-credentials DIRECTORY`

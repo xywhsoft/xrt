@@ -38262,3 +38262,50 @@ a fresh running-prefix check.
 
 Build receipts, raw traces, source inputs and replay are under
 D:/XRT-results/service-extensions/xredis-ready-chain-1dc07092/.
+
+## 2026-11-30 MQTT quota pressure is verified inside the measured interval
+
+The observer reports the monotonic start of the measured fixed-arrival
+interval. The pressure controller checks that the interval is enclosed
+by its observer process bracket and verifies quota refusals inside it.
+The report retains observer-lifetime counts and adds measured counts
+and the maximum gap, including the interval boundaries. The optional
+raw directory holds verified publication traces from each phase and
+timestamps of the verified quota acknowledgements. Trace validation
+runs after broker CPU measurement and retirement.
+
+The observer tests rejected refusals confined to setup or warmup,
+an inconsistent clock bracket and a missing measurement timestamp.
+Independent MQTT 5 and TLS wire tests passed on Windows and Ubuntu
+QEMU/WHPX. Both hosts passed two plaintext and two small TLS pressure
+runs. In the Windows plaintext runs, each observer lifetime included
+779 verified quota refusals and 251 occurred inside measured traffic.
+
+Windows completed five TLS trials with 9,968 idle peers, the pressure
+publisher and slow subscriber, and nine healthy observer peers.
+Each phase offered 2,000 QoS 2 publications at 500/s to two shared
+groups. Every trial drained 257 queued and resumed deliveries. Replay
+verified 4,997 quota refusals during measured traffic out of 6,495
+during the observer lifetimes. The longest measured refusal gap was
+7.8 ms. Median baseline, pressured and recovered delivery P99 values
+were 1.082, 1.535 and 1.909 ms. The paired pressured/baseline P99
+ratio ranged from 0.570 to 2.260 and exceeded the variation limits.
+
+Windows plus the completed Ubuntu small profiles accounted for
+42,000 confirmed publications and 156,000 exact deliveries. Replay
+reconstructed the timing quantiles and all outcomes for the 27
+exported publication traces, and reconciled their quota timestamp
+files. The first Windows fixture omitted the unrelated CA required
+by the negative observer test. The retry supplied it and passed.
+
+Ubuntu's high-connection campaign was still in the first setup at the
+checkpoint. It held 5,813 established connections after 293 seconds.
+At the observed serial setup rate the five planned runs exceed the
+900-second campaign timeout. This is a verified running prefix.
+The completed evidence covers Windows high pressure and both hosts'
+small pressure profiles. Native high-connection repeatability and the
+strict release gate remain open. Ordinary xmqtt maturity passed, and
+all six ongoing endurance journals passed a running-prefix check.
+
+Source receipts, raw captures, replay and the live native status
+are under D:/XRT-results/service-extensions/xmqtt-pressure-interval-a259266c/.

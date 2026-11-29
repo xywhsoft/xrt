@@ -1437,7 +1437,8 @@ static int benchRemote(int Argc, char** Argv)
 			}
 		}
 	}
-	double Seconds = Last - (Start + (double)Warmup / (double)Rate);
+	double MeasuredStart = Start + (double)Warmup / (double)Rate;
+	double Seconds = Last - MeasuredStart;
 	if (Seconds <= 0) goto Done;
 	Stage = "write observer trace";
 	if (!benchRemoteTrace(Warmup, Rounds, Destinations, Lag, ConfirmationSamples, Samples, Outcomes)) goto Done;
@@ -1458,11 +1459,11 @@ static int benchRemote(int Argc, char** Argv)
 	qsort(Samples, Count, sizeof(*Samples), benchOrder);
 	qsort(Lag, Rounds, sizeof(*Lag), benchOrder);
 	qsort(PacerLag, Rounds, sizeof(*PacerLag), benchOrder);
-	printf("offered: %lu\ndeliveries: %zu\nmeasurement_seconds: %.9f\n"
+	printf("offered: %lu\ndeliveries: %zu\nmeasurement_seconds: %.9f\nmeasurement_start_seconds: %.9f\n"
 		"ingress_per_sec: %.3f\ndeliveries_per_sec: %.3f\n"
 		"delivery_p50_us: %.3f\ndelivery_p95_us: %.3f\ndelivery_p99_us: %.3f\n"
 		"delivery_p999_us: %.3f\noffer_lag_p99_us: %.3f\npacer_lag_p99_us: %.3f\n",
-		Rounds, Count, Seconds, (double)ConfirmedRounds / Seconds, (double)Count / Seconds,
+		Rounds, Count, Seconds, MeasuredStart, (double)ConfirmedRounds / Seconds, (double)Count / Seconds,
 		benchPercentile(Samples, Count, 0.5), benchPercentile(Samples, Count, 0.95),
 		benchPercentile(Samples, Count, 0.99), benchPercentile(Samples, Count, 0.999),
 		benchPercentile(Lag, Rounds, 0.99), benchPercentile(PacerLag, Rounds, 0.99));

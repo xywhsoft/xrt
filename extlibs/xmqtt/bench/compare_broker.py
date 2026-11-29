@@ -213,6 +213,8 @@ def run_observer(args, port, workload, trace_path=None):
         raise ObserverFailure(process.returncode, errors)
     result = {key: float(value) for key, value in (line.split(": ", 1) for line in output.splitlines())}
     metrics = METRICS + (("publish_confirmed", "publisher_credit_stalls") + PUBLISHER_METRICS if args.qos else ())
+    if "measurement_start_seconds" in result:
+        metrics += ("measurement_start_seconds",)
     if count_quota:
         metrics += ("publish_rejected", "warmup_rejected")
     if kind == "shared":

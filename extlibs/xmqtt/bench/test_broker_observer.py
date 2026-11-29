@@ -14,6 +14,26 @@ import time
 from types import SimpleNamespace
 
 from compare_broker import OBSERVER_CPU_METRICS, ObserverFailure, validate_observer_trace
+from compare_broker_pressure import refusal_coverage
+
+
+def test_pressure_interval():
+    result = {"measurement_start_seconds": 12.0, "measurement_seconds": 1.0}
+    assert refusal_coverage(result, 10.0, 14.0, [10.5, 12.25, 12.75, 13.5]) == {
+        "rejected_during_measurement": 2, "measurement_rejection_max_gap_ms": 500.0,
+    }
+    for sample, began, ended, timestamps, error, expected in (
+        (result, 10.0, 14.0, [10.5, 11.5, 13.5], RuntimeError, "during measured traffic"),
+        (result, 10.0, 12.9, [12.25, 12.75], ValueError, "monotonic clock interval"),
+        ({"measurement_seconds": 1.0}, 10.0, 14.0, [12.25, 12.75], ValueError, "start timestamp"),
+    ):
+        try:
+            refusal_coverage(sample, began, ended, timestamps)
+        except error as failure:
+            assert expected in str(failure), failure
+        else:
+            raise AssertionError("invalid pressure coverage was accepted")
+    print("pressure coverage rejects refusals outside the measured interval")
 
 def read(sock, size):
     result = b""
@@ -512,6 +532,7 @@ def main():
     parser.add_argument("observer", type=Path)
     parser.add_argument("--tls-credentials", type=Path, help="localhost TLS fixture with an additional unrelated wrong.pem CA")
     args = parser.parse_args()
+    test_pressure_interval()
     binary = str(args.observer.resolve(strict=True))
     error = ObserverFailure(1, "Remote benchmark failed during offer scheduled publications\n"
                             "Partial measurement: sent=6 confirmed=3 deliveries=2 rejected=1 uncertain=4\n")

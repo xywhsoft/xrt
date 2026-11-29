@@ -16,7 +16,7 @@ from threading import Event
 import time
 
 from compare_broker import (TLS_CIPHER, affinity, fingerprint, parse_cpus, pin, run_observer,
-                            start, stop, usage, verify_tls_profile)
+                            start, stop, usage, validate_observer_trace, verify_tls_profile)
 
 INTEROP = Path(__file__).resolve().parents[1] / "tests/interop"
 sys.path.insert(0, str(INTEROP))
@@ -55,17 +55,32 @@ def running_broker(args, logfile):
                 raise RuntimeError("broker retirement failed")
 
 
-def measure(args, process, port):
+def measure(args, process, port, trace_path=None):
     cpu, _, _ = usage(process.pid)
     began = time.perf_counter()
-    result = run_observer(args, port, (args.workload, SUBSCRIBERS, args.rate))
+    result = run_observer(args, port, (args.workload, SUBSCRIBERS, args.rate), trace_path)
     elapsed = time.perf_counter() - began
     after, rss, peak = usage(process.pid)
     return result | {"broker_cpu_seconds": after - cpu, "observer_process_seconds": elapsed,
                      "broker_rss_bytes": rss, "broker_peak_rss_bytes": peak}
 
 
-def measure_pressured(args, process, port, producer, blocked_topic):
+def refusal_coverage(result, began, ended, timestamps):
+    start = result.get("measurement_start_seconds")
+    if start is None:
+        raise ValueError("pressure test requires an observer with a measurement start timestamp")
+    finish = start + result["measurement_seconds"]
+    if not began <= start < finish <= ended:
+        raise ValueError("observer measurement falls outside the controller's monotonic clock interval")
+    overlap = [stamp for stamp in timestamps if start <= stamp <= finish]
+    if len(overlap) < 2:
+        raise RuntimeError("missing quota responses during measured traffic")
+    edges = [start, *overlap, finish]
+    return {"rejected_during_measurement": len(overlap),
+            "measurement_rejection_max_gap_ms": 1000 * max(b - a for a, b in zip(edges, edges[1:]))}
+
+
+def measure_pressured(args, process, port, producer, blocked_topic, trace_path):
     finished, ready = Event(), Event()
     timestamps = []
 
@@ -89,21 +104,29 @@ def measure_pressured(args, process, port, producer, blocked_topic):
                 job.result(timeout=1)
                 raise RuntimeError("pressure publisher did not receive its first rejection")
             began = time.perf_counter()
-            result = measure(args, process, port)
+            result = measure(args, process, port, trace_path)
             ended = time.perf_counter()
         finally:
             finished.set()
             job.result(timeout=6)
     overlap = [stamp for stamp in timestamps if began <= stamp <= ended]
-    if len(overlap) < 2:
-        raise RuntimeError("missing quota responses during the healthy observer")
     edges = [began, *overlap, ended]
-    return result | {"rejected_during_observer": len(overlap), "producer_rejections": len(timestamps),
-                     "pressure_observer_seconds": ended - began,
-                     "rejection_max_gap_ms": 1000 * max(b - a for a, b in zip(edges, edges[1:]))}
+    result.update(refusal_coverage(result, began, ended, timestamps),
+                  rejected_during_observer=len(overlap), producer_rejections=len(timestamps),
+                  pressure_observer_seconds=ended - began,
+                  rejection_max_gap_ms=1000 * max(b - a for a, b in zip(edges, edges[1:])))
+    if trace_path is not None:
+        path = trace_path.with_suffix(".refusals.json")
+        with path.open("x", encoding="ascii") as raw:
+            json.dump({"observer_began_seconds": began, "observer_ended_seconds": ended,
+                       "refused_seconds": timestamps}, raw, allow_nan=False)
+            raw.write("\n")
+        result["refusal_trace"] = fingerprint(path)
+    return result
 
 
 def run_sample(args, logfile, row):
+    traces = {phase: args.raw_dir / f"{row['repeat']}-{phase}.csv" if args.raw_dir else None for phase in PHASES}
     with running_broker(args, logfile) as (process, endpoint), ExitStack() as peers:
         def open_peer(identity, maximum=None):
             if not args.tls_credentials:
@@ -131,7 +154,7 @@ def run_sample(args, logfile, row):
             raise RuntimeError("slow subscriber did not receive a QoS 2 grant")
 
         row["phase"] = "baseline"
-        row["baseline"] = measure(args, process, endpoint[1])
+        row["baseline"] = measure(args, process, endpoint[1], traces["baseline"])
         row["phase"] = "fill"
         for number in range(1, CAPACITY + 1):
             publish_qos2(producer, BLOCKED, number, struct.pack("!H", number))
@@ -150,7 +173,7 @@ def run_sample(args, logfile, row):
         ping((slow,))
 
         row["phase"] = "pressured"
-        row["pressured"] = measure_pressured(args, process, endpoint[1], producer, blocked_topic)
+        row["pressured"] = measure_pressured(args, process, endpoint[1], producer, blocked_topic, traces["pressured"])
         publish_qos2(producer, blocked_topic, CAPACITY + 1, b"still full", quota=True)
         row["quota_checks"] += 1
         ping((slow,))
@@ -171,7 +194,7 @@ def run_sample(args, logfile, row):
         row["drained"] = CAPACITY + 1
 
         row["phase"] = "recovered"
-        row["recovered"] = measure(args, process, endpoint[1])
+        row["recovered"] = measure(args, process, endpoint[1], traces["recovered"])
         row["phase"] = "retire"
         ping(idle)
         for peer in (slow, producer, *idle):
@@ -180,6 +203,11 @@ def run_sample(args, logfile, row):
             else:
                 peer.sendall(b"\xe0\0")
                 eof(peer)
+    if args.raw_dir:
+        row["phase"] = "verify traces"
+        workload = args.workload, SUBSCRIBERS, args.rate
+        for phase in PHASES:
+            row[phase]["raw_trace"] = validate_observer_trace(traces[phase], args, workload, row[phase])
     row["phase"] = "complete"
 
 
@@ -193,6 +221,7 @@ def main():
     parser.add_argument("--rate", type=int, default=4000)
     parser.add_argument("--seconds", type=int, default=3)
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--raw-dir", type=Path, help="new directory for verified publication and quota traces")
     parser.add_argument("--broker-cpus", type=parse_cpus, required=True)
     parser.add_argument("--load-cpus", type=parse_cpus, required=True)
     parser.add_argument("--control-cpu", type=int, required=True)
@@ -212,6 +241,11 @@ def main():
         parser.error("broker, observer and controller require disjoint available CPUs")
     if args.report.exists():
         parser.error("choose a new report path")
+    if args.raw_dir is not None:
+        args.raw_dir = args.raw_dir.resolve()
+        if args.raw_dir.exists():
+            parser.error("choose a new raw trace directory")
+        args.raw_dir.mkdir(parents=True)
     args.report.parent.mkdir(parents=True, exist_ok=True)
     inputs = [args.broker, args.observer, Path(__file__).resolve(),
               Path(__file__).resolve().with_name("compare_broker.py"), INTEROP / "run_server_handshake.py"]
@@ -236,6 +270,8 @@ def main():
     if args.tls_credentials:
         report["tls"] = {"version": "1.3", "cipher": TLS_CIPHER, "dns_name": "localhost",
                          "observer_workers": args.tls_workers}
+    if args.raw_dir is not None:
+        report["raw_trace_directory"] = str(args.raw_dir)
     pin(os.getpid(), control)
     with args.report.open("x", encoding="utf-8") as output:
         try:
