@@ -37026,3 +37026,48 @@ trace digest. The corrected replay verified the original
 captures. Source and fixture identity, samples and both
 replays are under
 D:/XRT-results/service-extensions/xrpc-tcp-reply-phases-80908cf6/.
+
+## 2026-11-30 xcron completed native dispatch with two controls
+
+Windows x64 and Ubuntu x64 QEMU/WHPX finished the same
+native one-rule workload. Each host ran five repetitions
+of 1,020 one-second waves on its recorded CPU. The two
+identical stock instances and current scheduler shared one
+timer wake per wave and rotated through all six execution
+orders. Each scheduler verified the order and count of
+1,024 callbacks and the next occurrence after every wave.
+
+The Linux supervisor exited successfully. The guest
+binary, terminal receipt, ledger and raw samples matched
+the preserved SHA-256 manifest. Independent replay checked
+31,334,400 callbacks and the source and runner identities.
+The timed scheduler and XRT inputs match current master.
+
+| Host | Percentile | Shared wake lateness, us | Poll completion, stock / current / stock, us | Paired current / mean stock | Paired stock B / A |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Windows | P99 | 6,633.7 | 36.8 / 42.0 / 28.2 | 1.002 | 1.072 |
+| Windows | P99.9 | 11,160.4 | 271.1 / 138.7 / 278.3 | 0.609 | 0.940 |
+| Ubuntu | P99 | 2,983.8 | 36.4 / 23.3 / 28.3 | 0.838 | 1.036 |
+| Ubuntu | P99.9 | 3,588.4 | 116.1 / 82.9 / 73.7 | 0.881 | 0.917 |
+
+Absolute values are medians of per-trial quantiles.
+Ratios pair each trial's quantiles before taking the
+median. The paired P50 ratios and their controls met
+repeatability on both hosts. The paired P99 and P99.9
+series exceeded the variation limits for the candidate
+and the identical stock comparison on each host. The
+fixture uses a direct host timer, whose wake lateness
+reached milliseconds. Poll timing starts after the wake.
+
+At the P99 thresholds, only 2 of 55 Windows candidate
+completion-tail waves and 1 of 55 Ubuntu waves also
+crossed the wake P99 threshold in their respective trial.
+The measured wake and Poll tails therefore identify
+different waves in this fixture. The strict native tail
+and release gates remain open. Ordinary maturity passed.
+
+An initial terminal observation expired with the Ubuntu
+supervisor still live. The later capture checked the
+original receipt and replayed both completed runs.
+Raw traces, receipts, and replay are under
+D:/XRT-results/service-extensions/xcron-three-arm-f9e61579/.
