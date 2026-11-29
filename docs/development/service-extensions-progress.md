@@ -12,8 +12,8 @@ The dated entries below retain the earlier implementation and test evidence.
 | --- | --- | --- |
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Repeatable scheduler P99/P99.9 and strict release. Native Windows and hosted Linux cohort evidence is recorded below. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
-| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The 5b886da6 TCP probes passed 72 continuous awake hours on both native platforms. The absolute-deadline change updates the mixed probe inputs. Final-build endurance and targeted fault replay remain open. |
-| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker load and release performance, including QoS 2 under saturation, and 72 continuous awake hours of mixed load on each native platform. |
+| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The 5b886da6 TCP probes passed 72 continuous awake hours on both native platforms. The current TLS candidates have passed targeted TCP/TLS recovery replay. Their 72-hour mixed load remains in progress. |
+| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including reproducible tails under QoS 2 saturation. Current TCP/TLS mixed workloads continue toward 72 continuous awake hours on both platforms. |
 
 Work and verification use D:/GIT/xrt on master.
 
@@ -36552,3 +36552,40 @@ example source and targets its checkpoint write.
 
 Binaries, exact input checksums, reports and replay are at
 D:/XRT-results/service-extensions/xcron-mixed-recurrence-2ed3d85a/.
+
+## 2026-11-30 xrpc concurrent request encoding replay
+
+The same-process duplex/Future comparison used clean
+c5f23525 and 94f2960e snapshots with identical public headers.
+Each producer checked the returned JSON bytes before making
+its next call. The six profiles used 4- and 1,025-byte
+parameters and 1, 4 or 8 producers. A stock run and a
+candidate run alternated between two outer stock controls
+in each of seven blocks. The replay checked binary inputs,
+all 336 trial ledgers and every raw reply latency. Windows
+and Ubuntu x64 QEMU/WHPX each verified 14,560,000 replies.
+
+| Parameter bytes / producers | Windows throughput / P99 / P99.9 ratio | Ubuntu throughput / P99 / P99.9 ratio |
+| --- | --- | --- |
+| 4 / 1 | 1.017 / 1.001 / 1.118 | 1.010 / 0.959 / 0.935 |
+| 4 / 4 | 1.027 / 0.970 / 0.860 | 0.987 / 1.037 / 1.062 |
+| 4 / 8 | 1.022 / 0.965 / 0.874 | 0.987 / 1.011 / 1.014 |
+| 1,025 / 1 | 1.132 / 0.884 / 0.805 | 1.109 / 0.976 / 1.132 |
+| 1,025 / 4 | 1.067 / 0.946 / 0.961 | 1.077 / 0.882 / 0.865 |
+| 1,025 / 8 | 1.064 / 0.958 / 1.049 | 1.030 / 0.877 / 0.913 |
+
+Each cell reports the median candidate ratio to the outer
+controls interpolated at its sample midpoint. Repeatability
+requires both candidate and stock control ratios to stay
+within 3% relative median absolute deviation and 6% central
+span. Windows throughput met both limits for 4 bytes with
+one or eight producers and 1,025 bytes with one or eight.
+Windows P99 met both limits for 4 bytes with one producer
+and 1,025 bytes with one or eight. No P99.9 cohort met both
+limits. No Ubuntu cohort met both limits for these metrics.
+The TCP concurrency tail and strict release checks remain
+open.
+
+The preserved build inputs, native binaries, journals, raw
+latencies and replay are under
+D:/XRT-results/service-extensions/xrpc-concurrent-encode-94f2960e/.
