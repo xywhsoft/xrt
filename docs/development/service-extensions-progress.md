@@ -36229,3 +36229,52 @@ with 9,968 idle peers and both active traffic paths.
 The raw report, frozen benchmark, public material and
 independent replay are at
 D:/XRT-results/service-extensions/xmqtt-idle-progress-c35b4d0b/.
+
+## 2026-11-29 Ubuntu MQTT 5 TLS exact and shared routing at 10,000 connections
+
+The current structured runner repeated the 500 publications/s
+TLS 1.3 profile with eight exact-filter recipients and with
+eight shared members across two groups. Both arms reused the
+pinned binaries, 9,991 idle TLS peers, 2,000 measured QoS 2
+publications per run, and CPU pairs 0 and 3 for the broker and
+1 and 2 for the observer. The continued endurance services
+used CPUs 4 and 5 in the Ubuntu x64 QEMU/WHPX guest.
+
+All 12 runs completed. Independent replay checked runtime and
+source identity, all idle setup counts and PING barriers,
+24,000 publication confirmations, and 120,000 deliveries.
+
+| Median of three runs | Exact xmqtt | Exact Mosquitto | Shared xmqtt | Shared Mosquitto |
+| --- | ---: | ---: | ---: | ---: |
+| Confirmed publications/s | 500.117 | 500.120 | 500.185 | 500.166 |
+| Delivery P99 (ms) | 4.095 | 5.619 | 14.457 | 4.021 |
+| Delivery P99.9 (ms) | 7.626 | 11.077 | 36.669 | 6.343 |
+| Broker idle RSS (MiB) | 54.84 | 187.93 | 54.84 | 187.89 |
+
+The xmqtt shared P99 ranged from 3.956 to 36.040 ms.
+The two high-tail shared samples also recorded observer
+offer lag P99 above 2 ms and publisher credit stalls.
+The aggregate exact and shared rows leave the respective
+broker and observer contributions unresolved. Both
+tail comparisons remain open for strict acceptance.
+
+Preparation first rejected distinct LF and CRLF file digests.
+The measured runner checked normalized source equality and
+used the exact archived observer and interop fixture bytes.
+A second launch correction gave the supervisor both CPU
+pairs. The surviving run was launched as a system service
+under the ordinary guest user, independent of the SSH
+session lifetime. Initial logs are retained.
+
+The subsequently executed Ubuntu TLS pressure smoke passed
+both wildcard and shared recovery paths. It verified 7,500
+deliveries and 804 and 803 independent quota refusals during
+the two healthy-observer intervals. A second replay verified
+both hosts, input fingerprints and all acknowledgement
+ledger counts. These short runs establish pressure behavior.
+Endurance and strict release qualification remain open.
+
+Raw comparison, launch receipts and replay are under
+D:/XRT-results/service-extensions/xmqtt-idle-progress-c35b4d0b/.
+The two-host pressure evidence is under
+D:/XRT-results/service-extensions/xmqtt-tls-quota-pressure-0df78168/.
