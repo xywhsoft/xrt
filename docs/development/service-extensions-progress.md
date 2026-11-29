@@ -36160,3 +36160,37 @@ Raw 10,000-peer reports, pinned identities and replay are at
 D:/XRT-results/service-extensions/xmqtt-idle-tls-fc6848ab/.
 Structured failure receipts and 8,000-peer inputs are at
 D:/XRT-results/service-extensions/xmqtt-idle-progress-c35b4d0b/.
+
+## 2026-11-29 MQTT TLS QoS 2 pressure and recovery benchmark
+
+The existing pressure benchmark accepts the TLS broker APP
+and a TLS-enabled observer. The independent quota controls
+verify the CA, localhost leaf, TLS 1.3 and the negotiated
+cipher. They send MQTT 5 CONNECT and PING over the same
+verified connection. The report fingerprints public material
+and counts the verified control peers. Healthy observers use
+two TLS workers. The previous plaintext workload remains
+available.
+
+Windows completed the wildcard and shared-group profiles.
+Six phases confirmed 1,500 publications and verified 7,500
+deliveries. The blocked topic produced 807 and 803 verified
+refusals during the two healthy-observer intervals. Each
+profile drained 256 held payloads in order and verified one
+further delivery on reclaimed credit. The shared subscriber
+left both routes before the recovered sample. Both runs
+verified five control peers and nine TLS observer connections
+per phase. An empty identity directory was rejected before
+starting the broker. A separate Windows run with the earlier
+plaintext fixture completed the same wildcard phases.
+
+These short runs verify behavior under TLS quota pressure.
+Native Ubuntu smoke is queued after the 10,000-peer filter
+comparison to avoid contention between the observers.
+Ordinary maturity passed. The stage changes the benchmark
+and its instructions. Strict performance and endurance
+qualification remain open.
+
+Source snapshot, binary identities, test drivers and raw
+reports are under
+D:/XRT-results/service-extensions/xmqtt-tls-quota-pressure-0df78168/.

@@ -768,6 +768,13 @@ Use disjoint available CPUs and a fresh report path. Append `.exe` to the
 binary paths on Windows. The broker and observer builds match the
 plaintext external comparison above.
 
+For verified TLS 1.3, select the TLS broker APP and the TLS-enabled
+observer from the external comparison. Add `--tls-credentials DIRECTORY`
+with the test `ca.pem`, `certificate.der` and `key.der`. The publisher,
+slow subscriber, and idle controls check the negotiated cipher and
+localhost leaf. Each observer uses two TLS workers. The report includes
+the public identity fingerprints and the verified TLS control count.
+
 Add `--workload shared` to measure two shared groups instead of ordinary
 wildcard fan-out. The full subscriber joins one measured group during
 the pressure phase. The observer verifies one delivery per publication

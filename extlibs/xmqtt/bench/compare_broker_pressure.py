@@ -7,18 +7,22 @@ import os
 from pathlib import Path
 import platform
 import re
+import socket
+import ssl
 import struct
 import subprocess
 import sys
 from threading import Event
 import time
 
-from compare_broker import affinity, fingerprint, parse_cpus, pin, run_observer, start, stop, usage
+from compare_broker import (TLS_CIPHER, affinity, fingerprint, parse_cpus, pin, run_observer,
+                            start, stop, usage, verify_tls_profile)
 
 INTEROP = Path(__file__).resolve().parents[1] / "tests/interop"
 sys.path.insert(0, str(INTEROP))
 from run_server_handshake import (connect, eof, finish_qos2, ping, publish_qos2,
                                   read, receive_qos2, small_frame, topic)
+from run_server_tls import connack, finish as finish_tls, mqtt_connect, receive
 
 BLOCKED = b"pressure/held"
 SHARED = (b"$share/a/+", b"$share/a/pressure/resumed")
@@ -32,7 +36,10 @@ PHASES = ("baseline", "pressured", "recovered")
 @contextmanager
 def running_broker(args, logfile):
     with logfile.open("xb") as log:
-        command = [str(args.broker), "--compare", str(args.idle + 32), "--workers", "2"]
+        command = [str(args.broker)]
+        if args.tls_credentials:
+            command.extend(str(args.tls_credentials / name) for name in ("certificate.der", "key.der"))
+        command.extend(("--compare", str(args.idle + 32), "--workers", "2"))
         process = start(command, args.broker_cpus, stdin=subprocess.PIPE, stdout=log, stderr=log)
         try:
             deadline = time.monotonic() + 8
@@ -99,10 +106,22 @@ def measure_pressured(args, process, port, producer, blocked_topic):
 def run_sample(args, logfile, row):
     with running_broker(args, logfile) as (process, endpoint), ExitStack() as peers:
         def open_peer(identity, maximum=None):
-            sock, _ = connect(endpoint, 5, identity, maximum)
-            return peers.enter_context(sock)
+            if not args.tls_credentials:
+                sock, _ = connect(endpoint, 5, identity, maximum)
+                return peers.enter_context(sock)
+            raw = peers.enter_context(socket.create_connection(endpoint, timeout=5))
+            sock = peers.enter_context(args.tls_context.wrap_socket(raw, server_hostname="localhost"))
+            verify_tls_profile(sock, args.tls_leaf)
+            mqtt_connect(sock, identity, receive_maximum=maximum)
+            connack(sock)
+            if receive(sock) != (0xd0, b""):
+                raise RuntimeError("missing PINGRESP after TLS CONNECT")
+            row["tls_control_peers"] += 1
+            return sock
 
         row["phase"] = "connect"
+        if args.tls_credentials:
+            row["tls_control_peers"] = 0
         slow = open_peer(b"pressure-slow", 1)
         producer = open_peer(b"pressure-source")
         idle = [open_peer(f"pressure-idle-{index}".encode("ascii")) for index in range(args.idle)]
@@ -156,8 +175,11 @@ def run_sample(args, logfile, row):
         row["phase"] = "retire"
         ping(idle)
         for peer in (slow, producer, *idle):
-            peer.sendall(b"\xe0\0")
-            eof(peer)
+            if args.tls_credentials:
+                finish_tls(peer)
+            else:
+                peer.sendall(b"\xe0\0")
+                eof(peer)
     row["phase"] = "complete"
 
 
@@ -174,10 +196,11 @@ def main():
     parser.add_argument("--broker-cpus", type=parse_cpus, required=True)
     parser.add_argument("--load-cpus", type=parse_cpus, required=True)
     parser.add_argument("--control-cpu", type=int, required=True)
+    parser.add_argument("--tls-credentials", type=Path, metavar="DIRECTORY",
+                        help="use the TLS broker APP and observer with the specified test identity")
     args = parser.parse_args()
     args.rounds = args.rate * args.seconds
     args.qos, args.window, args.subscriber_window, args.warmup = 2, 16, 16, 512
-    args.tls_credentials = None
     args.broker, args.observer = args.broker.resolve(strict=True), args.observer.resolve(strict=True)
     if not (0 <= args.idle <= 9968 and 1 <= args.repeats <= 30 and
             1 <= args.seconds <= 60 and 1 <= args.rate and args.rounds <= 100000):
@@ -192,6 +215,17 @@ def main():
     args.report.parent.mkdir(parents=True, exist_ok=True)
     inputs = [args.broker, args.observer, Path(__file__).resolve(),
               Path(__file__).resolve().with_name("compare_broker.py"), INTEROP / "run_server_handshake.py"]
+    if args.tls_credentials:
+        args.tls_credentials = args.tls_credentials.resolve(strict=True)
+        tls = args.tls_credentials
+        for filename in ("ca.pem", "certificate.der", "key.der"):
+            if not (tls / filename).is_file():
+                parser.error(f"missing TLS fixture file {filename}")
+        args.tls_context = ssl.create_default_context(cafile=str(tls / "ca.pem"))
+        args.tls_context.minimum_version = ssl.TLSVersion.TLSv1_3
+        args.tls_leaf = (tls / "certificate.der").read_bytes()
+        args.tls_workers = 2
+        inputs.extend((INTEROP / "run_server_tls.py", tls / "ca.pem", tls / "certificate.der"))
     report = {"platform": platform.platform(), "idle_peers": args.idle, "rate": args.rate,
               "rounds": args.rounds, "warmup": args.warmup, "subscribers": SUBSCRIBERS, "workers": 2,
               "workload": args.workload,
@@ -199,6 +233,9 @@ def main():
               "reject_rate": REJECTIONS_PER_SECOND, "broker_cpus": sorted(args.broker_cpus),
               "load_cpus": sorted(args.load_cpus), "control_cpu": args.control_cpu,
               "inputs": [fingerprint(path) for path in inputs], "samples": [], "complete": False}
+    if args.tls_credentials:
+        report["tls"] = {"version": "1.3", "cipher": TLS_CIPHER, "dns_name": "localhost",
+                         "observer_workers": args.tls_workers}
     pin(os.getpid(), control)
     with args.report.open("x", encoding="utf-8") as output:
         try:
