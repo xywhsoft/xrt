@@ -37801,3 +37801,35 @@ strict release requirements remain open.
 Source identity, raw timing, process retirement and
 endurance prefixes are under
 D:/XRT-results/service-extensions/xredis-windows-pacer-7ebf9a5c/.
+
+## 2026-11-30 xredis comparison reports actual submission timing
+
+The paired runner now checks each requested raw trace
+against the exact fixed-arrival sequence and offer
+count. It reports full-period delays, half-period
+submission gaps and the P95 and maximum size of the
+resulting bursts. Reports retain the planned count,
+the existing outcomes and the original trace digest.
+Analysis runs after the client measurement ends.
+
+Regression tests cover the half-period boundary,
+burst counts, and incomplete or invalid timestamps.
+All six observer and command-ledger tests passed on
+Windows and Ubuntu x64 QEMU/WHPX. The mainline driver
+replayed 72 archived traces and reproduced the prior
+arrival-shape analysis for both platforms.
+
+Both platforms also ran six live paired TLS samples
+at 2,000 offers/s with eight RESP3 connections. Replay
+verified 24,000 exact replies, the new shape fields,
+raw trace identities and the complete Redis command
+ledgers. Ubuntu used the runner's private local peer.
+Windows used a scoped SSH loopback relay to a private
+peer. Both fixtures retired.
+
+Ordinary maturity passed. The native smokes exercise
+trace verification. Strict performance, current
+endurance and release requirements remain open.
+
+Raw results and independent replays are under
+D:/XRT-results/service-extensions/xredis-arrival-report-ffa1e80f/.

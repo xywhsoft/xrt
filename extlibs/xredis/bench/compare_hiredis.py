@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import ExitStack
+import csv
 import hashlib
 import json
 import math
@@ -39,6 +40,51 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def arrival_shape(path: Path, count: int, rate: int) -> dict[str, int]:
+    """Check the planned clock and describe the observer's actual submission times."""
+    nanoseconds = 1_000_000_000
+    late = short_gaps = seen = 0
+    origin = previous = None
+    bursts = []
+    burst = 0
+    header = ["due_ns", "submitted_ns", "finished_ns", "outcome", "status", "valid"]
+    with path.open(encoding="ascii", newline="") as trace:
+        rows = csv.reader(trace, strict=True)
+        if next(rows, None) != header:
+            raise ValueError("unexpected trace header")
+        for index, row in enumerate(rows):
+            if index >= count or len(row) != len(header):
+                raise ValueError(f"unexpected trace row {index + 1}")
+            due, submitted, finished = map(int, row[:3])
+            if origin is None:
+                origin = due
+            if due != origin + index * nanoseconds // rate or not 0 <= due <= submitted <= finished:
+                raise ValueError(f"invalid scheduled or submission timestamp at offer {index + 1}")
+            late += (submitted - due) * rate >= nanoseconds
+            if previous is not None:
+                gap = submitted - previous
+                if gap < 0:
+                    raise ValueError(f"submission clock moved backwards at offer {index + 1}")
+                if 2 * gap * rate < nanoseconds:
+                    short_gaps += 1
+                    burst += 1
+                else:
+                    bursts.append(burst)
+                    burst = 1
+            else:
+                burst = 1
+            previous = submitted
+            seen += 1
+    if seen != count or not seen:
+        raise ValueError(f"trace contains {seen} offers, expected {count}")
+    bursts.append(burst)
+    bursts.sort()
+    rank = (95 * len(bursts) + 99) // 100 - 1
+    return {"offers_late_one_period": late, "gaps_under_half_period": short_gaps,
+            "submission_bursts": len(bursts), "burst_records_p95": bursts[rank],
+            "burst_records_max": bursts[-1]}
+
+
 def sample(args, client: Path, name: str, command: list[str], raw_path: Path | None = None,
            *, workers: int = 1, read_mode: str | None = None) -> dict:
     env = os.environ.copy()
@@ -64,7 +110,11 @@ def sample(args, client: Path, name: str, command: list[str], raw_path: Path | N
     if raw_path is not None:
         if not raw_path.is_file():
             return sample | {"verified": False, "error": "missing requested open-loop trace"}
-        sample["raw_samples"] = {"name": raw_path.name, "sha256": digest(raw_path)}
+        try:
+            sample["raw_samples"] = {"name": raw_path.name, "sha256": digest(raw_path)}
+            sample["arrival_shape"] = arrival_shape(raw_path, args.count, args.rate)
+        except (OSError, ValueError, csv.Error) as error:
+            return sample | {"verified": False, "error": f"invalid open-loop trace: {error}"}
     transport = "tls13_aes128gcm_x25519" if getattr(args, "tls_ca", None) else "tcp"
     expected = {
         "client": name, "target": "external_loopback", "arrival_model": "fixed_absolute",

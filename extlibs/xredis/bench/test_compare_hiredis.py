@@ -1,9 +1,43 @@
-"""Regression tests for the Redis comparison's peer command ledger."""
+"""Regression tests for Redis comparison traces and the peer command ledger."""
 
 from argparse import Namespace
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from compare_hiredis import fixture_expected_commands
+from compare_hiredis import arrival_shape, fixture_expected_commands
+
+
+class RedisArrivalShapeTest(unittest.TestCase):
+    def analyze(self, stamps, count, rate=100_000_000):
+        with TemporaryDirectory() as directory:
+            trace = Path(directory) / "offers.csv"
+            data = "due_ns,submitted_ns,finished_ns,outcome,status,valid\n"
+            data += "".join(f"{due},{sent},{sent + 100},1,0,1\n" for due, sent in stamps)
+            trace.write_text(data, encoding="ascii")
+            return arrival_shape(trace, count, rate)
+
+    def test_keeps_late_offers_and_short_gaps_visible(self):
+        report = self.analyze([(100, 120), (110, 121), (120, 122), (130, 130)], 4)
+        self.assertEqual(report, {"offers_late_one_period": 2, "gaps_under_half_period": 2,
+                                  "submission_bursts": 2, "burst_records_p95": 3, "burst_records_max": 3})
+
+    def test_half_period_boundary_is_exclusive(self):
+        report = self.analyze([(100, 103), (102, 104), (104, 105)], 3, rate=500_000_000)
+        self.assertEqual(report["offers_late_one_period"], 2)
+        self.assertEqual(report["gaps_under_half_period"], 0)
+        self.assertEqual(report["burst_records_p95"], 1)
+
+    def test_rejects_invalid_offer_ledgers(self):
+        for times, count in (
+            ([(100, 100)], 2),
+            ([(100, 100), (110, 110)], 1),
+            ([(100, 103), (111, 115)], 2),
+            ([(100, 99)], 1),
+            ([(100, 125), (110, 120)], 2),
+        ):
+            with self.subTest(times=times, count=count), self.assertRaises(ValueError):
+                self.analyze(times, count)
 
 
 class RedisFixtureLedgerTest(unittest.TestCase):

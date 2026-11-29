@@ -238,6 +238,17 @@ The paired JSON records each file name and SHA-256. Rows follow scheduled
 offer order and include the due, submit and finish timestamps in monotonic
 nanoseconds, the admission outcome, request status and reply-validity flag.
 Export happens after timing and peak memory sampling.
+
+The submission timestamp records the observer's admission attempt,
+including credit refusals. For each CSV, `arrival_shape` counts offers
+submitted at least one scheduled interval late and adjacent gaps shorter
+than half an interval apart. A burst is a consecutive sequence joined by
+such short gaps. The report includes the number of bursts and the P95
+and maximum records per burst. Single submissions count as size-one
+bursts. The driver checks the exact scheduled timestamps and offer count
+before reporting these values. Compare actual arrival shapes when
+interpreting CPU and tail latency across observer configurations.
+
 To attribute tail latency, select the slowest offers by finish minus due
 and sum the two intervals for those same offers. Submit through finish
 includes socket, server and client reply handling.
