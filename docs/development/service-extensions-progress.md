@@ -37300,3 +37300,47 @@ QEMU/WHPX. Their supervisors remained active. Ordinary
 maturity passed. The original and diagnostic samples,
 source identities, logs and replays are under
 D:/XRT-results/service-extensions/xmqtt-windows-hivemq-2026.5/.
+
+## 2026-11-30 Current native xrpc concurrency sanitizers
+
+Windows x64 passed 11 modular and 12 single-header tests
+from the current mainline. Generated-header parity and
+ordinary maturity passed.
+
+Ubuntu x64 QEMU/WHPX with GCC 13.3 built four binaries
+from 67ba097a. Separate builds exercised the Duplex
+suite and the untagged TCP worker APP under TSan, and
+under ASan and UBSan with leak checking. Replay checked
+the 228 archived file digests, terminal checksums, ELF
+dependencies and instrumentation symbols.
+
+| Ubuntu workload | TSan passes | ASan/UBSan passes |
+| --- | ---: | ---: |
+| Single-header Duplex | 8 | 1 |
+| TCP worker APP with independent peer | 3 | 1 |
+
+The Duplex suite includes concurrent producers, close
+publication, rejected mutation from callback reentry,
+OOM, APP token reuse and physical retirement. The TCP
+peer ran both Dispatch and Duplex with 14 cases per
+mode. Each instrumented APP kept the prior wire report,
+including 7,936 replies per mode during the 32-peer
+backpressure and fault-isolation case.
+
+TSan was fatal on the first diagnostic and used
+process-scoped address randomization control. GCC
+retained its warning that the Core standalone atomic
+thread fence is outside TSan instrumentation. The
+first compile omitted the root test harness, then a
+small guest ran out of memory compiling the TCP TSan
+case. The final suite used the exact supplemental header
+and a separate compiler service with a 768 MiB limit
+on a guest with more available memory. The older MQTT
+endurance supervisor remained live.
+
+The initial local replay assumed the Windows locale
+could read the older compiler log. The final replay
+uses UTF-8 and the guest kernel OOM record. Build
+inputs, failed logs, binaries and replay are under
+D:/XRT-results/service-extensions/xrpc-sanitizers-67ba097a/.
+The strict TCP tail and release gates remain open.
