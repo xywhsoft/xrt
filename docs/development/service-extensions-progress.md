@@ -36376,3 +36376,32 @@ are under
 D:/XRT-results/service-extensions/xmqtt-windows-reference-nanomq-0.25.6/.
 The checksum is published with the
 [NanoMQ 0.25.6 release assets](https://github.com/nanomq/nanomq/releases/expanded_assets/0.25.6).
+
+## 2026-11-29 Ubuntu MQTT TLS quota pressure with 9,979 concurrent connections
+
+The Ubuntu x64 QEMU/WHPX counterpart used the same shared
+QoS 2 workload as Windows with 9,968 idle peers. All
+three repeats verified 18,000 publication confirmations,
+36,000 deliveries, and 3,885 quota refusals during healthy
+observer intervals. Each run drained the held payloads,
+reused the reclaimed credit and removed both slow-peer
+shared filters before measuring recovery.
+
+| Median of three runs | Baseline | Pressured | Recovered |
+| --- | ---: | ---: | ---: |
+| Confirmed publications/s | 500.163 | 500.174 | 500.192 |
+| Delivery P99 (ms) | 3.319 | 10.989 | 3.489 |
+| Delivery P99.9 (ms) | 6.029 | 21.556 | 5.591 |
+
+Pressured P99 ranged from 2.573 to 21.999 ms. The
+slowest pressured run had 5.335 ms pacer P99 and six
+publisher credit stalls. The other elevated tail sample
+had 0.095 ms pacer P99 and no credit stalls. The pressure
+controller shared CPU 4 with the continuing endurance
+workload. The three runs establish quota and recovery
+behavior and leave strict tail acceptance open.
+
+The detached service completed, and replay verified exact
+source, binary and TLS public identities and all nine
+observer ledgers. Reports and replay are under
+D:/XRT-results/service-extensions/xmqtt-tls-quota-pressure-0df78168/.
