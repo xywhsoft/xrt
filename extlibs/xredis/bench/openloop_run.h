@@ -150,6 +150,16 @@ static void redisOpenPayload(unsigned char* Payload, size_t Size, size_t Id)
 	for (size_t Byte = 0; Byte < Size; ++Byte) Payload[Byte] = redisOpenByte(Id, Byte);
 }
 
+/* Mixed reads all return the seed value. Keep it separate from the scratch
+ * buffer used to build command payloads during the measurement. */
+static xbytesview redisOpenExpectedRead(const redisopenconfig* Config, unsigned char* Payload)
+{
+	if (!Config->Mixed) return (xbytesview){0};
+	unsigned char* Read = Payload + Config->Payload;
+	redisOpenPayload(Read, Config->Payload, 0);
+	return (xbytesview){Read, Config->Payload};
+}
+
 static size_t redisOpenCommand(const redisopenconfig* Config, size_t Id,
 	unsigned char* Payload, xbytesview Args[3])
 {
@@ -171,9 +181,10 @@ static size_t redisOpenCommand(const redisopenconfig* Config, size_t Id,
 	return 2;
 }
 
-static bool redisOpenBinary(xbytesview Reply, size_t Size, size_t Id)
+static bool redisOpenBinary(xbytesview Reply, size_t Size, size_t Id, cbytes ExpectedRead)
 {
 	if (Reply.Size != Size) return false;
+	if (ExpectedRead) return memcmp(Reply.Data, ExpectedRead, Size) == 0;
 	for (size_t Byte = 0; Byte < Size; ++Byte)
 		if (Reply.Data[Byte] != redisOpenByte(Id, Byte)) return false;
 	return true;
@@ -280,7 +291,7 @@ static bool redisOpenPeerCommand(redispeer* Peer, xredisreply* Reply, ptr Data)
 	return false;
 }
 
-static void redisOpenObserve(redisopenslot* Slot, const redisopenconfig* Config,
+static void redisOpenObserve(redisopenslot* Slot, const redisopenconfig* Config, cbytes ExpectedRead,
 	redisopenrecord* Records, redisopencounts* Counts)
 {
 	xfutureresult Value; bool Valid = xrtFutureResult(Slot->Future, &Value) && Value.State == XFUTURE_RESOLVED && Value.Value != NULL;
@@ -294,7 +305,7 @@ static void redisOpenObserve(redisopenslot* Slot, const redisopenconfig* Config,
 				Valid = Root.Type == XREDIS_REPLY_SIMPLE_STRING && Root.Data.Size == 2 && memcmp(Root.Data.Data, "OK", 2) == 0;
 			else if (Valid)
 				Valid = Root.Type == XREDIS_REPLY_BULK_STRING && !(Root.Flags & XREDIS_REPLY_NULL_VALUE) &&
-					redisOpenBinary(Root.Data, Config->Payload, Config->Mixed ? 0 : Slot->Id);
+					redisOpenBinary(Root.Data, Config->Payload, Slot->Id, ExpectedRead);
 		}
 	}
 	redisPeerRequire(redisOpenFinish(&Records[Slot->Id], Slot->Observed, REDIS_OPEN_ACCEPTED,
@@ -389,10 +400,12 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 	redisopenrecord* Records = (redisopenrecord*)calloc(Config->Count, sizeof(*Records));
 	redisopenslot* Slots = (redisopenslot*)calloc(Config->Slots, sizeof(*Slots));
 	size_t* Indices = (size_t*)malloc(Config->Slots * sizeof(*Indices));
-	unsigned char* Payload = (unsigned char*)malloc(Config->Payload);
+	const size_t PayloadBytes = Config->Payload * (Config->Mixed ? 2u : 1u);
+	unsigned char* Payload = (unsigned char*)malloc(PayloadBytes);
 	uint64* Samples = (uint64*)malloc(Config->Count * sizeof(*Samples));
 	redisPeerRequire(Records != NULL && Slots != NULL && Indices != NULL && Payload != NULL && Samples != NULL, "bounded harness storage");
-	Output->HarnessBytes = Config->Count * (sizeof(*Records) + sizeof(*Samples)) + Config->Slots * (sizeof(*Slots) + sizeof(*Indices)) + Config->Payload;
+	xbytesview ExpectedRead = redisOpenExpectedRead(Config, Payload);
+	Output->HarnessBytes = Config->Count * (sizeof(*Records) + sizeof(*Samples)) + Config->Slots * (sizeof(*Slots) + sizeof(*Indices)) + PayloadBytes;
 	for (size_t Index = 0; Index < Config->Slots; ++Index) Indices[Index] = Index;
 	redisopenpeer Endpoint; memset(&Endpoint, 0, sizeof(Endpoint)); Endpoint.Hold = Config->Mode == 2;
 	if (Config->Port == 0) {
@@ -444,8 +457,7 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 		xbytesview Warm = XRT_BYTES_LITERAL("PING");
 		redisOpenWarmCommand(*Client, &Warm, 1, (xbytesview)XRT_BYTES_LITERAL("PONG"));
 		if (Config->Mixed && Index == 0) {
-			redisOpenPayload(Payload, Config->Payload, 0);
-			xbytesview Seed[] = {XRT_BYTES_LITERAL("SET"), RedisOpenReadKey, {Payload, Config->Payload}};
+			xbytesview Seed[] = {XRT_BYTES_LITERAL("SET"), RedisOpenReadKey, ExpectedRead};
 			redisOpenWarmCommand(*Client, Seed, 3, (xbytesview)XRT_BYTES_LITERAL("OK"));
 		}
 		xredisclientinfo WarmInfo = {.Size = sizeof(WarmInfo)};
@@ -481,7 +493,7 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 			if (!xrtAtomic32Load(&Slot->Done, XMEMORY_ACQUIRE)) {
 				++Cursor; continue;
 			}
-			redisOpenObserve(Slot, Config, Records, &Output->Counts);
+			redisOpenObserve(Slot, Config, ExpectedRead.Data, Records, &Output->Counts);
 			--Active;
 			Indices[Cursor] = Indices[Active];
 			Indices[Active] = Index;

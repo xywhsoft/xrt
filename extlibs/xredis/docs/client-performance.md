@@ -156,7 +156,10 @@ credit limit, timeout and reply validation. Hiredis drives its nonblocking
 socket and reply parser on the generator thread. xredis uses one XRT I/O
 worker and the generator. Latency ends when the Future notification or
 Hiredis reply parser exposes the reply to the observer. CPU measurements
-include both the generator and any client worker.
+include both the generator and any client worker. In mixed GET/SET runs,
+the observer prepares the fixed read value once. GET checks its exact
+length and bytes, and SET uses a separate command buffer. The report's
+`harness_bytes` includes the retained read value.
 
 The comparator rejects local/mock peers, fault mode 2 and allocator
 instrumentation. It fails a run if an outstanding Hiredis command does not

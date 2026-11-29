@@ -28,7 +28,7 @@ static SSL_CTX* redisOpenHiredisTlsContext(const redisopenconfig* Config)
 }
 #endif
 
-static redisContext* redisOpenHiredisConnect(const redisopenconfig* Config, unsigned Index, unsigned char* Payload
+static redisContext* redisOpenHiredisConnect(const redisopenconfig* Config, unsigned Index, xbytesview ExpectedRead
 #if defined(REDIS_OPENLOOP_EXTERNAL_TLS)
 	, SSL_CTX* Context
 #endif
@@ -68,9 +68,8 @@ static redisContext* redisOpenHiredisConnect(const redisopenconfig* Config, unsi
 		Ping->len == 4 && memcmp(Ping->str, "PONG", 4) == 0, "Hiredis warmup");
 	freeReplyObject(Ping);
 	if (Config->Mixed && Index == 0) {
-		redisOpenPayload(Payload, Config->Payload, 0);
-		const char* Args[] = {"SET", (const char*)RedisOpenReadKey.Data, (const char*)Payload};
-		const size_t Sizes[] = {3, RedisOpenReadKey.Size, Config->Payload};
+		const char* Args[] = {"SET", (const char*)RedisOpenReadKey.Data, (const char*)ExpectedRead.Data};
+		const size_t Sizes[] = {3, RedisOpenReadKey.Size, ExpectedRead.Size};
 		redisReply* Seed = redisCommandArgv(Client, 3, Args, Sizes);
 		redisOpenRequire(Seed && Seed->type == REDIS_REPLY_STATUS && Seed->len == 2 &&
 			memcmp(Seed->str, "OK", 2) == 0, "Hiredis seed SET");
@@ -109,16 +108,18 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 	redisopenconnection Peers[REDIS_OPEN_MAX_CONNECTIONS] = {0};
 	redisopenrecord* Records = calloc(Config->Count, sizeof(*Records));
 	uint64* Samples = malloc(Config->Count * sizeof(*Samples));
-	unsigned char* Payload = malloc(Config->Payload);
+	const size_t PayloadBytes = Config->Payload * (Config->Mixed ? 2u : 1u);
+	unsigned char* Payload = malloc(PayloadBytes);
 	size_t PendingBytes = Connections * Window * sizeof(size_t);
 	size_t* Pending = malloc(PendingBytes);
 	redisOpenRequire(Records != NULL && Samples != NULL && Payload != NULL && Pending != NULL, "Hiredis observer allocation");
-	Output->HarnessBytes = Config->Count * (sizeof(*Records) + sizeof(*Samples)) + Config->Payload + sizeof(Peers) + PendingBytes;
+	xbytesview ExpectedRead = redisOpenExpectedRead(Config, Payload);
+	Output->HarnessBytes = Config->Count * (sizeof(*Records) + sizeof(*Samples)) + PayloadBytes + sizeof(Peers) + PendingBytes;
 #if defined(REDIS_OPENLOOP_EXTERNAL_TLS)
 	SSL_CTX* Context = redisOpenHiredisTlsContext(Config);
 #endif
 	for (unsigned Index = 0; Index < Connections; ++Index) {
-		Peers[Index].Client = redisOpenHiredisConnect(Config, Index, Payload
+		Peers[Index].Client = redisOpenHiredisConnect(Config, Index, ExpectedRead
 #if defined(REDIS_OPENLOOP_EXTERNAL_TLS)
 			, Context
 #endif
@@ -157,7 +158,7 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 					Valid = Reply->type == REDIS_REPLY_STATUS && Reply->len == 2 && memcmp(Reply->str, "OK", 2) == 0;
 				else
 					Valid = Reply->type == REDIS_REPLY_STRING && redisOpenBinary(
-						(xbytesview){(cbytes)Reply->str, Reply->len}, Config->Payload, Config->Mixed ? 0 : Id);
+						(xbytesview){(cbytes)Reply->str, Reply->len}, Config->Payload, Id, ExpectedRead.Data);
 				freeReplyObject(Value);
 				redisOpenRequire(redisOpenFinish(&Records[Id], Finished, REDIS_OPEN_ACCEPTED, XREDIS_REQUEST_OK,
 						Valid, Timeout, &Output->Counts), "Hiredis accepted ledger");

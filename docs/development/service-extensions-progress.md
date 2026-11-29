@@ -37930,3 +37930,56 @@ and verifies the original binary digests before replaying the workload.
 Source snapshots, native receipts, raw timings and package consumer
 logs are under
 D:/XRT-results/service-extensions/xcron-utc-first-match-76612f6f/.
+
+## 2026-11-30 xredis precomputes the mixed-workload read reference
+
+The xredis and Hiredis observers seed the private read key from one
+immutable binary value and use a full byte comparison for each GET.
+SET and ECHO still use per-offer generated data. Both observers report
+the additional payload-sized buffer in harness_bytes. The ECHO path
+retains its prior storage and per-reply validation.
+
+The direct verifier accepted the intact read value after a SET payload
+overwrote the scratch region. It rejected a wrong length, every single
+byte change in a 1 KiB reply, and a mismatching ECHO sequence. The probe
+and all six comparator tests passed on Windows and Ubuntu x64 QEMU/WHPX.
+Hiredis 1.3.0 inputs and platform TLS libraries are recorded. The guest
+compiled using headers from its installed OpenSSL runtime version.
+
+The 104 TLS trials used a private Redis 8.0.5 instance. Windows used
+a dedicated SSH loopback relay and Ubuntu connected on local loopback.
+Each host compared stock and current observers in alternating orders
+with 128 credits, eight RESP3 connections, a three-GETs-per-SET mix,
+1 KiB values, and 12,000 or 48,000 offers/s. Single-connection ECHO at
+2,000 offers/s exercised both variants. Missing trust material, the
+wrong CA, and the wrong hostname were rejected before any command.
+
+The trace replay reconciled all 2,896,000 scheduled offers,
+2,571,982 byte-exact replies, 324,018 local credit refusals, and the
+server command ledger. There were no corrupt replies or missed
+deadlines. The per-observer memory delta was 1,024 bytes for mixed
+GET/SET and zero for ECHO.
+
+At 48,000 offers/s, the current observers' median fraction of offers
+submitted at least one period late was 8.9% for xredis and 50.3% for
+Hiredis on Windows. Ubuntu recorded 2.6% and 8.1%. The paired
+old/current tail ratios exceeded the variation limits. The reduced
+verification work has no demonstrated end-to-end speedup under these
+conditions. Strict comparison and release remain open.
+
+The first Windows build stopped on a transcribed library hash before
+compiling. The corrected build matches the previous pinned receipt.
+The first raw replay read aggregate latency from the report's metric
+subset. The corrected replay checks it directly against captured
+stdout. All original measurements were preserved.
+
+After verifying eight archive digests against the Windows mirrors and
+checking for live descriptors in the completed stages, three private
+guest diagnostic directories were retired. The MQTT journal mount grew
+from 43,642,880 to 243,367,936 available bytes. The current TCP and TLS
+supervisors retained their start times, PIDs and journal inodes, and
+both journals advanced. The Redis endurance uses a separate guest.
+
+Source receipts, replay, verified raw traces and the journal headroom
+record are under
+D:/XRT-results/service-extensions/xredis-mixed-verify-de4b631f/.
