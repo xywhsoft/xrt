@@ -36313,3 +36313,39 @@ endurance services.
 Reports, public trust material, binary identity and replay
 are under
 D:/XRT-results/service-extensions/xmqtt-tls-quota-pressure-0df78168/.
+
+## 2026-11-29 xrpc owner admission counter experiment
+
+The unshipped variant counts accepted inbound calls on the
+serialized owner and combines the result with submissions
+when reporting Info. It also counts rejected callbacks
+while retiring their reservations. The probe verified the
+reported counters inside the inbound callback and after
+accepted, rejected, outbound and close paths.
+
+Instrumentation counted three endpoint gate acquisitions
+and releases per verified host call on stock and two in the
+variant, over 512 calls per arm and host. The variant uses
+one additional private 64-bit counter. Both builds retained
+their original quota and reply ownership checks.
+
+Nine alternating three-trial groups per host put each arm
+between two repeats of the other. Replay verified 14,155,776
+exact in-memory host replies on each host. Each timing
+sample covers 256 calls. These are block-average quantiles.
+
+| Host | Median block ratio, variant / stock | P99 block ratio, variant / stock | Repeated control P99 ratio range |
+| --- | ---: | ---: | ---: |
+| Windows x64 | 0.996 | 1.004 | 0.934 to 1.063 |
+| Ubuntu x64 QEMU/WHPX | 0.966 | 0.973 | 0.807 to 1.159 |
+
+The first Ubuntu compiler used an exhausted system /tmp.
+The retry used a directory on the existing test mount and
+the same source bytes. The one-CPU Ubuntu probe shared its
+CPU with the running endurance jobs. The results justify
+retaining the original endpoint for the TCP release profile.
+Both the concurrent TCP tail check and strict release
+qualification remain open.
+
+The candidate, account checks, raw traces and replay are at
+D:/XRT-results/service-extensions/xrpc-host-admission-gate-1fb86a85/.
