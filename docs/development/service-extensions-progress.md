@@ -38414,3 +38414,59 @@ had about 33.5 awake hours per host and MQTT TCP/TLS about 9.9.
 Inputs, compiler logs, package results, raw timing samples, invalidation
 checks and replay are under
 D:/XRT-results/service-extensions/xcron-cached-mixed-wave-18aa5698/.
+
+## 2026-11-30 xrpc joins TCP host and observer timing
+
+A private timing build extends the existing TCP APP probe to Linux.
+It records the socket read return, executor handoff, owner resume,
+reply write bracket and output retirement. Replay joins the same
+request ordinals to the native peer's scheduled time, first offer,
+final group write and verified reply. It attributes a wait behind
+earlier requests separately when they came from a previous read or
+from an earlier executor group in the current read.
+
+The source-bound control and observer binaries match 5dcecf27 and
+their inputs match the 371b4122 mainline. The Windows x64 and Ubuntu x64
+QEMU/WHPX campaigns ran serially. Both the control and probe passed the
+independent 14-case wire suite in each mode on both hosts. Each host
+ran five matched repeats per arm at both one- and eight-record
+arrival depths. Every trial used eight connections, 4,003 measured calls per
+connection at 4,000 offers/s, two executor workers, two observer shards
+and 128 credits per connection. Replay checked 2,561,920 byte-exact
+replies across 80 trials and joined 1,280,960 to APP trace records.
+The first Ubuntu launch passed the wire suite, then its spawned
+observers attempted to create the parent's output directory. The
+successful runner guards output setup in the parent. The initial
+runner and partial build records are preserved.
+
+| Host | Arrival depth | Scheduled Duplex P99, stock / probe in ms | Waiting behind earlier APP replies | Reply write start to observer read |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 1 | 7.154 / 7.326 | 37.5% | 12.2% |
+| Windows | 8 | 1.709 / 0.350 | 13.8% | 3.3% |
+| Ubuntu | 1 | 39.314 / 35.716 | 73.5% | 0.8% |
+| Ubuntu | 8 | 21.200 / 34.611 | 82.2% | 0.4% |
+
+The time shares are medians of per-trial shares for the same slowest
+1% of the probe's scheduled Duplex replies. Replay accounts for
+547,277 records whose APP input read preceded return of the observer's
+final group write, and 807,861 records whose observer read preceded
+the APP's reply write return. The write bracket ends at the earlier of
+write return and observed reply. This partitions each record without
+subtracting overlapping intervals or treating the bracket as a pure
+transport interval.
+
+Paired probe/stock throughput ratios were between 0.9965 and 1.0011
+and passed repeatability. Every paired P99 and P99.9 series exceeded
+the variation limits. The Linux probe associates most slow Duplex
+time with earlier work on the same connection. The Windows probe
+shows a larger contribution from offer pacing, especially with
+eight-record Dispatch. These measurements identify host APP and
+observer phases. Strict xrpc performance and release remain open.
+Ordinary xrpc maturity passed.
+
+All six live endurance prefixes replayed successfully. Redis TLS
+reached about 33.7 awake hours on each host and MQTT TCP/TLS reached
+10.0 hours. The Ubuntu journal mount returned to 137,826,304 free bytes
+after retiring 60 verified duplicate captures and 128 duplicate
+source files. Source identities, raw captures and replay are under
+D:/XRT-results/service-extensions/xrpc-tcp-boundaries-371b4122/.
