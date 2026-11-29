@@ -38114,3 +38114,51 @@ Strict xrpc release and concurrent TCP tail qualification remain open.
 
 Build logs, manifests, source archive digests and replay are under
 D:/XRT-results/service-extensions/xrpc-duplex-package-3a263eaf/.
+
+## 2026-11-30 xrpc TCP observes the final socket write
+
+The saturation runner records the time right after a socket accepts the
+last byte of each request group. Partial writes and would-block leave
+the timestamp unpublished until completion. The Python and native
+observers preserve that point through sharding and raw export while
+retaining the first-offer, credit-wait and individual reply timestamps.
+The final write is compared with the group's last reply because an
+earlier record in the group can receive its reply before that write.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX each passed all 14 observer tests,
+including a nonblocking partial write in Python and a constrained native
+send buffer. The independent TCP peer passed 14 cases per mode on each
+host. Additional trials covered unsharded and sharded Python observers,
+native sharding, JSON-RPC batch documents and partial final groups.
+
+Each host ran five alternating pairs per group size against the previous
+observer. The same APP executable handled both arms. Each main trial
+used eight connections, 4,000 calls/s per connection, 4,003 calls
+per connection, a 128-call credit window, two owner/executor CPUs and
+two observer shards. Replay checked 92 successful trace files, 2,609,968
+byte-exact replies and 747,344 final write timestamps from the new
+observer. It reconstructed every reported timing percentile and the
+summed phases for the same slow replies and groups.
+
+| Host | Duplex group size | Offer to final write P99, us | Final write to last reply P99, us | Final write phase share in slowest 1% |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 1 | 21.1 | 2,148.1 | 0.190% |
+| Windows | 8 | 20.7 | 332.2 | 0.268% |
+| Ubuntu | 1 | 21.9 | 42,149.3 | 0.005% |
+| Ubuntu | 8 | 51.1 | 16,716.2 | 0.027% |
+
+Entries are medians of the per-trial metrics. The share uses only the
+groups that were slowest from scheduled arrival to last reply. Across
+both protocol paths, the median write phase share stayed below 1%.
+Most of the observed Ubuntu tail accumulated after the final write.
+That interval includes the APP and the observer's reply read. In the
+Windows eight-call Duplex trials, the median offer-lag share was 75.6%.
+
+Median paired throughput ratios ranged from 0.9999 to 1.0015, and
+observer CPU ratios from 0.9921 to 1.0011. Every paired scheduled P99
+series exceeded the variation limits. These slices localize the timing
+within the observer's visibility. Concurrent TCP tail and strict release
+qualification remain open. Ordinary xrpc maturity passed.
+
+Source and binary receipts, native digests and both platform captures
+are under D:/XRT-results/service-extensions/xrpc-tcp-writes-16fcac58/.

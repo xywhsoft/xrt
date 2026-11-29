@@ -194,8 +194,16 @@ full and observer CPU time. For the same slowest one percent of replies,
 it sums the offer delay outside observed credit wait, observed credit wait,
 and time from the first send attempt through receipt. Credit wait begins
 when the observer first finds the scheduled group blocked by the full
-window. Time behind earlier unsent groups is part of the offer delay. The observer compares received bytes against a
-precomputed wire sequence for each group. Within a split group, each reply
+window. Time behind earlier unsent groups is part of the offer delay.
+
+Both observers also timestamp when the socket accepts the last byte of
+each group. The report measures the time from the first send attempt to
+that write, and from the write to the last reply in the group. It sums
+these two phases and the offer lag for the slowest one percent of groups,
+ranked by scheduled arrival to last reply. The write timestamp measures
+acceptance by the local socket. Individual replies to earlier records in
+a split group can arrive before its final write. The observer compares
+received bytes against a precomputed wire sequence for each group. Each reply
 takes the timestamp of the read that supplies its final byte. A JSON-RPC
 batch document supplies one timestamp for all calls in the document.
 The saturation summary checks variation across both P99 and P99.9.
@@ -206,8 +214,9 @@ individual calls and compare the same spike across connections. Use a new
 sample directory for each report. Each successful process run adds one
 gzip-compressed JSON Lines file. Its header records the monotonic start,
 rate per connection and group depth. Each following row contains a peer's
-phase offset, first-send timestamps and credit wait per group, and receive
-timestamps per reply. For group index `i` the scheduled time in nanoseconds
+phase offset, first-send timestamps (`sent_ns`), final write timestamps
+(`written_ns`) and credit wait per group, and receive timestamps per reply.
+For group index `i` the scheduled time in nanoseconds
 is `start_ns + phase_ns + i * batch_depth * 1_000_000_000 // rate_per_connection`.
 The report associates each sample file with its run after the APP and wire
 ledgers are verified. Export runs after the measured interval.

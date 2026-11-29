@@ -486,7 +486,7 @@ class SaturationPeer:
                         for wire, replies, count in batches]
         self.window = window
         self.phase_ns = phase_ns
-        self.sent_at, self.credit_wait, self.times = [], [], []
+        self.sent_at, self.written_at, self.credit_wait, self.times = [], [], [], []
         self.peak = self.stalls = self.completed = self.reply_index = 0
         self.blocked_since = None
         self.outgoing = None
@@ -502,6 +502,7 @@ class SaturationPeer:
         if sent < len(self.outgoing):
             self.outgoing = self.outgoing[sent:]
             return
+        self.written_at.append(time.perf_counter_ns())
         self.outgoing = None
         if len(self.sent_at) == len(self.batches):
             self.sock.shutdown(socket.SHUT_WR)
@@ -632,7 +633,7 @@ def saturation_shard(channel, indexed_peers, settings, cpu, native_path):
             if native is not None:
                 native.collect(native_peers, streams)
             channel.send(("results", [SimpleNamespace(
-                times=peer.times, sent_at=peer.sent_at, credit_wait=peer.credit_wait,
+                times=peer.times, sent_at=peer.sent_at, written_at=peer.written_at, credit_wait=peer.credit_wait,
                 peak=peer.peak, stalls=peer.stalls, phase_ns=peer.phase_ns,
             ) for peer in peers]))
         except (AssertionError, EOFError, OSError, RuntimeError, ValueError) as error:
@@ -704,7 +705,7 @@ def write_saturation_samples(path, start, rate, streams, depth):
         output.write(json.dumps(header) + "\n")
         for stream in streams:
             data = {"phase_ns": stream.phase_ns, "sent_ns": stream.sent_at,
-                    "credit_wait_ns": stream.credit_wait, "reply_ns": stream.times}
+                    "written_ns": stream.written_at, "credit_wait_ns": stream.credit_wait, "reply_ns": stream.times}
             output.write(json.dumps(data, separators=(",", ":")) + "\n")
 
 
@@ -774,13 +775,20 @@ def saturation_sample(executable, mode, calls, connections, workers, rate, windo
              "phase_offsets_ns": [peer.phase_ns for peer in results]}
     dues = [start + index * period // rate for index in range(batch_count)]
     latency, after_send, offer_lag, credit_wait = [], [], [], []
+    group_phases = []
     for peer in results:
-        if len(peer.times) != calls or len(peer.sent_at) != batch_count or len(peer.credit_wait) != batch_count:
+        if len(peer.times) != calls or not len(peer.sent_at) == len(peer.written_at) == len(peer.credit_wait) == batch_count:
             raise RuntimeError("saturation reply count mismatch")
         latency.extend(when - dues[index // depth] - peer.phase_ns for index, when in enumerate(peer.times))
         after_send.extend(when - peer.sent_at[index // depth] for index, when in enumerate(peer.times))
         offer_lag.extend(sent - due - peer.phase_ns for sent, due in zip(peer.sent_at, dues))
         credit_wait.extend(peer.credit_wait)
+        for index, (due, offered, written) in enumerate(zip(dues, peer.sent_at, peer.written_at)):
+            scheduled = due + peer.phase_ns
+            last_reply = peer.times[min((index + 1) * depth, calls) - 1]
+            if not scheduled <= offered <= written <= last_reply:
+                raise RuntimeError("saturation group write timing mismatch")
+            group_phases.append((last_reply - scheduled, offered - scheduled, written - offered, last_reply - written))
     if any(value < 0 or value >= deadline_ns for value in latency):
         raise RuntimeError("reply missed its fixed-arrival deadline")
     # Attribute the same slow replies in every phase. Quantiles of separate
@@ -795,8 +803,16 @@ def saturation_sample(executable, mode, calls, connections, workers, rate, windo
         "offer_delay_excluding_credit_wait_ns": elapsed_tail - after_send_tail - credit_tail,
         "observed_credit_wait_ns": credit_tail, "from_send_to_reply_ns": after_send_tail,
     }
+    slow_groups = nlargest((len(group_phases) + 99) // 100, group_phases, key=itemgetter(0))
+    group_elapsed, group_offer_lag, group_write, group_reply = map(sum, zip(*slow_groups))
+    stats["slowest_group_one_percent"] = {
+        "groups": len(slow_groups), "elapsed_ns": group_elapsed, "offer_lag_ns": group_offer_lag,
+        "from_offer_to_write_ns": group_write, "from_write_to_last_reply_ns": group_reply,
+    }
     for prefix, samples in (("", latency), ("from_send_", after_send), ("offer_lag_", offer_lag),
-                            ("credit_wait_", credit_wait)):
+                            ("credit_wait_", credit_wait),
+                            ("from_offer_to_write_", [phases[2] for phases in group_phases]),
+                            ("from_write_to_last_reply_", [phases[3] for phases in group_phases])):
         stats.update(percentiles(samples, prefix))
     if raw_samples is not None:
         write_saturation_samples(raw_samples, start, rate, results, depth)
@@ -948,7 +964,8 @@ def measure_saturation(executable, report, args, raw_dir=None):
     if raw_dir is not None:
         raw_dir.mkdir(parents=True)
         data["raw_samples_directory"] = str(raw_dir.resolve())
-    metrics = ("calls_per_second", "p99_us", "p999_us", "offer_lag_p99_us", "credit_wait_p99_us", "from_send_p99_us")
+    metrics = ("calls_per_second", "p99_us", "p999_us", "offer_lag_p99_us", "credit_wait_p99_us", "from_send_p99_us",
+               "from_offer_to_write_p99_us", "from_write_to_last_reply_p99_us")
     try:
         for profile, rate in enumerate(args.rates, 1):
             runs = []

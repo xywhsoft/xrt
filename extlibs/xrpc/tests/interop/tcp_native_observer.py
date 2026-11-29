@@ -16,7 +16,8 @@ class Peer(ctypes.Structure):
     _fields_ = [
         ("socket", ctypes.c_size_t), ("groups", ctypes.POINTER(Group)),
         ("count", ctypes.c_size_t), ("calls", ctypes.c_size_t), ("phase", ctypes.c_uint64),
-        ("sent", ctypes.POINTER(ctypes.c_uint64)), ("credit_wait", ctypes.POINTER(ctypes.c_uint64)),
+        ("sent", ctypes.POINTER(ctypes.c_uint64)), ("written", ctypes.POINTER(ctypes.c_uint64)),
+        ("credit_wait", ctypes.POINTER(ctypes.c_uint64)),
         ("received", ctypes.POINTER(ctypes.c_uint64)), ("peak", ctypes.c_size_t), ("stalls", ctypes.c_size_t),
     ]
 
@@ -32,7 +33,7 @@ class NativeObserver:
         after = time.perf_counter_ns()
         if not before - 1000 <= sample <= after + 1000:
             raise RuntimeError("native observer uses a different monotonic clock")
-        self.observe = self.library.xrpcTcpObserveAtDepth
+        self.observe = self.library.xrpcTcpObserveWithWrites
         self.observe.argtypes = [ctypes.POINTER(Peer), ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
                                  ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
         self.observe.restype = ctypes.c_int
@@ -44,10 +45,11 @@ class NativeObserver:
             for index, (wire, reply, ends) in enumerate(stream.batches):
                 groups[index] = Group(wire, reply, len(wire), len(reply), (ctypes.c_size_t * 8)(*ends), len(ends))
             sent = (ctypes.c_uint64 * len(groups))()
+            written = (ctypes.c_uint64 * len(groups))()
             credit = (ctypes.c_uint64 * len(groups))()
             received = (ctypes.c_uint64 * calls)()
             peers.append(Peer(stream.sock.fileno(), groups, len(groups), calls, stream.phase_ns,
-                              sent, credit, received, 0, 0))
+                              sent, written, credit, received, 0, 0))
         return (Peer * len(peers))(*peers)
 
     def drive(self, peers, window, rate, start, end, deadline, *, depth):
@@ -60,6 +62,7 @@ class NativeObserver:
     def collect(peers, streams):
         for peer, stream in zip(peers, streams.values()):
             stream.sent_at = peer.sent[:peer.count]
+            stream.written_at = peer.written[:peer.count]
             stream.credit_wait = peer.credit_wait[:peer.count]
             stream.times = peer.received[:peer.calls]
             stream.peak = peer.peak

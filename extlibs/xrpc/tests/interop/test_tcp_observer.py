@@ -57,7 +57,7 @@ class ReplyStreamTest(unittest.TestCase):
         sock.send.side_effect = len
         sock.recv.return_value = b"abc\ndefg\n"
         peer = SaturationPeer(sock, self.batches, window=1, phase_ns=25)
-        with patch("run_tcp_worker.time.perf_counter_ns", side_effect=(125, 237, 240)):
+        with patch("run_tcp_worker.time.perf_counter_ns", side_effect=(125, 126, 237, 240, 241)):
             self.assertEqual(peer.offer(100, 200, 2, 124, 1000), 125)
             sock.send.assert_not_called()
             self.assertEqual(peer.offer(100, 200, 2, 125, 1000), 225)
@@ -66,8 +66,22 @@ class ReplyStreamTest(unittest.TestCase):
             self.assertTrue(peer.read())
             self.assertEqual(peer.offer(100, 200, 2, 240, 1000), 325)
         self.assertEqual(peer.sent_at, [125, 240])
+        self.assertEqual(peer.written_at, [126, 241])
         self.assertEqual(peer.credit_wait, [0, 12])
         self.assertEqual(peer.peak, 1)
+
+    def test_write_timestamp_waits_for_the_last_accepted_byte(self):
+        sock = Mock()
+        sock.send.side_effect = (BlockingIOError(), 3, 4)
+        peer = SaturationPeer(sock, self.batches, window=1)
+        with patch("run_tcp_worker.time.perf_counter_ns", side_effect=(100, 150)):
+            peer.offer(100, 200, 1, 100, 1000)
+            self.assertEqual(peer.written_at, [])
+            peer.flush()
+            self.assertEqual(peer.written_at, [])
+            peer.flush()
+        self.assertEqual(peer.sent_at, [100])
+        self.assertEqual(peer.written_at, [150])
 
     def test_changed_byte_in_any_reply(self):
         for offset in range(len(self.wire)):
@@ -125,16 +139,23 @@ class NativeObserverTest(unittest.TestCase):
         from tcp_native_observer import NativeObserver
         cls.observer = NativeObserver(os.environ["XRPC_TCP_OBSERVER_NATIVE"])
 
-    def exchange(self, batches, reply_chunks):
+    def exchange(self, batches, reply_chunks, before_drain=None):
         observer, responder = socket.socketpair()
         with observer, responder, ThreadPoolExecutor(max_workers=1) as pool:
             observer.setblocking(False)
             responder.settimeout(2)
             expected_request = b"".join(wire for wire, _, _ in batches)
+            if before_drain is not None:
+                observer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                self.assertLess(observer.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF), len(expected_request))
 
             def reply():
                 with responder.makefile("rb") as stream:
-                    self.assertEqual(stream.read(), expected_request)
+                    first = b""
+                    if before_drain is not None:
+                        first = stream.read(1)
+                        before_drain()
+                    self.assertEqual(first + stream.read(), expected_request)
                 for chunk in reply_chunks:
                     responder.sendall(chunk)
                 responder.shutdown(socket.SHUT_WR)
@@ -160,6 +181,14 @@ class NativeObserverTest(unittest.TestCase):
         self.assertEqual(peer.times[2], peer.times[3])
         self.assertGreaterEqual(peer.times[0], peer.sent_at[-1])
         self.assertEqual(peer.peak, 3)
+
+    def test_native_write_timestamp_follows_a_backpressured_send(self):
+        drain_times = []
+        peer = self.exchange([(b"a" * (512 * 1024), [b"abc\n"], 1)], (b"abc\n",),
+                             before_drain=lambda: drain_times.append(time.perf_counter_ns()))
+        self.assertLessEqual(peer.sent_at[0], drain_times[0])
+        self.assertLessEqual(drain_times[0], peer.written_at[0])
+        self.assertLessEqual(peer.written_at[0], peer.times[0])
 
     def test_shards_preserve_peer_order_and_common_schedule(self):
         for depth in (1, 3, SATURATION_DEPTH):
@@ -207,6 +236,9 @@ class NativeObserverTest(unittest.TestCase):
             for group, sent in enumerate(peer.sent_at):
                 due = start + phase + group * depth * 1_000_000_000 // rate
                 self.assertGreaterEqual(sent, due)
+                last = min((group + 1) * depth, calls) - 1
+                self.assertLessEqual(sent, peer.written_at[group])
+                self.assertLessEqual(peer.written_at[group], peer.times[last])
             self.assertEqual(len(peer.times), calls)
             self.assertEqual(peer.times, sorted(peer.times))
 

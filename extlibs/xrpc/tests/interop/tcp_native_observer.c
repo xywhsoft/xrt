@@ -34,6 +34,7 @@ typedef struct tcppeer {
     size_t Count, Calls;
     uint64_t Phase;
     uint64_t* Sent;
+    uint64_t* Written;
     uint64_t* CreditWait;
     uint64_t* Received;
     size_t Peak, Stalls;
@@ -66,6 +67,7 @@ static bool tcpFlush(tcppeer* Peer, tcpstate* State)
     if (!Count) return false;
     State->SendOffset += (size_t)Count;
     if (State->SendOffset != Group->WireSize) return true;
+    Peer->Written[State->Offered - 1] = xbenchNowNs();
     State->Writing = false;
     return State->Offered != Peer->Count || shutdown(Socket, BENCH_SHUT_WRITE) == 0;
 }
@@ -111,7 +113,7 @@ BENCH_EXPORT uint64_t xrpcTcpObserverNow(void)
 /* The coordinator owns all storage and sockets through this synchronous call.
  * Return 0 on verified EOF, 1 for an invalid plan, 2 for missed deadlines,
  * 3 for I/O, and 4 for a mismatching reply or premature EOF. */
-BENCH_EXPORT int xrpcTcpObserveAtDepth(tcppeer* Peers, size_t Count, size_t Window, size_t Depth,
+BENCH_EXPORT int xrpcTcpObserveWithWrites(tcppeer* Peers, size_t Count, size_t Window, size_t Depth,
     uint64_t Rate, uint64_t Start, uint64_t End, uint64_t Deadline)
 {
     if (!Count || Count > TCP_MAX_PEERS || !Window || !Depth || Depth > TCP_GROUP_DEPTH ||
