@@ -36768,3 +36768,51 @@ bytes, and the hosted MQTT endurance process stayed live.
 The binaries, raw traces, per-trial CPU and command
 ledgers, lifecycle receipts and replay are under
 D:/XRT-results/service-extensions/xredis-tls-window-20fdccd7/.
+
+## 2026-11-30 Windows xredis TLS through WSL localhost
+
+The two native Windows observer executables matched the
+previous campaign byte for byte. They used the same core
+placement, rotated arm and window order, eight RESP3
+connections and the same fixed 48,000-offer TLS workload.
+The Redis 8.0.5 ELF also matched byte for byte. It ran on
+WSL2 Ubuntu 26.04.1 vCPU 1, with OpenSSL 3.5.5. The prior
+Redis fixture used QEMU/WHPX Ubuntu 24.04.5 and OpenSSL
+3.0.13, with its own recorded CPU placement.
+
+The Windows processes connected to the original WSL fixture
+port on 127.0.0.1. Windows identified wslrelay as the
+listener. No SSH process was used. The verified TLS leaf,
+peer PID, Redis run ID and command ledger matched the
+fixture. Both observers rejected missing trust, the wrong
+CA and the wrong hostname before sending any Redis command.
+
+Independent replay checked all 36 trials, 3,168,000
+scheduled offers, 1,568,538 exact replies and 1,599,462
+observer credit refusals. Every accepted request completed
+with a correct reply and without a deadline miss.
+
+| Arm | Successful requests/s at 64 / 256 credits | P99 at 64 / 256 credits (ms) |
+| --- | ---: | ---: |
+| xredis, one worker | 23,437 / 23,881 | 5.585 / 22.902 |
+| xredis, two workers | 23,157 / 22,989 | 7.879 / 26.425 |
+| Hiredis | 23,751 / 24,942 | 7.772 / 31.885 |
+
+The table reports medians of five two-second trials.
+P99 is measured from scheduled arrival for successful
+requests. The paired xredis/Hiredis goodput ratios at
+256 credits were repeatable at 0.978 and 0.931 for one
+and two workers. The paired tail comparisons exceeded
+the repeatability limits. At 256 credits the peer's
+main-thread CPU time was 1.008 seconds per nominal
+scheduled second in the median of each arm; that
+measurement includes connection setup and retirement.
+The fixture includes a heavily utilized Redis main
+thread, WSL forwarding, and different server runtime
+libraries from the QEMU comparison. Strict Windows
+capacity and tail acceptance remain open.
+
+The private Redis peer retired. Original compiler and
+runtime identities, listener evidence, raw per-offer
+traces, exact peer ledgers and replay are under
+D:/XRT-results/service-extensions/xredis-tls-wsl-loopback-b84579f2/.
