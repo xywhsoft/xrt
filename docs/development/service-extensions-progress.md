@@ -37547,3 +37547,48 @@ and strict release acceptance remain open.
 
 Terminal captures and replay are under
 D:/XRT-results/service-extensions/xcron-native-cpu-54754f77/.
+
+## 2026-11-30 Windows 10,000-peer shared QoS 2 with the expanded reference
+
+The Windows x64 comparison completed all six scheduled
+trials. Each trial used 9,991 idle peers, eight shared
+subscription members in two groups and one publisher.
+All six verified idle TCP, TLS 1.3, MQTT 5 CONNACK and
+the initial PING barrier. The same observer scheduled
+2,000 measured publications at 500/s after 128 warmup
+publications with both credit windows set to 16.
+
+xmqtt validated 6,000 confirmations, 12,000 exact
+deliveries and three final idle PING barriers. Delivery
+P99 was 4.969, 2.092 and 2.267 ms. Median confirmation
+throughput was 500.21/s and the median idle working
+set was 60.91 MiB.
+
+The expanded Mosquitto 2.1.2 build crossed the stock
+Windows poll limit in all three runs and reached the
+offer phase. The observer exited during that phase.
+The measured partial ledgers were as follows.
+
+| Trial | Sends | Confirmations | Verified deliveries |
+| --- | ---: | ---: | ---: |
+| 1 | 0 | 0 | 0 |
+| 2 | 0 | 0 | 0 |
+| 3 | 1 | 0 | 0 |
+
+The measured ledger starts after the warmup. It leaves
+warmup progress unresolved. Each reference trial lacks
+a final idle PING barrier and a completed timing row.
+The matched Windows tail still lacks a usable reference
+comparison. Build receipts, the archived runner and
+all partial rows passed independent replay.
+
+A diagnostic sweep with the same broker and observer
+binaries is running at 5, 25, 100 and 500 scheduled
+publications/s with zero warmup. Each broker keeps
+one 9,991-idle-peer cohort across the four workloads.
+The sweep isolates progress at lighter offered rates.
+The 500/s release comparison and strict acceptance
+remain open.
+
+Terminal evidence and replay are under
+D:/XRT-results/service-extensions/xmqtt-mosquitto-win-capacity-52a4c7a6/.
