@@ -32,9 +32,11 @@ topic and payload. MQTT 5 capability declarations cover the current QoS,
 retain, wildcard, shared subscription and subscription identifier limits.
 Wildcard filters support `+`, `#`, empty topic levels and the leading-dollar
 namespace rule. Each eligible connection receives one copy across overlapping
-ordinary filters. A zero `MaxWildcardNodes` disables wildcard subscriptions. Other values
-set the aggregate trie node limit. A wildcard filter can contain up to 128 topic
-levels. MQTT 5 shared subscriptions use the pair of share name and underlying
+ordinary filters. Live routing follows direct `+` and `#` edges and looks up
+literal child levels in the trie node's AVL index. All three kinds of node
+count toward `MaxWildcardNodes`. A zero limit disables wildcard subscriptions.
+A wildcard filter can contain up to 128 topic levels. MQTT 5 shared subscriptions
+use the pair of share name and underlying
 filter as the group. Each matching group independently selects one member
 with a round-robin cursor. A matching ordinary subscription can deliver a
 separate copy. Each group consumes subscription capacity and retires with its

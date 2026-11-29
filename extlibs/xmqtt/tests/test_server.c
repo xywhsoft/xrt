@@ -2809,28 +2809,31 @@ static void serverRoutingOom(void)
 	testRequire(xmqttServerSubscribeSession(&Session, XRT_BYTES_LITERAL("index-failure"),
 		(xbytesview){0}, 0, NULL, NULL) == 0, "successful subscription retry after OOM");
 	xmqttServerRemoveFilter(&Session.Links);
-	xallocationbudget* TrieBudget;
-	xallocationscope TrieScope = {0};
-	testRequire(xrtAllocationBudgetCreate(sizeof(xmqttserverwildnode) + 1, &TrieBudget) &&
-		xrtAllocationBudgetEnter(TrieBudget, &TrieScope), "trie node failpoint scope");
-	xmqttservertopic Filter = {.Key.Text = XRT_BYTES_LITERAL("x/y/+/#")};
-	xmqttservershard* Shard = xmqttServerWildcardShard(Fixture.Server, Filter.Key.Text);
-	uint8 Reason = xmqttServerAddWildcard(Fixture.Server, Shard, &Filter);
-	testRequire(xrtAllocationBudgetLeave(&TrieScope) && Reason == 0x83 && !Filter.Wildcard &&
-		!Shard->WildcardRoot.Children.Root && xmqttServerInfo(Fixture.Server, &Info) &&
-		!Info.WildcardNodes, "trie OOM prunes partial branch");
-	xallocationbudgetinfo TrieAllocation = {.Size = sizeof(TrieAllocation)};
-	testRequire(xrtAllocationBudgetInfo(TrieBudget, &TrieAllocation) &&
-		TrieAllocation.Rejections && !TrieAllocation.LiveBytes, "partial trie leaves no live allocations");
-	xrtClearError();
-	xrtAllocationBudgetFree(TrieBudget);
+	const xbytesview Patterns[] = {XRT_BYTES_LITERAL("x/y/+/#"), XRT_BYTES_LITERAL("+/y/#")};
+	for (size_t Index = 0; Index < sizeof(Patterns) / sizeof(Patterns[0]); ++Index) {
+		xallocationbudget* TrieBudget;
+		xallocationscope TrieScope = {0};
+		testRequire(xrtAllocationBudgetCreate(sizeof(xmqttserverwildnode) + 1, &TrieBudget) &&
+			xrtAllocationBudgetEnter(TrieBudget, &TrieScope), "trie node failpoint scope");
+		xmqttservertopic Filter = {.Key.Text = Patterns[Index]};
+		xmqttservershard* Shard = xmqttServerWildcardShard(Fixture.Server, Filter.Key.Text);
+		uint8 Reason = xmqttServerAddWildcard(Fixture.Server, Shard, &Filter);
+		testRequire(xrtAllocationBudgetLeave(&TrieScope) && Reason == 0x83 && !Filter.Wildcard &&
+			!xmqttServerHasChildren(&Shard->WildcardRoot) && xmqttServerInfo(Fixture.Server, &Info) &&
+			!Info.WildcardNodes, "trie OOM prunes partial branch");
+		xallocationbudgetinfo TrieAllocation = {.Size = sizeof(TrieAllocation)};
+		testRequire(xrtAllocationBudgetInfo(TrieBudget, &TrieAllocation) &&
+			TrieAllocation.Rejections && !TrieAllocation.LiveBytes, "partial trie leaves no live allocations");
+		xrtClearError();
+		xrtAllocationBudgetFree(TrieBudget);
+	}
 	unsigned char Deep[XMQTT_SERVER_MAX_WILDCARD_LEVELS + 1];
 	memset(Deep, '/', sizeof(Deep) - 1);
 	Deep[sizeof(Deep) - 1] = '#';
-	Filter.Key.Text = (xbytesview){Deep, sizeof(Deep)};
-	Shard = xmqttServerWildcardShard(Fixture.Server, Filter.Key.Text);
+	xmqttservertopic Filter = {.Key.Text = (xbytesview){Deep, sizeof(Deep)}};
+	xmqttservershard* Shard = xmqttServerWildcardShard(Fixture.Server, Filter.Key.Text);
 	testRequire(xmqttServerAddWildcard(Fixture.Server, Shard, &Filter) == 0x97 &&
-		!Shard->WildcardRoot.Children.Root && xmqttServerInfo(Fixture.Server, &Info) &&
+		!xmqttServerHasChildren(&Shard->WildcardRoot) && xmqttServerInfo(Fixture.Server, &Info) &&
 		!Info.WildcardNodes, "depth limit rolls back empty path");
 
 	xmqttservertargets Targets = {0};

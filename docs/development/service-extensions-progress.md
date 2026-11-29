@@ -38529,3 +38529,59 @@ awake hours and MQTT TCP/TLS 10.25 hours on each host. The task retired
 checking their hashes. The journal mount had 137,261,056 bytes free.
 The evidence is under
 D:/XRT-results/service-extensions/xredis-success-tail-217585c3/.
+
+## 2026-11-30 MQTT follows wildcard child edges directly
+
+The broker's wildcard trie stores the plus and hash edges directly.
+Literal sibling levels stay indexed in AVL trees. Each edge still uses
+a charged node. Inlining the level text address leaves an eight-byte
+increase per allocated node on x64, from 80 to 88 bytes. The 17 embedded
+roots add 136 bytes to a broker object. Deletion and partial-insertion
+rollback account for all three child types.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX passed the modular and server-only
+and dual-version single-header tests, the store tests, and the static
+and shared package consumers. The expanded OOM test covers a partial
+literal prefix and a partial leading-plus prefix. The Ubuntu single
+header passed ASan, UBSan and leak checks. Both hosts completed the
+independent checkpoint and restart suite and the 1,024-peer live quota
+fixture with ten replacements. The first Windows shared build hit a
+compiler allocation failure during parallel validation. A separate
+retry passed.
+
+A single-threaded route fixture calls the production wildcard collector
+and checks five matches per lookup. Each host ran seven interleaved
+trials with two identical stock controls and the candidate. Replay
+matched 84,000,000 lookups. The node counts were 12 for the one-device
+fixture and 3,078 for the 512-device fixture in all arms.
+
+| Host | One-device lookup P50 ratio | 512-device lookup P50 ratio |
+| --- | ---: | ---: |
+| Windows | 0.752 | 0.777 |
+| Ubuntu | 0.748 | 0.716 |
+
+Each ratio pairs the candidate with the mean of the two controls.
+The 512-device series met the repeatability limits on both hosts.
+The one-device ratios exceeded at least one limit on each host.
+
+The stock and candidate also passed the independent MQTT 5 and 3.1.1
+TCP and TLS peers. Each host ran five alternating pairs for exact,
+wildcard and shared MQTT 5 QoS 2 routes over TLS with eight
+subscribers, two broker workers and two observer workers. Replay
+reconciled 120,000 confirmations and 720,000 exact deliveries across
+60 trials. No measured publication was refused. All ingress ratios
+were within 0.1% of stock and met repeatability. The Windows paired
+delivery P99 ratios for exact and shared routing met repeatability at
+0.853 and 0.989. The other P99 and all P99.9 ratios exceeded the limits.
+The Windows shared broker CPU ratio was 1.167 with excess variation.
+
+Strict tail and release qualification remain open. The six active
+endurance prefixes replayed. Redis TLS reached about 34.2 awake hours
+per host. The MQTT TCP/TLS probes reached about 10.6 hours per host
+and bind to the a63805e6 broker build. The changed routing code still
+needs its own final endurance evidence.
+
+The guest's mirrored files were verified before retiring duplicate
+copies and its journal mount returned to 134,647,808 bytes available.
+Source snapshots, build and package receipts, benchmarks and replay
+are under D:/XRT-results/service-extensions/xmqtt-wildcard-edges-ca9e4a5c/.

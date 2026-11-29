@@ -14963,8 +14963,9 @@ struct xmqttserverwildnode {
 	xavlnode Sibling;
 	xavl Children;
 	xmqttserverwildnode* Parent;
+	xmqttserverwildnode *Plus, *Hash;
 	xmqttservertopic* Topic;
-	xbytesview Level;
+	size_t LevelSize; /* Bytes follow each allocated node. */
 };
 typedef struct xmqttservershard {
 	xrwlock Gate, RetainedGate;
@@ -15244,11 +15245,16 @@ static int xmqttServerCompareBytes(xbytesview Left, xbytesview Right)
 	return Order ? Order : (Left.Size > Right.Size) - (Left.Size < Right.Size);
 }
 
+static xbytesview xmqttServerNodeLevel(const xmqttserverwildnode* Node)
+{
+	return (xbytesview){(cbytes)(Node + 1), Node->LevelSize};
+}
+
 static int xmqttServerCompareLevel(const void* Data, const xavlnode* Sibling, ptr User)
 {
 	(void)User;
 	const xmqttserverwildnode* Node = (const xmqttserverwildnode*)Sibling;
-	return xmqttServerCompareBytes(*(const xbytesview*)Data, Node->Level);
+	return xmqttServerCompareBytes(*(const xbytesview*)Data, xmqttServerNodeLevel(Node));
 }
 
 /* Probe the table under shared locks. Both this comparator and AVL lookup
@@ -15278,20 +15284,39 @@ static ptr xmqttServerFindKey(const xavl* Index, uint64 Hash, xbytesview Key)
 	return xrtAVLFind(Index, &Probe, xmqttServerCompareKey, NULL);
 }
 
-static xmqttserverwildnode* xmqttServerFindLevel(const xmqttserverwildnode* Node, xbytesview Level)
+static xmqttserverwildnode* xmqttServerFindLiteral(const xmqttserverwildnode* Node, xbytesview Level)
 {
 	if (!Node->Children.Root) return NULL;
 	return (xmqttserverwildnode*)xrtAVLFind(&Node->Children, &Level, xmqttServerCompareLevel, NULL);
+}
+
+static xmqttserverwildnode** xmqttServerWildcardEdge(xmqttserverwildnode* Node, xbytesview Level)
+{
+	if (Level.Size != 1) return NULL;
+	if (Level.Data[0] == '+') return &Node->Plus;
+	if (Level.Data[0] == '#') return &Node->Hash;
+	return NULL;
+}
+
+static bool xmqttServerHasChildren(const xmqttserverwildnode* Node)
+{
+	return Node->Children.Root || Node->Plus || Node->Hash;
 }
 
 /* Unhook only unused, nonroot suffix nodes. An existing filter or sibling
  * branch retains its prefix, including after a partially failed insertion. */
 static void xmqttServerPruneWildcard(xmqttserver* Server, xmqttserverwildnode* Node)
 {
-	while (Node->Parent && !Node->Topic && !Node->Children.Root) {
+	while (Node->Parent && !Node->Topic && !xmqttServerHasChildren(Node)) {
 		xmqttserverwildnode* Parent = Node->Parent;
-		if (xrtAVLRemove(&Parent->Children, &Node->Level, xmqttServerCompareLevel, NULL) != &Node->Sibling)
+		xbytesview Level = xmqttServerNodeLevel(Node);
+		xmqttserverwildnode** Edge = xmqttServerWildcardEdge(Parent, Level);
+		if (Edge) {
+			if (*Edge != Node) abort();
+			*Edge = NULL;
+		} else if (xrtAVLRemove(&Parent->Children, &Level, xmqttServerCompareLevel, NULL) != &Node->Sibling) {
 			abort();
+		}
 		xrtFree(Node);
 		xrtAtomic32FetchSub(&Server->WildcardNodes, 1, XMEMORY_RELAXED);
 		Node = Parent;
@@ -15307,7 +15332,8 @@ static uint8 xmqttServerAddWildcard(xmqttserver* Server, xmqttservershard* Shard
 	while (Tail.Data) {
 		if (++Depth > XMQTT_SERVER_MAX_WILDCARD_LEVELS) goto Failed;
 		xbytesview Level = xmqttServerLevel(&Tail);
-		xmqttserverwildnode* Child = xmqttServerFindLevel(Node, Level);
+		xmqttserverwildnode** Edge = xmqttServerWildcardEdge(Node, Level);
+		xmqttserverwildnode* Child = Edge ? *Edge : xmqttServerFindLiteral(Node, Level);
 		if (!Child) {
 			if (!xmqttServerReserve(&Server->WildcardNodes, Server->Config.MaxWildcardNodes))
 				goto Failed;
@@ -15317,14 +15343,16 @@ static uint8 xmqttServerAddWildcard(xmqttserver* Server, xmqttservershard* Shard
 				Reason = 0x83;
 				goto Failed;
 			}
-			*Child = (xmqttserverwildnode){.Parent = Node};
+			*Child = (xmqttserverwildnode){.Parent = Node, .LevelSize = Level.Size};
 			unsigned char* Text = (unsigned char*)(Child + 1);
 			if (Level.Size) memcpy(Text, Level.Data, Level.Size);
-			Child->Level = (xbytesview){Text, Level.Size};
-			xrtAVLNodeInit(&Child->Sibling);
 			xrtAVLInit(&Child->Children);
-			if (xrtAVLInsert(&Node->Children, &Child->Sibling, &Level, xmqttServerCompareLevel, NULL, NULL) !=
-				&Child->Sibling) abort();
+			if (Edge) *Edge = Child;
+			else {
+				xrtAVLNodeInit(&Child->Sibling);
+				if (xrtAVLInsert(&Node->Children, &Child->Sibling, &Level, xmqttServerCompareLevel, NULL, NULL) !=
+					&Child->Sibling) abort();
+			}
 		}
 		Node = Child;
 	}
@@ -17302,7 +17330,7 @@ static void xmqttServerUnitTopics(xmqttserver* Server)
 {
 	while (Server->ShardCount) {
 		xmqttservershard* Shard = Server->Shards + --Server->ShardCount;
-		if (Shard->WildcardRoot.Children.Root || Shard->Topics.Root) abort();
+		if (xmqttServerHasChildren(&Shard->WildcardRoot) || Shard->Topics.Root) abort();
 		if (Server->Config.MaxRetainedTopics && Server->ShardCount < XMQTT_SERVER_TOPIC_SHARDS) {
 			xmqttServerClearRetained(Server, Shard);
 			xrtRWLockUnit(&Shard->RetainedGate);
@@ -18863,7 +18891,7 @@ static bool xmqttServerCollectWildcard(xmqttservertargets* Targets, const xmqtts
 	size_t Depth = 0;
 	struct Branch Current = {&Shard->WildcardRoot, Name};
 	for (;;) {
-		const xmqttserverwildnode* Hash = xmqttServerFindLevel(Current.Node, XRT_BYTES_LITERAL("#"));
+		const xmqttserverwildnode* Hash = Current.Node->Hash;
 		if (Hash && (!xmqttServerCollectFilter(Targets, Hash->Topic, Origin) ||
 			!xmqttServerCollectShares(Targets, Hash->Topic))) return false;
 		if (!Current.Tail.Data) {
@@ -18871,8 +18899,8 @@ static bool xmqttServerCollectWildcard(xmqttservertargets* Targets, const xmqtts
 				!xmqttServerCollectShares(Targets, Current.Node->Topic)) return false;
 		} else {
 			xbytesview Level = xmqttServerLevel(&Current.Tail);
-			const xmqttserverwildnode* Plus = xmqttServerFindLevel(Current.Node, XRT_BYTES_LITERAL("+"));
-			const xmqttserverwildnode* Literal = xmqttServerFindLevel(Current.Node, Level);
+			const xmqttserverwildnode* Plus = Current.Node->Plus;
+			const xmqttserverwildnode* Literal = xmqttServerFindLiteral(Current.Node, Level);
 			if (Plus && Literal) Deferred[Depth++] = (struct Branch){Plus, Current.Tail};
 			Current.Node = Literal ? Literal : Plus;
 			if (Current.Node) continue;
