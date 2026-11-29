@@ -36479,3 +36479,53 @@ All six measured runs are ongoing. The source-bound
 journals, replay and storage evidence are under
 D:/XRT-results/service-extensions/service-endurance-prefix-94f2960e/.
 The 72-hour and strict release requirements remain open.
+
+## 2026-11-29 xcron reuses two alternating rules within one dispatch wave
+
+Poll and Wait reuse the two most recent successful
+next-occurrence computations within the same sampled wall
+time. The cache is stored on the call stack. It compares
+rule masks and day-star flags. Existing heap keys retain
+the next time and registration order for every job.
+
+With two alternating rules, the recurrence calls per wave
+fell from 1,024 to two in the dense profile and from 64
+to two with 960 dormant jobs. One rule still uses one
+calculation. Four alternating rules exercised cache misses.
+The clock model checks A/B/A/B order when identical due
+times are followed by different next times, including equal
+masks with different day-star flags. The mixed-rule model,
+slot reuse, retirement and clock-fault cases passed.
+
+Seven same-clock paired trials per host and profile each
+checked 4,096 waves. Replay verified 719,552,512 callbacks
+across Windows and Ubuntu x64 QEMU/WHPX.
+
+| Profile | Windows paired finish P50 ratio | Ubuntu paired finish P50 ratio |
+| --- | ---: | ---: |
+| One due job | 1.000 | 1.000 |
+| 1,024 due jobs, one rule | 1.000 | 0.946 |
+| 1,024 due jobs, two rules | 0.306 | 0.334 |
+| 1,024 due jobs, four rules | 1.027 | 1.005 |
+| 64 alternating due jobs and 960 dormant | 0.338 | 0.320 |
+
+A native follow-up checked 48 waves per arm and profile,
+with both scheduler arms sharing each timer wake. The
+per-wave median candidate/stock finish ratios for two
+rules were 0.323 on Windows and 0.379 on Ubuntu. For
+one rule they were 1.029 and 1.004. Windows one-rule
+finish P95 reached 35.5 us for the candidate and 12.0 us
+for stock in that sample. The longest stock/stock
+comparison reached 960.7 us. The fixed-clock upper tails
+also exceeded repeatability limits. Strict native timing
+and release qualification remain open.
+
+The Windows modular and single-header suites passed.
+Ubuntu scheduler and clock regressions passed in optimized
+builds. The clock suite also passed ASan and UBSan with
+leak checking. Both hosts verified static and shared
+scheduler packages. Ordinary maturity and generated
+single-header parity passed.
+
+Source snapshots, raw traces, native SDKs and replay are at
+D:/XRT-results/service-extensions/xcron-mixed-recurrence-2ed3d85a/.

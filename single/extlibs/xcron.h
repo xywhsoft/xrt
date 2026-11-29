@@ -1239,11 +1239,21 @@ static bool xcronScheduleOrderedWave(const xcronscheduler* S, const xcronslot* F
     return true;
 }
 
+typedef struct xcronnext {
+    const xcronexpression* Rule;
+    xtime Next;
+} xcronnext;
+
+static bool xcronScheduleMatches(const xcronexpression* Known, const xcronexpression* Rule)
+{
+    return Known && Known->Flags == Rule->Flags &&
+        !memcmp(Known->Fields, Rule->Fields, sizeof(Rule->Fields));
+}
+
 static xcronschedulestatus xcronScheduleDue(xcronscheduler* S, xtime Now, xcronpoll* Result)
 {
     xcronpoll Report = {0};
-    const xcronexpression* Previous = NULL;
-    xtime Next = 0;
+    xcronnext Recent = {0}, Earlier = {0};
     while (S->Count) {
         xcronduejob Entry = S->Heap[0];
         if (Entry.Next > Now) break;
@@ -1252,27 +1262,34 @@ static xcronschedulestatus xcronScheduleDue(xcronscheduler* S, xtime Now, xcronp
         void* Context = Job->Context;
         /* Now and the scheduler dialect are fixed for the wave. Pending
          * expressions stay immutable while callbacks run. */
-        if (!Previous || Previous->Flags != Job->Expression.Flags ||
-            memcmp(Previous->Fields, Job->Expression.Fields, sizeof(Previous->Fields))) {
-            xcroncalendarstatus Search = xcronCalendarNext(&Job->Expression, Now, INT64_MAX,
-                XCRON_SEARCH_EXCLUSIVE, &Next, NULL);
-            if (Search == XCRON_CALENDAR_ERROR) return XCRON_SCHEDULE_ERROR;
-            Previous = Search == XCRON_CALENDAR_FOUND ? &Job->Expression : NULL;
+        xcronnext Match = Recent;
+        if (!xcronScheduleMatches(Match.Rule, &Job->Expression)) {
+            Match = Earlier;
+            if (!xcronScheduleMatches(Match.Rule, &Job->Expression)) {
+                xcroncalendarstatus Search = xcronCalendarNext(&Job->Expression, Now, INT64_MAX,
+                    XCRON_SEARCH_EXCLUSIVE, &Match.Next, NULL);
+                if (Search == XCRON_CALENDAR_ERROR) return XCRON_SCHEDULE_ERROR;
+                Match.Rule = Search == XCRON_CALENDAR_FOUND ? &Job->Expression : NULL;
+            }
+            if (Match.Rule) {
+                Earlier = Recent;
+                Recent = Match;
+            }
         }
-        if (Previous) {
+        if (Match.Rule) {
             if (!Report.Count && S->Count > 1 &&
                 (S->OrderedWave || xcronScheduleOrderedWave(S, Job))) {
                 /* Equal future deadlines preserve the validated order until a job is added or removed. */
                 S->OrderedWave = true;
                 for (uint32 I = 0; I < S->Count; ++I) {
-                    S->Heap[I].Next = Next;
+                    S->Heap[I].Next = Match.Next;
                     const xcronslot* Pending = &S->Jobs[S->Heap[I].Slot];
                     Pending->Callback(Pending->Context);
                 }
                 Report.Count = S->Count;
                 break;
             }
-            Entry.Next = Next;
+            Entry.Next = Match.Next;
             xcronScheduleDown(S, 0, Entry);
         } else {
             xcronScheduleRemoveSlot(S, Entry.Slot);

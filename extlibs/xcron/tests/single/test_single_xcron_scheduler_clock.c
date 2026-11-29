@@ -435,19 +435,22 @@ static void testDistinctRecurrences(void)
         {XRT_STR_LITERAL("0 * * * * *"), XRT_STR_LITERAL("* * * * * *"), 60000, 61000},
     };
     for (size_t I = 0; I < sizeof(Cases) / sizeof(*Cases); ++I) {
-        begin(Cases[I].Due - 1, 40.0);
-        clockjob First = {.Marker = 1}, Second = {.Marker = 2};
-        add(Cases[I].First, &First);
-        add(Cases[I].Second, &Second);
+        beginScheduler(Cases[I].Due - 1, 40.0, 4, XCRON_SECONDS6);
+        clockjob Jobs[] = {{.Marker = 1}, {.Marker = 2}, {.Marker = 3}, {.Marker = 4}};
+        add(Cases[I].First, &Jobs[0]);
+        add(Cases[I].Second, &Jobs[1]);
+        add(Cases[I].First, &Jobs[2]);
+        add(Cases[I].Second, &Jobs[3]);
         xcronpoll Result;
+        const unsigned FirstWave[] = {1, 2, 3, 4};
         Clock.Wall = Cases[I].Due;
         testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
-            report(Result, 2, Cases[I].Next) && Clock.Called == 2 &&
-            Clock.Trace[0] == 1 && Clock.Trace[1] == 2, "equal due times preserve distinct recurrences");
+            report(Result, 4, Cases[I].Next) && Clock.Called == 4 &&
+            !memcmp(Clock.Trace, FirstWave, sizeof(FirstWave)), "interleaving preserves distinct recurrences");
         Clock.Wall = Cases[I].Next;
         testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
-            Result.Count == 1 && Clock.Called == 3 && Clock.Trace[2] == 2,
-            "only the earlier recurrence fires next");
+            Result.Count == 2 && Clock.Called == 6 && Clock.Trace[4] == 2 && Clock.Trace[5] == 4,
+            "only the two jobs with the earlier recurrence fire next");
         end();
     }
 }
