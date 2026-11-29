@@ -35242,3 +35242,62 @@ variation limits and these runs leave strict TCP acceptance open.
 The exact source archive, binaries, fixture results, raw
 samples and independent replay are under
 D:/XRT-results/service-extensions/xrpc-sixteen-ready-records-f7591e88/.
+
+## 2026-11-29 Ubuntu xredis TLS submission queue and worker placement
+
+The Ubuntu x64 QEMU/WHPX campaign compared the instrumented
+stock client, a bounded submission-prefix detach, the same
+stock binary with separate generator and network worker CPUs,
+and the pinned Hiredis 1.3.0 TLS observer. The compiled Redis
+and XRT inputs match mainline 27445cca. The detach variant
+takes one gate acquisition for at most WorkRequests queued
+requests and applies the normal FIFO, cancellation, deadline
+and close checks outside the gate. The observer records the
+start of processing each dequeued request in both variants.
+
+Both shared xredis observers used CPUs 2 and 5. The split arm
+verified generator CPU 2 and worker CPU 5 before starting its
+connections. The private Redis 8.0.5 fixture ran on CPU 1
+with verified TLS 1.3 AES-128-GCM and RESP3. The origin
+MQTT TLS workload continued on its separate guest CPU mask.
+The benchmark used eight connections, one xredis worker,
+a 1,024-request window and three GETs per SET with 1 KiB values.
+Each arm completed one warmup and five three-second measured
+trials at 12,000 fixed scheduled calls/s.
+
+Replay matched 24 trials, 768,000 exact replies, the independent
+Redis command ledger and 33,888 request-phase records. It also
+verified request counts and the fixed split affinity proof.
+
+| Arm | P99, us | P99.9, us | Process CPU, us per reply | Ingest gate acquisitions |
+| --- | ---: | ---: | ---: | ---: |
+| Control | 927.2 | 1,418.0 | 131.51 | 107,387 |
+| Bounded detach | 1,079.1 | 1,868.5 | 130.07 | 71,121 |
+| Split CPUs | 1,635.0 | 6,285.4 | 130.40 | 106,549 |
+| Hiredis | 676.4 | 1,167.6 | 83.33 | — |
+
+The table gives medians of the five measured trial values.
+The bounded detach reduced paired ingest gate acquisitions
+by 33.9% and process CPU per reply by 1.0%, both repeatably.
+All paired throughput ratios met repeatability near 1.000.
+Every paired P99 and P99.9 ratio exceeded the variation
+limits. The control/Hiredis process CPU ratio of 1.578 met
+repeatability. CPU is measured for the whole observer process.
+
+For the slowest 1% of sampled requests, the median per-trial
+mean publication-to-dequeue times were 415 us for control,
+488 us for detach and 990 us for split. Median final RESP
+feed costs were between 0.6 and 1.2 us. The measured setup
+does not establish a repeatable tail gain from reducing gate
+acquisitions or choosing this fixed CPU split.
+
+The initial diagnostic build selected an event API absent
+from this module closure. The successful affinity handshake
+uses an atomic completion flag during setup. The private
+Redis peer retired after capture. Both Redis TLS endurance
+runs had about 21.7 verified awake hours. All four fixed
+MQTT TCP and TLS runs had about 22 to 23 verified minutes.
+Performance and strict release acceptance remain open.
+
+Exact builds, traces, command ledger, and independent replay
+are under D:/XRT-results/service-extensions/xredis-worker-queue-27445cca/.
