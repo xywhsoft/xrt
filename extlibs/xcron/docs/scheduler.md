@@ -49,11 +49,12 @@ The dispatched APP callback controls execution cost.
 Dispatch reuses a successful next-time calculation for adjacent due jobs
 with equal compiled rule masks and day-star flags in the same wave.
 Each job advances its own deadline and invokes its callback with its own
-context. When the entire heap has the same due time and rule and is
-already in registration order, the scheduler advances the wave in place.
-Advancing this wave preserves the order, so the scheduler can reuse the
-check until a job is added or removed. The wave uses the same heap storage
-and next-time calculation.
+context. When the whole heap is in registration order, all jobs are due at
+the same time, and at most two rules agree on the next time, the scheduler
+advances the wave in place. Later waves reuse that order and check each
+rule's next time once. Adding or removing a job, or a divergence between
+the next times, invalidates the saved order. The wave uses the same heap
+storage and allocates no additional per-job state.
 
 See [the two drive paths](../examples/scheduler/main.c),
 [APP-owned worker dispatch](../examples/executor/main.c), and

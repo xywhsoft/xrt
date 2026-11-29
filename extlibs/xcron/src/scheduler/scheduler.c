@@ -27,12 +27,14 @@ struct xcronscheduler {
     xcronduejob* Heap;
     /* A live slot points into Heap. A vacant slot links the free list. */
     uint32* Positions;
+    /* An ordered, equal-deadline heap remembers its other rule. For a
+     * uniform wave this is the root's rule, and NULL means unverified. */
+    const xcronexpression* WaveRule;
     uint32 Capacity;
     uint32 Count;
     uint32 Free;
     uint32 Serial;
     xcrondialect Dialect;
-    bool OrderedWave;
     bool Driving;
     bool HasWaiter;
     xevent Wake;
@@ -103,7 +105,7 @@ static void xcronScheduleRemoveSlot(xcronscheduler* S, uint32 Slot)
     S->Jobs[Slot] = (xcronslot){0};
     S->Positions[Slot] = S->Free;
     S->Free = Slot;
-    S->OrderedWave = false;
+    S->WaveRule = NULL;
 }
 
 XCRON_API bool xcronSchedulerCreate(size_t Capacity, xcrondialect Dialect, xcronscheduler** Output)
@@ -160,7 +162,7 @@ XCRON_API bool xcronSchedulerAdd(xcronscheduler* S, xstrview Text, xcroncallback
     S->Jobs[Slot] = (xcronslot){.Expression = Expression, .Callback = Callback,
         .Context = Context};
     xcronScheduleUp(S, S->Count++, (xcronduejob){Next, Serial, Slot});
-    S->OrderedWave = false;
+    S->WaveRule = NULL;
     *Output = ((uint64)Serial << 32) | ((uint64)Slot + 1);
     return true;
 }
@@ -190,8 +192,24 @@ static bool xcronScheduleMatches(const xcronexpression* Known, const xcronexpres
         !memcmp(Known->Fields, Rule->Fields, sizeof(Rule->Fields));
 }
 
+static bool xcronScheduleCommonNext(const xcronexpression* Rule, xtime Now, xtime Expected, xcronnext* Second)
+{
+    xtime Next;
+    if (xcronCalendarNext(Rule, Now, INT64_MAX, XCRON_SEARCH_EXCLUSIVE, &Next, NULL) != XCRON_CALENDAR_FOUND)
+        return false;
+    /* The heap path can reuse this lookup if the two rules diverge. */
+    *Second = (xcronnext){Rule, Next};
+    return Next == Expected;
+}
+
 static bool xcronScheduleOrderedWave(xcronscheduler* S, xtime Now, xcronnext First, xcronnext* Second)
 {
+    const xcronexpression* WaveRule = S->WaveRule;
+    if (WaveRule) {
+        if (xcronScheduleCommonNext(WaveRule, Now, First.Next, Second)) return true;
+        S->WaveRule = NULL;
+        return false;
+    }
     xtime Due = S->Heap[0].Next;
     if (S->Heap[S->Count - 1].Next != Due) return false;
     uint32 Serial = S->Heap[0].Serial;
@@ -205,15 +223,9 @@ static bool xcronScheduleOrderedWave(xcronscheduler* S, xtime Now, xcronnext Fir
             if (!xcronScheduleMatches(Second->Rule, Rule)) return false;
             continue;
         }
-        xtime Next;
-        if (xcronCalendarNext(Rule, Now, INT64_MAX, XCRON_SEARCH_EXCLUSIVE, &Next, NULL) != XCRON_CALENDAR_FOUND)
-            return false;
-        /* The normal heap path can reuse this lookup if either rule diverges. */
-        *Second = (xcronnext){Rule, Next};
-        if (Next != First.Next) return false;
+        if (!xcronScheduleCommonNext(Rule, Now, First.Next, Second)) return false;
     }
-    /* Only identical rules guarantee that later deadlines keep agreeing. */
-    S->OrderedWave = Second->Rule == NULL;
+    S->WaveRule = Second->Rule ? Second->Rule : First.Rule;
     return true;
 }
 
@@ -245,7 +257,7 @@ static xcronschedulestatus xcronScheduleDue(xcronscheduler* S, xtime Now, xcronp
         }
         if (Match.Rule) {
             if (!Report.Count && S->Count > 1 &&
-                (S->OrderedWave || xcronScheduleOrderedWave(S, Now, Match, &Earlier))) {
+                (S->WaveRule == Match.Rule || xcronScheduleOrderedWave(S, Now, Match, &Earlier))) {
                 /* Equal next deadlines preserve the verified order for this wave. */
                 for (uint32 I = 0; I < S->Count; ++I) {
                     S->Heap[I].Next = Match.Next;

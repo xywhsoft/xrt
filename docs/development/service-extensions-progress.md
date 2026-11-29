@@ -38361,3 +38361,56 @@ The archived matching source bytes were used where the checkout
 differed only in line endings. The previous receipts, snapshot
 equivalence, raw captures, live checkpoints and replay are under
 D:/XRT-results/service-extensions/xmqtt-pressure-batched-7d89cf97/.
+
+## 2026-11-30 xcron reuses the validated order of mixed waves
+
+After a uniform or two-rule wave advances in place, the scheduler retains
+one rule reference. A later mixed wave recalculates both next times and
+can advance without rescanning every entry. Adding or removing a job or
+finding different next times invalidates the order. The divergent heap
+path can reuse the second rule's calculated next time.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX passed the modular and single-header
+suites and the static and shared scheduler package consumers. The Ubuntu
+scheduler and scripted-clock tests passed ASan, UBSan and leak checks.
+The clock suite verifies order and next occurrences after registration
+and slot reuse for uniform and mixed waves. The mixed regressions also
+failed independently when each add, remove or next-time check was
+disabled in a private Windows build. The ordinary maturity check passed.
+
+The three-arm fixture shares calendar and XRT code and uses two copies of
+the 18aa5698 scheduler as controls. It verified each group of 1,024
+callbacks in registration order and checked the next deadline. Seven
+fixed-clock trials per host and rule profile and 192 native timer waves
+per host yielded 265,420,800 verified callbacks. The mixed fixed-clock
+completion P50 ratios against the mean of the controls were 0.450 on
+Windows and 0.531 on Ubuntu. Both passed the 3% relative MAD and 6%
+inner-range limits. The uniform, divergent and four-rule completion P50
+ratios stayed between 0.987 and 1.037 across both hosts. The mixed
+fixed-clock completion P99 ratios failed repeatability on both hosts.
+
+| Host | P99 to first callback, control A / candidate / control B in us | P99 to Poll completion, same order in us |
+| --- | ---: | ---: |
+| Windows | 68.6 / 33.7 / 220.9 | 103.7 / 481.2 / 442.9 |
+| Ubuntu | 33.5 / 4.0 / 29.9 | 41.5 / 20.3 / 34.0 |
+
+The live timings start at each Poll after a shared timer wake. The
+candidate's median interval between first and last callbacks was
+4.8 us on Windows and 5.8 us on Ubuntu, about twice the controls.
+The earlier first callback still brought the live completion medians
+down to 6.5 us from 8.9 and 9.3 us on Windows, and to 7.7 us from
+9.8 and 10.6 us on Ubuntu. In the Windows sample, the two longest
+candidate completions had delays in different phases. One spent
+475.4 us before the first callback, while the other spent
+516.3 us between the first and last. Native P99/P99.9 repeatability
+and strict release remain open.
+
+Matching archived mirrors were verified before retiring eight old guest
+archives and the 1,080 duplicate source files from this stage. The
+guest's journal mount had 140,189,696 bytes available afterward.
+All six current endurance prefixes replayed successfully. Redis TLS
+had about 33.5 awake hours per host and MQTT TCP/TLS about 9.9.
+
+Inputs, compiler logs, package results, raw timing samples, invalidation
+checks and replay are under
+D:/XRT-results/service-extensions/xcron-cached-mixed-wave-18aa5698/.

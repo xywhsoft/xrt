@@ -488,45 +488,48 @@ static void testMixedOrderedWaves(void)
     end();
 }
 
-static void testReusedSlotWaveOrder(void)
+static void testReusedSlotWaveOrder(bool Mixed)
 {
-    beginScheduler(10500, 40.0, 4, XCRON_SECONDS6);
+    beginScheduler(10500, 40.0, 5, XCRON_SECONDS6);
     const xstrview EverySecond = XRT_STR_LITERAL("* * * * * *");
-    clockjob Jobs[] = {{.Marker = 1}, {.Marker = 2}, {.Marker = 3}, {.Marker = 4}, {.Marker = 5}};
-    xcronjobid Ids[4];
-    for (unsigned I = 0; I < 4; ++I)
-        testRequire(xcronSchedulerAdd(Clock.Scheduler, EverySecond, recordCallback, &Jobs[I], &Ids[I]),
+    const xstrview Limited = XRT_STR_LITERAL("11,12,13,14 * * * * *");
+    clockjob Jobs[] = {{.Marker = 1}, {.Marker = 2}, {.Marker = 3}, {.Marker = 4}, {.Marker = 5},
+        {.Marker = 6}};
+    xcronjobid Ids[5];
+    for (unsigned I = 0; I < 5; ++I)
+        testRequire(xcronSchedulerAdd(Clock.Scheduler, Mixed && I % 2 ? Limited : EverySecond,
+            recordCallback, &Jobs[I], &Ids[I]),
             "register equal-deadline job before slot reuse");
     xcronpoll Result;
     Clock.Wall = 11000;
     testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
-        report(Result, 4, 12000) && Clock.Called == 4, "dispatch the original ordered wave");
+        report(Result, 5, 12000) && Clock.Called == 5, "dispatch the original ordered wave");
 
-    testRequire(xcronSchedulerRemove(Clock.Scheduler, Ids[1]), "remove the second job");
+    testRequire(xcronSchedulerRemove(Clock.Scheduler, Ids[2]), "remove a job without removing either rule");
     Clock.Wall = 12000;
-    const unsigned Survivors[] = {1, 3, 4};
+    const unsigned Survivors[] = {1, 2, 4, 5};
     testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
-        report(Result, 3, 13000) && Clock.Called == 7 &&
-        !memcmp(Clock.Trace + 4, Survivors, sizeof(Survivors)),
+        report(Result, 4, 13000) && Clock.Called == 9 &&
+        !memcmp(Clock.Trace + 5, Survivors, sizeof(Survivors)),
         "removing a job preserves callback order after an ordered wave");
-    add(EverySecond, &Jobs[4]);
+    add(EverySecond, &Jobs[5]);
 
     Clock.Wall = 13000;
-    const unsigned Expected[] = {1, 3, 4, 5};
+    const unsigned Expected[] = {1, 2, 4, 5, 6};
     testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
-        report(Result, 4, 14000) && Clock.Called == 11 &&
-        !memcmp(Clock.Trace + 7, Expected, sizeof(Expected)),
+        report(Result, 5, 14000) && Clock.Called == 14 &&
+        !memcmp(Clock.Trace + 9, Expected, sizeof(Expected)),
         "equal deadlines dispatch in registration order after heap slot reuse");
     end();
 }
 
-static void testAddedRuleToOrderedWave(void)
+static void testAddedRuleToOrderedWave(bool Mixed)
 {
     beginScheduler(58999, 40.0, 3, XCRON_SECONDS6);
     const xstrview EverySecond = XRT_STR_LITERAL("* * * * * *");
     clockjob First = {.Marker = 1}, Second = {.Marker = 2}, Third = {.Marker = 3};
     add(EverySecond, &First);
-    add(EverySecond, &Second);
+    add(Mixed ? XRT_STR_LITERAL("0,1,2,59 * * * * *") : EverySecond, &Second);
     xcronpoll Result;
     Clock.Wall = 59000;
     testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
@@ -684,8 +687,10 @@ int main(void)
     testWaiterFailure();
     testDistinctRecurrences();
     testMixedOrderedWaves();
-    testReusedSlotWaveOrder();
-    testAddedRuleToOrderedWave();
+    testReusedSlotWaveOrder(false);
+    testReusedSlotWaveOrder(true);
+    testAddedRuleToOrderedWave(false);
+    testAddedRuleToOrderedWave(true);
     testLastInstant();
     testMixedScheduler(XCRON_UNIX5);
     testMixedScheduler(XCRON_SECONDS6);
