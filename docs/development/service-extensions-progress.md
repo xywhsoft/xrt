@@ -37592,3 +37592,54 @@ remain open.
 
 Terminal evidence and replay are under
 D:/XRT-results/service-extensions/xmqtt-mosquitto-win-capacity-52a4c7a6/.
+
+## 2026-11-30 xrpc TCP arrival groups of one and eight records
+
+The same tagged TCP APP and both existing execution
+paths ran with one or eight records per observer
+write. Both profiles used 32 connections, a total
+of 64,000 scheduled records/s, 128 outstanding
+records per connection, two executor workers and
+two native observer shards. The four APP arms
+rotated through every arrival position twice. The
+order of group sizes alternated across eight pairs.
+The only observer schedule changes were the
+test-specific group size and corresponding native
+period. Both profiles verify the same JSON-RPC
+records with the same APP binary.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX ran serially.
+Replay checked 32 trials, 4,096,000 exact replies,
+each APP request and executor job count, and the
+timing streams from the independent socket peers.
+The inline arms recorded zero executor jobs.
+
+| Host | Records per write | Combined verified calls/s | Duplex executor jobs, median | Duplex executor P99, ms | Duplex executor send-to-reply P99, ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | 1 | 63,976 | 31,444.5 | 5.843 | 5.091 |
+| Windows | 8 | 63,999 | 4,064 | 0.384 | 0.370 |
+| Ubuntu | 1 | 63,719 | 14,463 | 168.904 | 167.624 |
+| Ubuntu | 8 | 63,595 | 8,182 | 130.238 | 122.485 |
+
+Quantiles are medians of per-trial quantiles.
+All four throughput series met repeatability.
+The one/eight paired P99 and send-to-reply P99
+series exceeded the variation limits in every arm.
+The difference persists in the measurement from
+actual send, which includes TCP and APP scheduling.
+On Windows the executor accepted almost eight
+times as many jobs for one-record writes. The
+APP groups records already returned by the socket.
+
+The Windows APP used CPUs 8 and 9, with observers
+on 10 and 11. Ubuntu used vCPUs 0 and 1 for the
+APP and 2 and 3 for the observers. A post-run
+host reading found four allowed host logical CPUs
+for the six-vCPU Ubuntu guest. Live MQTT workloads
+continued during this diagnostic. Strict TCP
+performance and release acceptance remain open.
+Ordinary xrpc maturity passed.
+
+Binaries, raw timing, terminal manifests and replay
+are under
+D:/XRT-results/service-extensions/xrpc-tcp-offer-depth-a5a0e97b/.
