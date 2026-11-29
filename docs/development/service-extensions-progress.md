@@ -36638,3 +36638,69 @@ pilot logs are under
 D:/XRT-results/service-extensions/xcron-three-arm-f9e61579/.
 Ordinary maturity passed. Strict scheduler tail and release
 acceptance remain open.
+
+## 2026-11-30 xredis TLS fixed-arrival comparison through 48,000 offers/s
+
+The xredis TLS observers retained the verified e6cd0804 build
+inputs, which match master at 4619696d. Hiredis 1.3.0 and
+the two OpenSSL runtime identities matched the previous
+comparison. A private Redis 8.0.5 peer ran on Ubuntu x64
+QEMU/WHPX vCPU 1. Windows ran its observers on CPUs 3 and 5
+through a dedicated SSH relay. Ubuntu used vCPUs 2 and 5 and
+guest loopback. The Windows and Ubuntu runs were sequential.
+
+Each arm had eight RESP3 connections, 64 measured request
+credits, verified TLS 1.3 AES-128-GCM and a three-GETs-per-SET
+mix with 1 KiB values. At 12,000, 24,000 and 48,000 scheduled
+offers/s, one xredis worker, two xredis workers and the
+nonblocking Hiredis reactor ran in all six orders, with one
+warmup and five two-second measurements per arm. A final
+12,000-offer trial per arm opened fresh connections after
+the higher-rate workload. Both TLS clients rejected missing
+trust material, a wrong CA and a wrong hostname without
+changing the peer command ledger.
+
+Offline replay checked 114 trials and every assigned arrival
+time. All 5,183,550 accepted requests had exact replies. The
+432,450 refusals were charged to the observer's full credit
+window, with no command execution for those offers. There
+were no corrupted replies or deadline misses. Each trial
+matched the independent peer command delta. The low-rate
+recheck recorded 22 refusals in the Windows one-worker arm
+and zero in the other five host/arm combinations.
+
+The table uses medians of the five measured trials at 48,000
+offers/s. Latencies cover successful requests from scheduled
+arrival through completion. CPU includes the generator.
+
+| Host | Arm | Successful requests/s | Refused offers | P99 us | P99.9 us | CPU us per reply |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | xredis, one worker | 35,242 | 26.52% | 2,962 | 3,700 | 43.91 |
+| Windows | xredis, two workers | 34,756 | 27.55% | 2,975 | 3,785 | 46.28 |
+| Windows | Hiredis | 39,342 | 17.96% | 2,693 | 3,675 | 23.94 |
+| Ubuntu | xredis, one worker | 47,733 | 0.55% | 1,392 | 2,393 | 40.41 |
+| Ubuntu | xredis, two workers | 47,743 | 0.53% | 1,889 | 2,664 | 41.26 |
+| Ubuntu | Hiredis | 48,000 | 0.00% | 373 | 690 | 20.83 |
+
+At 48,000 offers/s, the paired Windows goodput ratios to
+Hiredis were repeatable at 0.896 and 0.863 for one and two
+workers. The paired Ubuntu ratios were 0.997 and 0.996.
+Ubuntu process CPU ratios were repeatable at 1.940 and
+1.980. The two-worker Ubuntu P99.9 ratio met the variation
+limits at 3.722. Both Ubuntu P99 ratios exceeded the
+variation limits. The two-worker Windows P99 ratio was
+repeatable at 1.105. These results apply to the 64-credit
+window and the recorded network path and CPU placement.
+
+The initial guest scratch path under /dev/shm disappeared
+between SSH sessions while its service was still live.
+The fixture service was retired and the campaign completed
+on a separate tmpfs under the existing guest mount. The
+private Redis process and Windows relay retired normally.
+The ongoing Redis and MQTT endurance processes continued.
+The three comparator tooling tests and ordinary xredis
+maturity passed. Strict performance acceptance remains open.
+
+Build inputs, public peer identities, raw traces, command
+ledgers and replay are under
+D:/XRT-results/service-extensions/xredis-tls-frontier-4619696d/.
