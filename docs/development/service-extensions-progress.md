@@ -35602,3 +35602,47 @@ Ordinary xrpc maturity passed.
 Exact inputs, observer builds, raw call and timer samples,
 and replay are under
 D:/XRT-results/service-extensions/xrpc-idle-observer-wait-8139dbf8/.
+
+## 2026-11-29 current xredis process and reply-loss recovery replay
+
+The four probes compiled clean 041cd620 sources with
+separate TCP and TLS selections. Those xredis and XRT
+inputs match the current 86818d9d endurance product code.
+Native Windows connected to the WSL controller and Redis
+peer over loopback. Native Ubuntu used a QEMU/WHPX
+guest-local controller and Redis peer. Both used exactly
+the same pinned Redis 8.0.5 executable. Every fixture
+owned its Redis processes.
+
+The 20 reply-loss cases forwarded zero through four bytes
+of the real INCR reply after a binary ECHO. Partial integers
+yielded PROTOCOL. Whole-reply boundaries yielded
+DISCONNECTED for the outstanding request. A complete
+integer stayed available as a retained result. Outstanding
+commands retained MAY_HAVE_EXECUTED. The independent Redis
+ledger observed exactly one INCR and value 1 before and
+after reconnect in every case. Exactly one observer
+connection remained after the probe retired.
+
+The eight process replacements held a BLPOP and a 48-byte
+mutation queued behind a second BLPOP on the Tracking
+connection. The independent ledger confirmed the mutation
+was still queued when Redis died. The replacement recorded
+zero BLPOP and INCR executions. The original shared pool
+and subscription session recovered. A fresh Tracking
+connection verified its invalidation, and each cycle
+validated 16 pipelined binary replies. Four edited-
+subscription cases verified and retired the final desired
+channel. Both legs of TLS reply-loss used verified TLS 1.3
+AES-128-GCM. Each TLS restart rejected an unrelated CA
+before reconnecting to the renewed trusted certificate.
+
+The first external verifier expected an empty command
+table at the untrusted peer. The original fixture had
+passed and recorded the expected observer INFO. The
+corrected verifier checks for INFO alone and replayed all
+28 cases successfully. Build receipts, Redis identities,
+pilot failure logs and replay are under
+D:/XRT-results/service-extensions/xredis-current-recovery-041cd620/.
+Ordinary maturity passed. Matched performance, the
+ongoing 72-hour TLS runs and strict acceptance remain open.
