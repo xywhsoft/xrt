@@ -35354,3 +35354,43 @@ modules in every manifest.
 Raw build receipts, running-journal snapshots,
 package and consumer replays, and the six capacity reports
 are under D:/XRT-results/service-extensions/xmqtt-fixed-sdk-b9e9c525/.
+
+## 2026-11-29 xmqtt TLS client SDK interoperability
+
+The current 660036ab compiler and fixture inputs equal
+the packaged b9e9c525 inputs. The only intervening Git
+change is the previous validation record. Native Windows
+x64 and Ubuntu x64 QEMU/WHPX each built 16 relocated
+consumer programs. Both platforms exercised the combined
+static and shared SDKs and a consumer-selected single
+header with TLS resumption, MQTT 3.1.1 and RSA identity.
+The base client static and shared kits each ran the TLS
+resumption probe and APP sample. The consumer replays
+checked the packaged library hashes, PE imports, ELF
+dependencies and Linux shared library resolution.
+
+The independent SSL peer checked all three client
+connection factories with MQTT 5 and 3.1.1. Each
+platform passed 216 TLS 1.2 and 1.3 case executions,
+including server authentication, mutual authentication,
+hostname and trust refusals, absent client certificates,
+and client identities from an unrelated CA. Successful
+probe connections completed QoS 0, 1 and 2 and authenticated
+shutdown. Negative cases exposed no MQTT CONNECT.
+
+Each platform also passed 180 TLS 1.3 resumption cases.
+The wire peer verified true resumption, mandatory-
+resumption refusal, verified full-handshake fallback,
+and refusal of mismatched names, ALPN or expired tickets
+before a second MQTT exchange. The resumed TLS connection
+exchanged a fresh MQTT CONNECT and QoS 1 publication.
+Seventeen separate successful runs per platform exercised
+the two documented APP samples. The fixtures generated
+certificates and private keys in temporary directories.
+
+Independent replay matched the case results, binaries,
+copied headers and fixtures to 155 archived Git inputs.
+The raw data and checked Ubuntu archive are under
+D:/XRT-results/service-extensions/xmqtt-client-tls-sdk-660036ab/.
+Matched performance, 72-hour qualification and strict
+release acceptance remain open.
