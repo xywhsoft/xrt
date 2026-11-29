@@ -35973,3 +35973,69 @@ remain open.
 Source and probe digests, raw traces, replay and
 endurance prefix receipts are under
 D:/XRT-results/service-extensions/xredis-tls-read-phases-dd70f178/.
+
+## 2026-11-29 MQTT 5 TLS fan-out with live authenticated idle peers
+
+The TLS broker APP can set its comparison connection
+limit from 1 to 10,000. The benchmark authenticates each
+idle peer with the same CA, DNS name and pinned leaf as
+the active observer. It verifies every MQTT 5 CONNACK
+and uses PING barriers before and after the timed load.
+Idle TLS connections and their warmup are outside the
+timed interval. Both brokers use the same total
+connection limit.
+
+The exact base archive and three edited example and
+benchmark files built on Windows x64 and Ubuntu x64
+QEMU/WHPX. Both rejected six invalid connection limits.
+The independent limit probe admitted three trusted TLS
+peers, rejected a fourth and a wrong leaf pin, and
+confirmed that all three admitted peers still answered
+PING. Mosquitto 2.1.2 used its pinned executable and
+OpenSSL library hashes on each host.
+
+The comparison used 991 idle peers, eight subscribers,
+one publisher and one thousand TLS 1.3 AES-128-GCM
+connections. Both brokers used two CPUs and an
+independent two-CPU observer budget with two workers.
+MQTT 5 QoS 2 used 128-byte payloads and windows of 16.
+Three alternating pairs per profile yielded 34 complete
+trials out of 36, 112,000 confirmed publications and
+536,000 byte-verified deliveries.
+
+| Host | Offers/s and route | Complete xmqtt / Mosquitto | Confirmed/s xmqtt / Mosquitto | Delivery P99 ms xmqtt / Mosquitto |
+| --- | --- | ---: | ---: | ---: |
+| Windows | 2,000 wildcard | 3 / 1 | 1,999.5 / 652.8 | 3.294 / 4,093.265 |
+| Windows | 2,000 shared | 3 / 3 | 2,000.3 / 604.6 | 1.009 / 4,581.921 |
+| Ubuntu | 2,000 wildcard | 3 / 3 | 1,998.8 / 1,998.5 | 9.166 / 12.342 |
+| Ubuntu | 2,000 shared | 3 / 3 | 1,999.8 / 1,999.3 | 3.605 / 7.983 |
+| Windows | 500 wildcard | 3 / 3 | 500.2 / 498.8 | 2.710 / 35.830 |
+| Windows | 500 shared | 3 / 3 | 500.2 / 500.0 | 2.172 / 15.053 |
+
+The table gives medians of complete runs. The Windows
+Mosquitto wildcard runs that stopped early issued
+3,474 and 3,903 of 4,000 scheduled offers. At 500/s
+both brokers sustained the schedule. The idle
+resident sizes in the Windows wildcard 500/s cohort
+were 11.00 and 37.70 MiB for xmqtt and Mosquitto.
+In the Ubuntu wildcard 2,000/s cohort they were
+8.43 and 26.26 MiB.
+
+The first Ubuntu pilot started with elevated privilege.
+Mosquitto dropped privileges and could not read the
+temporary TLS identity. The final campaign ran under
+the credential owner with the same executable and
+private file permissions. The evidence retains the
+failed pilot. Other endurance jobs continued on both
+hosts. These measured cohorts use three pairs per
+profile. Strict performance acceptance remains open.
+
+Both 10,000-connection campaigns started at 500
+scheduled offers/s. The Ubuntu test process tree uses
+a 768 MiB memory ceiling in the shared guest. First
+results and full native startup receipts are captured
+separately from the completed 1,000-connection stage.
+
+Compiler receipts, capacity probes, raw reports
+and replay are under
+D:/XRT-results/service-extensions/xmqtt-idle-tls-fc6848ab/.

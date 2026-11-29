@@ -573,6 +573,14 @@ RSA-PSS and CA/DNS verification. The report verifies the authenticated
 connection count and keeps hashes of the public CA and leaf.
 [Mosquitto listener TLS options](https://mosquitto.org/man/mosquitto-conf-5.html).
 
+Add `--idle-peers 991` to the eight-subscriber, one-publisher
+profile to hold 1,000 simultaneous MQTT 5 connections. The runner
+authenticates the idle peers with the same CA, hostname and leaf. It
+verifies every CONNACK and sends a PING to every idle peer before and
+after the load.
+Both brokers use the same total connection limit. Allow enough file
+descriptors for the requested connections on Linux.
+
 Repeat with `--qos 0` and `--qos 1` for the corresponding MQTT flows.
 TLS handshakes finish before the measured interval. Broker process CPU
 includes connection setup and warmup. Both brokers use the same observer

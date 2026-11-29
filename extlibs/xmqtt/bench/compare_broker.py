@@ -226,8 +226,13 @@ def run_observer(args, port, workload):
     return result
 
 
+def verify_tls_profile(peer, leaf):
+    if peer.version() != "TLSv1.3" or peer.cipher()[0] != TLS_CIPHER or peer.getpeercert(binary_form=True) != leaf:
+        raise ValueError("negotiated TLS profile or leaf certificate differs")
+
+
 @contextmanager
-def idle_connections(port, count):
+def idle_connections(port, count, tls_context=None, tls_leaf=None):
     if not count:
         yield lambda: None
         return
@@ -244,15 +249,24 @@ def idle_connections(port, count):
         for start in range(0, count, 64):
             first = len(peers)
             for index in range(start, min(start + 64, count)):
-                peer = stack.enter_context(socket.create_connection(endpoint, timeout=5))
-                # Repeated 10,000-peer trials must release local ports on teardown.
-                peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
-                peer.sendall(connect_packet(5, f"compare-idle-{index}".encode("ascii")))
+                try:
+                    peer = stack.enter_context(socket.create_connection(endpoint, timeout=5))
+                    # Repeated 10,000-peer trials must release local ports on teardown.
+                    peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
+                    if tls_context is not None:
+                        peer = stack.enter_context(tls_context.wrap_socket(peer, server_hostname="localhost"))
+                        verify_tls_profile(peer, tls_leaf)
+                    peer.sendall(connect_packet(5, f"compare-idle-{index}".encode("ascii")))
+                except (OSError, ValueError) as error:
+                    raise RuntimeError(f"idle peer {index + 1}/{count} setup failed: {error}") from error
                 peers.append(peer)
-            for peer in peers[first:]:
-                kind, remaining = read(peer, 2)
-                if kind != 0x20 or not 3 <= remaining < 128 or read(peer, remaining)[:2] != b"\0\0":
-                    raise RuntimeError("idle peer did not receive a successful MQTT 5 CONNACK")
+            for index, peer in enumerate(peers[first:], start=first):
+                try:
+                    kind, remaining = read(peer, 2)
+                    if kind != 0x20 or not 3 <= remaining < 128 or read(peer, remaining)[:2] != b"\0\0":
+                        raise ValueError("expected successful MQTT 5 CONNACK")
+                except (OSError, AssertionError, ValueError) as error:
+                    raise RuntimeError(f"idle peer {index + 1}/{count} CONNACK failed: {error}") from error
         ping(peers)
         yield lambda: ping(peers)
 
@@ -307,15 +321,14 @@ def run_sample(args, implementation, workload, directory):
                         with socket.create_connection(("127.0.0.1", port), timeout=0.1 if tls else 0.05) as peer:
                             if tls:
                                 with args.tls_context.wrap_socket(peer, server_hostname="localhost") as secure:
-                                    if (secure.version() != "TLSv1.3" or secure.cipher()[0] != TLS_CIPHER
-                                            or secure.getpeercert(binary_form=True) != args.tls_leaf):
-                                        raise ValueError("negotiated TLS profile or leaf certificate differs")
+                                    verify_tls_profile(secure, args.tls_leaf)
                             break
                     except (ConnectionError, TimeoutError):
                         pass
                 time.sleep(0.01)
             time.sleep(0.05)
-            with idle_connections(port, args.idle_peers) as verify_idle:
+            with idle_connections(port, args.idle_peers, args.tls_context if tls else None,
+                                  args.tls_leaf if tls else None) as verify_idle:
                 cpu, idle_rss, _ = usage(broker.pid)
                 start_time = time.perf_counter()
                 result = run_observer(args, port, workload)
@@ -386,7 +399,7 @@ def main():
     parser.add_argument("--publishers", type=int, choices=range(1, 9), metavar="1..8", default=1,
                         help="publishing connections sharing the reliable arrival schedule")
     parser.add_argument("--idle-peers", type=int, default=0,
-                        help="hold and verify this many additional plaintext MQTT 5 connections")
+                        help="hold and verify this many additional MQTT 5 connections")
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--tls-credentials", type=Path, metavar="DIRECTORY",
                         help="use the same CA and localhost test identity for both brokers")
@@ -398,8 +411,6 @@ def main():
     if args.idle_peers < 0 or any(args.idle_peers + peers + args.publishers > 10000
                                 for _, peers, _ in args.workload):
         parser.error("idle peers and workload peers must fit 10,000 total connections")
-    if args.idle_peers and args.tls_credentials:
-        parser.error("--idle-peers requires a plaintext comparison")
     if args.subscriber_window is not None and not args.qos:
         parser.error("--subscriber-window requires QoS 1 or 2")
     if args.publishers > 1 and not args.qos:
