@@ -37643,3 +37643,39 @@ Ordinary xrpc maturity passed.
 Binaries, raw timing, terminal manifests and replay
 are under
 D:/XRT-results/service-extensions/xrpc-tcp-offer-depth-a5a0e97b/.
+
+## 2026-11-30 Windows shared QoS 2 offered-rate sweep with 10,000 connections
+
+Both native brokers reused their source-bound binaries
+and held 9,991 authenticated idle peers during four
+successive shared QoS 2 workloads. Eight active peers
+formed two groups and one publisher supplied a four-
+second fixed arrival schedule with zero warmup. Both
+cohorts verified the initial and final idle PING
+barriers. The two CPU budgets, TLS 1.3 profile and
+credit windows matched the previous 500/s comparison.
+
+| Scheduled publications/s | xmqtt confirmed / delivered | Expanded Mosquitto confirmed / delivered | Mosquitto outcome |
+| --- | ---: | ---: | --- |
+| 5 | 20 / 40 | 20 / 40 | Completed |
+| 25 | 100 / 200 | 100 / 200 | Completed at 12.39 confirmed/s |
+| 100 | 400 / 800 | 114 / 228 | Offer phase ended after 130 sends |
+| 500 | 2,000 / 4,000 | 105 / 208 | Offer phase ended after 120 sends |
+
+At 5 scheduled publications/s, delivery P99 was
+13.44 ms for xmqtt and 106.44 ms for Mosquitto.
+At 25/s, the corresponding P99 values were
+13.46 ms and 4.127 s. The 25/s Mosquitto sample
+completed by draining beyond the offer interval.
+The xmqtt 500/s sample sustained 500.22 confirmed/s
+with a delivery P99 of 1.604 ms.
+
+Replay matched the original executable digests, the
+current runner, all complete acknowledgement counts
+and every partial offer ledger. The ordered sweep
+uses one trial per rate and broker. It establishes
+capacity behavior for these cohorts. The repeated
+Windows tail and strict release gates remain open.
+
+The fixture, terminal captures and replay are under
+D:/XRT-results/service-extensions/xmqtt-win-shared-rate-ad949174/.
