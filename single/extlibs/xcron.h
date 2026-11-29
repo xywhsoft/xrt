@@ -1245,22 +1245,6 @@ XCRON_API bool xcronSchedulerRemove(xcronscheduler* S, xcronjobid Job)
     return true;
 }
 
-static bool xcronScheduleOrderedWave(const xcronscheduler* S, const xcronslot* First)
-{
-    if (S->Heap[S->Count - 1].Next != S->Heap[0].Next) return false;
-    uint32 Serial = S->Heap[0].Serial;
-    for (uint32 I = 1; I < S->Count; ++I) {
-        const xcronduejob* Entry = &S->Heap[I];
-        const xcronslot* Job = &S->Jobs[Entry->Slot];
-        if (Entry->Next != S->Heap[0].Next || Entry->Serial <= Serial ||
-            Job->Expression.Flags != First->Expression.Flags ||
-            memcmp(Job->Expression.Fields, First->Expression.Fields, sizeof(First->Expression.Fields)))
-            return false;
-        Serial = Entry->Serial;
-    }
-    return true;
-}
-
 typedef struct xcronnext {
     const xcronexpression* Rule;
     xtime Next;
@@ -1270,6 +1254,33 @@ static bool xcronScheduleMatches(const xcronexpression* Known, const xcronexpres
 {
     return Known && Known->Flags == Rule->Flags &&
         !memcmp(Known->Fields, Rule->Fields, sizeof(Rule->Fields));
+}
+
+static bool xcronScheduleOrderedWave(xcronscheduler* S, xtime Now, xcronnext First, xcronnext* Second)
+{
+    xtime Due = S->Heap[0].Next;
+    if (S->Heap[S->Count - 1].Next != Due) return false;
+    uint32 Serial = S->Heap[0].Serial;
+    for (uint32 I = 1; I < S->Count; ++I) {
+        const xcronduejob* Entry = &S->Heap[I];
+        if (Entry->Next != Due || Entry->Serial <= Serial) return false;
+        Serial = Entry->Serial;
+        const xcronexpression* Rule = &S->Jobs[Entry->Slot].Expression;
+        if (xcronScheduleMatches(First.Rule, Rule)) continue;
+        if (Second->Rule) {
+            if (!xcronScheduleMatches(Second->Rule, Rule)) return false;
+            continue;
+        }
+        xtime Next;
+        if (xcronCalendarNext(Rule, Now, INT64_MAX, XCRON_SEARCH_EXCLUSIVE, &Next, NULL) != XCRON_CALENDAR_FOUND)
+            return false;
+        /* The normal heap path can reuse this lookup if either rule diverges. */
+        *Second = (xcronnext){Rule, Next};
+        if (Next != First.Next) return false;
+    }
+    /* Only identical rules guarantee that later deadlines keep agreeing. */
+    S->OrderedWave = Second->Rule == NULL;
+    return true;
 }
 
 static xcronschedulestatus xcronScheduleDue(xcronscheduler* S, xtime Now, xcronpoll* Result)
@@ -1300,9 +1311,8 @@ static xcronschedulestatus xcronScheduleDue(xcronscheduler* S, xtime Now, xcronp
         }
         if (Match.Rule) {
             if (!Report.Count && S->Count > 1 &&
-                (S->OrderedWave || xcronScheduleOrderedWave(S, Job))) {
-                /* Equal future deadlines preserve the validated order until a job is added or removed. */
-                S->OrderedWave = true;
+                (S->OrderedWave || xcronScheduleOrderedWave(S, Now, Match, &Earlier))) {
+                /* Equal next deadlines preserve the verified order for this wave. */
                 for (uint32 I = 0; I < S->Count; ++I) {
                     S->Heap[I].Next = Match.Next;
                     const xcronslot* Pending = &S->Jobs[S->Heap[I].Slot];

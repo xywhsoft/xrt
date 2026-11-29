@@ -455,6 +455,39 @@ static void testDistinctRecurrences(void)
     }
 }
 
+static void testMixedOrderedWaves(void)
+{
+    beginScheduler(1999, 40.0, 4, XCRON_SECONDS6);
+    const xstrview Limited = XRT_STR_LITERAL("2,3,4 * * * * *");
+    const xstrview EverySecond = XRT_STR_LITERAL("* * * * * *");
+    clockjob Jobs[] = {{.Marker = 1}, {.Marker = 2}, {.Marker = 3}, {.Marker = 4}};
+    for (unsigned I = 0; I < 4; ++I) add(I % 2 ? EverySecond : Limited, &Jobs[I]);
+
+    const unsigned Ordered[] = {1, 2, 3, 4};
+    xcronpoll Result;
+    for (xtime Due = 2000; Due <= 4000; Due += 1000) {
+        Clock.Wall = Due;
+        Clock.Called = 0;
+        testRequire(xcronSchedulerWait(Clock.Scheduler, 0, &Result) == XCRON_SCHEDULE_DISPATCHED &&
+            report(Result, 4, Due + 1000) && Clock.Called == 4 &&
+            !memcmp(Clock.Trace, Ordered, sizeof(Ordered)), "shared deadlines preserve mixed callback order");
+    }
+
+    Clock.Wall = 5000;
+    Clock.Called = 0;
+    testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
+        report(Result, 2, 6000) && Clock.Called == 2 && Clock.Trace[0] == 2 && Clock.Trace[1] == 4,
+        "the slower rule keeps its own deadline after shared waves");
+
+    const unsigned Late[] = {2, 4, 1, 3};
+    Clock.Wall = 62000;
+    Clock.Called = 0;
+    testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
+        report(Result, 4, 63000) && Clock.Called == 4 && !memcmp(Clock.Trace, Late, sizeof(Late)),
+        "catch-up preserves the original due-time order when deadlines meet again");
+    end();
+}
+
 static void testReusedSlotWaveOrder(void)
 {
     beginScheduler(10500, 40.0, 4, XCRON_SECONDS6);
@@ -650,6 +683,7 @@ int main(void)
     testClockFailure();
     testWaiterFailure();
     testDistinctRecurrences();
+    testMixedOrderedWaves();
     testReusedSlotWaveOrder();
     testAddedRuleToOrderedWave();
     testLastInstant();

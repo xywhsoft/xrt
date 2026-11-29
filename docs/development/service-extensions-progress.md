@@ -38162,3 +38162,54 @@ qualification remain open. Ordinary xrpc maturity passed.
 
 Source and binary receipts, native digests and both platform captures
 are under D:/XRT-results/service-extensions/xrpc-tcp-writes-16fcac58/.
+
+## 2026-11-30 xcron advances mixed jobs when their deadlines agree
+
+An ordered wave can update its heap entries in place when each entry has
+the same due time and both cron rules compute the same next time from
+the wave's wall-clock sample. This keeps registration order for the
+callbacks and avoids a heap sift per job. A divergent next time or a
+third rule uses the normal heap path. The fallback can reuse the second
+rule's calendar result. Only the identical-rule case caches eligibility
+across waves.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX passed the modular and single-header
+xcron test suites and the static and shared scheduler consumers. The
+Ubuntu scheduler and scripted-clock tests passed ASan, UBSan and leak
+checks. The targeted test covered recurring shared deadlines, divergence
+and convergence after a forward clock step. The reference model still
+covered 2,048 lifecycle transitions per dialect.
+
+Seven fixed-clock trials per host and rule profile rotated the same
+1,024 callbacks through two previous-scheduler instances and the
+candidate. Every wave checked callback order and the next time. The
+fixed-clock replay covered 264,241,152 callbacks. These ratios use the
+paired candidate and mean of the two controls.
+
+| Host | Alternating rules Poll finish P50 ratio | Alternating rules thread CPU P50 ratio | Uniform finish P50 ratio | Divergent finish P50 ratio | Four-rule finish P50 ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | 0.110 | 0.113 | 1.000 | 1.028 | 1.051 |
+| Ubuntu | 0.092 | 0.095 | 1.015 | 1.001 | 1.034 |
+
+The fixed-clock alternating-rule median finish ratio met repeatability
+on both hosts. The corresponding P99 series exceeded the variation
+limits, including the control comparisons. The divergent fixture uses
+a scripted wall-clock jump for each recorded wave. The four-rule
+fallback's completion median was slower in both hosts.
+
+The two-rule sequence also ran 120 measured waves per host with a shared
+native timer wake. Replay verified another 737,280 callbacks and the
+capture's hashes. Times below start at each scheduler's Poll after that
+wake. A wave validation pass precedes its first callback.
+
+| Host | First callback P99, control A / candidate / control B in us | Last callback P99, same order in us |
+| --- | ---: | ---: |
+| Windows | 4.0 / 18.9 / 6.0 | 417.2 / 20.8 / 202.3 |
+| Ubuntu | 6.1 / 19.6 / 5.9 | 146.1 / 25.7 / 135.3 |
+
+The short native runs show the cost at the first callback and the
+improvement at the last. Native tail repeatability and strict xcron
+release remain open. The ordinary maturity checks passed.
+
+Source identity, sanitizer and package logs, raw timings and replay
+are under D:/XRT-results/service-extensions/xcron-mixed-wave-5dcecf27/.
