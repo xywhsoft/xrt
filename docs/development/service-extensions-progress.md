@@ -36076,3 +36076,45 @@ performance acceptance remain open.
 Raw reports, runtime hashes, idle and delivery ledgers,
 and independent replay are under
 D:/XRT-results/service-extensions/xmqtt-idle-tls-fc6848ab/.
+
+## 2026-11-29 xrpc SDKs after inline admission workspace
+
+Windows x64 and Ubuntu x64 QEMU/WHPX packaged the
+current xrpc and XRT compiler inputs from eeb5df83.
+The source archive fingerprint replay matched all
+57 compiled sources per host, including the inline
+single-item encoding workspace change. On Ubuntu
+the existing source snapshot was checked against
+the exact Git archive, with newline normalization
+for the two retained edited text files.
+
+Both hosts verified four SDK kits, static and shared
+for xrpc and xrpc_examples. The four consumers ran
+from relocated directories containing spaces with
+116 isolated headers per host. The base xrpc package
+retains the protocol boundary, and the examples
+profile supplies the socket and executor sources.
+The relocated shared APPs resolved their own XRT and
+xrpc libraries. Linux consumers ran unprivileged.
+
+The independent wire observer passed for the static,
+shared and single-header TCP worker APP on each host.
+The results were identical across all six executables.
+The current fixture verified 14 cases per mode,
+nine duplex-only cases, framed batches and shared
+read buffering. Its 32-peer pressure probe verified
+7,936 replies per mode while isolating the blocked
+peer. The oversized peer count was rejected.
+
+The first Windows build hit a compiler allocation
+failure. The retry reused fingerprint-matching
+objects and performed fresh verification and relocation
+in a separate output directory. The first replay
+expected 12 cases from an older observer; the final
+replay matches all current fixture fields. The ordinary
+maturity check passed. The strict TCP tail and release
+gates remain open.
+
+SDK artifacts, build and linkage receipts, exact wire
+results, and independent replay are under
+D:/XRT-results/service-extensions/xrpc-package-eeb5df83/.
