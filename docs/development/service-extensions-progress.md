@@ -36816,3 +36816,42 @@ The private Redis peer retired. Original compiler and
 runtime identities, listener evidence, raw per-offer
 traces, exact peer ledgers and replay are under
 D:/XRT-results/service-extensions/xredis-tls-wsl-loopback-b84579f2/.
+
+## 2026-11-30 Paho C recovers xmqtt QoS 2 across broker restarts
+
+Native Windows x64 and Ubuntu x64 QEMU/WHPX built the
+xmqtt checkpoint broker from d8b60835 and the independent
+synchronous Paho C 1.3.15 peer from the pinned archive.
+The Paho probe and Python runner are in the interoperability
+test directory. They cover TCP-to-TCP, TCP-to-WebSocket and
+WebSocket-to-TCP without a client-side state file.
+
+For each path a Paho client establishes a persistent MQTT 5
+QoS 2 subscription. A separate Paho publisher waits for both
+PUBCOMP completions while the subscriber is offline. The
+runner terminates the broker and confirms the checkpoint has
+two queued deliveries. A new Paho client receives
+Session Present and both binary payloads in order without
+sending another SUBSCRIBE. After another broker termination,
+Paho again receives Session Present and observes an empty
+receive queue on the live connection.
+
+Offline replay verified all 24 Paho process runs, the 12
+recovered payloads and 24 checkpoint images. The stored
+session key stayed constant through each path, the queued
+image contained both exact payloads, and the drained and
+verified images contained no delivery records. The initial
+TCP-only pilot also completed on both platforms.
+
+The runner binds each test broker to a private loopback
+listener and reaps it. The native Ubuntu broker and peer
+finished successfully. Four verified duplicate guest
+artifacts released 22,704,371 bytes after mirroring. MQTT
+TCP and TLS endurance supervisors and their journals
+continued with unchanged process IDs and journal inodes.
+
+Ordinary maturity passed. This adds recovery interoperability
+evidence. Performance and 72-hour acceptance remain open.
+The source-bound builds, raw images and independent replay
+are under
+D:/XRT-results/service-extensions/xmqtt-paho-checkpoint-d8b60835/.

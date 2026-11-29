@@ -1,4 +1,27 @@
-# MQTT client interoperability
+# MQTT interoperability
+
+## Paho C against a restarting xmqtt broker
+
+Build [paho_checkpoint_probe.c](paho_checkpoint_probe.c) with the synchronous
+Eclipse Paho MQTT C 1.3.15 library (`paho-mqtt3c`). The optional upstream
+source archive SHA-256 is
+`60ce2cfdc146fcb81c621cb8b45874d2eb1d4693105d048f60e31b8f3468be90`.
+Use the xmqtt [checkpoint broker example](../../examples/server/checkpoint.c)
+with TCP and WebSocket support. Run both executables on the same host.
+
+```
+python3 extlibs/xmqtt/tests/interop/run_server_paho_checkpoint.py /path/to/checkpoint-broker /path/to/paho-checkpoint-probe out/broker/paho-checkpoint
+```
+
+The three cases keep the subscriber's MQTT 5 session across TCP-to-TCP,
+TCP-to-WebSocket and WebSocket-to-TCP recovery. Paho verifies the broker's
+QoS 2 SUBACK for a persistent subscription. A separate Paho client completes two QoS 2
+publications while the subscriber is offline. The runner terminates the
+broker, checks the stored deliveries, and starts a fresh broker. A new Paho
+connection observes Session Present and receives the ordered binary payloads
+without re-subscribing. A further restart confirms the same session with no
+duplicate deliveries. The output holds the generated test checkpoint images
+and a report with binary hashes.
 
 ## Explicit Session recovery with a real broker
 
