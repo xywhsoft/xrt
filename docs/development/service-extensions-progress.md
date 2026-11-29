@@ -35394,3 +35394,51 @@ The raw data and checked Ubuntu archive are under
 D:/XRT-results/service-extensions/xmqtt-client-tls-sdk-660036ab/.
 Matched performance, 72-hour qualification and strict
 release acceptance remain open.
+
+## 2026-11-29 xmqtt full QoS 2 credit across connection reset and resume
+
+The current Broker SDK inputs match b9e9c525. Native
+Windows x64 and the Ubuntu x64 QEMU/WHPX guest each ran
+the static, shared and single-header samples with two
+network workers and 10,000 simultaneous MQTT 5 connections.
+The clean-session fixture held all 16,384 aggregate delivery
+credits, verified the full-quota refusal, reset one recipient
+and refilled exactly 256 credits on its replacement. It
+repeated the reset, verified 256 healthy exchanges and
+drained all 16,128 surviving deliveries in order. The reset
+to confirmed healthy-exchange times across the three modes
+were 0.213 to 0.299 ms on Windows and 0.415 to 1.653 ms
+in the Ubuntu guest.
+
+The peer now also exercises a full persistent recipient.
+After its TCP reset, a distinct client occupies the returned
+connection slot. The offline session still causes quota
+refusals both for aggregate admission and for a topic that
+routes only to the saved recipient. After reconnect, the
+peer receives Session Present and the original PUBREL.
+Its PUBCOMP releases credit for a confirmed healthy exchange.
+The observer then drains all 16,384 original deliveries and
+checks for duplicate wire traffic with PING barriers.
+
+All three linkage modes passed the persistent fixture at
+66 connections per platform. The dynamic SDK passed it
+at 10,000 connections on both platforms. The time from
+sending the resumed PUBCOMP to the verified healthy
+exchange was 0.185 ms on Windows and 0.231 ms in Ubuntu.
+The initial Linux pilot passed the expiry-independent
+session recovery and its first healthy exchange. Its next
+burst could outrun the single released credit while another
+worker processed PUBCOMP. The final fixture drains the
+backlog before beginning the 256-exchange health check.
+The witness slot may retire after TCP EOF, so the resume
+probe bounds and retries transport-level admission refusal.
+
+Both native CI definitions include the 66-peer persistent
+scenario alongside the clean-session test. Local workflow
+parsing and ordinary maturity passed. Independent replay
+matched 16 final reports to the broker binaries and exact
+peer sources. The reports, pilot failure and host archive
+are under D:/XRT-results/service-extensions/xmqtt-sdk-quota-10000-fd7c2b6d/.
+These observations cover admission and credit retirement.
+Matched release throughput and tail repeatability remain
+open, along with 72-hour and strict release acceptance.
