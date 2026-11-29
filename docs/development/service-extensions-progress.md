@@ -35301,3 +35301,56 @@ Performance and strict release acceptance remain open.
 
 Exact builds, traces, command ledger, and independent replay
 are under D:/XRT-results/service-extensions/xredis-worker-queue-27445cca/.
+
+## 2026-11-29 xmqtt SDK validation after persistent-delivery repair
+
+The exact b9e9c525 Git archive was built with GNU -O2 on
+native Windows x64 and Ubuntu x64 in the QEMU/WHPX guest.
+Generated declarations and amalgamations were checked on
+both platforms. Compared to the prior SDK replay at
+66e847db, all 180 compiler inputs of the base client kit
+match. Each combined kit has 209 compiler inputs, with only
+the broker's server.c changed. The combined build includes
+the close-time persistent session transition from da8da5d3.
+
+Each platform passed four package checks covering the base
+and combined static and shared SDKs, with 144 headers
+relocated. Twelve packaged sample processes and six
+single-header programs were rebuilt and exercised. Live
+module mappings confirmed that the shared TLS samples
+loaded their local XRT and xmqtt libraries. The independent
+TLS peer recovered the same eight MQTT frames from static
+and shared samples on each platform.
+
+Independent replay counted 155 client wire case executions,
+66 broker handshake and routing checks, 12 enhanced
+authentication paths and 30 recoveries per platform. The
+combined static, shared and single-header broker programs
+each passed checkpoint recovery involving TCP, TLS, WS
+and WSS. The recovered state included bidirectional QoS 2,
+session/message expiry, delayed Wills and clean-start
+replacement. The replay resolved 463 observed archive
+inputs per platform to the pinned Git blobs.
+
+All six broker configurations admitted 1,024 concurrent
+connections and refused one excess connection. Each reused
+ten retired connection slots with zero replacement refusals.
+The observer checked two reliable-delivery quota refusals,
+atomic fan-out admission, credit reclamation on PUBCOMP and
+257 drained reliable deliveries. An independent client
+completed 256 validated healthy exchanges in each of the
+baseline, saturated and recovered phases of every run.
+
+The pressure runs verify bounded admission and recovery.
+Matched throughput and repeatable P99/P99.9, the four
+72-hour mixed-load runs on the repaired MQTT sources, and
+strict release acceptance remain open. Running-journal
+replay verified 41 to 42 awake minutes in each repaired
+MQTT run and about 22 awake hours in both Redis TLS runs.
+The maturity checker passed its normal invocation for all
+four manifests. Strict mode still reports developing
+modules in every manifest.
+
+Raw build receipts, running-journal snapshots,
+package and consumer replays, and the six capacity reports
+are under D:/XRT-results/service-extensions/xmqtt-fixed-sdk-b9e9c525/.
