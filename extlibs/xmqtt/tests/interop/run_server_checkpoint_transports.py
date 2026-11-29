@@ -146,13 +146,13 @@ def probe_expiry(program, credentials, image, mode, context):
                     assert (session_keys(image)[client_id] == old_key) == early
                     if early:
                         assert received_publish(replacement, 0x3a, name, VALUE) == packet_id
-                        before_ack = image.stat().st_mtime_ns
+                        before_ack = image.read_bytes()
                         replacement.sendall(frame(0x40, packet_id))
                     barrier(replacement)
                     if early:
                         # PINGRESP can precede the independent journal writer.
                         deadline = time.monotonic() + 6
-                        while image.stat().st_mtime_ns == before_ack:
+                        while image.read_bytes() == before_ack:
                             assert time.monotonic() < deadline, "missing durable outgoing ACK"
                             time.sleep(0.02)
                         data = image.read_bytes()

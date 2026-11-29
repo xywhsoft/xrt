@@ -35126,3 +35126,61 @@ Strict scheduler tail acceptance remains open.
 Journal, raw samples, verified guest archive, current-source
 builds and replay are under
 D:/XRT-results/service-extensions/xcron-wave-loop-225448d2/.
+
+## 2026-11-29 MQTT persistent delivery during transport closure
+
+The transport close callback previously set OutgoingStopped
+before acquiring the persistent session gate and publishing
+the offline transition. The reliable route reservation
+could observe an online session with stopped output in that
+interval, acknowledge the publication and omit its durable
+queue record. The fix publishes the transport stop and the
+persistent session state under the same gate.
+
+A diagnostic checkpoint Broker paused the subscriber's
+close callback at the timer-cancellation boundary. A
+publisher on the other worker submitted one exact QoS 1
+publication in the window. Three WS and three WSS cases
+per host reproduced the missing record before the fix.
+The six corresponding fixed cases per host committed
+one keyed record before releasing the callback. A fresh
+TCP connection recovered the same publication and completed
+its ACK. Replay verified all 24 cases and program hashes.
+The original intermittent Ubuntu timeout did not capture
+the checkpoint state needed to identify its exact cause.
+
+The new single-header regression failed against the
+original broker and passed after the fix. The native
+Windows and Ubuntu QEMU/WHPX modular and single-header
+broker suites passed, as did the MQTT 5.0 and 3.1.1 TCP
+and TLS peers, enhanced authentication and cross-transport
+checkpoint recovery. The Ubuntu single-header store
+fixture passed ASan, UBSan and leak checking.
+
+The original Ubuntu full checkpoint suite timed out
+waiting for the file modification timestamp during a
+Session Expiry override. A focused comparison observed
+11 atomic replacements whose bytes changed while the
+timestamp stayed equal, across six expiry runs on the
+previous and fixed brokers. The checkpoint peer now
+compares the actual image bytes. Each host then passed
+the full 73-field checkpoint report and the four
+transport-specific expiry cases with the corrected peer.
+
+The four da8da5d3 TCP and TLS mixed-load candidates were
+rebuilt from the exact commit archive. Each host passed
+short smoke runs and separately rejected the owned-broker
+process-stop fault runs. The Windows and Ubuntu supervisors
+started fresh 72-hour TCP and TLS intervals with both
+client and broker roles. Initial independent replay
+verified 120.24 / 85.04 seconds for Windows / Ubuntu TCP
+and 80.25 / 65.11 seconds for Windows / Ubuntu TLS. Older
+running candidates retain their own journals and identities.
+Matched performance, final endurance and strict release
+remain open.
+
+Controlled traces, final receipts and replay are under
+D:/XRT-results/service-extensions/xmqtt-close-window-9debb93c/.
+Current long-run start receipts, native build identities
+and fault cases are under
+D:/XRT-results/service-extensions/xmqtt-close-endurance-da8da5d3/.

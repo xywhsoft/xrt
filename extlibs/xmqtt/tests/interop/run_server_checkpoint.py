@@ -1216,9 +1216,10 @@ def verify_session_expiry_transactions(program, directory):
         peer.sendall(frame(0xe0, bytes((reason, 5, 0x11)) + expiry.to_bytes(4, "big")))
         expect_disconnect(peer)
 
+    # Atomic replacement can leave the modification timestamp unchanged.
     def wait_file_change(previous):
         deadline = time.monotonic() + 5
-        while image.stat().st_mtime_ns == previous:
+        while image.read_bytes() == previous:
             assert time.monotonic() < deadline, "session close reached no checkpoint"
             time.sleep(0.02)
 
@@ -1254,7 +1255,7 @@ def verify_session_expiry_transactions(program, directory):
     with broker(program, mode, image, "600", crash=True) as address:
         with persistent(address, second, True) as peer:
             assert state(second)[:2] == (1, 60000)
-            before = image.stat().st_mtime_ns
+            before = image.read_bytes()
             close_with_interval(peer, 8)
             wait_file_change(before)
             closed = state(second)
@@ -1262,7 +1263,7 @@ def verify_session_expiry_transactions(program, directory):
     with broker(program, mode, image, crash=True) as address:
         with persistent(address, second, False, True, expiry=30) as peer:
             assert state(second)[:2] == (1, 30000)
-            before = image.stat().st_mtime_ns
+            before = image.read_bytes()
             close_with_interval(peer, 0)
             wait_file_change(before)
             assert state(second) is None
@@ -1273,7 +1274,7 @@ def verify_session_expiry_transactions(program, directory):
     with broker(program, mode, image, crash=True) as address:
         with persistent(address, legacy, False, version=4) as peer:
             assert state(legacy)[:2] == (1, (1 << 64) - 1)
-            before = image.stat().st_mtime_ns
+            before = image.read_bytes()
             peer.sendall(b"\xe0\0")
             expect_disconnect(peer)
             wait_file_change(before)
@@ -1354,7 +1355,7 @@ def verify_stored_will_transactions(program, directory):
 
     def wait_file(path, previous):
         deadline = time.monotonic() + 6
-        while path.stat().st_mtime_ns == previous:
+        while path.read_bytes() == previous:
             assert time.monotonic() < deadline, "Will did not reach the checkpoint"
             time.sleep(0.02)
 
@@ -1376,7 +1377,7 @@ def verify_stored_will_transactions(program, directory):
             moved.rename(rejected)
     assert rejected.read_bytes() == before
 
-    previous = image.stat().st_mtime_ns
+    previous = image.read_bytes()
     with broker(program, mode, image, crash=True):
         wait_file(image, previous)
     committed = image.read_bytes()
@@ -1411,7 +1412,7 @@ def verify_stored_will_transactions(program, directory):
     replaced = directory / "stored-will-replaced.bin"
     capture(replaced, 10)
     with broker(program, mode, replaced, crash=True) as address:
-        previous = replaced.stat().st_mtime_ns
+        previous = replaced.read_bytes()
         with socket.create_connection(address, timeout=8) as peer:
             peer.sendall(persistent_connect(source, True))
             expect_connack(peer, reason=0x89)
@@ -1442,7 +1443,7 @@ def verify_online_will_transactions(program, directory):
 
     def wait_write(previous):
         deadline = time.monotonic() + 6
-        while image.stat().st_mtime_ns == previous:
+        while image.read_bytes() == previous:
             assert time.monotonic() < deadline, "Will transaction did not reach the checkpoint"
             time.sleep(0.025)
 
@@ -1469,7 +1470,7 @@ def verify_online_will_transactions(program, directory):
     # Rebase the still-armed Will once, then kill again before it is due.
     with broker(program, mode, image, crash=True):
         assert len(wills()) == 1
-    previous = image.stat().st_mtime_ns
+    previous = image.read_bytes()
     with broker(program, mode, image, crash=True):
         wait_write(previous)
         assert not wills()
@@ -1495,13 +1496,13 @@ def verify_online_will_transactions(program, directory):
     delayed = b"armed/disconnect-delay"
     with broker(program, mode, image, "500", crash=True) as address:
         with persistent(address, source, True, will=fields(delayed, b"closed", 4)) as peer:
-            previous = image.stat().st_mtime_ns
+            previous = image.read_bytes()
             peer.sendall(frame(0xe0, b"\x04\x05\x11\0\0\0\x02"))
             expect_disconnect(peer)
             wait_write(previous)
             pending = wills()
             assert len(pending) == 1 and 400 < pending[0][0] < 1900, pending
-    previous = image.stat().st_mtime_ns
+    previous = image.read_bytes()
     with broker(program, mode, image, crash=True):
         wait_write(previous)
         assert not wills()
