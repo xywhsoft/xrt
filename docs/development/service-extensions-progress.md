@@ -37455,3 +37455,58 @@ continues with its archived runner and initial inputs.
 
 Evidence and the forced-stop fixture are under
 D:/XRT-results/service-extensions/xmqtt-report-checkpoints-ca3e4c1e/.
+
+## 2026-11-30 Completed native xcron dispatch with two alternating rules
+
+Windows x64 and Ubuntu x64 QEMU/WHPX each completed
+five 1,020-wave trials, with 1,024 due callbacks per
+scheduler in every wave. The two stock controls and
+current scheduler shared one native timer wake and
+rotated through all six orders. Both rules recurred
+at the same UTC second. Replay verified 31,334,400
+callbacks, the next occurrence after each wave, both
+binary receipts and the current scheduler source.
+All 15 mirrored Linux evidence files matched the
+guest hashes and the unit exited successfully.
+
+| Platform | Poll finish P99, stock A / current / stock B (us) | Paired current / mean controls P99 | Paired current / mean controls P99.9 |
+| --- | ---: | ---: | ---: |
+| Windows | 519.6 / 184.3 / 1,272.7 | 0.381 | 0.421 |
+| Ubuntu | 377.6 / 143.5 / 353.9 | 0.380 | 0.438 |
+
+The absolute columns give medians of per-trial
+quantiles. The paired columns take the ratio within
+each trial before taking the median. The paired
+per-wave median ratios met repeatability at 0.341
+and 0.383. Both upper-tail ratio series exceeded
+the variation thresholds on both hosts, including
+the identical controls. Only 1 of 55 Windows and
+2 of 55 Ubuntu current P99 waves crossed the
+corresponding shared wake P99; Poll timing starts
+after the wake. Strict scheduler tail and release
+acceptance remain open.
+
+A separate fixture brackets each Poll with a thread
+CPU counter on alternating blocks of six waves.
+Windows records cycles and Ubuntu records thread CPU
+nanoseconds. Fixed-clock validation checked
+2,949,120 callbacks across the one-rule and two-rule
+profiles. For two rules, median within-wave CPU
+ratios versus the stock mean were 0.310 on Windows
+and 0.372 on Ubuntu. The corresponding one-rule
+ratios were 1.000 and 1.048. These ratios keep each
+host's counter units. The additional native CPU
+samples are still running.
+
+The first Ubuntu CPU diagnostic lost its scratch
+directory while its subprocess was active. The
+unlinked output prefix was recovered from the owned
+process and the replacement diagnostic was staged on
+the persistent test mount. The original five-trial
+campaign completed and was replayed separately.
+
+The original timings and replay are under
+D:/XRT-results/service-extensions/xcron-native-alternating-a812f465/.
+The thread CPU fixture and supplementary evidence
+are under
+D:/XRT-results/service-extensions/xcron-native-cpu-54754f77/.
