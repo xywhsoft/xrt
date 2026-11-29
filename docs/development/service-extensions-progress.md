@@ -35472,3 +35472,49 @@ The frozen binary, build and start records, raw journal,
 terminal failure and independent replays are under
 D:/XRT-results/service-extensions/xmqtt-windows-tls-terminal-ef7e4621/.
 Strict release qualification remains open.
+
+## 2026-11-29 xrpc Windows TCP latency with repeated dispatch controls
+
+The Windows APP rebuilt from 4681cb99 and matched the
+previous eight-record PE byte for byte. The independently
+built eight-record native observer passed all 12 tests and
+the APP's exact-wire fixture matched the archived result.
+The same APP and observer binaries ran all timed arms.
+
+The fixed-arrival run sent independent records in groups
+of eight over 32 staggered connections. Two APP workers
+used logical CPUs 1 and 3 and two native observer shards
+used CPUs 5 and 7. The rate alternated per repeat between
+16,000 and 64,000 calls/s. Each eight-second duplex sample
+ran between two dispatch-only controls with unchanged
+workload, placement and 16-group credit window. Five blocks
+at each rate produced 30 trials and 9,600,000 exact replies.
+Replay recomputed the fixed schedule and all quantiles from
+the original timestamps and checked the APP ledgers.
+
+| Scheduled calls/s | Dispatch before / duplex / after P99 medians, us | After/before P99 ratio range | Duplex/mean control P99 ratio median |
+| --- | ---: | ---: | ---: |
+| 16,000 | 553.5 / 454.6 / 419.5 | 0.374 to 2.515 | 0.919 |
+| 64,000 | 427.9 / 489.8 / 269.9 | 0.542 to 6.808 | 1.266 |
+
+Ratios align the three trials within each block. The
+duplex comparison averages the two control quantiles
+within that block. All throughput ratios were repeatable
+near 1.000. Both tail quantiles of the identical controls
+exceeded the repeatability limits at both rates, as did
+both duplex/control tail ratios. The scheduled-to-send
+P99 was 3.8 to 4.1 us across the six arm medians. For the
+slowest 0.1% of duplex replies, the median share from
+actual send to the first group reply was 98.8% at 16,000
+calls/s and 94.3% at 64,000 calls/s. The control variation
+prevents deciding the 10% P99 requirement from this run.
+Native Redis and MQTT mixed-load campaigns continued on
+the same host and its guests during the measurements.
+
+PE inspection rewrote one historical DLL when its output
+path was omitted. Rebuilding at its recorded image base
+restored the historical digest byte for byte. The measured
+binaries, restoration receipt, build records, raw timing
+and replay are under
+D:/XRT-results/service-extensions/xrpc-tcp-bookend-4681cb99/.
+Strict xrpc release acceptance remains open.
