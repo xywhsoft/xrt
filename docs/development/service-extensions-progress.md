@@ -35184,3 +35184,61 @@ D:/XRT-results/service-extensions/xmqtt-close-window-9debb93c/.
 Current long-run start receipts, native build identities
 and fault cases are under
 D:/XRT-results/service-extensions/xmqtt-close-endurance-da8da5d3/.
+
+## 2026-11-29 xrpc ready-record cap and Windows CPU placement
+
+The current Windows TCP APP was rebuilt from f7591e88.
+The complete PE is byte-identical to the previously verified
+eight-record mainline executable. A diagnostic variant changes
+only the APP's ready-record cap from eight to sixteen. Both
+executables produced identical independent wire reports. The
+native observer suite passed all twelve tests at each offer depth.
+
+The Windows fixed-arrival comparison used 32 staggered peers,
+two executor workers and two native observer shards. Both
+arms used APP CPUs 1 and 3 and observer CPUs 5 and 7. Each
+profile ran five rotated four-second trials per arm at 64,000
+calls/s, with either eight or sixteen independent records per
+offer. Concurrent mixed-load supervisors stayed active.
+Replay checked 40 complete trials and 10,240,000 exact replies.
+
+| Records per offer | Stock duplex P99, us | Cap-16 duplex P99, us | Paired cap-16/stock P99 | Paired P99.9 |
+| --- | ---: | ---: | ---: | ---: |
+| 8 | 1,818.6 | 1,367.0 | 0.856 | 0.589 |
+| 16 | 1,544.6 | 1,203.4 | 1.452 | 1.917 |
+
+The arm columns give medians of individual trial quantiles.
+The ratios pair corresponding repeats before taking their
+median. Both throughput ratios met repeatability near 1.000.
+Every paired tail ratio exceeded the variation limits. In the
+first sixteen-record launch, the Python binding and the native
+observer still had eight timing slots per offer. That binding
+rejects the larger array before measurement. The corrected
+diagnostic observer uses sixteen slots and a matching schedule.
+The twenty rejected launches are archived separately from the
+complete comparisons. The APP keeps the existing eight-record cap.
+
+A follow-up compared the same stock binary at eight records
+per offer while exchanging the APP and observer CPU masks.
+The original placement and exchanged placement ran in rotated
+order with both duplex and dispatch-only modes. Replay verified
+another 20 complete trials and 5,120,000 exact replies.
+
+| Placement | Mode | Scheduled P99, us | Send-to-reply P99, us | Offer lag P99, us |
+| --- | --- | ---: | ---: | ---: |
+| Original | Duplex | 732.3 | 662.4 | 4.4 |
+| Original | Dispatch only | 414.1 | 375.3 | 4.1 |
+| Exchanged | Duplex | 1,024.3 | 613.7 | 299.7 |
+| Exchanged | Dispatch only | 786.4 | 499.6 | 38.2 |
+
+In original placement, the median share of the slowest 0.1%
+of duplex replies from socket send to first group reply was
+97.1%. In exchanged placement, the median share before send
+was 77.5%. The shares use the same replies within each trial.
+This placement comparison observes a shift in the measured
+delays. All paired P99 and P99.9 series still exceeded the
+variation limits and these runs leave strict TCP acceptance open.
+
+The exact source archive, binaries, fixture results, raw
+samples and independent replay are under
+D:/XRT-results/service-extensions/xrpc-sixteen-ready-records-f7591e88/.
