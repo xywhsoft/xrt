@@ -23,6 +23,19 @@ without re-subscribing. A further restart confirms the same session with no
 duplicate deliveries. The output holds the generated test checkpoint images
 and a report with binary hashes.
 
+For TLS and WSS, link the probe against `paho-mqtt3cs` and pass
+`--tls-directory /path/to/test-identity`. Supply `certificate.der` and
+`key.der` for the broker, the matching `ca.pem` and an unrelated
+`wrong-ca.pem`. The server certificate should contain a DNS SAN of
+`localhost`, with no IP SAN for 127.0.0.1. Keep the generated test private key
+in temporary fixture storage.
+
+The optional matrix adds TLS-to-TLS, TCP-to-TLS, TLS-to-WSS and WSS-to-TLS.
+Before the correct reconnect the peer checks refusal of the unrelated CA
+and the mismatched name. The checkpoint bytes must stay identical through
+both refusals. Then the trusted connection replays and retires the same
+two queued messages.
+
 ## Explicit Session recovery with a real broker
 
 `session_broker_probe.c` reuses one passive Session across two fresh Clients

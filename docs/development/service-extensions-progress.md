@@ -36855,3 +36855,50 @@ evidence. Performance and 72-hour acceptance remain open.
 The source-bound builds, raw images and independent replay
 are under
 D:/XRT-results/service-extensions/xmqtt-paho-checkpoint-d8b60835/.
+
+## 2026-11-30 Paho C verifies secure xmqtt checkpoint recovery
+
+Native Windows x64 and Ubuntu x64 QEMU/WHPX built the
+same updated probe with Paho C 1.3.15 TLS support. The
+checkpoint broker uses the unchanged d8b60835 production
+inputs. The native Linux client linked against the matching
+Noble OpenSSL 3.0.13 libraries and used headers extracted
+from the verified development package. Windows linked the
+existing pinned OpenSSL 4.1.0 DLLs. The trusted MQTT
+identity used a localhost DNS SAN and no loopback IP SAN.
+
+The optional test matrix adds TLS-to-TLS, TCP-to-TLS,
+TLS-to-WSS and WSS-to-TLS runs. After the broker is
+terminated each path attempts recovery with an unrelated
+CA and with an IP address that does not match the server
+certificate. The Paho probe checks OpenSSL's verification
+diagnostic and the disconnected state. The checkpoint
+record remains byte-identical. A trusted connection then
+reports Session Present, receives two ordered binary QoS 2
+payloads without re-subscribing and completes the flow. A
+further restart verifies the same session with no replay.
+
+Independent replay matched both binaries, the pinned
+source archive, all checkpoint images and 72 executions
+of the TLS-enabled client. It accounted for 16 expected
+TLS refusals and 28 recovered binary payloads across the
+seven paths on both hosts. A separate no-TLS-library
+regression ran the three cleartext paths on both platforms,
+with 24 client executions and 12 recovered payloads.
+
+The initial negative probe compared Paho's reason enum
+directly with zero. The retry interpreted the result as a
+signed status and verified the recorded certificate
+diagnostic. Both original failure records were preserved.
+The test certificate directories were retired. The Ubuntu
+MQTT endurance journals kept their inodes and supervisors.
+Verified duplicate static archives released 11,264,560
+bytes from the diagnostic stage.
+
+The optional runner and build instructions remain in the
+interoperability test directory. Ordinary maturity passed.
+This stage adds secure recovery and trust evidence. The
+matched performance and full endurance gates remain open.
+Build receipts, public certificate digests, images, logs and
+replay are under
+D:/XRT-results/service-extensions/xmqtt-paho-secure-a7b56926/.

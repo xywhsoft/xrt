@@ -1,5 +1,6 @@
 #include "MQTTClient.h"
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,14 +62,39 @@ static void receive(MQTTClient client, bool existing)
             extra == NULL && ignored == NULL && MQTTClient_isConnected(client), "live session without duplicate delivery");
 }
 
+static atomic_bool rejected_name;
+
+static int certificate_error(const char* text, size_t length, void* context)
+{
+    static const char expected[] = "certificate verify failed";
+    const size_t bytes = sizeof(expected) - 1;
+    for (size_t i = 0; length >= bytes && i <= length - bytes; ++i) {
+        if (!memcmp(text + i, expected, bytes)) {
+            atomic_store((atomic_bool*)context, true);
+            break;
+        }
+    }
+    return 1;
+}
+
+static void hostname_trace(enum MQTTCLIENT_TRACE_LEVELS level, char* message)
+{
+    (void)level;
+    if (strstr(message, "X509_check_host for hostname ") && strstr(message, " failed, rc "))
+        atomic_store(&rejected_name, true);
+}
+
 int main(int argc, char** argv)
 {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
     bool seed = !strcmp(argv[1], "seed");
     bool publishing = !strcmp(argv[1], "publish");
     bool draining = !strcmp(argv[1], "drain");
     bool empty = !strcmp(argv[1], "empty");
-    if (!seed && !publishing && !draining && !empty) return 2;
+    bool reject_ca = !strcmp(argv[1], "reject-ca");
+    bool reject_host = !strcmp(argv[1], "reject-host");
+    bool reject = reject_ca || reject_host;
+    if ((!seed && !publishing && !draining && !empty && !reject) || (reject && argc != 4)) return 2;
     MQTTClient client = NULL;
     MQTTClient_createOptions create = MQTTClient_createOptions_initializer;
     create.MQTTVersion = MQTTVERSION_5;
@@ -77,14 +103,41 @@ int main(int argc, char** argv)
     MQTTClient_connectOptions connect = MQTTClient_connectOptions_initializer5;
     connect.cleanstart = seed || publishing;
     connect.connectTimeout = 5;
+    MQTTClient_SSLOptions ssl = MQTTClient_SSLOptions_initializer;
+    atomic_bool rejected_certificate = false;
+    if (argc == 4) {
+        ssl.trustStore = argv[3];
+        ssl.verify = 1;
+        ssl.disableDefaultTrustStore = 1;
+        ssl.ssl_error_cb = certificate_error;
+        ssl.ssl_error_context = &rejected_certificate;
+        connect.ssl = &ssl;
+    }
+    if (reject_host) {
+        MQTTClient_setTraceCallback(hostname_trace);
+        MQTTClient_setTraceLevel(MQTTCLIENT_TRACE_PROTOCOL);
+    }
     MQTTProperties properties = MQTTProperties_initializer;
     if (!publishing) {
         MQTTProperty expiry = {.identifier = MQTTPROPERTY_CODE_SESSION_EXPIRY_INTERVAL};
         expiry.value.integer4 = 300;
         require(MQTTProperties_add(&properties, &expiry) == 0, "session expiry");
     }
-    response(MQTTClient_connect5(client, &connect, &properties, NULL), "CONNECT", true, 0);
+    MQTTResponse connected = MQTTClient_connect5(client, &connect, &properties, NULL);
     MQTTProperties_free(&properties);
+    if (reject) {
+        bool evidence = reject_ca ? atomic_load(&rejected_certificate) : atomic_load(&rejected_name);
+        int reason = (int)connected.reasonCode;
+        if (reason >= 0 || !evidence || MQTTClient_isConnected(client)) {
+            fprintf(stderr, "TLS refusal check failed: reason=%d verification_evidence=%d\n", reason, evidence);
+            exit(1);
+        }
+        MQTTResponse_free(connected);
+        MQTTClient_destroy(&client);
+        puts(argv[1]);
+        return 0;
+    }
+    response(connected, "CONNECT", true, 0);
     require(connect.returned.MQTTVersion == MQTTVERSION_5 &&
             connect.returned.sessionPresent == (int)(draining || empty), "CONNACK session-present");
     if (seed) {
