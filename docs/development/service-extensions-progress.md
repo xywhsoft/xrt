@@ -38585,3 +38585,43 @@ The guest's mirrored files were verified before retiring duplicate
 copies and its journal mount returned to 134,647,808 bytes available.
 Source snapshots, build and package receipts, benchmarks and replay
 are under D:/XRT-results/service-extensions/xmqtt-wildcard-edges-ca9e4a5c/.
+
+## 2026-11-30 Current MQTT broker enters native TCP and TLS endurance
+
+The a0054a2e candidate includes the 112499f1 wildcard trie update.
+The mixed-load probe uses the multi-level wildcard for the direct
+recipient and the single-level wildcard for the shared group and the
+No Local subscription. It still verifies exact retained replay,
+QoS 0/1/2, binary envelopes, unique delivery and final retirement.
+
+Both hosts built the TCP and TLS probes from the same checksum-verified
+Git archive. The receipts associate each executable and its compiler
+inputs with that archive. Windows x64 and Ubuntu x64 QEMU/WHPX each
+passed two 20-second smoke runs and two separate broker-loss probes.
+
+| Host | Transport | Smoke rounds | Verified deliveries | Verified rounds before broker loss |
+| --- | --- | ---: | ---: | ---: |
+| Windows | TCP | 1279 | 7754 | 322 |
+| Windows | TLS 1.3 | 1242 | 7530 | 310 |
+| Ubuntu | TCP | 5064 | 30701 | 1269 |
+| Ubuntu | TLS 1.3 | 4264 | 25851 | 1068 |
+
+The verifier accepted the smoke reports and rejected the deliberately
+interrupted reports. All four continuous 259,200-second probes are live.
+Startup checks matched the supervisor, observer and workload process
+identities and affinities, and the first journal prefixes passed replay.
+The older MQTT and current Redis probes also passed fresh prefix checks.
+The older MQTT journals reached about 10.8 awake hours and Redis TLS
+reached about 34.4 awake hours per host. The Redis library and bundled
+XRT build inputs have no changes from 86818d9d in the current mainline.
+
+The Ubuntu candidate uses a separate 192 MiB journal mount whose
+available space after preflight was 143,917,056 bytes. The old mounts
+and processes remained active. The current MQTT runs provide startup
+evidence. The 72-hour terminal audit and all four strict product release
+checks remain pending. The ordinary maturity checker passed for each
+product on the current production sources.
+
+Build receipts, smoke and fault reports, startup evidence and the
+checksummed Ubuntu mirror are under
+D:/XRT-results/service-extensions/xmqtt-broker-trie-endurance-112499f1/.
