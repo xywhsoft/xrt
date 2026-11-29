@@ -38309,3 +38309,55 @@ all six ongoing endurance journals passed a running-prefix check.
 
 Source receipts, raw captures, replay and the live native status
 are under D:/XRT-results/service-extensions/xmqtt-pressure-interval-a259266c/.
+
+## 2026-11-30 MQTT pressure trials batch idle verification and keep checkpoints
+
+The pressure driver now uses the broker comparison's idle cohort.
+Idle peers send complete CONNECT records in groups of up to 64 and
+verify both PING barriers. The report records TCP, TLS, CONNECT and
+CONNACK counts and setup duration. Idle sockets use zero linger after
+the final barrier. The two pressure control peers retain fragmented
+CONNECT tests and MQTT and TLS shutdown. Each completed trial writes
+a JSON checkpoint through the shared atomic report writer.
+
+The original Ubuntu serial run completed its first high-connection
+trial. Replay checked 6,000 publications, 12,000 deliveries and
+999 quota refusals inside measured traffic. The second trial was
+interrupted during idle setup before switching to the batched driver.
+The complete first trial and interrupted second prefix were archived.
+After verifying all 453 extracted source files against the preserved
+input archive, their duplicate guest copy was retired. This returned
+15,839,232 bytes to the MQTT journal mount.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX each passed the independent
+observer wire cases, two plaintext and two small TLS trials, and five
+TLS shared pressure trials. The latter held 9,968 idle peers plus
+two pressure control peers and nine healthy observer peers.
+Each healthy phase offered 2,000 QoS 2 publications at 500/s.
+All ten large trials verified both idle barriers and drained
+257 queued and reclaimed-credit deliveries. The live report from each
+host matched the corresponding completed rows of the final report.
+
+| Host | Idle setup median, s | Idle setup range, s | Measured quota refusals | Baseline / pressured / recovered delivery P99 medians, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 99.3 | 97.0 to 102.8 | 4,998 | 1.771 / 2.089 / 1.728 |
+| Ubuntu | 93.2 | 92.8 to 96.3 | 4,999 | 3.848 / 3.969 / 3.845 |
+
+The earlier Ubuntu serial run held 9,652 connections after 488 seconds
+of broker lifetime. The batched Ubuntu cohort completed setup within
+97 seconds in each trial. The executable and environment receipts
+remain separate from the setup measurements.
+
+Replay reconciled 72,000 confirmed publications and 216,000 exact
+deliveries across the current runs. It reconstructed outcomes and
+percentiles in all 42 exported publication traces. The measured quota
+refusal gap peaked at 10.2 ms on Windows and 12.1 ms on Ubuntu. The
+paired pressured/baseline P99 medians were 1.391 and 0.986. Both paired
+series failed repeatability. Ordinary maturity and all six live
+endurance journal prefixes passed. Strict release remains open.
+
+The runs reused the prior source-bound broker and observer binaries.
+The archived matching source bytes were used where the checkout
+differed only in line endings. The previous receipts, snapshot
+equivalence, raw captures, live checkpoints and replay are under
+D:/XRT-results/service-extensions/xmqtt-pressure-batched-7d89cf97/.

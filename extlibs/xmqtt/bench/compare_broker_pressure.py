@@ -15,8 +15,9 @@ import sys
 from threading import Event
 import time
 
-from compare_broker import (TLS_CIPHER, affinity, fingerprint, parse_cpus, pin, run_observer,
-                            start, stop, usage, validate_observer_trace, verify_tls_profile)
+from compare_broker import (TLS_CIPHER, affinity, fingerprint, idle_connections, parse_cpus, pin,
+                            run_observer, start, stop, usage, validate_observer_trace, verify_tls_profile,
+                            write_report)
 
 INTEROP = Path(__file__).resolve().parents[1] / "tests/interop"
 sys.path.insert(0, str(INTEROP))
@@ -147,8 +148,16 @@ def run_sample(args, logfile, row):
             row["tls_control_peers"] = 0
         slow = open_peer(b"pressure-slow", 1)
         producer = open_peer(b"pressure-source")
-        idle = [open_peer(f"pressure-idle-{index}".encode("ascii")) for index in range(args.idle)]
-        ping(idle)
+        row["phase"] = "idle cohort"
+        row["idle_progress"] = {}
+        setup = time.perf_counter()
+        verify_idle = peers.enter_context(idle_connections(
+            endpoint[1], args.idle, getattr(args, "tls_context", None),
+            getattr(args, "tls_leaf", None), row["idle_progress"],
+        ))
+        row["idle_setup_seconds"] = time.perf_counter() - setup
+        if args.tls_credentials:
+            row["tls_control_peers"] += row["idle_progress"].get("tls_verified", 0)
         slow.sendall(small_frame(0x82, b"\0\1\0" + topic(BLOCKED) + b"\2"))
         if read(slow, 6) != b"\x90\4\0\1\0\2":
             raise RuntimeError("slow subscriber did not receive a QoS 2 grant")
@@ -196,8 +205,8 @@ def run_sample(args, logfile, row):
         row["phase"] = "recovered"
         row["recovered"] = measure(args, process, endpoint[1], traces["recovered"])
         row["phase"] = "retire"
-        ping(idle)
-        for peer in (slow, producer, *idle):
+        verify_idle()
+        for peer in (slow, producer):
             if args.tls_credentials:
                 finish_tls(peer)
             else:
@@ -273,24 +282,26 @@ def main():
     if args.raw_dir is not None:
         report["raw_trace_directory"] = str(args.raw_dir)
     pin(os.getpid(), control)
-    with args.report.open("x", encoding="utf-8") as output:
-        try:
-            for repeat in range(1, args.repeats + 1):
-                row = {"repeat": repeat, "phase": "startup"}
-                report["samples"].append(row)
-                logfile = args.report.with_suffix(f".{repeat}.broker.log")
-                try:
-                    run_sample(args, logfile, row)
-                except (OSError, AssertionError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
-                    row["error"] = f"{type(error).__name__}: {error}"
-                    print(f"[failed] run {repeat} {row['phase']}: {row['error']}", flush=True)
-                else:
-                    p99 = ", ".join(f"{phase}={row[phase]['delivery_p99_us']:.1f}" for phase in PHASES)
-                    print(f"[pass] run {repeat} delivery P99 in us, {p99}", flush=True)
-            report["complete"] = all(row["phase"] == "complete" for row in report["samples"])
-        finally:
-            json.dump(report, output, indent=2, allow_nan=False)
-            output.write("\n")
+    with args.report.open("x", encoding="utf-8"):
+        pass
+    write_report(args.report, report)
+    try:
+        for repeat in range(1, args.repeats + 1):
+            row = {"repeat": repeat, "phase": "startup"}
+            report["samples"].append(row)
+            logfile = args.report.with_suffix(f".{repeat}.broker.log")
+            try:
+                run_sample(args, logfile, row)
+            except (OSError, AssertionError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                row["error"] = f"{type(error).__name__}: {error}"
+                print(f"[failed] run {repeat} {row['phase']}: {row['error']}", flush=True)
+            else:
+                p99 = ", ".join(f"{phase}={row[phase]['delivery_p99_us']:.1f}" for phase in PHASES)
+                print(f"[pass] run {repeat} delivery P99 in us, {p99}", flush=True)
+            write_report(args.report, report)
+        report["complete"] = all(row["phase"] == "complete" for row in report["samples"])
+    finally:
+        write_report(args.report, report)
     return 0 if report["complete"] else 1
 
 

@@ -766,7 +766,12 @@ and the measured traffic. The measurement starts after warmup and ends
 at the last observed delivery or publisher acknowledgement. The report
 includes the measured refusal count and largest gap, including the
 interval boundaries. Use an observer built from the same checkout.
-Each repeat opens a fresh broker. The default uses
+Each repeat opens a fresh broker. Idle peers use the batched CONNECT and
+PING checks from the broker comparison. The report records idle setup
+time, each verified connection and both PING barriers. Idle sockets are
+closed after the last PING barrier. The slow subscriber and pressure
+publisher complete their MQTT and transport shutdown. The report is
+checkpointed after each trial. The default uses
 1,000 additional idle connections and 4,000 healthy publications/s for
 three seconds per phase.
 
