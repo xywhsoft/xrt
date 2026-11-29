@@ -38213,3 +38213,52 @@ release remain open. The ordinary maturity checks passed.
 
 Source identity, sanitizer and package logs, raw timings and replay
 are under D:/XRT-results/service-extensions/xcron-mixed-wave-5dcecf27/.
+
+## 2026-11-30 xredis fixed-arrival observer drains completed Futures directly
+
+Workers publish completed slots from the Future watch release callback.
+The generator detaches completed slots and returns them to its own free
+list after checking the original request's result. This replaces the
+scan of active slots. The notification callback still takes the
+completion timestamp. The release callback publishes only after the
+core finishes accessing the reusable watch. The new observer records
+eight more harness bytes for the shared completion head on both hosts.
+
+Windows and Ubuntu x64 QEMU/WHPX passed the single-slot reuse, scheduled
+expiration and held-reply tests, plus all six comparator tests. The
+private TLS peer exercised two and four xredis network workers on both
+hosts. The separate Ubuntu four-worker build with ASan, UBSan and leak
+checks recorded 11,939 exact replies and 61 capacity refusals. Wrong
+trust material and missing credentials were rejected with zero commands.
+
+The paired campaign used eight RESP3 connections, TLS 1.3 AES-128-GCM,
+1 KiB values, three GET requests per SET, 48,000 scheduled offers/s and
+128 or 1,024 credits. The Redis 8.0.5 peer was on guest CPU 1. Windows
+used a dedicated SSH loopback relay. Ubuntu connected on guest loopback.
+The pinned Hiredis 1.3.0 reference uses the same executable and TLS
+runtime digests as the previous comparison.
+
+Replay verified 79 runs, 3,536,000 offers, 3,245,251 byte-exact replies
+and 290,749 capacity refusals and reconciled every Redis command.
+The TLS trials had no corrupt replies or missed deadlines. At 1,024
+credits, the current xredis and Hiredis observers completed all 48,000
+offers in all six Ubuntu runs. The previous xredis observer refused
+1,515 offers over two runs. The paired throughput series was within
+1% of the controls for the Ubuntu 1,024-credit trials. Neither
+platform reproduced a P99 improvement for the observer change.
+
+At 1,024 credits, the median fraction of offers submitted at least one
+period late was 15.2% for xredis and 58.6% for Hiredis on Windows and
+1.9% and 6.3% on Ubuntu. The matched P99/P99.9 and strict release gates
+remain open. Ordinary xredis maturity passed.
+
+The first capture omitted the comparator's Python tools, and the first
+Ubuntu reference copy lacked its executable bit. Both were corrected
+before the terminal runs. The private fixture retired. After verifying
+the archive and individual compressed hashes, the 40 mirrored traces
+were retired on the guest. Available journal storage rose from
+69,885,952 to 94,765,056 bytes. All six active endurance journals passed
+a fresh running-prefix check.
+
+Build receipts, raw traces, source inputs and replay are under
+D:/XRT-results/service-extensions/xredis-ready-chain-1dc07092/.

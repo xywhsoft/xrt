@@ -258,7 +258,8 @@ static void redisOpenSummarize(const redisopenconfig* Config, redisopenresult* O
 typedef struct redisopenslot {
 	xfuture* Future;
 	xfuturewatch Watch;
-	xatomic32 Done;
+	xatomicptr* Completed;
+	struct redisopenslot* Next;
 	uint64 Observed;
 	size_t Id;
 } redisopenslot;
@@ -273,9 +274,14 @@ static void redisOpenNotify(ptr Data)
 
 static void redisOpenReleased(ptr Data)
 {
-	/* Last access to reusable slot/watch storage. Publishing in Notify would
-	 * race the core's post-notification watch accounting and slot reuse. */
-	xrtAtomic32Store(&((redisopenslot*)Data)->Done, 1, XMEMORY_RELEASE);
+	/* Only the release callback can publish a slot for reuse. The core still
+	 * accesses the watch after the notification callback returns. */
+	redisopenslot* Slot = Data;
+	xatomicptr* Completed = Slot->Completed;
+	ptr Head = xrtAtomicPtrLoad(Completed, XMEMORY_RELAXED);
+	do {
+		Slot->Next = Head;
+	} while (!xrtAtomicPtrCompareExchange(Completed, &Head, Slot, XMEMORY_ACQ_REL, XMEMORY_RELAXED));
 }
 
 static bool redisOpenPeerCommand(redispeer* Peer, xredisreply* Reply, ptr Data)
@@ -399,14 +405,20 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 	Output->ReadMode = ReadMode;
 	redisopenrecord* Records = (redisopenrecord*)calloc(Config->Count, sizeof(*Records));
 	redisopenslot* Slots = (redisopenslot*)calloc(Config->Slots, sizeof(*Slots));
-	size_t* Indices = (size_t*)malloc(Config->Slots * sizeof(*Indices));
 	const size_t PayloadBytes = Config->Payload * (Config->Mixed ? 2u : 1u);
 	unsigned char* Payload = (unsigned char*)malloc(PayloadBytes);
 	uint64* Samples = (uint64*)malloc(Config->Count * sizeof(*Samples));
-	redisPeerRequire(Records != NULL && Slots != NULL && Indices != NULL && Payload != NULL && Samples != NULL, "bounded harness storage");
+	redisPeerRequire(Records != NULL && Slots != NULL && Payload != NULL && Samples != NULL, "bounded harness storage");
 	xbytesview ExpectedRead = redisOpenExpectedRead(Config, Payload);
-	Output->HarnessBytes = Config->Count * (sizeof(*Records) + sizeof(*Samples)) + Config->Slots * (sizeof(*Slots) + sizeof(*Indices)) + PayloadBytes;
-	for (size_t Index = 0; Index < Config->Slots; ++Index) Indices[Index] = Index;
+	xatomicptr Completed;
+	xrtAtomicPtrInit(&Completed, NULL);
+	redisopenslot* Free = Slots;
+	for (size_t Index = 0; Index < Config->Slots; ++Index) {
+		Slots[Index].Completed = &Completed;
+		Slots[Index].Next = Index + 1 < Config->Slots ? &Slots[Index + 1] : NULL;
+	}
+	Output->HarnessBytes = Config->Count * (sizeof(*Records) + sizeof(*Samples)) + Config->Slots * sizeof(*Slots) +
+		PayloadBytes + sizeof(Completed);
 	redisopenpeer Endpoint; memset(&Endpoint, 0, sizeof(Endpoint)); Endpoint.Hold = Config->Mode == 2;
 	if (Config->Port == 0) {
 		redisPeerStart(&Endpoint.Peer); Endpoint.Hook = (redispeerhook){redisOpenPeerCommand, &Endpoint};
@@ -482,21 +494,19 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 	redisPeerRequire(Horizon <= UINT64_MAX - Timeout - 10u * REDIS_OPEN_NS, "bounded horizon arithmetic");
 	uint64 Limit = Horizon + Timeout + 10u * REDIS_OPEN_NS;
 	if (Config->Mode == 1) xrtSleep(Config->Stall);
-	/* The first Active indices own accepted Futures. The suffix supplies free slots. */
 	size_t Next = 0, Active = 0;
 	uint64 SampleAt = Start;
 	while (Next < Config->Count || Active != 0) {
 		uint64 Now = redisOpenNow(); redisPeerRequire(Now < Limit, "bounded open-loop drain deadline");
-		for (size_t Cursor = 0; Cursor < Active;) {
-			size_t Index = Indices[Cursor];
-			redisopenslot* Slot = &Slots[Index];
-			if (!xrtAtomic32Load(&Slot->Done, XMEMORY_ACQUIRE)) {
-				++Cursor; continue;
-			}
+		redisopenslot* Ready = xrtAtomicPtrLoad(&Completed, XMEMORY_RELAXED) ?
+			xrtAtomicPtrExchange(&Completed, NULL, XMEMORY_ACQUIRE) : NULL;
+		while (Ready) {
+			redisopenslot* Slot = Ready;
+			Ready = Slot->Next;
 			redisOpenObserve(Slot, Config, ExpectedRead.Data, Records, &Output->Counts);
+			Slot->Next = Free;
+			Free = Slot;
 			--Active;
-			Indices[Cursor] = Indices[Active];
-			Indices[Active] = Index;
 		}
 		for (size_t Work = 0; Next < Config->Count && Work < 128; ++Work) {
 			uint64 Due = 0; redisPeerRequire(redisOpenDue(Start, Next, Config->Rate, &Due), "fixed arrival timestamp"); Now = redisOpenNow();
@@ -506,8 +516,7 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 			if (Now - Due >= Timeout) Outcome = REDIS_OPEN_EXPIRED;
 			else if (Active == Config->Slots) Outcome = REDIS_OPEN_CAPACITY;
 			else {
-				redisopenslot* Slot = &Slots[Indices[Active]]; Slot->Id = Next; Slot->Observed = 0;
-				xrtAtomic32Store(&Slot->Done, 0, XMEMORY_RELAXED);
+				redisopenslot* Slot = Free; Slot->Id = Next; Slot->Observed = 0;
 				xbytesview Args[3];
 				size_t ArgCount = redisOpenCommand(Config, Next, Payload, Args);
 				uint64 At = redisOpenNow(); Record->Submitted = At;
@@ -516,6 +525,7 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 					int64 Remaining = (int64)((Timeout - (At - Due)) / 1000000u);
 					xredisadmission Admission = xredisClientCallAsync(Clients[Next % Connections], Args, ArgCount, Remaining, &Slot->Future);
 					if (Admission == XREDIS_ADMISSION_ACCEPTED) {
+						Free = Slot->Next;
 						if (++Active > Output->WindowPeak) Output->WindowPeak = Active;
 						redisPeerRequire(xrtFutureWatchInit(&Slot->Watch, redisOpenNotify, redisOpenReleased, Slot), "open-loop watch init");
 						xfuturewatchresult Watch = xrtFutureWatchAdd(Slot->Future, &Slot->Watch);
@@ -576,7 +586,7 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 		Output->Counts.Outcomes[REDIS_OPEN_OVERLOADED] + Output->Counts.Outcomes[REDIS_OPEN_CLOSED] + Output->Counts.Outcomes[REDIS_OPEN_ERROR] +
 		Output->Counts.Outcomes[REDIS_OPEN_EXPIRED] == Config->Count, "open-loop no omitted offers");
 	redisOpenSummarize(Config, Output, Records, Samples);
-	free(Samples); free(Payload); free(Indices); free(Slots); free(Records);
+	free(Samples); free(Payload); free(Slots); free(Records);
 	Output->HandlesAfter = redisOpenHandles(); return Output->Counts.Corrupt == 0 && (Config->Mode != 0 || Output->Counts.Successful != 0);
 }
 #endif
