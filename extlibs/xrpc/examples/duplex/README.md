@@ -1,14 +1,15 @@
 # APP-owned JSON-RPC processing
 
-This example uses two endpoints in memory. The receiving endpoint copies a
-bounded job in OnRequest. The APP drives that job afterwards, dispatches it
-and returns the resulting wire document through its token. app_dispatch.h
-also serves the [stdio example](../stdio/main.c) and
-[TCP and executor example](../tcp_worker/main.c).
+This example uses two endpoints in memory. The receiving APP accepts one
+`echo` call and copies its ID and parameters into a bounded job in `OnRequest`.
+The APP later encodes a reply and passes it to Duplex with the saved token.
+The example checks the returned `[42]` on the calling endpoint.
 
-The APP compares the plain `echo` spelling directly and uses XRT's JSON
-visitor to compare decoded spellings such as `"\u0065cho"`. Method names
-are case sensitive. The independent stdio and TCP peers exercise both forms.
+The [stdio example](../stdio/main.c) and
+[TCP and executor example](../tcp_worker/main.c) share `app_dispatch.h`.
+That handler uses XRT's JSON visitor to compare decoded spellings such
+as `"\u0065cho"`. Method names are case sensitive. The independent stdio
+and TCP peers exercise both spellings.
 
 The stdio APP accepts `--serve` and reads one JSON document per LF-terminated
 record using XRT's standard input reader. Its 4,096-byte limit counts
@@ -35,7 +36,15 @@ socket until that thread retires. The APP checks the executor completion
 ledger before freeing job storage. With explicit counts, it prints
 connections, workers and completed requests after shutdown.
 
-Build from the repository root.
+Build the in-memory example with the `xrpc_duplex` suite from the repository
+root. Its package consumer runs the same example.
+
+```sh
+python tools/build.py --manifest extlibs/xrpc/config/modules.json --suite xrpc_duplex
+python tools/package.py --manifest extlibs/xrpc/config/modules.json --suite xrpc_duplex --kind static --verify
+```
+
+Build all three APP examples with the `xrpc_examples` suite.
 
 ```sh
 python tools/build.py --manifest extlibs/xrpc/config/modules.json --suite xrpc_examples --no-single

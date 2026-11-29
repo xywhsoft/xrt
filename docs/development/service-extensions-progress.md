@@ -38086,3 +38086,31 @@ initial Windows package run could not write the compiler temporary
 assembly to the default directory. Logs, build inputs, raw metrics and
 capture digests are under
 D:/XRT-results/service-extensions/xrpc-reply-retire-eba50a32/.
+
+## 2026-11-30 The minimal xrpc Duplex package runs its own APP example
+
+The in-memory echo APP uses the validated call passed to its request
+callback. It copies the ID and parameters into bounded APP storage,
+encodes the reply after the callback returns, and checks the exact
+result through the client future. The same executable path runs in
+the package consumer. The stdio and TCP examples still use the shared
+APP dispatcher.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX ran the modular example and the
+standalone single-header example with the Duplex module selected.
+The static and shared consumers passed for both xrpc_duplex and xrpc
+on both hosts. Replay checked all eight package manifests. Each minimal
+package contains eight xrpc translation units and omits Dispatch. The
+full package contains eleven xrpc translation units and includes Dispatch.
+Both hosts passed the aggregate example suite, 10 independent stdio
+cases and 14 independent TCP cases per mode. The TCP check reconciled
+7,936 credited replies for each mode in the capacity test.
+
+The first Windows build reached the shared out/gcc junction on the full
+system volume. The repeat used the two mainline example files and the
+archived base on D. The Ubuntu checkout and Windows snapshot hashes
+matched both example files. The ordinary xrpc maturity check passed.
+Strict xrpc release and concurrent TCP tail qualification remain open.
+
+Build logs, manifests, source archive digests and replay are under
+D:/XRT-results/service-extensions/xrpc-duplex-package-3a263eaf/.
