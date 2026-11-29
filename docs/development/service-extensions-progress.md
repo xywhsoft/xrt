@@ -36448,3 +36448,34 @@ from both shared export tables. Ordinary maturity passed.
 Exact source inputs, SDK receipts, wire fixtures, timing
 data and replay are under
 D:/XRT-results/service-extensions/xrpc-encode-measured-c5f23525/.
+
+## 2026-11-29 Redis TLS crosses 26 awake hours and MQTT journals continue
+
+Frozen complete-line prefixes independently replayed six
+current native journals and checked the attached workload
+binary digests. Redis production inputs match 86818d9d.
+MQTT production inputs match a63805e6. The two Ubuntu
+x64 environments are QEMU/WHPX guests.
+
+| Host and workload | Verified awake seconds | Verified mixed rounds | Largest tick gap (s) |
+| --- | ---: | ---: | ---: |
+| Windows Redis TLS | 93,673.26 | 5,359,496 | 5.161 |
+| Ubuntu Redis TLS | 93,704.47 | 22,476,734 | 5.041 |
+| Windows MQTT TCP | 8,669.37 | 547,011 | 5.039 |
+| Windows MQTT TLS | 8,665.59 | 530,608 | 5.041 |
+| Ubuntu MQTT TCP | 8,653.55 | 2,294,228 | 5.032 |
+| Ubuntu MQTT TLS | 8,650.66 | 1,953,935 | 5.033 |
+
+The Ubuntu MQTT mount acquired 256 MiB of additional
+logical headroom after projected remaining journal bytes
+exceeded its free space. Validation retained the original
+journal inodes and worker process IDs. All four journals
+continued growing after the remount. The completed xrpc
+SDK archive, overlay, native packages and consumers were
+preserved and digest-checked before retiring their guest
+build scratch, reclaiming a further 145 MiB.
+
+All six measured runs are ongoing. The source-bound
+journals, replay and storage evidence are under
+D:/XRT-results/service-extensions/service-endurance-prefix-94f2960e/.
+The 72-hour and strict release requirements remain open.
