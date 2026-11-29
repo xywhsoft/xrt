@@ -37192,3 +37192,61 @@ endurance gates remain open.
 
 Source receipts and captures are under
 D:/XRT-results/service-extensions/xmqtt-windows-hivemq-2026.5/.
+
+## 2026-11-30 Ubuntu xredis CPU at 48,000 TLS offers/s
+
+The source-bound xredis and Hiredis 1.3.0 binaries reused
+the native Ubuntu fixed-arrival workload with eight RESP3
+connections, 256 credits, 1 KiB mixed GET/SET and TLS 1.3
+AES-128-GCM. The private Redis 8.0.5 process used guest
+CPU 1. Both clients used CPUs 2 and 5. The QEMU/WHPX
+guest exposes AES-NI, PCLMULQDQ and SSSE3. The sampled
+xredis stacks include the hardware AES and GHASH routines.
+
+Each client ran one warmup and five pairs of plain and
+profiled two-second trials. The perf process used CPU 4
+and recorded CPU-clock samples at one-millisecond periods.
+Replay verified 22 trials, 2,016,000 scheduled requests,
+2,012,444 byte-exact replies, 3,556 harness credit refusals
+and the complete Redis command ledger. Every accepted
+request completed without a deadline miss. The trust
+controls rejected missing credentials, the wrong CA
+and the wrong hostname before sending a command.
+
+These are unprofiled medians. CPU includes the fixed-rate
+generator and is reported in microseconds per exact reply.
+
+| Client | Goodput/s | P99 us | P99.9 us | Whole observer CPU | Generator CPU | Outside generator |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| xredis | 47,990 | 2,510.0 | 3,934.7 | 40.23 | 20.80 | 19.44 |
+| Hiredis | 47,999 | 1,751.4 | 3,608.3 | 20.83 | 20.83 | 0.002 |
+
+The paired xredis/Hiredis goodput ratio was 1.000 and
+the CPU ratio was 1.931. Both met repeatability. The
+profiled/unprofiled CPU ratios of 1.002 and 1.000 met
+repeatability. The paired P99 and P99.9 ratios exceeded
+the variation limits for both the reference comparison
+and the instrumentation comparison.
+
+There were 29,058 in-window CPU samples. The counts
+covered 99.0–99.5% of measured process CPU in the xredis
+trials and over 99.8% in Hiredis. Of 9,093 xredis worker
+samples, 2,911 were in socket send stacks, 1,966 in XRT
+AES/GHASH and 630 in socket receive. Of 9,967 xredis
+generator samples, 3,812 were in sched_yield stacks.
+Hiredis performs its socket and OpenSSL work on its
+generator thread. The process CPU ratio therefore
+compares two complete observer arrangements.
+
+The first replay had assumed the CPU flags from an
+earlier guest configuration. The corrected replay
+verified the flags captured by this run. The temporary
+Redis peer retired and the guest evidence matched the
+local mirror. The ongoing Redis TLS runs independently
+replayed about 28.5 awake hours on both platforms.
+Ordinary maturity passed. The matched tail and strict
+release gates remain open.
+
+Build receipts, the terminal command ledger, raw traces,
+perf recordings and replay are under
+D:/XRT-results/service-extensions/xredis-tls-cpu-48000-a7b8e79e/.
