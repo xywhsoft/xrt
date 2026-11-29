@@ -35556,3 +35556,49 @@ TLS timeout remains unattributed.
 Native binaries, raw fault output, healthy and failed
 journals, compiler receipts and replay are under
 D:/XRT-results/service-extensions/xmqtt-publication-diagnostics-052099e4/.
+
+## 2026-11-29 Windows xrpc observer waits between request groups
+
+The TCP APP and stock native observer matched the previous
+verified Windows binaries. The new diagnostic observer
+adds a high-resolution waitable timer only when no reply,
+partial write or final EOF is outstanding. It requests
+the time before the next scheduled offer minus an 80 us
+guard and continues polling when that interval is short.
+Both observers passed the 12-case wire and lifecycle suite.
+
+Four-second samples used 32 staggered peers, eight records
+per offer, two APP workers, two native observer shards
+and a 16-group window. The APP used CPUs 1 and 3. The
+observers used CPUs 5 and 7. Five rotated samples per arm
+and rate produced 40 trials and 6,400,000 exact replies.
+Replay checked the archive and binary identities, full
+offer schedules and the per-call latency distributions.
+
+| Offers/s | APP mode | Observer CPU stock / timer, s | Scheduled-to-send P99 stock / timer, us | End-to-end P99 stock / timer, us |
+| --- | --- | ---: | ---: | ---: |
+| 16,000 | Dispatch | 8.016 / 0.047 | 3.9 / 911.7 | 498.9 / 1059.9 |
+| 16,000 | Duplex | 8.000 / 0.047 | 4.0 / 851.2 | 558.5 / 1084.1 |
+| 64,000 | Dispatch | 8.000 / 0.781 | 4.1 / 715.6 | 363.2 / 1073.3 |
+| 64,000 | Duplex | 8.000 / 2.078 | 4.1 / 732.0 | 482.2 / 1123.2 |
+
+The table reports medians of the five trials per arm.
+Throughput remained repeatable near the configured rates.
+End-to-end P99 and P99.9 ratios exceeded the repeatability
+limits. The reduced observer CPU also changed when offers
+reached the APP, so it cannot isolate APP overhead.
+The stock polling observer remains the release baseline.
+
+A separate timer test on CPU 5 interleaved 256 waits at
+each of ten durations after the TCP tests. Requests of
+40 to 250 us took about 1 ms at the median on this host.
+Their P99 overshoot was 855 to 1,133 us, and P99 timer-arm
+cost ranged from 11 to 14 us. This identifies timer return
+lateness as a source of the late offers in this prototype.
+Other endurance workloads continued on the host. The
+overall Windows xrpc release tail requirement remains open.
+Ordinary xrpc maturity passed.
+
+Exact inputs, observer builds, raw call and timer samples,
+and replay are under
+D:/XRT-results/service-extensions/xrpc-idle-observer-wait-8139dbf8/.
