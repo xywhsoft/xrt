@@ -746,11 +746,25 @@ after DISCONNECT 0x04. Throughput includes registration. Delivery latency
 starts at DISCONNECT.
 
 The Mosquitto comparison in `bench/compare_broker.py` accepts
-`--idle-peers` for plaintext MQTT 5 workloads. For example,
+`--idle-peers` for MQTT 5 workloads over TCP or TLS. For example,
 `--idle-peers 9991 --workload wildcard:8:4000 --qos 2` measures fan-out
 at 10,000 total connections with the default single publisher. Each
 sample verifies the idle peers before and after measuring the load,
 and reports idle broker RSS separately from the timed workload.
+
+Use a new directory with `--raw-dir` to keep a CSV for each completed
+comparison trial. One row per measured publication retains the planned
+sequence, publisher pacing and offer delays, credit wait, confirmation
+and each destination's delivery delay. A shared filter records one
+destination per group. Quota refusals retain the offer and credit
+timings. QoS 0 has empty confirmation fields. The comparison checks trace
+counts and stores a digest, late-offer counts and closely spaced offer
+counts in its report. Pacer, offer, confirmation and delivery times are
+microseconds since the scheduled arrival. Credit wait starts when the
+pacer sees the publication is due. The confirmation-from-send field
+starts at the send offer. The observer exports
+after capturing its CPU samples. Broker process counters still span
+observer startup, export and retirement.
 
 The protocol baselines are [MQTT 5.0](https://docs.oasis-open.org/mqtt/mqtt/v5.0/os/mqtt-v5.0-os.html)
 and [MQTT 3.1.1](https://docs.oasis-open.org/mqtt/mqtt/v3.1.1/os/mqtt-v3.1.1-os.html).

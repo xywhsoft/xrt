@@ -1,5 +1,6 @@
 """Compare loopback MQTT 5 fan-out with an identical fixed-arrival observer."""
 import argparse
+import csv
 from contextlib import ExitStack, contextmanager
 import ctypes
 import hashlib
@@ -141,7 +142,47 @@ def stop(process, graceful=False):
         return process.wait(timeout=5)
 
 
-def run_observer(args, port, workload):
+def validate_observer_trace(path, args, workload, result):
+    kind, peers, rate = workload
+    destinations = SHARED_GROUPS if kind == "shared" else peers
+    header = ["sequence", "accepted", "pacer_lag_us", "offer_lag_us", "credit_wait_us",
+              "confirm_lag_us", "confirm_from_send_us"]
+    header.extend(f"delivery_{index}_us" for index in range(destinations))
+    accepted = count = late = 0
+    submissions = []
+    interval = 1_000_000 / rate
+    with path.open(encoding="ascii", newline="") as raw:
+        rows = csv.reader(raw, strict=True)
+        if next(rows, None) != header:
+            raise ValueError("invalid observer trace header")
+        for index, row in enumerate(rows):
+            if (index >= args.rounds or len(row) != len(header) or
+                    row[0] != str(args.warmup + index) or row[1] not in ("0", "1")):
+                raise ValueError(f"invalid observer trace row {index + 1}")
+            delivered = row[1] == "1"
+            expected = (True, True, bool(args.qos), bool(args.qos and delivered),
+                        bool(args.qos and delivered), *([delivered] * destinations))
+            timings = [float(field) if field else None for field in row[2:]]
+            for timing, present in zip(timings, expected, strict=True):
+                if (timing is not None) != present or (present and (not math.isfinite(timing) or timing < 0)):
+                    raise ValueError(f"invalid observer timing at row {index + 1}")
+            pacer, offer, *_ = timings
+            if offer < pacer:
+                raise ValueError(f"offer preceded its pacer at row {index + 1}")
+            accepted += delivered
+            late += offer >= interval
+            submissions.append(index * interval + offer)
+            count += 1
+    if (count != args.rounds or accepted != result.get("publish_confirmed", args.rounds)
+            or accepted * destinations != result["deliveries"]):
+        raise ValueError("observer trace totals differ from verified publication and delivery counts")
+    submissions.sort()
+    close_gaps = sum(second - first < interval / 2 for first, second in zip(submissions, submissions[1:]))
+    return {"name": path.name, "sha256": fingerprint(path)["sha256"],
+            "offers_late_one_period": late, "gaps_under_half_period": close_gaps}
+
+
+def run_observer(args, port, workload, trace_path=None):
     kind, peers, rate = workload
     command = [str(args.observer), "--remote", str(port), str(peers), str(args.rounds),
                str(rate), str(args.warmup), kind]
@@ -158,7 +199,11 @@ def run_observer(args, port, workload):
         if tls_workers is not None:
             command.extend(("--tls-workers", str(tls_workers)))
         command.extend(("--tls", str(args.tls_credentials / "ca.pem"), "localhost"))
-    process = start(command, args.load_cpus, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    env = os.environ.copy()
+    env.pop("XMQTT_BENCH_TRACE", None)
+    if trace_path is not None:
+        env["XMQTT_BENCH_TRACE"] = str(trace_path)
+    process = start(command, args.load_cpus, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     try:
         output, errors = process.communicate(timeout=20 + (args.rounds + args.warmup) / rate)
     except BaseException:
@@ -287,7 +332,7 @@ def idle_connections(port, count, tls_context=None, tls_leaf=None, progress=None
         yield verify_after
 
 
-def run_sample(args, implementation, workload, directory, idle_progress=None):
+def run_sample(args, implementation, workload, directory, idle_progress=None, *, trace_path=None):
     path = directory / "broker.log"
     tls = args.tls_credentials
     connection_limit = args.idle_peers + workload[1] + args.publishers if args.idle_peers else 1024
@@ -347,10 +392,13 @@ def run_sample(args, implementation, workload, directory, idle_progress=None):
                                   args.tls_leaf if tls else None, idle_progress) as verify_idle:
                 cpu, idle_rss, _ = usage(broker.pid)
                 start_time = time.perf_counter()
-                result = run_observer(args, port, workload)
+                result = (run_observer(args, port, workload) if trace_path is None else
+                          run_observer(args, port, workload, trace_path))
                 seconds = time.perf_counter() - start_time
                 after, rss, peak = usage(broker.pid)
                 verify_idle()
+            if trace_path is not None:
+                result["raw_trace"] = validate_observer_trace(trace_path, args, workload, result)
             if args.idle_peers:
                 result.update(idle_peers_verified=args.idle_peers, broker_idle_rss_bytes=idle_rss)
             result.update(broker_cpu_seconds=after - cpu, observer_process_seconds=seconds,
@@ -414,6 +462,7 @@ def main():
     parser.add_argument("--load-cpus", type=parse_cpus, required=True)
     parser.add_argument("--xmqtt-workers", type=int, choices=range(1, 65), metavar="1..64", default=1)
     parser.add_argument("--workload", action="append", type=parse_workload, required=True)
+    parser.add_argument("--raw-dir", type=Path, help="new directory for verified per-publication timing traces")
     parser.add_argument("--rounds", type=int, default=6000)
     parser.add_argument("--warmup", type=int, default=512)
     parser.add_argument("--qos", type=int, choices=(0, 1, 2), default=0)
@@ -498,6 +547,12 @@ def main():
         summaries += PUBLISHER_METRICS
     if args.count_quota_rejections:
         summaries += ("publish_confirmed", "publish_rejected", "warmup_rejected")
+    if args.raw_dir is not None:
+        args.raw_dir = args.raw_dir.resolve()
+        if args.raw_dir.exists():
+            parser.error("--raw-dir must name a new directory")
+        args.raw_dir.mkdir(parents=True)
+        report["raw_trace_directory"] = str(args.raw_dir)
     checkpoint = args.report.with_name(args.report.name + ".partial")
     write_report(checkpoint, report)
     try:
@@ -516,7 +571,10 @@ def main():
                     with tempfile.TemporaryDirectory(prefix="xmqtt-broker-compare-") as temp:
                         directory = Path(temp)
                         try:
-                            row.update(run_sample(args, label, workload, directory, row.get("idle_progress")))
+                            trace_path = None if args.raw_dir is None else args.raw_dir / (
+                                f"{len(report['workloads'])}-{repeat + 1}-{label}.csv")
+                            row.update(run_sample(args, label, workload, directory, row.get("idle_progress"),
+                                                  trace_path=trace_path))
                         except ObserverFailure as error:
                             row["failure"] = str(error)
                             if error.progress is not None:

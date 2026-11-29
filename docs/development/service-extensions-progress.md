@@ -37983,3 +37983,59 @@ both journals advanced. The Redis endurance uses a separate guest.
 Source receipts, replay, verified raw traces and the journal headroom
 record are under
 D:/XRT-results/service-extensions/xredis-mixed-verify-de4b631f/.
+
+## 2026-11-30 MQTT broker comparison preserves publication timelines
+
+The fixed-arrival observer can export the verified publication sequence,
+pacer timing, offer timing, credit interval, confirmation and each
+destination's delivery time. Shared subscriptions report destinations
+by group. The export runs after observer CPU sampling and precedes
+sorting or compacting the timing arrays. The comparison's optional
+raw directory records trace digests and actual-offer counts. The
+parent-side trace audit runs after sampling broker CPU. Broker counters
+still include the child process's trace export.
+
+The independent MQTT 5 observer tests passed on Windows and Ubuntu
+QEMU/WHPX. They verified the trace after intermediate and all-rejected
+QoS 2 runs, including the omissions for quota refusals. A delivery
+for a refused sequence cannot replace an accepted sequence in an
+exported trace. The tests also cover multi-publisher ordering and
+verified TLS identities.
+
+Each host completed three TLS comparison pairs for QoS 0, QoS 1 and
+QoS 2. The QoS 2 shared workload used 990 idle connections, eight
+members and two publishers. A second test held 9,991 idle peers, eight
+shared members and one publisher, and ran one 5/s and one 500/s sample
+per broker. Both cohorts on each host passed the idle PING barriers.
+The Windows reference was the expanded-poll Mosquitto 2.1.2 build.
+The Ubuntu reference was the pinned native Mosquitto 2.1.2 build.
+
+Replay matched the binaries and source inputs, the file digests and
+every reported delivery, offer, pacing and confirmation percentile in
+43 successful traces. It reconciled 18,080 publications with 36,160
+deliveries. The Windows 500/s Mosquitto trial stopped after 113 sends,
+97 confirmations and 194 deliveries. Its partial ledger is separate
+from the complete traces.
+
+| Host | Broker at 500 scheduled publications/s | Confirmed publications | Exact deliveries | Delivery P99, ms | Offer interval share of the slowest 1% of deliveries |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Windows | xmqtt | 2,000 | 4,000 | 1.424 | 39.4% |
+| Windows | Mosquitto | 97 partial | 194 partial | unavailable | unavailable |
+| Ubuntu | xmqtt | 2,000 | 4,000 | 4.038 | 1.0% |
+| Ubuntu | Mosquitto | 2,000 | 4,000 | 5.202 | 0.3% |
+
+The share sums the phases of the same slow deliveries, selected by
+scheduled latency. At 500/s, four Windows xmqtt offers were at least
+one period late. Ubuntu recorded zero for xmqtt and one for Mosquitto.
+Tail repeatability at high load remains open after one trial per
+broker. Strict performance and release remain open.
+
+The first Ubuntu high-connection trial stopped during the 1,017th
+TLS handshake with a soft descriptor limit of 1,024. Its terminal
+prefix is preserved. The complete retry inherited a 65,536 soft
+limit. The Windows and Ubuntu performance workloads ran sequentially.
+Ordinary xmqtt maturity passed and the separate mixed TCP/TLS
+endurance runs continued.
+
+Trace captures, build receipts and independent replay are under
+D:/XRT-results/service-extensions/xmqtt-broker-trace-5acc36dd/.

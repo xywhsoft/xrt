@@ -1,15 +1,19 @@
 """Verify the remote benchmark rejects invalid reliable acknowledgement and delivery traces."""
 import argparse
+import csv
 import math
+import os
 from contextlib import ExitStack
 from pathlib import Path
 import select
 import socket
 import ssl
 import subprocess
+from tempfile import TemporaryDirectory
 import time
+from types import SimpleNamespace
 
-from compare_broker import OBSERVER_CPU_METRICS, ObserverFailure
+from compare_broker import OBSERVER_CPU_METRICS, ObserverFailure, validate_observer_trace
 
 def read(sock, size):
     result = b""
@@ -148,7 +152,9 @@ def multi_publisher_case(binary, reorder, tls=None, ca=None, rejected=(), replac
         command.extend(("--publishers", "2"))
         if tls:
             command.extend(("--tls", str(ca), "localhost"))
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        trace = Path(stack.enter_context(TemporaryDirectory(prefix="xmqtt-observer-trace-"))) / "measure.csv"
+        env = dict(os.environ, XMQTT_BENCH_TRACE=str(trace))
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         try:
             def accept(index):
                 peer = stack.enter_context(listener.accept()[0])
@@ -208,6 +214,7 @@ def multi_publisher_case(binary, reorder, tls=None, ca=None, rejected=(), replac
                     pass
                 out, err = process.communicate(timeout=8)
                 assert process.returncode == 1 and not out and "check subscriber delivery counts" in err, err
+                assert not trace.exists()
                 print("same-publisher reorder rejected")
             else:
                 for peer in ((subscriber, first, second) if rejected else (first, second, subscriber)):
@@ -218,6 +225,7 @@ def multi_publisher_case(binary, reorder, tls=None, ca=None, rejected=(), replac
                     assert process.returncode == 1 and not out and "disagrees with publisher outcome" in err, err
                     assert ObserverFailure(process.returncode, err).progress == {
                         "sent": 5, "confirmed": 4, "deliveries": 4, "rejected": 1}
+                    assert not trace.exists()
                     print("delivery for a refused round cannot replace an accepted round")
                     return
                 assert process.returncode == 0 and not err, (out, err)
@@ -237,6 +245,11 @@ def multi_publisher_case(binary, reorder, tls=None, ca=None, rejected=(), replac
                 if tls:
                     assert metrics["tls_connections"] == "3"
                     assert metrics["publisher_publish_packets"] == metrics["publisher_publish_writes"] == "6"
+                totals = {key: int(metrics[key]) for key in ("publish_confirmed", "deliveries")}
+                validate_observer_trace(trace, SimpleNamespace(warmup=1, rounds=5, qos=2), ("exact", 1, 100), totals)
+                with trace.open(newline="", encoding="ascii") as source:
+                    rows = list(csv.DictReader(source))
+                assert [int(row["accepted"]) for row in rows] == [int(i not in rejected) for i in range(1, 6)]
                 print("quota outcomes reconciled" if rejected else
                       "unblocked publisher advanced and cross-publisher order was accepted")
         finally:

@@ -1,6 +1,9 @@
 #if defined(_WIN32) || defined(_WIN64)
 #include <winsock2.h>
 #include <windows.h>
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
 #else
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
@@ -1175,6 +1178,47 @@ static bool benchRemoteAwaitDeliveries(benchRemoteDrain* State, benchRemotePeer*
 	return true;
 }
 
+/* Export verified arrays in sequence order before sorting or compacting them. */
+static bool benchRemoteTrace(size_t Warmup, size_t Rounds, size_t Destinations,
+	const double* Lag, const double* Confirmations, const double* Deliveries, const unsigned char* Outcomes)
+{
+#if defined(_WIN32)
+	const wchar_t* Path = _wgetenv(L"XMQTT_BENCH_TRACE");
+	if (!Path || !*Path) return true;
+	int Descriptor = _wopen(Path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+	if (Descriptor < 0) return false;
+	FILE* Trace = _fdopen(Descriptor, "wb");
+	if (!Trace) _close(Descriptor);
+#else
+	const char* Path = getenv("XMQTT_BENCH_TRACE");
+	if (!Path || !*Path) return true;
+	FILE* Trace = fopen(Path, "wbx");
+#endif
+	if (!Trace) return false;
+
+	bool Written = fputs("sequence,accepted,pacer_lag_us,offer_lag_us,credit_wait_us,"
+		"confirm_lag_us,confirm_from_send_us", Trace) >= 0;
+	for (size_t I = 0; Written && I < Destinations; ++I)
+		Written = fprintf(Trace, ",delivery_%zu_us", I) >= 0;
+	if (Written) Written = fputc('\n', Trace) != EOF;
+	for (size_t I = 0; Written && I < Rounds; ++I) {
+		bool Accepted = !Outcomes || Outcomes[Warmup + I] == BENCH_PUBLISH_ACCEPTED;
+		Written = fprintf(Trace, "%zu,%u,%.3f,%.3f", Warmup + I, (unsigned)Accepted,
+			Lag[Rounds + I] * 1000000.0, Lag[I] * 1000000.0) >= 0;
+		if (Written) Written = Confirmations ? fprintf(Trace, ",%.3f", Lag[2 * Rounds + I] * 1000000.0) >= 0 :
+			fputc(',', Trace) != EOF;
+		if (Written) Written = Confirmations && Accepted ?
+			fprintf(Trace, ",%.3f,%.3f", Confirmations[I] * 1000000.0,
+				Confirmations[Rounds + I] * 1000000.0) >= 0 : fputs(",,", Trace) >= 0;
+		for (size_t J = 0; Written && J < Destinations; ++J)
+			Written = Accepted ? fprintf(Trace, ",%.3f", Deliveries[J * Rounds + I] * 1000000.0) >= 0 :
+				fputc(',', Trace) != EOF;
+		if (Written) Written = fputc('\n', Trace) != EOF;
+	}
+	bool Closed = fclose(Trace) == 0;
+	return Written && Closed;
+}
+
 /* Independent wire observer. The external broker and the load driver run
  * in separate processes. Each accepted arrival must reach each ordinary
  * subscriber or exactly one member of each shared group. */
@@ -1383,8 +1427,6 @@ static int benchRemote(int Argc, char** Argv)
 	if (!TrackDeliveries) for (size_t I = 0; I < Peers; ++I) if (!benchPing(State[I].Connection)) goto Done;
 	if (Outcomes) {
 		Stage = "reconcile subscriber deliveries with publisher outcomes";
-		size_t Delivery = 0, Confirmation = 0;
-		double* FromSend = ConfirmationSamples + Rounds;
 		for (size_t I = 0; I < Destinations; ++I) {
 			for (size_t Round = 0; Round < Total; ++Round) {
 				bool Accepted = Outcomes[Round] == BENCH_PUBLISH_ACCEPTED;
@@ -1392,17 +1434,26 @@ static int benchRemote(int Argc, char** Argv)
 					fprintf(stderr, "subscriber %zu round %zu disagrees with publisher outcome\n", I, Round);
 					goto Done;
 				}
-				if (Accepted && Round >= Warmup) Samples[Delivery++] = Samples[I * Rounds + Round - Warmup];
 			}
 		}
+	}
+	double Seconds = Last - (Start + (double)Warmup / (double)Rate);
+	if (Seconds <= 0) goto Done;
+	Stage = "write observer trace";
+	if (!benchRemoteTrace(Warmup, Rounds, Destinations, Lag, ConfirmationSamples, Samples, Outcomes)) goto Done;
+	if (Outcomes) {
+		size_t Delivery = 0, Confirmation = 0;
+		double* FromSend = ConfirmationSamples + Rounds;
+		for (size_t I = 0; I < Destinations; ++I)
+			for (size_t Round = Warmup; Round < Total; ++Round)
+				if (Outcomes[Round] == BENCH_PUBLISH_ACCEPTED)
+					Samples[Delivery++] = Samples[I * Rounds + Round - Warmup];
 		for (size_t Round = Warmup; Round < Total; ++Round) {
 			if (Outcomes[Round] != BENCH_PUBLISH_ACCEPTED) continue;
 			ConfirmationSamples[Confirmation] = ConfirmationSamples[Round - Warmup];
 			FromSend[Confirmation++] = FromSend[Round - Warmup];
 		}
 	}
-	double Seconds = Last - (Start + (double)Warmup / (double)Rate);
-	if (Seconds <= 0) goto Done;
 	size_t Count = Destinations * ConfirmedRounds;
 	qsort(Samples, Count, sizeof(*Samples), benchOrder);
 	qsort(Lag, Rounds, sizeof(*Lag), benchOrder);
