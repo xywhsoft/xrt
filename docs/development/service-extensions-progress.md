@@ -36118,3 +36118,45 @@ gates remain open.
 SDK artifacts, build and linkage receipts, exact wire
 results, and independent replay are under
 D:/XRT-results/service-extensions/xrpc-package-eeb5df83/.
+
+## 2026-11-29 Windows MQTT 5 TLS fan-out at 10,000 connections
+
+The Windows x64 comparison used the source-bound TLS APP,
+pinned Mosquitto 2.1.2, and the Ubuntu workload settings.
+Each sample held 9,991 authenticated idle peers alongside
+one publisher and eight wildcard subscribers. The target
+was 500 QoS 2 publications/s. Replay checked the inputs
+against the committed eeb5df83 overlay and the earlier Git
+archive, plus binary identities and the raw report.
+
+xmqtt completed all three samples, with 6,000 confirmations
+and 48,000 verified deliveries. Every sample verified idle
+peer PING barriers before and after publishing. Per-arm
+medians were 500.157 publications/s, 2.412 ms delivery P99,
+4.624 ms delivery P99.9 and 60.69 MiB idle working set.
+Delivery P99 ranged from 2.357 to 13.109 ms. Mosquitto
+timed out on the TLS handshake of idle peer 8,192 in all
+three attempts before publishing. The matched Windows
+10,000-peer report therefore failed its completion check.
+Ubuntu completed the six matched samples at this profile.
+The Windows 8,000-peer comparison is a separate profile.
+
+The benchmark now records per-sample counts after successful
+TCP, TLS, CONNECT submission and CONNACK verification, plus
+the two idle PING barriers. Windows x64 and Ubuntu x64
+QEMU/WHPX verified a truncated CONNACK, an invalid
+post-publish PING, a wrong leaf pin and a healthy TLS
+cohort. On each host a separate controlled observer
+failure after the first PING barrier retained all idle
+setup counts and the exact partial publish counters for
+all six real-broker sample rows. The Windows fixture was
+rerun from the source layout used by the benchmark after
+the initial fixture could not locate its fingerprint input.
+Ordinary maturity passed. This stage changes benchmark
+reporting only. Matched performance, current-candidate
+endurance and strict release qualification remain open.
+
+Raw 10,000-peer reports, pinned identities and replay are at
+D:/XRT-results/service-extensions/xmqtt-idle-tls-fc6848ab/.
+Structured failure receipts and 8,000-peer inputs are at
+D:/XRT-results/service-extensions/xmqtt-idle-progress-c35b4d0b/.

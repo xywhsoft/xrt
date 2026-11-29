@@ -580,6 +580,9 @@ verifies every CONNACK and sends a PING to every idle peer before and
 after the load.
 Both brokers use the same total connection limit. Allow enough file
 descriptors for the requested connections on Linux.
+Each sample retains the idle TCP, TLS, MQTT CONNECT and CONNACK counts
+and the two PING barrier results. Failed samples retain the last verified
+stage alongside the error and any partial publishing results.
 
 Repeat with `--qos 0` and `--qos 1` for the corresponding MQTT flows.
 TLS handshakes finish before the measured interval. Broker process CPU

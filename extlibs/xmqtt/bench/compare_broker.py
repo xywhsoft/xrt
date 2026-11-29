@@ -232,10 +232,16 @@ def verify_tls_profile(peer, leaf):
 
 
 @contextmanager
-def idle_connections(port, count, tls_context=None, tls_leaf=None):
+def idle_connections(port, count, tls_context=None, tls_leaf=None, progress=None):
     if not count:
         yield lambda: None
         return
+    if progress is None:
+        progress = {}
+    progress.update(requested=count, tcp_connected=0, connect_sent=0, connack_verified=0,
+                    ping_before=False, ping_after=False)
+    if tls_context is not None:
+        progress["tls_verified"] = 0
     fixture = Path(__file__).resolve().parents[1] / "tests/interop"
     sys.path.insert(0, str(fixture))
     try:
@@ -251,12 +257,15 @@ def idle_connections(port, count, tls_context=None, tls_leaf=None):
             for index in range(start, min(start + 64, count)):
                 try:
                     peer = stack.enter_context(socket.create_connection(endpoint, timeout=5))
+                    progress["tcp_connected"] += 1
                     # Repeated 10,000-peer trials must release local ports on teardown.
                     peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, linger)
                     if tls_context is not None:
                         peer = stack.enter_context(tls_context.wrap_socket(peer, server_hostname="localhost"))
                         verify_tls_profile(peer, tls_leaf)
+                        progress["tls_verified"] += 1
                     peer.sendall(connect_packet(5, f"compare-idle-{index}".encode("ascii")))
+                    progress["connect_sent"] += 1
                 except (OSError, ValueError) as error:
                     raise RuntimeError(f"idle peer {index + 1}/{count} setup failed: {error}") from error
                 peers.append(peer)
@@ -265,13 +274,20 @@ def idle_connections(port, count, tls_context=None, tls_leaf=None):
                     kind, remaining = read(peer, 2)
                     if kind != 0x20 or not 3 <= remaining < 128 or read(peer, remaining)[:2] != b"\0\0":
                         raise ValueError("expected successful MQTT 5 CONNACK")
+                    progress["connack_verified"] += 1
                 except (OSError, AssertionError, ValueError) as error:
                     raise RuntimeError(f"idle peer {index + 1}/{count} CONNACK failed: {error}") from error
         ping(peers)
-        yield lambda: ping(peers)
+        progress["ping_before"] = True
+
+        def verify_after():
+            ping(peers)
+            progress["ping_after"] = True
+
+        yield verify_after
 
 
-def run_sample(args, implementation, workload, directory):
+def run_sample(args, implementation, workload, directory, idle_progress=None):
     path = directory / "broker.log"
     tls = args.tls_credentials
     connection_limit = args.idle_peers + workload[1] + args.publishers if args.idle_peers else 1024
@@ -328,7 +344,7 @@ def run_sample(args, implementation, workload, directory):
                 time.sleep(0.01)
             time.sleep(0.05)
             with idle_connections(port, args.idle_peers, args.tls_context if tls else None,
-                                  args.tls_leaf if tls else None) as verify_idle:
+                                  args.tls_leaf if tls else None, idle_progress) as verify_idle:
                 cpu, idle_rss, _ = usage(broker.pid)
                 start_time = time.perf_counter()
                 result = run_observer(args, port, workload)
@@ -481,11 +497,13 @@ def main():
                 order = ("xmqtt", "mosquitto") if repeat % 2 == 0 else ("mosquitto", "xmqtt")
                 for label in order:
                     row = {"repeat": repeat, "broker": label}
+                    if args.idle_peers:
+                        row["idle_progress"] = {"requested": args.idle_peers}
                     group["samples"].append(row)
                     with tempfile.TemporaryDirectory(prefix="xmqtt-broker-compare-") as temp:
                         directory = Path(temp)
                         try:
-                            row.update(run_sample(args, label, workload, directory))
+                            row.update(run_sample(args, label, workload, directory, row.get("idle_progress")))
                         except ObserverFailure as error:
                             row["failure"] = str(error)
                             if error.progress is not None:
