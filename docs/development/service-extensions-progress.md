@@ -36039,3 +36039,40 @@ separately from the completed 1,000-connection stage.
 Compiler receipts, capacity probes, raw reports
 and replay are under
 D:/XRT-results/service-extensions/xmqtt-idle-tls-fc6848ab/.
+
+## 2026-11-29 Ubuntu MQTT 5 TLS fan-out at 10,000 connections
+
+The current TLS comparison APP and pinned Mosquitto
+2.1.2 each completed three rounds with 9,991 idle
+authenticated peers, one publisher and eight wildcard
+subscribers. All peers had verified TLS 1.3
+AES-128-GCM and the same fixture CA and leaf. Every
+idle peer passed PING before and after the load.
+
+Each round scheduled 2,000 QoS 2 publications at
+500/s with 128-byte payloads and windows of 16.
+The Ubuntu x64 QEMU/WHPX guest gave each broker
+CPUs 0 and 3 and the two-worker observer CPUs 2 and 5.
+The separate 72-hour MQTT jobs continued. The
+comparison process tree used a 768 MiB ceiling.
+Replay verified 12,000 publications and 96,000
+deliveries, all six complete runs.
+
+| Median of three runs | xmqtt | Mosquitto |
+| --- | ---: | ---: |
+| Confirmed publications/s | 500.134 | 500.092 |
+| Verified deliveries/s | 4,001.070 | 4,000.738 |
+| Delivery P99 (ms) | 6.526 | 6.599 |
+| Delivery P99.9 (ms) | 12.566 | 12.185 |
+| Broker idle RSS (MiB) | 54.84 | 187.92 |
+
+The Windows cohort was still running with a matched
+500/s profile. Its first xmqtt sample completed. Its
+first reference sample timed out during the TLS
+handshake of idle peer 8,192, before the timed
+publishing interval. Full Windows replay and strict
+performance acceptance remain open.
+
+Raw reports, runtime hashes, idle and delivery ledgers,
+and independent replay are under
+D:/XRT-results/service-extensions/xmqtt-idle-tls-fc6848ab/.
