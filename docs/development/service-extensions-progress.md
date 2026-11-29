@@ -36194,3 +36194,38 @@ qualification remain open.
 Source snapshot, binary identities, test drivers and raw
 reports are under
 D:/XRT-results/service-extensions/xmqtt-tls-quota-pressure-0df78168/.
+
+## 2026-11-29 Windows MQTT 5 TLS fan-out at 8,000 connections
+
+This supplemental Windows x64 profile used the same pinned
+broker and observer binaries as the 10,000-peer campaign.
+Each sample held 7,991 idle MQTT 5 peers and scheduled
+2,000 QoS 2 publications at 500 publications/s
+to eight wildcard subscribers. The two arms shared the
+same TLS 1.3 profile, connection cap and CPU allowance.
+
+All three xmqtt samples completed with 6,000 confirmations
+and 48,000 verified deliveries. Median ingress was 500.165
+publications/s and the median delivery P99 and P99.9 were
+2.189 and 2.795 ms. The idle working set median was 49.93 MiB.
+
+Each Mosquitto sample verified TCP, TLS, MQTT CONNECT,
+CONNACK and the first PING barrier for all 7,991 idle
+peers. Each then failed within the timed publishing phase.
+The independent replay checked the following failure ledgers.
+
+| Sample | Sends | Confirmations | Verified deliveries |
+| --- | ---: | ---: | ---: |
+| 1 | 46 | 30 | 200 |
+| 2 | 33 | 17 | 136 |
+| 3 | 28 | 12 | 64 |
+
+Those counts identify a different limiting stage from the
+Windows 10,000-peer run. Both profiles retain failed
+reference rows and leave matched release acceptance open.
+The Windows TLS quota-pressure run subsequently started
+with 9,968 idle peers and both active traffic paths.
+
+The raw report, frozen benchmark, public material and
+independent replay are at
+D:/XRT-results/service-extensions/xmqtt-idle-progress-c35b4d0b/.
