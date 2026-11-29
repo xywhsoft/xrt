@@ -36589,3 +36589,52 @@ open.
 The preserved build inputs, native binaries, journals, raw
 latencies and replay are under
 D:/XRT-results/service-extensions/xrpc-concurrent-encode-94f2960e/.
+
+## 2026-11-30 xcron dispatch with two identical controls
+
+Two stock scheduler instances from 2ed3d85a and one current
+instance from f9e61579 processed each wave on a single pinned
+CPU. Execution order rotated through all six permutations.
+One profile used 1,024 jobs with a single rule. The other
+alternated two rules that matched each occurrence in the
+sample. Every instance checked callback order, count and
+its next deadline. Each platform completed seven fixed-clock
+trials of 8,190 waves per profile. Independent replay checked
+the archive, compiler inputs, binaries and raw traces for
+704,471,040 callbacks across Windows and Ubuntu QEMU/WHPX.
+
+| Host and profile | Candidate P50 ratio | Candidate P99 ratio | Identical controls P99 range | Identical controls P99.9 range |
+| --- | ---: | ---: | ---: | ---: |
+| Windows, one rule | 1.000 | 1.000 | 0.974–1.026 | 0.739–1.092 |
+| Windows, alternating | 0.307 | 0.295 | 0.945–1.030 | 0.569–0.999 |
+| Ubuntu, one rule | 1.004 | 0.980 | 0.977–1.109 | 0.625–1.343 |
+| Ubuntu, alternating | 0.374 | 0.347 | 0.969–1.065 | 0.860–1.222 |
+
+The candidate ratios use the mean of the two stock arm
+quantiles within each trial, then the median across trials.
+Windows passed the repeatability checks for candidate and
+stock P99 in both profiles. The Ubuntu alternating candidate
+P99 passed its repeatability check. Neither Ubuntu stock
+P99 control passed. None of the P99.9 cohorts met the
+repeatability limits. No product source changed.
+
+The native one-rule follow-up uses one common timer wake per
+wave and five repetitions of 1,020 waves. Native processes
+were live on Windows CPU 1 and Ubuntu vCPU 2. Replayed
+prefixes covered 168 and 66 waves respectively. An initial
+Windows runner misread the CPU banner and the first Ubuntu
+compile encountered a full root filesystem. The reruns read
+the actual banner and used stage-local compiler scratch.
+
+The verified local xrpc capture retains all 168 native
+compressed latency traces. After matching their digests
+and confirming the xrpc service had exited, the guest
+duplicates were retired, freeing 51,811,120 bytes. The
+two current Ubuntu MQTT processes kept their PIDs and their
+journals kept their inodes.
+
+The xcron sources, binaries, trace ledgers, replay and
+pilot logs are under
+D:/XRT-results/service-extensions/xcron-three-arm-f9e61579/.
+Ordinary maturity passed. Strict scheduler tail and release
+acceptance remain open.
