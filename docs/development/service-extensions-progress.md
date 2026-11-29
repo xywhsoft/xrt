@@ -36278,3 +36278,38 @@ Raw comparison, launch receipts and replay are under
 D:/XRT-results/service-extensions/xmqtt-idle-progress-c35b4d0b/.
 The two-host pressure evidence is under
 D:/XRT-results/service-extensions/xmqtt-tls-quota-pressure-0df78168/.
+
+## 2026-11-29 Windows MQTT TLS quota pressure with 9,979 concurrent connections
+
+Each repeat held 9,968 idle peers, one slow subscriber,
+one pressure publisher and up to nine healthy observer
+peers. The same broker served baseline, pressured and
+recovered phases with 2,000 measured MQTT 5 QoS 2
+publications at 500/s. Eight healthy subscribers covered
+two shared groups. Every connection used verified TLS 1.3.
+
+All three Windows repeats completed. Replay matched the
+binary and runner identities, nine observer ledgers,
+18,000 confirmations and 36,000 verified deliveries.
+The pressured intervals included 3,906 verified quota
+refusals on the separate pressure route. Each repeat
+drained all held payloads, verified reclaimed credit and
+removed the slow peer from both shared routes before the
+final healthy sample.
+
+| Median of three runs | Baseline | Pressured | Recovered |
+| --- | ---: | ---: | ---: |
+| Confirmed publications/s | 500.218 | 500.218 | 500.214 |
+| Delivery P99 (ms) | 1.639 | 1.291 | 2.061 |
+| Delivery P99.9 (ms) | 2.328 | 2.135 | 2.470 |
+
+This is a same-broker pressure and recovery profile.
+The P99 series vary across repeats. Matched broker
+performance and strict release remain open. The Ubuntu
+counterpart started using the same workload, with its
+controller sharing one guest CPU with the existing
+endurance services.
+
+Reports, public trust material, binary identity and replay
+are under
+D:/XRT-results/service-extensions/xmqtt-tls-quota-pressure-0df78168/.
