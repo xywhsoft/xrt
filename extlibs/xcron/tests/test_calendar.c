@@ -169,7 +169,19 @@ static void testCalendarEdgesAndCivil(void)
 		xtime Begin=Begins[Index], Fraction=Begin%1000; if (Fraction<0) Fraction+=1000;
 		xtime Advance=Fraction ? 1000-Fraction : Flags ? 1000 : 0; bool Fits=Begin<=INT64_MAX-Advance;
 		Next=777; testRequire(xcronCalendarNext(&Every,Begin,INT64_MAX,Flags,&Next,&Issue)==(Fits ? XCRON_CALENDAR_FOUND : XCRON_CALENDAR_NONE) &&
-			Next==(Fits ? Begin+Advance : 777),"int64 endpoint/fractional/negative rounding");
+			Next==(Fits ? Begin+Advance : 777) && Issue.Code==XCRON_CALENDAR_OK &&
+			Issue.MonthsExamined==(Fits ? 1u : 0u),"int64 endpoint/fractional/negative rounding");
+		if (Fits) {
+			xtime At=Begin+Advance;
+			testRequire(xcronCalendarNext(&Every,Begin,At,Flags,&Next,&Issue)==XCRON_CALENDAR_FOUND &&
+				Next==At && Issue.MonthsExamined==1,"exact upper bound includes the first candidate");
+			if (Advance>0) {
+				Next=777;
+				testRequire(xcronCalendarNext(&Every,Begin,At-1,Flags,&Next,&Issue)==XCRON_CALENDAR_NONE &&
+					Next==777 && Issue.Code==XCRON_CALENDAR_OK && !Issue.MonthsExamined,
+					"candidate beyond the UTC bound preserves output and examines no months");
+			}
+		}
 		testRequire(xcronCalendarMatch(&Every,Begin,&Match,NULL) && Match==(Fraction==0),"exact instant millisecond predicate");
 	}
 	xdatetime Start={0}, End={0}, Result; Start.Year=INT64_MAX; Start.Month=12; Start.Day=31; Start.Hour=23; Start.Minute=59; Start.Second=59; End=Start;

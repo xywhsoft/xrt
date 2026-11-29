@@ -202,32 +202,22 @@ void xcronCalendarValueAfter(const xcronexpression* E,const xdatetime* First,con
     xcronCalendarValueBegin(E,&Next,End,V);
 }
 #endif
-/* Keep the legacy synchronous control loop specialized: measured cursor-state
- * setup/copy overhead is material for a single-month search. Date/bitmap rules
- * are shared; independent oracles cover both control paths. */
-xcroncalendarstatus xcronCalendarSearch(const xcronexpression* Expression, const xdatetime* Begin, const xdatetime* End,
-	uint32 Flags, xdatetime* Next, xcroncalendarissue* Issue)
+/* Keep the synchronous scan specialized. Cursor searches also track a resumable
+ * month budget and persist their working date between calls. */
+static xcroncalendarstatus xcronCalendarScanMonths(const xcronexpression* Expression,
+	const xdatetime* First, const xdatetime* End, xdatetime* Next, xcroncalendarissue* Issue)
 {
-	if (xcronCalendarCompare(Begin,End)>0) { xcronCalendarReport(XCRON_CALENDAR_WINDOW,XCRON_FIELD_NONE,Issue,"cron search window is reversed"); return XCRON_CALENDAR_ERROR; }
-	if (Issue!=NULL) *Issue=(xcroncalendarissue){XCRON_CALENDAR_OK,XCRON_FIELD_NONE,0};
-	xdatetime First=*Begin;
-	if ((First.Millisecond || (Flags&XCRON_SEARCH_EXCLUSIVE)) && !xcronCalendarTick(&First)) return XCRON_CALENDAR_NONE;
-	if (xcronCalendarCompare(&First,End)>0) return XCRON_CALENDAR_NONE;
-	if (xcronCalendarPartsMatch(Expression,&First)) {
-		*Next=First; if (Issue!=NULL) Issue->MonthsExamined=1; return XCRON_CALENDAR_FOUND;
-	}
-	if (!xcronCalendarMayExist(Expression)) return XCRON_CALENDAR_NONE;
-	xdatetime Date=First;
-	int FirstWeekday=(First.Weekday+7-((First.Day-1)%7))%7;
+	xdatetime Date=*First;
+	int FirstWeekday=(First->Weekday+7-((First->Day-1)%7))%7;
 	for (uint32 Month=0; Month<XCRON_CALENDAR_MAX_MONTHS; ++Month) {
 		if (Date.Year>End->Year || (Date.Year==End->Year && Date.Month>End->Month)) return XCRON_CALENDAR_NONE;
 		if (Issue!=NULL) Issue->MonthsExamined=Month+1u;
 		int Days=xrtDaysInMonth(Date.Year,Date.Month);
 		if (Expression->Fields[XCRON_FIELD_MONTH]&((uint64)1u<<Date.Month)) {
 			uint64 Mask=xcronCalendarDays(Expression,Days,FirstWeekday);
-			for (int Day=xcronCalendarFind(Mask,Month==0 ? First.Day : 1); Day>=0; Day=xcronCalendarFind(Mask,Day+1)) {
-				Date.Day=Day; bool Same=Month==0 && Day==First.Day;
-				if (!xcronCalendarTime(Expression,Same ? First.Hour : 0,Same ? First.Minute : 0,Same ? First.Second : 0,&Date)) continue;
+			for (int Day=xcronCalendarFind(Mask,Month==0 ? First->Day : 1); Day>=0; Day=xcronCalendarFind(Mask,Day+1)) {
+				Date.Day=Day; bool Same=Month==0 && Day==First->Day;
+				if (!xcronCalendarTime(Expression,Same ? First->Hour : 0,Same ? First->Minute : 0,Same ? First->Second : 0,&Date)) continue;
 				if (xcronCalendarCompare(&Date,End)>0) return XCRON_CALENDAR_NONE;
 				*Next=Date;
 				return XCRON_CALENDAR_FOUND;
@@ -237,6 +227,15 @@ xcroncalendarstatus xcronCalendarSearch(const xcronexpression* Expression, const
 		if (++Date.Month>12) { Date.Month=1; if (Date.Year==INT64_MAX) return XCRON_CALENDAR_NONE; if (++Date.Year==0) Date.Year=1; }
 	}
 	return XCRON_CALENDAR_NONE;
+}
+xcroncalendarstatus xcronCalendarSearch(const xcronexpression* Expression, const xdatetime* Begin, const xdatetime* End,
+	uint32 Flags, xdatetime* Next, xcroncalendarissue* Issue)
+{
+	xdatetime First;
+	xcroncalendarstatus Status=xcronCalendarSearchStart(Expression,Begin,End,Flags,&First,Issue);
+	if (Status==XCRON_CALENDAR_FOUND) *Next=First;
+	if (Status!=XCRON_CALENDAR_PENDING) return Status;
+	return xcronCalendarScanMonths(Expression,&First,End,Next,Issue);
 }
 
 XCRON_API bool xcronCalendarMatch(const xcronexpression* Expression, xtime When, bool* Matches, xcroncalendarissue* Issue)
@@ -250,8 +249,31 @@ XCRON_API bool xcronCalendarMatch(const xcronexpression* Expression, xtime When,
 XCRON_API xcroncalendarstatus xcronCalendarNext(const xcronexpression* Expression, xtime Begin, xtime End, uint32 Flags, xtime* Next, xcroncalendarissue* Issue)
 {
 	if (!xcronCalendarArgs(Expression,NULL,NULL,Flags,Next,sizeof(*Next),Issue) || !xcronCalendarExpression(Expression,Issue)) return XCRON_CALENDAR_ERROR;
-	xdatetime First, Last, Date; (void)xrtTimeSplit(Begin,&First); (void)xrtTimeSplit(End,&Last);
-	xcroncalendarstatus Status=xcronCalendarSearch(Expression,&First,&Last,Flags,&Date,Issue);
+	if (Begin>End) {
+		xcronCalendarReport(XCRON_CALENDAR_WINDOW,XCRON_FIELD_NONE,Issue,"cron search window is reversed");
+		return XCRON_CALENDAR_ERROR;
+	}
+	if (Issue) *Issue=(xcroncalendarissue){XCRON_CALENDAR_OK,XCRON_FIELD_NONE,0};
+
+	/* Round in UTC milliseconds so a first-second match needs one civil split. */
+	xtime Fraction=Begin%XRT_TIME_SECOND;
+	if (Fraction<0) Fraction+=XRT_TIME_SECOND;
+	xtime Advance=Fraction || (Flags&XCRON_SEARCH_EXCLUSIVE) ? XRT_TIME_SECOND-Fraction : 0;
+	if (Begin>INT64_MAX-Advance || Begin+Advance>End) return XCRON_CALENDAR_NONE;
+	xtime Candidate=Begin+Advance;
+
+	xdatetime First;
+	(void)xrtTimeSplit(Candidate,&First);
+	if (xcronCalendarPartsMatch(Expression,&First)) {
+		*Next=Candidate;
+		if (Issue) Issue->MonthsExamined=1;
+		return XCRON_CALENDAR_FOUND;
+	}
+	if (!xcronCalendarMayExist(Expression)) return XCRON_CALENDAR_NONE;
+
+	xdatetime Last, Date;
+	(void)xrtTimeSplit(End,&Last);
+	xcroncalendarstatus Status=xcronCalendarScanMonths(Expression,&First,&Last,&Date,Issue);
 	if (Status==XCRON_CALENDAR_FOUND) {
 		/* Ordered bounds guarantee a representable candidate, including partial
 		 * endpoint days; never attempt an unrepresentable midnight. */

@@ -37883,3 +37883,50 @@ campaign used the same source bytes on both platforms.
 
 Receipts, raw captures, replay and the two initial Windows attempts are under
 D:/XRT-results/service-extensions/xrpc-arrival-depth-8747a9d1/.
+
+## 2026-11-30 xcron returns the first matching UTC second directly
+
+The synchronous UTC search rounds the lower bound in milliseconds and
+checks the first whole second in the window. A match can return that
+timestamp directly. The search splits the upper bound only when it needs
+to scan months. UTC and civil searches use the same synchronous month
+scan. The resumable cursor keeps its existing month budget.
+
+The boundary tests check negative and fractional timestamps, the int64
+endpoints, exact upper bounds and windows ending one millisecond before
+the first matching second. They verify the unpublished output and zero
+months examined for an empty rounded window.
+
+Windows passed the ordinary modular and single-header xcron test suite.
+Ubuntu x64 QEMU/WHPX passed the calendar, scheduler and scripted-clock
+single-header tests with ASan and UBSan. Both hosts linked and ran
+consumers of the static and shared xcron scheduler packages. The
+generated single headers and ordinary xcron maturity checks passed.
+
+The scalar benchmark ran nine measured pairs per rule and host,
+alternating binary order on Windows CPU 8 and Ubuntu vCPU 3. A separate
+warmup pair was excluded. Each run queried two million timestamps
+with both lower-bound modes. The measured runs account for 288 million
+searches. Each binary checked its returned timestamp checksum against
+the fixture's known results. Replay also matched the counts of months
+examined and the source, executable, test and log hashes.
+
+| Host | First second match, old/new ns per search | Weekday quarter-hour, old/new | Leap day, old/new | Impossible February date, old/new |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 90.7 / 42.7 | 114.2 / 111.2 | 256.8 / 259.3 | 68.5 / 42.7 |
+| Ubuntu guest | 101.9 / 49.1 | 132.9 / 126.7 | 299.0 / 294.5 | 80.9 / 48.8 |
+
+Entries are medians of per-process mean costs. The first-match paired
+ratios ranged from 0.427 to 0.503 on Windows and from 0.435 to 0.516 on
+Ubuntu. The Ubuntu paired first-match ratio met repeatability. The
+Windows first-match ratio and most sparse-rule series exceeded the
+variation limits. The benchmark measures elapsed cost per call at the calendar API.
+The scheduler's live P99/P99.9 and strict release acceptance remain open.
+
+The first timing driver treated the CPU affinity acknowledgement as
+sample data. The corrected driver checks and retains the acknowledgement
+and verifies the original binary digests before replaying the workload.
+
+Source snapshots, native receipts, raw timings and package consumer
+logs are under
+D:/XRT-results/service-extensions/xcron-utc-first-match-76612f6f/.
