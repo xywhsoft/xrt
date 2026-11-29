@@ -36704,3 +36704,67 @@ maturity passed. Strict performance acceptance remains open.
 Build inputs, public peer identities, raw traces, command
 ledgers and replay are under
 D:/XRT-results/service-extensions/xredis-tls-frontier-4619696d/.
+
+## 2026-11-30 xredis TLS at 48,000 offers/s with two credit windows
+
+The same verified xredis and Hiredis 1.3.0 executables
+repeated the 48,000-offer TLS 1.3 workload against one
+private pinned Redis 8.0.5 process. The 64- and 256-credit
+windows alternated within each repetition. The three arms
+rotated execution order and retained eight RESP3
+connections, 1 KiB mixed GET/SET values and the previous
+two-CPU observer budgets. Windows used the dedicated SSH
+relay. Ubuntu x64 QEMU/WHPX used guest loopback. Host
+campaigns ran in sequence.
+
+Each platform completed 36 trials including warmups. Replay
+matched all 6,336,000 scheduled offers, 5,852,539 exact
+replies and 483,461 credit refusals to the raw traces and
+peer command deltas. Every accepted request completed
+without corruption or a deadline miss. The unchanged trust
+checks covered missing credentials, wrong CA and wrong host.
+
+These are medians of five two-second trials per arm.
+P99 covers successful requests from scheduled arrival
+through completion. Each cell gives 64 / 256 credits.
+
+| Host and arm | Successful requests/s | Credit refusals | P99 (ms) |
+| --- | ---: | ---: | ---: |
+| Windows, xredis one worker | 35,370 / 47,325 | 26.28% / 1.35% | 2.949 / 5.867 |
+| Windows, xredis two workers | 35,622 / 46,068 | 25.73% / 3.93% | 2.903 / 7.202 |
+| Windows, Hiredis | 35,034 / 47,960 | 26.97% / 0.01% | 5.258 / 3.432 |
+| Ubuntu, xredis one worker | 47,708 / 47,991 | 0.60% / 0.00% | 1.460 / 1.570 |
+| Ubuntu, xredis two workers | 47,388 / 47,986 | 1.25% / 0.00% | 2.183 / 2.787 |
+| Ubuntu, Hiredis | 47,993 / 48,000 | 0.01% / 0.00% | 0.577 / 0.553 |
+
+Windows repeatable paired xredis goodput ratios for
+256 versus 64 credits were 1.341 with one worker and
+1.297 with two. Ubuntu ratios were 1.006 and 1.009.
+Every paired P99 and P99.9 ratio exceeded repeatability
+limits. All five 256-credit Ubuntu one-worker trials
+accepted every offer. The two-worker median had zero
+refusals and the largest trial had 5,061. At that window
+xredis used 40.53 and 41.14 process CPU microseconds per
+reply, versus 20.83 for Hiredis, including the generator.
+
+On Windows, median relay CPU per scheduled second ranged
+from 0.945 to 0.992 seconds across both windows and all
+three arms. That counter includes client setup and cleanup.
+It records material relay work in this fixture. The share
+of the slowest 1% of successful xredis requests spent after
+submission was 93.5–94.4% on Windows and 98.6–99.6% on
+Ubuntu. That interval also covers transport and the peer.
+Strict Windows capacity and strict tail acceptance remain
+open.
+
+An initial offline replay reused the host flag as the
+window-order variable. The corrected replay verified the
+same completed captures. The temporary peer and relay
+retired. The local mirrors retain all raw evidence. A
+digest-checked cleanup of duplicate guest traces from
+this and the preceding campaign reclaimed 83,252,080
+bytes, and the hosted MQTT endurance process stayed live.
+
+The binaries, raw traces, per-trial CPU and command
+ledgers, lifecycle receipts and replay are under
+D:/XRT-results/service-extensions/xredis-tls-window-20fdccd7/.
