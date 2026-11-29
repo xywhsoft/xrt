@@ -37344,3 +37344,50 @@ uses UTF-8 and the guest kernel OOM record. Build
 inputs, failed logs, binaries and replay are under
 D:/XRT-results/service-extensions/xrpc-sanitizers-67ba097a/.
 The strict TCP tail and release gates remain open.
+
+## 2026-11-30 Windows Mosquitto poll-capacity reference pilot
+
+The native reference builds use Mosquitto 2.1.2 at
+99fa50f30e325609394c324c8ff71cfbbe95d8ab, GCC 16.2,
+cJSON 1.7.19 and OpenSSL 4.1.0. Both use Release
+configuration, the same runtime DLLs and broker options.
+Replay verified 1,935 regular archive entries. The
+expanded reference changes the Windows poll table size
+in mux_poll.c to 16,384. The incremental build rebuilt
+that translation unit and relinked the broker. The
+unmodified source build retains the CRT-derived size.
+[Tagged poll source](https://github.com/eclipse-mosquitto/mosquitto/blob/v2.1.2/src/mux_poll.c)
+
+Both 1,000-connection pilots completed all six trials.
+Each trial authenticated 991 idle peers and nine active
+clients with TLS 1.3 AES-128-GCM. Eight subscribers
+occupied two shared groups. The same native observer
+offered 500 QoS 2 publications at 500/s. Each sample
+verified 500 publisher confirmations, 1,000 exact
+deliveries and both idle PING barriers. Replay matched
+the broker and observer build inputs to master and
+verified the separately fingerprinted current runner.
+
+| Reference build | Complete trials | Deliveries, both arms | Paired ingress ratio | Delivery P99 medians, xmqtt / Mosquitto (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Unmodified source | 6/6 | 6,000 | 1.003 | 1.344 / 10.014 |
+| Expanded poll table | 6/6 | 6,000 | 1.001 | 2.045 / 4.072 |
+
+Both pairs met ingress repeatability. Both exceeded the
+variation limits for the P99 and P99.9 ratios. The
+pilots ran in sequence and their tail medians describe
+the two observed intervals. The matched 10,000-peer
+shared QoS 2 campaign with the expanded reference is
+running. Strict performance and release remain open.
+
+Windows extraction skipped the source archive's
+documentation symlink. The first cJSON configuration
+needed CMake's compatibility policy setting, and GCC
+needed the same Win32 event-log warning setting for
+both builds. The first pilot launch used a repeat
+count below the runner's minimum. The retained second
+launch used three repetitions per arm.
+
+Build receipts, the one-line reference patch, terminal
+pilot reports and replay are under
+D:/XRT-results/service-extensions/xmqtt-mosquitto-win-capacity-52a4c7a6/.
