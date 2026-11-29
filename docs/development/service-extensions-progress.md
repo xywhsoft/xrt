@@ -35518,3 +35518,41 @@ binaries, restoration receipt, build records, raw timing
 and replay are under
 D:/XRT-results/service-extensions/xrpc-tcp-bookend-4681cb99/.
 Strict xrpc release acceptance remains open.
+
+## 2026-11-29 MQTT publication timeout diagnostics
+
+The mixed-load probe now prints the operation phase,
+round, lane, QoS and observer wait status on publication
+failure. A resolved result adds the MQTT packet identifier,
+accepted plaintext bytes, delivery certainty, reason,
+PUBACK/PUBREC/PUBCOMP state and any typed cause chain.
+If the observer hits its own deadline first, it waits up
+to one extra second solely to read the original evidence.
+The first wait still determines the probe verdict. The
+operation's five-second deadline is shared with the prior
+probe and the successful path adds no diagnostic output.
+
+An independent MQTT 5 peer accepted the four workload
+clients and parsed each publication in the first round.
+It withheld PUBACK, PUBREC or PUBCOMP on a known packet
+while completing the other wire exchanges. Native Windows
+x64 and Ubuntu x64 QEMU/WHPX each ran the three fault
+scenarios over TCP and verified TLS 1.3. All 12 cases
+returned a timeout with uncertain delivery and a packet
+identifier and accepted byte count matching the wire.
+Only the PUBCOMP case retained PUBREC, and the peer
+observed PUBREL before withholding PUBCOMP. In three
+runs the observer wait expired first and the follow-up
+captured the original terminal timeout.
+
+Four healthy mixed-load smokes completed 5,208 verified
+rounds and passed retirement and journal replay. Four
+separate broker-kill runs were rejected by the evidence
+checker. Replay verified the exact edited fixture and
+compiler inputs. The running 72-hour candidates retain
+their existing binaries and journals. The earlier Windows
+TLS timeout remains unattributed.
+
+Native binaries, raw fault output, healthy and failed
+journals, compiler receipts and replay are under
+D:/XRT-results/service-extensions/xmqtt-publication-diagnostics-052099e4/.

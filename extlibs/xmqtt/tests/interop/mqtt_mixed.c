@@ -56,6 +56,17 @@ static const void* result(xfuture* Future)
 	return Value;
 }
 
+static void printCauses(const char* Phase, const xerror* Cause)
+{
+	for (; Cause; Cause = xrtErrorCause(Cause)) {
+		const char* Domain = xrtErrorDomain(Cause);
+		const char* Operation = xrtErrorOperation(Cause);
+		fprintf(stderr, "MQTT mixed %s cause: domain=%s operation=%s code=%d system=%d\n",
+			Phase, Domain ? Domain : "-", Operation ? Operation : "-",
+			(int)xrtErrorCode(Cause), (int)xrtErrorSystemCode(Cause));
+	}
+}
+
 static xmqttclient* connectClient(xnetengine* Engine, const xnetaddr* Address, const char* Id, unsigned Worker)
 {
 	xmqttclientconfig Config;
@@ -79,9 +90,7 @@ static xmqttclient* connectClient(xnetengine* Engine, const xnetaddr* Address, c
 		fprintf(stderr, "MQTT mixed readiness: client=%s status=%d reason=0x%02x accepted=%u session_present=%u connack=%u\n",
 			Id, (int)Outcome->Status, (unsigned)Outcome->Reason, (unsigned)Outcome->Negotiated.Accepted,
 			(unsigned)Outcome->Negotiated.SessionPresent, (unsigned)(Outcome->Connack != NULL));
-		for (const xerror* Cause = Outcome->Cause; Cause; Cause = xrtErrorCause(Cause))
-			fprintf(stderr, "MQTT mixed readiness cause: domain=%s operation=%s code=%d system=%d\n",
-				xrtErrorDomain(Cause), xrtErrorOperation(Cause), (int)xrtErrorCode(Cause), (int)xrtErrorSystemCode(Cause));
+		printCauses("readiness", Outcome->Cause);
 		require(false, "fresh MQTT 5 CONNACK");
 	}
 	xrtFutureDestroy(Ready);
@@ -127,16 +136,31 @@ static xfuture* publish(xmqttclient* Client, xstrview Topic, xbytesview Data, un
 	return Future;
 }
 
-static void published(xfuture* Future, unsigned Qos)
+static void published(xfuture* Future, unsigned Qos, const char* Phase, uint64 Round, unsigned Lane)
 {
-	const xmqttwriteresult* Outcome = result(Future);
-	if (Outcome->Status != XMQTT_STATUS_OK)
-		fprintf(stderr, "publication status=%d delivery=%d\n", (int)Outcome->Status, (int)Outcome->Delivery);
-	require(Outcome->Status == XMQTT_STATUS_OK && Outcome->AcceptedBytes &&
-		(!Qos || (Outcome->Delivery == XMQTT_PEER_ACCEPTED && Outcome->Identifier)) &&
-		(Qos != 1 || Outcome->Puback) &&
-		(Qos != 2 || (Outcome->PubrecReceived && Outcome->PubcompReceived && Outcome->Pubrec && Outcome->Pubcomp)),
-		"terminal publication result");
+	xwaitresult Wait = Future ? xrtFutureWaitFor(Future, DEADLINE) : XWAIT_ERROR;
+	const xmqttwriteresult* Outcome = Wait == XWAIT_OK ? xrtFutureValue(Future) : NULL;
+	if (!Outcome || Outcome->Status != XMQTT_STATUS_OK || !Outcome->AcceptedBytes ||
+		(Qos && (Outcome->Delivery != XMQTT_PEER_ACCEPTED || !Outcome->Identifier)) ||
+		(Qos == 1 && !Outcome->Puback) ||
+		(Qos == 2 && (!Outcome->PubrecReceived || !Outcome->PubcompReceived || !Outcome->Pubrec || !Outcome->Pubcomp))) {
+		/* After a failed observer wait, give the original operation time to
+		 * publish its evidence. The first wait still determines failure. */
+		if (Wait == XWAIT_TIMEOUT && xrtFutureWaitFor(Future, 1000) == XWAIT_OK)
+			Outcome = xrtFutureValue(Future);
+		fprintf(stderr, "MQTT mixed publication: phase=%s round=%" PRIu64 " lane=%u qos=%u wait=%d result=%u\n",
+			Phase, Round, Lane, Qos, (int)Wait, (unsigned)(Outcome != NULL));
+		if (Outcome) {
+			fprintf(stderr, "MQTT mixed publication result: status=%d delivery=%d identifier=%u accepted_bytes=%zu"
+				" reason=0x%02x puback=%u pubrec_received=%u pubrec=%u pubrec_reason=0x%02x pubcomp_received=%u pubcomp=%u\n",
+				(int)Outcome->Status, (int)Outcome->Delivery, (unsigned)Outcome->Identifier, Outcome->AcceptedBytes,
+				(unsigned)Outcome->Reason, (unsigned)(Outcome->Puback != NULL), (unsigned)Outcome->PubrecReceived,
+				(unsigned)(Outcome->Pubrec != NULL), (unsigned)Outcome->PubrecReason,
+				(unsigned)Outcome->PubcompReceived, (unsigned)(Outcome->Pubcomp != NULL));
+			printCauses("publication", Outcome->Cause);
+		}
+		require(false, "terminal publication result");
+	}
 	xrtFutureDestroy(Future);
 }
 
@@ -165,7 +189,7 @@ static void exchange(xmqttclient** Client, uint64 Sequence, uint64* SharedCount)
 		payload(Data[Lane], Length, Sequence, Lane);
 		Pending[Lane] = publish(Client[0], Lane % 2 ? Shared : Direct, (xbytesview){Data[Lane], Length}, Lane / 2, false);
 	}
-	for (unsigned Lane = 0; Lane < BURST; ++Lane) published(Pending[Lane], Lane / 2);
+	for (unsigned Lane = 0; Lane < BURST; ++Lane) published(Pending[Lane], Lane / 2, "exchange", Sequence, Lane);
 	unsigned Seen = 0;
 	uint64 Deadline = xbenchNowNs() + 5 * Ns;
 	while (Seen != (1u << BURST) - 1u) {
@@ -192,7 +216,7 @@ static void replay(xnetengine* Engine, const xnetaddr* Address, xmqttclient* Pub
 {
 	unsigned char Data[32];
 	payload(Data, sizeof(Data), Sequence, BURST);
-	published(publish(Publisher, Retained, (xbytesview){Data, sizeof(Data)}, 1, true), 1);
+	published(publish(Publisher, Retained, (xbytesview){Data, sizeof(Data)}, 1, true), 1, "retain", Sequence, BURST);
 	xmqttclient* Client = connectClient(Engine, Address, "soak-replay", 1);
 	subscribe(Client, Retained, 1);
 	xmqttmessage* Message = NULL;
@@ -265,7 +289,7 @@ static int load(unsigned Port, unsigned Seconds, unsigned Pause)
 		Now = xbenchNowNs();
 	}
 	if (Count) tick(Rounds, Replays, SharedCount, (double)(Now - Start) / Ns, cpuSeconds() - Cpu, Samples, Count);
-	published(publish(Client[0], Retained, (xbytesview){NULL, 0}, 1, true), 1);
+	published(publish(Client[0], Retained, (xbytesview){NULL, 0}, 1, true), 1, "clear-retained", Rounds, BURST);
 	retire(Client[0], 0);
 	retire(Client[DIRECT], 3 * Rounds);
 	for (unsigned Index = 0; Index < MEMBERS; ++Index) retire(Client[2 + Index], SharedCount[Index]);
