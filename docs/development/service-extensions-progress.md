@@ -35646,3 +35646,50 @@ pilot failure logs and replay are under
 D:/XRT-results/service-extensions/xredis-current-recovery-041cd620/.
 Ordinary maturity passed. Matched performance, the
 ongoing 72-hour TLS runs and strict acceptance remain open.
+
+## 2026-11-29 xcron dispatch after a shared native wake
+
+Windows x64 and Ubuntu x64 in the QEMU/WHPX guest built
+the same archived 319083ea inputs. One CPU-pinned owner
+ran the product scheduler Poll and a direct APP callback
+loop after one common XRT timer wake. Execution order
+alternated each wave. The direct path uses the benchmark's
+known eligible jobs and checks the UTC cutoff. Both paths
+checked callback order, count, due time and the following
+deadline. Two profiles used 64 due plus 960 dormant jobs
+and 1,024 due jobs, respectively.
+
+The timing starts inside each dispatch arm. A separate
+measurement captures the lateness of that wave's common
+timer wake. Each host completed 64 live waves per profile
+and five fixed-clock trials of 8,192 waves per profile.
+The independent replay verified 164,096 paired waves and
+178,536,448 callbacks in total. The first external runner
+misread the CPU pin banner as the metadata line after a
+successful fixed-clock child run on each host. The final
+runner reads both lines and completed with the same C
+fixture. The evidence retains both pilots.
+
+| Host | Due jobs | Live wake P99 (us) | Live Poll finish P99 (us) | Live direct finish P99 (us) | Fixed-clock Poll / direct finish P99 (us) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | 64 | 7860.5 | 31.2 | 563.1 | 3.000 / 0.400 |
+| Windows | 1024 | 2597.0 | 52.3 | 12.9 | 4.000 / 3.500 |
+| Ubuntu | 64 | 869.280 | 17.303 | 2.014 | 3.837 / 0.311 |
+| Ubuntu | 1024 | 165.736 | 18.715 | 5.130 | 5.230 / 3.778 |
+
+Fixed-clock columns report the median of trial
+percentiles. The common wake lateness equaled or exceeded
+Poll dispatch duration in all 256 live waves. With 64
+waves per profile, nearest-rank live P99 equals the
+sample maximum. The fixed-clock ratios for Poll/direct
+P99.9 exceeded the established repeatability band in
+all four host and job-count cells. Poll P99 met both
+repeatability limits in the Windows 1,024-due profile,
+and the other three cells each exceeded at least one
+limit. The two long-running performance workloads share
+the Windows host with this diagnostic. Strict xcron
+release acceptance remains open. Ordinary maturity passed.
+
+Archived inputs, runner and pilot logs, native and
+fixed-clock traces, and independent replay are under
+D:/XRT-results/service-extensions/xcron-shared-wake-319083ea/.
