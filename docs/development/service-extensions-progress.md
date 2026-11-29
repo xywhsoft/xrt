@@ -35908,3 +35908,68 @@ leave repeatable tail and strict release acceptance open.
 Archive identities, compiler receipts, allocator
 counts, test logs, measured trials and replay are under
 D:/XRT-results/service-extensions/xrpc-inline-admission-6e1f0e91/.
+
+## 2026-11-29 xredis TLS transport read attribution and 24-hour milestone
+
+The current Redis and Core compiler inputs match the
+e6cd0804 archive and the dd70f178 mainline. The Ubuntu
+x64 QEMU/WHPX diagnostic used the pinned Redis 8.0.5
+executable, Hiredis 1.3.0 and the recorded OpenSSL
+runtime digests. The private peer used CPU 1. Both
+observers used CPUs 2 and 5. The four ongoing MQTT
+endurance processes shared the guest.
+
+The fixed-arrival campaign used eight RESP3
+connections, one xredis worker, a 1,024-request
+window, 1 KiB mixed GET/SET and verified TLS 1.3.
+Stock, the original phase probe, the additional wire
+phase probe and Hiredis ran one warmup and five
+three-second trials at 12,000 scheduled offers/s.
+Independent replay checked 24 traces, 768,000
+byte-exact replies, 22,592 phase records, per-trial
+quantiles and the complete peer command ledger.
+
+The additional probe timestamps completed plaintext
+acceptance and entry to the encrypted TCP read callback.
+All 11,296 additional samples reached the final RESP
+feed from a callback on the same TLS stream. The table
+reports the median of per-trial means for the slowest
+1% of sampled requests, 110 requests across five trials.
+
+| Phase | Microseconds |
+| --- | ---: |
+| Admission publication to connection worker dequeue | 8,463.523 |
+| First send attempt to complete plaintext acceptance | 6.682 |
+| Complete plaintext acceptance to TCP read callback | 2,481.797 |
+| TCP read callback to xredis read processing | 5.324 |
+| Final RESP feed | 0.501 |
+
+The plaintext-acceptance to TCP-read interval includes
+local transport queueing, the peer, transport and
+client scheduling before the callback. The decomposition
+locates the wait upstream of TLS read processing in
+these trials. Host co-tenancy produced variable tails.
+Every paired throughput ratio met repeatability near
+1.000. The paired stock/Hiredis process CPU ratio was
+1.443 and repeatable. The paired tail ratios for both
+instrumentation controls and the stock/Hiredis
+comparison exceeded the variation limits. Matched
+release tail acceptance remains open.
+
+The first launch compared a full Git archive stamp
+with an abbreviated receipt revision. The next launch
+verified the matching prefix and exact source hashes.
+The replay resolved both revisions to full Git IDs.
+Both owned peer fixtures retired.
+
+The existing 86818d9d TLS runs continued. Independent
+prefix replay verified 86,424.42 Windows and 86,456.23
+Ubuntu awake seconds, both beyond 24 hours, with no
+terminal record. The largest observed tick gaps were
+5.161 and 5.041 seconds. Ordinary xredis maturity
+passed. Full 72-hour and strict release qualification
+remain open.
+
+Source and probe digests, raw traces, replay and
+endurance prefix receipts are under
+D:/XRT-results/service-extensions/xredis-tls-read-phases-dd70f178/.
