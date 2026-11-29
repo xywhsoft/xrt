@@ -37071,3 +37071,60 @@ supervisor still live. The later capture checked the
 original receipt and replayed both completed runs.
 Raw traces, receipts, and replay are under
 D:/XRT-results/service-extensions/xcron-three-arm-f9e61579/.
+
+## 2026-11-30 xrpc TCP connection owners and shared executor
+
+A single TCP APP on Windows x64 and Ubuntu x64 QEMU/WHPX
+crossed two protocol paths with two execution paths. A
+setup byte assigned each connection to Dispatch with the
+executor, Duplex with the executor, Dispatch on the owner,
+or Duplex on the owner. Every path applied the same framing
+and reply preparation. The owner path called the existing
+preparation function directly. The executor path used the
+existing submit, completion event and wait. Duplex kept
+request admission, reply validation and output retirement
+on both execution paths.
+
+Each four-second trial used eight connections per path, two
+APP CPUs and two separate native observer shards. The
+worker paths shared two executor threads. Twelve balanced
+orders assigned each path to every arrival position three
+times at each offered rate. The host campaigns ran in
+sequence. Each replay verified 24 trials, zero executor
+jobs in the inline paths and the completed worker jobs
+in the other paths. Across both hosts it matched 7,680,000
+byte-exact replies to the source-bound binaries and
+request counts. All four untagged wire-suite combinations
+and 12 native observer tests passed on each host.
+
+These are medians of the per-trial scheduled P99, in us.
+The within-trial Duplex ratios use the Dispatch path with
+the same execution mode.
+
+| Host and offers/s | Dispatch worker | Duplex worker | Dispatch inline | Duplex inline | Duplex/Dispatch worker | Duplex/Dispatch inline |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Windows 16,000 | 234.6 | 256.3 | 191.2 | 207.3 | 1.148 | 1.195 |
+| Windows 64,000 | 216.9 | 217.4 | 165.2 | 195.3 | 1.130 | 1.205 |
+| Ubuntu 16,000 | 961.0 | 927.1 | 521.9 | 557.3 | 0.973 | 1.051 |
+| Ubuntu 64,000 | 1,829.0 | 1,851.9 | 946.9 | 1,021.6 | 1.007 | 1.049 |
+
+At 64,000 offers/s, paired inline/worker Duplex P99 ratios
+were 0.861 on Windows and 0.549 on Ubuntu. Every trial-level
+P99 and P99.9 ratio exceeded the variation limits, including
+ratios measured from actual send. The factorial comparison
+covers the whole APP handoff, including executor submission,
+event wait and resulting connection scheduling.
+
+A separate replay matched the same arrival position across
+all four paths. At 64,000 offers/s, Duplex inline had lower
+send-to-reply P99 at 28 of 32 Windows positions and 21 of 32
+Ubuntu positions. The median ratios across positions were
+0.858 and 0.579. This analysis uses correlated connections
+on the same host and is diagnostic. The mainline APP keeps
+its two-worker example and the xrpc runtime is unchanged.
+Strict end-to-end performance remains open. Ordinary
+maturity passed.
+
+Build and wire receipts, the digest-checked native Linux
+mirror, raw timings and both replays are under
+D:/XRT-results/service-extensions/xrpc-tcp-execution-lanes-a812f465/.
