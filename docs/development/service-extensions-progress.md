@@ -37737,3 +37737,67 @@ release acceptance remain open.
 
 Source-bound inputs, raw traces and replay are under
 D:/XRT-results/service-extensions/xredis-tls-pacer-4366a7c1/.
+
+## 2026-11-30 Windows xredis high-resolution wait and actual arrivals
+
+The Windows diagnostic used an unnamed high-resolution
+waitable timer on the benchmark generator thread. It
+computed each relative wait from the original QPC due
+time, with the same 5 us guard as the Ubuntu prototype.
+The wait begins only with more than 7 us remaining.
+The timer closed before physical client retirement.
+[High-resolution waitable timers](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw)
+[Relative timer due times](https://learn.microsoft.com/en-us/windows/desktop/api/synchapi/nf-synchapi-setwaitabletimer)
+
+The three observers ran on Windows CPUs 3 and 5 and
+used one dedicated SSH loopback relay to the pinned
+Redis 8.0.5 server on guest CPU 1. The workload kept
+eight RESP3 connections, TLS 1.3 AES-128-GCM, 256
+credits and 1 KiB mixed GET/SET. Replay checked 36
+trials, 1,980,000 scheduled offers, 1,755,335 exact
+replies, 224,665 harness credit refusals and all
+Redis command totals. The relay and test peer retired.
+
+| Offers/s | Observer | Goodput/s | P99, ms | Process CPU us/reply |
+| --- | --- | ---: | ---: | ---: |
+| 12,000 | Stock xredis | 11,954 | 16.641 | 109.43 |
+| 12,000 | High-resolution wait | 11,916 | 12.943 | 20.23 |
+| 12,000 | Hiredis 1.3.0 | 11,931 | 18.502 | 80.12 |
+| 48,000 | Stock xredis | 39,590 | 17.336 | 45.48 |
+| 48,000 | High-resolution wait | 43,632 | 12.011 | 14.45 |
+| 48,000 | Hiredis 1.3.0 | 43,129 | 12.606 | 22.11 |
+
+The paired goodput ratios met repeatability at 0.995
+and 1.119. The process CPU, P99 and P99.9 ratios
+exceeded the variation limits. Median process handle
+counts across both xredis arms were 50 before setup
+and 67 at the end. The short Windows generator CPU
+samples were quantized, including a zero counter delta
+in one 12,000/s candidate trial.
+
+A separate raw-trace replay checked the actual submission
+shape on both platforms. At 48,000/s the median share
+issued at least one original period late was 96.4% with
+the Windows wait and 14.9% with Windows stock. Ubuntu
+recorded 85.6% with the wait and 13.0% with stock.
+The P95 size of a sequence with adjacent submissions
+less than half a scheduled interval apart grew from
+one to 54 records on Windows and one to 14 on Ubuntu.
+These measurements explain why the short-wait variants
+remain diagnostic fixtures. The timing-qualified
+comparison still needs equivalent actual arrivals.
+
+The first Windows driver read handle counters from
+the metric subset. The corrected driver audited the
+raw output. The first replay looked for those counters
+in the serialized row. The corrected replay read
+them directly from the archived stdout.
+
+Independent replays of the active Redis TLS journals
+verified 30.04 awake hours on Windows and 30.05 on
+Ubuntu. Ordinary maturity passed. The 72-hour and
+strict release requirements remain open.
+
+Source identity, raw timing, process retirement and
+endurance prefixes are under
+D:/XRT-results/service-extensions/xredis-windows-pacer-7ebf9a5c/.
