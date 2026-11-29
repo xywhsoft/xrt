@@ -35798,3 +35798,45 @@ remain open.
 Source archive, both baseline failures, focused test
 logs and running-journal replay are under
 D:/XRT-results/service-extensions/xmqtt-client-absolute-timer-e0883cd3/.
+
+## 2026-11-29 MQTT endurance on the absolute timer revision
+
+Four new mixed-load binaries built from a63805e6.
+The build receipts link every compiler input and
+binary digest to the same Git archive. The first
+Windows preparation lacked the probe's bench_common.h.
+The complete archive includes that file from the
+same commit. All four 20-second smokes passed and
+verified 12,449 mixed rounds. Four separate broker
+terminations rejected the endurance claim after
+2,896 verified rounds across their failure prefixes.
+
+| Host and transport | Continuous start UTC | Smoke rounds | Rounds before broker fault | Initial awake seconds |
+| --- | --- | ---: | ---: | ---: |
+| Windows TCP | 13:06:43 | 1,227 | 310 | 90.2 |
+| Windows TLS 1.3 | 13:06:44 | 1,206 | 307 | 85.2 |
+| Ubuntu TCP | 13:07:02 | 5,420 | 1,232 | 85.0 |
+| Ubuntu TLS 1.3 | 13:07:03 | 4,596 | 1,047 | 85.1 |
+
+Independent running-journal replay verified the four
+client/broker pairs, binary and source identity, native
+clocks and the full 259,200-second requested duration.
+The Windows runs use the prior TCP and TLS masks 2560
+and 1280. The two Ubuntu QEMU/WHPX runs share
+vCPUs 4 and 5. Other endurance jobs continue on
+the hosts. These runs verify mixed-load stability.
+Matched performance and strict release remain open.
+
+The Ubuntu modular and single-header runtime selection
+for MQTT base, client receive and TLS passed. The TLS
+single-header suite also passed ASan and UBSan with leak
+checking enabled. The extended Windows run continued
+past the modular broker and checkpoint tests when
+this record was captured.
+
+Build and startup evidence, fault reports, first journal
+replays and live Windows journals are under
+D:/XRT-results/service-extensions/xmqtt-client-timer-endurance-a63805e6/.
+The active Linux journals remain in the matching guest
+stage until capture. Extended Ubuntu validation is under
+D:/XRT-results/service-extensions/xmqtt-client-absolute-timer-e0883cd3/.
