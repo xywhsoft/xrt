@@ -37391,3 +37391,39 @@ launch used three repetitions per arm.
 Build receipts, the one-line reference patch, terminal
 pilot reports and replay are under
 D:/XRT-results/service-extensions/xmqtt-mosquitto-win-capacity-52a4c7a6/.
+
+## 2026-11-30 Storage headroom for the native MQTT endurance guest
+
+The Ubuntu x64 QEMU/WHPX guest root filesystem reached
+zero available bytes. Its MQTT journal tmpfs had
+167,522,304 available bytes before reclamation. Ten
+completed diagnostic archives were verified against
+their Windows mirrors by size and SHA-256. Only those
+guest copies were retired. Immediately afterward,
+192,364,544 bytes were available on the root volume
+and 376,991,744 bytes on the journal mount.
+
+The MQTT TCP and TLS supervisors for both da8da5d3 and
+a63805e6 retained their original PIDs, startup times
+and journal identities. All four logs advanced across
+the removal. Frozen complete-line prefixes passed the
+source-bound checker and the mirrored gzip digests
+matched. The current a63805e6 TCP and TLS runs had
+5.66 awake hours each. The earlier disjoint candidate
+journals had 7.96 and 7.95 hours. Linear projection
+from the four verified prefixes puts the combined
+remaining journal growth at about 139 MB. The
+journal mount had about 377 MB available at replay.
+
+The pre-removal fuser option form returned usage. A
+subsequent privileged descriptor scan found no open
+descriptor retaining any of the ten unlinked copies.
+The matching Windows mirrors remain available. The
+first prefix capture also found the prior temporary
+check helper absent. A fresh private snapshot copied
+the verified helper as part of its launch.
+
+Disk readings, mirror digests, unchanged service
+identities and journal replays are under
+D:/XRT-results/service-extensions/service-disk-headroom-ca89c181/.
+The 72-hour and strict release requirements remain open.
