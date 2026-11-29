@@ -35442,3 +35442,33 @@ are under D:/XRT-results/service-extensions/xmqtt-sdk-quota-10000-fd7c2b6d/.
 These observations cover admission and credit retirement.
 Matched release throughput and tail repeatability remain
 open, along with 72-hour and strict release acceptance.
+
+## 2026-11-29 Terminal Windows TLS workload for the earlier MQTT candidate
+
+The Windows ef7e4621 client exited with code 1 during a
+publication. Its writer result reported XMQTT_STATUS_TIMEOUT
+and XMQTT_MAY_HAVE_REACHED_PEER. The mixed workload uses a
+5,000 ms publication deadline. The result leaves the
+remote publication outcome uncertain. The trace did not
+capture the last packet or acknowledgment stage.
+
+The frozen prefix independently replays 15,903 windows,
+5,044,188 verified rounds and 79,673.92 awake seconds.
+The largest sample gap was 8.1535 seconds. The supervisor,
+client and broker processes from the start receipt had
+exited. Strict replay rejected the failed terminal report.
+
+The same earlier revision was still active in Ubuntu at
+79,813.61 awake seconds. The repaired da8da5d3 Windows TLS
+candidate continued with 4,303.03 verified awake seconds.
+The checkout comparison between these candidates found
+only the persistent-session close transition and its
+generated MQTT header among the runtime and workload
+inputs. The failed publication lacks enough evidence to
+identify its cause or relate it to that repair. The
+current candidate retains its own continuous journal.
+
+The frozen binary, build and start records, raw journal,
+terminal failure and independent replays are under
+D:/XRT-results/service-extensions/xmqtt-windows-tls-terminal-ef7e4621/.
+Strict release qualification remains open.
