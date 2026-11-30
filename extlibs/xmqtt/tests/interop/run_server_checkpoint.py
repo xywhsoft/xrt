@@ -780,6 +780,59 @@ def verify_same_id_qos2_will_restart(program, directory):
             "restored_clean_start_publishes_prior_will": True}
 
 
+def verify_incoming_window_restart(program, directory):
+    image = directory / "incoming-window.bin"
+    client = b"receive-window-owner"
+    name = b"window/incoming"
+    window = 64  # Receive Maximum of the checkpoint example.
+
+    def publication(peer, number, retry=False):
+        identifier = number.to_bytes(2, "big")
+        peer.sendall(frame(0x3c if retry else 0x34, topic(name) + identifier + b"\0data"))
+        reply = receive(peer)
+        assert reply == (0x50, identifier + b"\x10"), (number, retry, reply)
+
+    def release(peer, number):
+        identifier = number.to_bytes(2, "big")
+        peer.sendall(frame(0x62, identifier))
+        assert receive(peer) == (0x70, identifier), number
+
+    with broker(program, "capture", image) as address:
+        with persistent(address, client, True) as peer:
+            for number in range(1, window + 1):
+                publication(peer, number)
+            barrier(peer)
+
+    with broker(program, "restore-online", image) as address:
+        with persistent(address, client, False, True) as peer:
+            publication(peer, window + 1)
+            publication(peer, window + 2)
+            for number in range(1, window - 1):
+                publication(peer, number, retry=True)
+            publication(peer, window - 2, retry=True)
+            release(peer, window - 1)
+            # This retransmitted PUBLISH would take its first credit on this connection.
+            # Completing the uncharged old PUBREL did not open current credit.
+            identifier = window.to_bytes(2, "big")
+            peer.sendall(frame(0x3c, topic(name) + identifier + b"\0data"))
+            assert receive(peer) == (0xe0, b"\x93")
+
+    # The checkpoint now holds window + 1 incomplete IDs. All must survive.
+    with broker(program, "restore", image) as address:
+        with persistent(address, client, False, True) as peer:
+            pending = [*range(1, window - 1), window + 1, window + 2]
+            for number in pending:
+                publication(peer, number, retry=True)
+            release(peer, pending.pop(0))
+            publication(peer, window + 3)
+            pending.extend((window, window + 3))
+            for number in pending:
+                release(peer, number)
+            barrier(peer)
+
+    return {"receive_window_is_per_connection": True, "restored_incoming_qos2_ids": window + 1}
+
+
 def verify_outbound_transactions(program, directory):
     image = directory / "outbound-transactions.bin"
     name, subscriber = b"atomic/outbound", b"durable-outbound"
@@ -1761,6 +1814,8 @@ def main():
     cases.add_argument("--outgoing-expiry", action="store_true", help="run the delayed first-send expiry case")
     cases.add_argument("--same-id-will-restart", action="store_true",
                        help="run the combined QoS 2 and Will crash case")
+    cases.add_argument("--incoming-window-restart", action="store_true",
+                       help="verify connection-local receive credits across session checkpoints")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="xmqtt-retained-") as directory:
         folder = Path(directory)
@@ -1773,7 +1828,11 @@ def main():
         if args.same_id_will_restart:
             print(json.dumps(verify_same_id_qos2_will_restart(args.program, folder)))
             return
+        if args.incoming_window_restart:
+            print(json.dumps(verify_incoming_window_restart(args.program, folder)))
+            return
         print(json.dumps({**verify(args.program, folder), **verify_sessions(args.program, folder),
+                          **verify_incoming_window_restart(args.program, folder),
                           **verify_reset(args.program, folder), **verify_pubrel_commit(args.program, folder),
                           **verify_online_transactions(args.program, folder),
                           **verify_same_id_qos2_will_restart(args.program, folder),

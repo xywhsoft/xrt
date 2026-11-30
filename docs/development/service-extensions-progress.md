@@ -40809,3 +40809,40 @@ scheduler tails.
 
 The source archive, overlays, host logs and replay are under
 C:/XRT-results/service-extensions/xcron-prearm-wake-4daca6d7/.
+
+## 2026-12-01 MQTT separates incoming receive credit from restored QoS 2 state
+
+A persistent MQTT 5 session held 64 unfinished incoming QoS 2 IDs
+at checkpoint. On restart, the broker accepted the session and
+then refused the first new PUBLISH with DISCONNECT 0x93. This
+reproduced on both hosts against 1b29610a. The prior implementation
+used the session's pending ID count as the connection window.
+
+The broker now charges the current connection on first receipt of
+a QoS 1 or 2 PUBLISH, including the first resumed retransmission.
+Same-connection duplicates use the existing charge. A prior
+connection's PUBREL completes its stored obligation without
+releasing current credit. Restored IDs remain charged against the
+broker-wide incoming budget. The checkpoint format is unchanged.
+
+The wire regression fills the configured 64-credit connection,
+checks the 0x93 overflow response, restores 65 pending IDs from a
+second checkpoint, and verifies that a charged completion admits
+a new PUBLISH. All resumed obligations then retire. The checks
+exercise the per-connection rule in MQTT 5 sections 3.3.4 and 4.9.
+
+Windows x64 and Ubuntu x64 in QEMU/WHPX both passed the restart
+probe, complete checkpoint scenario set, modular broker tests and
+static and shared server-store consumers. The Ubuntu restart
+probe passed ASan with leak detection and UBSan. Independent
+replay matched the 75-field checkpoint reports and the artifacts
+from the 190-file guest capture. The first verification wrapper
+treated expected broker rejection messages as part of the JSON
+report. The final wrapper verifies the process exit and parses the
+single report line in the preserved output.
+
+Ordinary maturity passed. Strict MQTT release remains open.
+The running MQTT journals identify the earlier broker binary.
+The changed receiver path needs a new qualifying mixed-load run.
+Source, protocol receipts and package evidence are under
+C:/XRT-results/service-extensions/xmqtt-incoming-window-1b29610a/.

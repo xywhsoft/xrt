@@ -161,8 +161,12 @@ resource failures and policy denials with a negative PUBACK or PUBREC.
 MQTT 3.1.1 closes on a refused reliable publication. The receiver keeps the
 QoS 2 ID from its first PUBREC through PUBREL and native PUBCOMP retirement.
 A repeated QoS 2 PUBLISH in that interval gets the same PUBREC before PUBREL,
-with onward delivery and retention applied once. A failed reliable retained
-replacement preserves the previous value.
+with onward delivery and retention applied once. Resuming a persistent
+session starts a fresh receive window. Restored QoS 2 IDs still consume the
+broker-wide budget. Their first retransmitted PUBLISH uses a slot on the new
+connection. A PUBREL resumed directly completes the stored ID without returning
+a slot to that connection. A failed reliable retained replacement preserves
+the previous value.
 
 Live delivery and retained replay use the lower of source QoS and granted
 subscription QoS. Overlapping ordinary subscriptions use the highest grant

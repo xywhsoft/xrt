@@ -15005,6 +15005,7 @@ typedef struct xmqttserverack {
 	xavlnode Node;
 	xmqttserversession* Session;
 	xmqttserverpeer* Peer; /* Only held while the acknowledgement owns native work. */
+	uint64 ReceiveGeneration; /* Connection that charged this PUBLISH, or zero when restored. */
 	uint16 Identifier;
 	uint8 Phase, Reason;
 #if defined(XMQTT_FEATURE_XMQTT_SERVER_STORE)
@@ -15162,7 +15163,7 @@ struct xmqttserverpeer {
 	xatomic32 OutgoingStopped, TakenOver;
 	xmqttserverdelivery* Replay;
 	xmqttserverwill* Will;
-	uint16 SendMaximum, InFlight;
+	uint16 SendMaximum, InFlight, ReceiveInFlight;
 	xatomic32 SessionExpiry;
 	double ClosedAt, ResumeExpiry;
 	bool Pumping, Resumed;
@@ -19182,6 +19183,7 @@ static void xmqttServerReleaseAck(ptr Data, cbytes Wire, size_t Size)
 	xmqttserversession* Session = Ack->Session;
 	xmqttserverpeer* Peer = Ack->Peer;
 	if (xrtAVLRemove(&Session->Incoming, &Ack->Identifier, xmqttServerCompareAck, NULL) != &Ack->Node) abort();
+	if (Peer && Ack->ReceiveGeneration == Session->Generation) --Peer->ReceiveInFlight;
 	if (Ack == &Session->InlineAck) Ack->Identifier = 0;
 	else xrtFree(Ack);
 	xrtAtomic32FetchSub(&Session->Server->IncomingPublishes, 1, XMEMORY_RELAXED);
@@ -19199,6 +19201,7 @@ static xmqttserverack* xmqttServerNewAck(xmqttserversession* Session, xmqttserve
 	}
 	Ack->Session = Session;
 	Ack->Peer = Peer;
+	Ack->ReceiveGeneration = Peer ? Session->Generation : 0;
 	Ack->Identifier = Identifier;
 	Ack->Phase = XMQTT_SERVER_ACK_TERMINAL;
 #if defined(XMQTT_FEATURE_XMQTT_SERVER_STORE)
@@ -19207,7 +19210,10 @@ static xmqttserverack* xmqttServerNewAck(xmqttserversession* Session, xmqttserve
 	xrtAVLNodeInit(&Ack->Node);
 	if (xrtAVLInsert(&Session->Incoming, &Ack->Node, &Ack->Identifier, xmqttServerCompareAck, NULL, NULL) !=
 		&Ack->Node) abort();
-	if (Peer) xrtAtomic32FetchAdd(&Peer->References, 1, XMEMORY_RELAXED);
+	if (Peer) {
+		++Peer->ReceiveInFlight;
+		xrtAtomic32FetchAdd(&Peer->References, 1, XMEMORY_RELAXED);
+	}
 	return Ack;
 }
 
@@ -19217,7 +19223,7 @@ static xmqttserverack* xmqttServerReserveAck(xmqttserverpeer* Peer, uint16 Ident
 		*Reason = 0x82;
 		return NULL;
 	}
-	if (Peer->Session->Incoming.Count >= Peer->Server->Config.ReceiveMaximum) {
+	if (Peer->ReceiveInFlight >= Peer->Server->Config.ReceiveMaximum) {
 		*Reason = 0x93;
 		return NULL;
 	}
@@ -19809,6 +19815,15 @@ static void xmqttServerPublish(xmqttserverpeer* Peer, const xmqttpacket* Packet,
 		xmqttserverack* Pending = (xmqttserverack*)xrtAVLFind(&Peer->Session->Incoming, &Packet->Identifier,
 			xmqttServerCompareAck, NULL);
 		if (Pending && Pending->Phase == XMQTT_SERVER_ACK_AWAIT_PUBREL) {
+			if (Pending->ReceiveGeneration != Peer->Session->Generation) {
+				if (Peer->ReceiveInFlight >= Server->Config.ReceiveMaximum) {
+					xrtAtomic64FetchAdd(&Server->RejectedPublications, 1, XMEMORY_RELAXED);
+					xmqttServerProtocolClose(Peer, 0x93, Now);
+					return;
+				}
+				Pending->ReceiveGeneration = Peer->Session->Generation;
+				++Peer->ReceiveInFlight;
+			}
 			xmqttServerSendId(Peer, 0x50, Packet->Identifier, Pending->Reason);
 			return;
 		}
@@ -20334,8 +20349,7 @@ static bool xmqttServerRestoreIncoming(xmqttserversession* Session, const xmqtts
 	if (!Record->Identifier || (Record->Code != 0 && Record->Code != 0x10) ||
 		xrtAVLFind(&Session->Incoming, &Record->Identifier, xmqttServerCompareAck, NULL))
 		return xmqttServerError(XERR_PROTOCOL, "invalid or duplicate MQTT checkpoint incoming QoS 2 ID");
-	if (Session->Incoming.Count >= Session->Server->Config.ReceiveMaximum)
-		return xmqttServerError(XERR_RANGE, "MQTT session checkpoint exceeds incoming window");
+	/* Restored IDs use the broker-wide budget. A new connection owns its own window. */
 	xmqttserverack* Ack = xmqttServerNewAck(Session, NULL, Record->Identifier);
 	if (!Ack) return xmqttServerError(XERR_AGAIN, "cannot admit MQTT checkpoint incoming QoS 2 ID");
 	Ack->Phase = XMQTT_SERVER_ACK_AWAIT_PUBREL;
