@@ -404,7 +404,8 @@ XCRON_API xcronschedulestatus xcronSchedulerPoll(xcronscheduler* Scheduler,
  * A zero timeout dispatches due jobs and otherwise returns TIMEOUT. If a
  * finite wait's timeout precedes the projected occurrence, the occurrence
  * remains pending on timeout even after a late timer return. An explicit
- * wake interrupts the wait; the owner can drive again to recheck the wall clock. */
+ * wake interrupts the wait. A pending wake takes priority if the caller
+ * deadline expires before arming. The owner can drive again to recheck UTC. */
 XCRON_API xcronschedulestatus xcronSchedulerWait(xcronscheduler* Scheduler,
     int64 Timeout, xcronpoll* Output);
 XCRON_API bool xcronSchedulerWake(xcronscheduler* Scheduler);
@@ -1396,6 +1397,12 @@ static xcronschedulestatus xcronScheduleDrive(xcronscheduler* S, int64 Timeout,
                 if (Due < Deadline) Deadline = Due;
             }
             if (Current >= Limit) {
+                /* Match the waiter's ready-event priority without arming a timer. */
+                xwaitresult Ready = xrtEventTryWait(&S->Wake);
+                if (Ready != XWAIT_TIMEOUT) {
+                    Status = Ready == XWAIT_OK ? XCRON_SCHEDULE_WOKEN : XCRON_SCHEDULE_ERROR;
+                    break;
+                }
                 /* A pause before arming can cross both deadlines. Resample
                  * UTC once if the occurrence was projected to come first. */
                 if (!CallerFirst && Sample < Limit) {

@@ -306,6 +306,30 @@ static void testBothDeadlinesElapsedBeforeArming(void)
     }
 }
 
+static void testWakeAfterCallerDeadlineBeforeArming(void)
+{
+    const int64 Timeouts[] = {125, 250, 500};
+    for (size_t I = 0; I < sizeof(Timeouts) / sizeof(*Timeouts); ++I) {
+        begin(20750, 100.0);
+        clockjob Job = {.Marker = 1};
+        add(XRT_STR_LITERAL("* * * * * *"), &Job);
+        testRequire(xcronSchedulerWake(Clock.Scheduler), "publish a wake before waiting");
+        Clock.DelayAfterWall = 0.625;
+        Clock.WallAfterRead = 21375;
+        Clock.CheckPendingWake = true;
+        xcronpoll Result;
+        testRequire(xcronSchedulerWait(Clock.Scheduler, Timeouts[I], &Result) == XCRON_SCHEDULE_WOKEN &&
+            report(Result, 0, 21000) && !Clock.Called,
+            "a pending wake wins after the caller deadline passes before arming");
+        testRequire(xrtEventTryWait(&Clock.Scheduler->Wake) == XWAIT_TIMEOUT,
+            "the pre-arm wake consumes its automatic-reset event exactly once");
+        testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
+            report(Result, 1, 22000) && Clock.Called == 1,
+            "the next drive dispatches the occurrence that elapsed before arming");
+        end();
+    }
+}
+
 static void testWaveSample(void)
 {
     begin(10500, 20.0);
@@ -681,6 +705,7 @@ int main(void)
     testFractionalDeadline();
     testWaitAfterSamplingDelay();
     testBothDeadlinesElapsedBeforeArming();
+    testWakeAfterCallerDeadlineBeforeArming();
     testWaveSample();
     testEmptyScheduler();
     testClockFailure();

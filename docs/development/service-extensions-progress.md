@@ -40780,3 +40780,32 @@ awaits a 72-hour terminal report.
 
 The frozen archive, source overlay, native evidence and replay are
 under C:/XRT-results/service-extensions/xrpc-interrupted-scan-a58cd7cb/.
+
+## 2026-11-30 xcron preserves an explicit wake when caller time expires before arming
+
+A finite scheduler Wait could bypass its native waiter when the
+caller deadline passed between the wall sample and timer arming.
+That path returned TIMEOUT or dispatched an occurrence while the
+wake event was already ready. The new regression reproduced the
+timeout on 4daca6d7 on Windows x64 and Ubuntu x64 in QEMU/WHPX.
+
+The scheduler now polls the existing event on that expiry path
+before deciding whether to resample UTC or return TIMEOUT. The
+regression uses a real automatic-reset event and a scripted
+625 ms pause after the UTC sample. Caller timeouts of 125, 250
+and 500 ms fall before, at and after the projected occurrence.
+In all three cases the ready signal returns WOKEN, is consumed
+once, and leaves the elapsed occurrence for the next Poll.
+Ordinary waits keep the existing timer path.
+
+Both hosts passed the modular and single-header xcron suite and
+the static and shared scheduler SDK consumers. The mainline
+single-header test ran directly on Windows. Ubuntu also passed
+the scheduler clock suite under ASan with leak detection and
+UBSan. The guest capture verified 91 file digests and independent
+replay matched the tested inputs, results and package receipts.
+Ordinary maturity passed. Strict release still needs repeatable
+scheduler tails.
+
+The source archive, overlays, host logs and replay are under
+C:/XRT-results/service-extensions/xcron-prearm-wake-4daca6d7/.

@@ -346,6 +346,12 @@ static xcronschedulestatus xcronScheduleDrive(xcronscheduler* S, int64 Timeout,
                 if (Due < Deadline) Deadline = Due;
             }
             if (Current >= Limit) {
+                /* Match the waiter's ready-event priority without arming a timer. */
+                xwaitresult Ready = xrtEventTryWait(&S->Wake);
+                if (Ready != XWAIT_TIMEOUT) {
+                    Status = Ready == XWAIT_OK ? XCRON_SCHEDULE_WOKEN : XCRON_SCHEDULE_ERROR;
+                    break;
+                }
                 /* A pause before arming can cross both deadlines. Resample
                  * UTC once if the occurrence was projected to come first. */
                 if (!CallerFirst && Sample < Limit) {

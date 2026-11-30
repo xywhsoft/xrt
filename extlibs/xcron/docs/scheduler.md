@@ -27,7 +27,9 @@ again. It dispatches the occurrence if due and otherwise returns TIMEOUT.
 If the monotonic clock fails after the timer
 returns, Wait reports an error, keeps the occurrence pending and
 preserves the caller's output. An explicit wake returns WOKEN so the caller
-can apply APP changes or drive again. With a zero timeout, Wait dispatches
+can apply APP changes or drive again. A pending wake also takes priority
+if the caller deadline expires before the timer is armed. With a zero
+timeout, Wait dispatches
 due jobs and otherwise returns TIMEOUT. Poll and Wait on an empty scheduler
 do not read UTC. An empty scheduler can wait indefinitely on its Wake event
 without creating a timer waiter. A finite empty wait still uses the monotonic
