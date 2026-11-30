@@ -40630,3 +40630,59 @@ The native measurements use Ubuntu x64 QEMU/WHPX.
 
 Inputs, builds, exact wire evidence and independent replays are
 under C:/XRT-results/service-extensions/xmqtt-qos2-reuse-10ecbe05/.
+
+## 2026-11-30 xcron joins native timer expiry to callback dispatch
+
+The b160cb87 Linux diagnostic traces the existing sparse workload
+with 64 active and 960 dormant jobs on Ubuntu x64 QEMU/WHPX.
+Scheduler Wait, host-paced Poll and the direct XRT waiter rotate
+through adjacent UTC seconds. Every three-wave block uses either
+the inherited 50 us Linux timer slack or 1 ns. The fixture changes
+only its owner thread's setting and alternates the blocks.
+
+Perf joins each hrtimer start and expiry to the owner's sched
+wakeup and first subsequent CPU dispatch. The observer records
+the waiter return and first callback in the same monotonic
+domain. Replay reconciled all 12 pilot and 120 full traced waves
+with the timer address and owning thread. The kernel's soft
+deadline differed from the projected deadline by at most 2 ns.
+The hard-minus-soft difference was the configured slack on
+every joined timer. The four-CPU pilot established the event
+shape. The full trace restricted collection to the pinned CPU
+and filtered scheduling events to the probe. The first replay
+needed to accept negative PID placeholders for exited unrelated
+tasks. It then verified the original captures without lost events.
+
+| Full traced run, medians | 50 us slack | 1 ns slack |
+| --- | ---: | ---: |
+| Kernel soft deadline to expiry | 69.564 us | 20.004 us |
+| Thread wakeup to first CPU dispatch | 5.500 us | 6.092 us |
+| Waiter return to first callback | 3.196 us | 3.066 us |
+
+In the traced run, all three first-callback delays above 1 ms
+occurred at 50 us slack. The 6.778 ms Poll sample spent 6.646 ms
+before the timer expiry event. The 3.905 ms Scheduler Wait
+sample spent 1.805 ms before timer expiry and 2.062 ms between
+the first CPU dispatch and waiter return.
+
+The same binary completed a second 120-wave run without perf.
+Scheduler Wait first-callback medians were 94.85 us at 50 us
+slack and 45.65 us at 1 ns. One wave in each setting exceeded
+1 ms. The low-slack maximum was 5.665 ms and the default maximum
+was 1.307 ms. The two runs confirm a typical timer-slack shift
+in this guest. The observed multi-millisecond delays remain
+unresolved at release sample size. The diagnostic keeps the
+product scheduler and host timer policy unchanged. Ordinary
+xcron maturity passed and the strict gate remains open.
+
+The full traced and untraced runs each verified 7,680 callbacks.
+The guest capture matched 18 file digests, and the untraced
+receipt separately matches the executable and both output files.
+All six mixed-load prefixes continued and passed replay. Redis
+TLS reached 46.39 and 46.40 awake hours on Windows and Ubuntu.
+MQTT TCP and TLS reached 12.01 hours on Windows and 4.51 and
+5.07 hours on Ubuntu.
+
+Raw perf events, phase ledgers, binary receipts and independent
+replays are under C:/XRT-results/service-extensions/
+xcron-native-wake-b160cb87/.
