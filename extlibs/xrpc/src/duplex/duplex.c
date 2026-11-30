@@ -8,7 +8,6 @@
 #include <xrt/memory.h>
 #include <xrt/sync.h>
 #include <math.h>
-#include <stdio.h>
 #include <string.h>
 #if defined(XRPC_FEATURE_XRPC_DUPLEX)
 typedef struct xrpcduplexrequest xrpcduplexrequest;
@@ -117,7 +116,17 @@ static void xrpcDuplexCallWake(ptr Data)
 static size_t* xrpcDuplexMap(xrpcduplexrequest* R)
 {return (size_t*)(R->Entries+R->Count);}
 static xstrview xrpcDuplexId(uint64 Id,char* Buffer)
-{int N=snprintf(Buffer,24,"\"%llu\"",(unsigned long long)Id);return (xstrview){Buffer,(size_t)N};}
+{
+    char* End = Buffer + 23;
+    *End = '"';
+    char* Start = End;
+    do {
+        *--Start = (char)('0' + Id % 10u);
+        Id /= 10u;
+    } while (Id);
+    *--Start = '"';
+    return (xstrview){Start, (size_t)(End + 1 - Start)};
+}
 XRPC_API bool xrpcDuplexConfigInit(xrpcduplexconfig* C)
 {
     if(!C || !xrtMemRangeValid(C,sizeof(*C)))return xrpcDuplexReport(XERR_ARGUMENT,XRPC_DUPLEX_ARGUMENT,"invalid RPC duplex config output");

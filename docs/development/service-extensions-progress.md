@@ -40964,3 +40964,46 @@ remain open.
 Build identities, preflight evidence, process receipts and initial
 journal replay are under C:/XRT-results/service-extensions/
 xredis-tcp-endurance-c9b8c9e0/.
+
+## 2026-12-01 xrpc formats generated duplex IDs directly
+
+Duplex now writes each quoted decimal identifier into the existing
+24-byte scratch span with unsigned base-ten arithmetic. Request
+encoding and owner-side pending registration both use this path.
+Escaped peer IDs that resolve to an issued identifier use it for
+canonicalization. The candidate changes only the formatter.
+
+Each host and each formatter checked 100,062 values against the
+standard-library reference, including zero, powers-of-ten boundaries,
+high-bit values and UINT64_MAX. Buffer guards and wire bytes matched.
+The Linux first build was terminated for memory pressure. A separate
+guest built the same inputs. Its verified executables ran on the
+measurement guest's CPUs 1, 2, 4 and 5. An initial measurement lost
+its temporary files. The completed run reused the exact executables
+on a dedicated mount. Windows used logical CPUs 3 and 5.
+
+The two stock arms use the same binary. Six permutations ran
+after a warmup for each profile. Independent replay checked all
+raw ledgers and 9,504,000 measured in-memory round trips on
+Windows and Ubuntu x64 QEMU/WHPX.
+
+| Host and round-trip profile | Candidate / stock A throughput | Candidate / stock B throughput |
+| --- | ---: | ---: |
+| Windows, serial | 1.037 | 1.015 |
+| Ubuntu, serial | 1.028 | 1.043 |
+| Windows, four producers | 1.055 | 1.052 |
+| Ubuntu, four producers | 1.026 | 1.032 |
+
+Both four-producer throughput pairs met repeatability on each host.
+Their Windows P99 ratios were 0.973 and 0.966 and met repeatability.
+The Ubuntu P99 result varied across controls. P99.9 ratios exceeded
+the variation limits on both hosts. Strict TCP timing remains open.
+
+The generated header matched the measured implementation. Windows
+passed the modular and single-header Duplex suite and both SDK
+consumers. Windows and Ubuntu passed the single-header suite with
+the new maximum-identifier assertion. Ordinary xrpc maturity passed.
+The four Redis and four MQTT endurance supervisors were live.
+
+The source, raw trials, build receipts and native checks are under
+C:/XRT-results/service-extensions/xrpc-id-format-ee56fbe1/.

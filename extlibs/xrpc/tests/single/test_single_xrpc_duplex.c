@@ -88,8 +88,18 @@ static void testDuplexCloseWhileAllocatingHostJob(bool Fail)
         "paused allocation events retired");
 }
 
+static void testDuplexGeneratedIdLimit(void)
+{
+    char Buffer[24];
+    xstrview Wire = xrpcDuplexId(UINT64_MAX, Buffer);
+    const xstrview Expected = XRT_STR_LITERAL("\"18446744073709551615\"");
+    testRequire(Wire.Size == Expected.Size && !memcmp(Wire.Data, Expected.Data, Expected.Size),
+        "encode the full quoted uint64 duplex identifier");
+}
+
 int main(void)
 {
+    testDuplexGeneratedIdLimit();
     testDuplexCloseWhileAllocatingHostJob(false);
     testDuplexCloseWhileAllocatingHostJob(true);
     puts("[PASS] xrpc duplex submission and close during APP allocation");
