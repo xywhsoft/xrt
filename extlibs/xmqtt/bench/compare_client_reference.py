@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 from contextlib import suppress
 import json
 import math
@@ -60,9 +61,35 @@ def deliveries(connection, count):
     return sum(seen)
 
 
-def sample(executable, name, port, cpus, request):
+def verify_trace(path, count, result):
+    lag = []
+    confirmed = []
+    with path.open(encoding="ascii", newline="") as source:
+        rows = csv.reader(source, strict=True)
+        require(next(rows, None) == ["sequence", "offer_lag_us", "confirmation_us"], "publisher trace header")
+        for index, row in enumerate(rows):
+            require(index < count and len(row) == 3 and row[0] == str(WARMUP + index), "publisher trace sequence")
+            offered, complete = map(float, row[1:])
+            require(math.isfinite(offered) and math.isfinite(complete) and 0 <= offered <= complete,
+                    "publisher trace clock order")
+            lag.append(offered)
+            confirmed.append(complete)
+    require(len(confirmed) == count, "publisher trace count")
+    def verify(values, metrics):
+        values.sort()
+        for name, thousandths in metrics:
+            sample = values[(count * thousandths + 999) // 1000 - 1]
+            require(abs(sample - result[name]) <= 0.001, f"publisher trace quantile {name}")
+    verify(lag, (("offer_lag_p99_us", 990),))
+    verify(confirmed, (("p50_us", 500), ("p95_us", 950), ("p99_us", 990), ("p999_us", 999)))
+    return fingerprint(path)
+
+
+def sample(executable, name, port, cpus, request, *, trace_path=None):
     qos, window, rate, count = request
     args = [str(executable), *map(str, (port, count, rate, window, qos))]
+    if trace_path is not None:
+        args.append(str(trace_path))
     observed = {}
 
     def accept(connection):
@@ -98,8 +125,13 @@ def sample(executable, name, port, cpus, request):
             require(all(result[key] == value for key, value in expected.items()), "report ledger")
             require(all(math.isfinite(result[key]) and result[key] >= 0 for key in
                         QUALITY + ("cpu_seconds", "seconds", "offer_lag_p99_us")), "report measurement")
+            if "submitter_cpu_seconds" in result:
+                submitter = result["submitter_cpu_seconds"]
+                require(math.isfinite(submitter) and 0 <= submitter, "publisher submitter CPU measurement")
+            if trace_path is not None:
+                record["trace"] = verify_trace(trace_path, count, result)
             return record | {"verified": True, "metrics": result}
-        except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+        except (OSError, ValueError, KeyError, RuntimeError, csv.Error, subprocess.SubprocessError) as error:
             return record | {"verified": False, "error": str(error)}
         finally:
             if client is not None:
@@ -123,6 +155,7 @@ def main():
     parser.add_argument("--count", type=int, required=True)
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--raw-dir", type=Path)
     args = parser.parse_args()
     if not (1 <= args.rate <= 100000 and 1 <= args.count <= min(15 * args.rate, 100000) and 1 <= args.repeats <= 20):
         parser.error("invalid offer count, rate or repeats")
@@ -133,6 +166,12 @@ def main():
     version = subprocess.run([str(paths["broker"]), "-h"], capture_output=True, text=True, timeout=10).stdout.splitlines()
     require(MOSQUITTO in version, "pinned broker version")
     args.report.parent.mkdir(parents=True, exist_ok=True)
+    if args.raw_dir is not None:
+        args.raw_dir = args.raw_dir.resolve()
+        try:
+            args.raw_dir.mkdir(parents=True)
+        except FileExistsError:
+            parser.error("--raw-dir must name a new directory")
     report = {
         "platform": platform.platform(), "broker_version": MOSQUITTO, "broker_cpu": args.broker_cpu,
         "client_cpus": sorted(args.client_cpus), "binaries": {name: fingerprint(path) for name, path in paths.items()},
@@ -166,7 +205,9 @@ def main():
                 for repeat in range(args.repeats + 1):
                     order = ("xmqtt", "paho") if repeat % 2 == 0 else ("paho", "xmqtt")
                     for name in order:
-                        run = sample(paths[name], name, port, args.client_cpus, (args.qos, args.window, args.rate, args.count))
+                        trace_path = None if args.raw_dir is None else args.raw_dir / f"{repeat}-{name}.csv"
+                        run = sample(paths[name], name, port, args.client_cpus,
+                                     (args.qos, args.window, args.rate, args.count), trace_path=trace_path)
                         report["runs"].append(run | {"repeat": repeat, "warmup": repeat == 0})
             finally:
                 stop(broker)

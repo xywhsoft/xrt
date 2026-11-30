@@ -156,15 +156,19 @@ On Windows with MinGW, set WIN32_LEAN_AND_MEAN in place of _GNU_SOURCE.
 Link the xmqtt binary with ws2_32. Link the Paho binary with
 libpaho-mqtt3a-static.a, ws2_32, crypt32, rpcrt4 and bcrypt. Select
 CPUs on separate physical cores where possible. Each pair alternates
-process order and keeps the raw samples, hashes and variation results.
+process order and records sample summaries, binary hashes and variation.
 
     python3 extlibs/xmqtt/bench/compare_client_reference.py \
       --broker /path/to/mosquitto-2.1.2 --xmqtt out/xmqtt-publish --paho out/paho-publish \
       --broker-cpu 0 --client-cpus 4,8 --qos 2 --window 16 --rate 3000 --count 4500 \
-      --repeats 5 --report out/mqtt-client-reference.json
+      --repeats 5 --report out/mqtt-client-reference.json --raw-dir out/mqtt-publish-raw
 
 The comparison measures publisher-side latency at the scheduled offered
-rate. It reports count, P50/P95/P99/P99.9, submission lag and process CPU.
+rate. It reports count, P50/P95/P99/P99.9, submission lag, process CPU and
+submitter thread CPU. Use a new directory for `--raw-dir` to keep each
+measured publication's delay from its scheduled time to submission and
+to observed completion. The runner checks the CSV against the summary
+and records its hash. Trace writes are outside the timed interval.
 Saturation, receiver overhead, TLS, durable sessions and the native
 72-hour mixed workloads have separate qualification.
 

@@ -1,5 +1,10 @@
 #include "../../../dev/bench/bench_common.h"
 #include <xmqtt.h>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#endif
 #if defined(XMQTT_BENCH_PAHO)
 #include <MQTTAsync.h>
 #endif
@@ -45,17 +50,19 @@ static void fillPayload(unsigned char* Output, uint64 Sequence)
 	for (size_t Index = 8; Index < PAYLOAD; ++Index) Output[Index] = (unsigned char)(Sequence * 17 + Index * 131);
 }
 
-static double cpuSeconds(void)
+static double cpuSeconds(bool Submitter)
 {
 #if defined(_WIN32)
 	FILETIME Created, Exited, Kernel, User;
-	require(GetProcessTimes(GetCurrentProcess(), &Created, &Exited, &Kernel, &User) != 0, "process CPU clock");
+	BOOL Read = Submitter ? GetThreadTimes(GetCurrentThread(), &Created, &Exited, &Kernel, &User) :
+		GetProcessTimes(GetCurrentProcess(), &Created, &Exited, &Kernel, &User);
+	require(Read != 0, "publisher CPU clock");
 	uint64 Work = ((uint64)Kernel.dwHighDateTime << 32) + Kernel.dwLowDateTime;
 	Work += ((uint64)User.dwHighDateTime << 32) + User.dwLowDateTime;
 	return (double)Work / 10000000.0;
 #else
 	struct timespec Work;
-	require(clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &Work) == 0, "process CPU clock");
+	require(clock_gettime(Submitter ? CLOCK_THREAD_CPUTIME_ID : CLOCK_PROCESS_CPUTIME_ID, &Work) == 0, "publisher CPU clock");
 	return (double)Work.tv_sec + (double)Work.tv_nsec / 1000000000.0;
 #endif
 }
@@ -234,7 +241,8 @@ static void phase(publisher Client, unsigned Count, unsigned Window, unsigned Ra
 	for (unsigned Index = 0; Index < Window; ++Index) xrtAtomic32Init(&Pending[Index].Done, 0);
 #endif
 	unsigned Submitted = 0, Completed = 0;
-	double Cpu = cpuSeconds();
+	double Cpu = Latency ? cpuSeconds(false) : 0;
+	double SubmitterCpu = Latency ? cpuSeconds(true) : 0;
 	uint64 Start = xbenchNowNs();
 	while (Completed < Count) {
 		bool Progress = false;
@@ -271,8 +279,11 @@ static void phase(publisher Client, unsigned Count, unsigned Window, unsigned Ra
 	}
 	if (Latency) {
 		double Wall = (double)(xbenchNowNs() - Start) / (double)NsPerSecond;
-		printf("\"accepted\":%u,\"completed\":%u,\"seconds\":%.9f,\"cpu_seconds\":%.7f,\"publishes_per_sec\":%.6f,",
-			Submitted, Completed, Wall, cpuSeconds() - Cpu, (double)Completed / Wall);
+		SubmitterCpu = cpuSeconds(true) - SubmitterCpu;
+		Cpu = cpuSeconds(false) - Cpu;
+		printf("\"accepted\":%u,\"completed\":%u,\"seconds\":%.9f,\"cpu_seconds\":%.7f,"
+			"\"submitter_cpu_seconds\":%.7f,\"publishes_per_sec\":%.6f,",
+			Submitted, Completed, Wall, Cpu, SubmitterCpu, (double)Completed / Wall);
 	}
 }
 
@@ -287,7 +298,7 @@ static double quantile(const double* Samples, unsigned Count, unsigned Thousandt
 
 int main(int Argc, char** Argv)
 {
-	if (Argc != 6) return 2;
+	if (Argc != 6 && Argc != 7) return 2;
 	unsigned Port = argument(Argv[1], 1, UINT16_MAX);
 	unsigned Count = argument(Argv[2], 1, 100000);
 	unsigned Rate = argument(Argv[3], 1, 100000);
@@ -304,6 +315,22 @@ int main(int Argc, char** Argv)
 		Implementation, Qos, Window, Count, Rate, Warmup, PAYLOAD);
 	phase(Client, Count, Window, Rate, Qos, Warmup, Latency, Lag);
 	closePublisher(Client);
+	if (Argc == 7) {
+#if defined(_WIN32)
+		int Descriptor = _open(Argv[6], _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+		require(Descriptor >= 0, "create the publication trace");
+		FILE* Trace = _fdopen(Descriptor, "wb");
+		if (!Trace) _close(Descriptor);
+#else
+		FILE* Trace = fopen(Argv[6], "wbx");
+#endif
+		require(Trace != NULL, "create the publication trace");
+		require(fputs("sequence,offer_lag_us,confirmation_us\n", Trace) >= 0, "write the publication trace header");
+		for (unsigned Index = 0; Index < Count; ++Index)
+			require(fprintf(Trace, "%u,%.3f,%.3f\n", Warmup + Index, Lag[Index], Latency[Index]) > 0,
+				"write a publication trace row");
+		require(fclose(Trace) == 0, "close the publication trace");
+	}
 	qsort(Latency, Count, sizeof(*Latency), compare);
 	qsort(Lag, Count, sizeof(*Lag), compare);
 	printf("\"p50_us\":%.3f,\"p95_us\":%.3f,\"p99_us\":%.3f,\"p999_us\":%.3f,\"offer_lag_p99_us\":%.3f,\"teardown\":true}\n",

@@ -41767,3 +41767,65 @@ The xcron native campaign also remained live.
 Source receipts, fault reports, controlled retirement checks
 and raw replay evidence are under C:/XRT-results/
 service-extensions/xredis-current-recovery-da85907e/.
+
+## 2026-12-01 MQTT 5 publisher separates submission and confirmation timing
+
+The TCP publisher benchmark records submission lag and observed confirmation
+for each measured offer. It records CPU time for the whole client process
+and for its submission thread over the measured phase. The optional CSV is
+written after client retirement. The comparison runner verifies its sequence,
+clock order and quantiles and records its hash.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX built the benchmark at 576cf573 with
+the two benchmark source updates. The xmqtt implementation matches 4f14aca8.
+Both compared two identical xmqtt arms with Paho C 1.3.15 against the same
+local Mosquitto 2.1.2 and independent QoS 0 subscriber on each host. The
+platforms ran their measured trials in sequence. They used the same MQTT 5
+volatile session workload, 32-byte messages and a window of 16. Each of
+the QoS 1 and 2 profiles at 3,000 and 6,000 offers/s used all six run orders.
+Each trial measured 6,000 offers after 128 warmup offers.
+
+Independent replay verified 144 timing files, 864,000 confirmations and
+882,432 observer deliveries including warmups. The paired goodput ratios
+met repeatability near 1.000 at both offered rates. Neither P99 nor P99.9
+met repeatability in any paired series, including the identical controls.
+The table gives the range of xmqtt arm P99 medians and the Paho median.
+
+| Host | QoS | Offers/s | xmqtt P99, ms | Paho P99, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 1 | 3,000 | 2.049–3.133 | 7.837 |
+| Windows | 1 | 6,000 | 1.321–1.423 | 7.299 |
+| Windows | 2 | 3,000 | 8.638–8.945 | 9.740 |
+| Windows | 2 | 6,000 | 8.875–11.337 | 14.821 |
+| Ubuntu | 1 | 3,000 | 0.506–0.513 | 0.596 |
+| Ubuntu | 1 | 6,000 | 0.518–0.532 | 0.473 |
+| Ubuntu | 2 | 3,000 | 0.711–1.740 | 0.881 |
+| Ubuntu | 2 | 6,000 | 0.771–1.444 | 1.163 |
+
+For the same slowest one percent of confirmations, the median share before
+submission ranged from 22.5% to 68.9% across Windows arms and from 1.6% to
+5.3% across Ubuntu arms. The remaining interval combines the client API,
+transport, broker acknowledgement and observation of completion. The
+yielding submitter consumed about one CPU on Ubuntu. In the Ubuntu QoS 2
+profiles, the xmqtt/Paho process CPU ratios met repeatability at 1.044–1.047
+at 3,000/s and 1.045–1.060 at 6,000/s. CPU ratios for the other client
+threads met repeatability at 1.206–1.216 and 1.106–1.144 respectively.
+No Windows series for other-thread CPU met repeatability. These results
+apply to the fixed TCP publisher workload.
+
+The first Windows pilot rejected the C library's exclusive fopen mode.
+The final binary uses the same Windows exclusive creation as the receive
+benchmark. Both platforms verified the original invocation and confirmed
+that an existing trace stays intact. A separate replay rejected eight
+missing, malformed or inconsistent traces. The Windows CLI passed with
+raw output and rejected an occupied output directory. Ordinary maturity
+passed and strict tail acceptance remains open.
+
+The concurrent xcron campaign verified nine completed Windows cohorts and
+4,128,768 callbacks. All eight mixed-load prefixes passed replay. Redis TLS
+reached about 54.7 awake hours per platform, Redis TCP about 3.37 hours and
+MQTT about 3.81–3.86 hours.
+
+Source and compiler receipts, failed Windows pilot, raw traces and replay
+are under C:/XRT-results/service-extensions/xmqtt-current-publisher-576cf573/
+and its successful -r2 sibling.
