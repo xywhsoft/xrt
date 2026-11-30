@@ -39307,3 +39307,43 @@ completed the pilot and all twenty trials, and the terminal
 archive matched all 114 file digests. The first attempt, corrected
 probe and independent terminal replay are under
 D:/XRT-results/service-extensions/xredis-peer-boundaries-f11fc17b/.
+
+## 2026-11-30 xrpc repeats matched controls at two arrival rates
+
+The 32692189 APP and native observer were reused from their
+checksum-verified Windows and Ubuntu builds. The relevant production
+and test inputs still match master. Both hosts passed 14 independent
+TCP checks per mode and all 14 observer tests. Each host then ran
+five rotated triples per rate with two identical Duplex controls
+and one direct Dispatch reference. Eight peers used two APP workers,
+two separate observer shards, groups of eight and 128 call credits
+per peer. Each peer offered 1,000 or 4,000 calls/s. Independent replay
+reconciled all 60 trials and 1,967,520 byte-exact replies.
+
+| Host and offers/s per peer | Scheduled P99, ms, Duplex A / Dispatch / Duplex B | Scheduled P99.9, ms, same order |
+| --- | ---: | ---: |
+| Windows, 1,000 | 4.174 / 3.111 / 3.792 | 11.605 / 14.027 / 16.672 |
+| Windows, 4,000 | 2.855 / 11.363 / 4.159 | 4.624 / 17.369 / 11.875 |
+| Ubuntu, 1,000 | 128.659 / 140.189 / 142.739 | 154.041 / 155.631 / 154.730 |
+| Ubuntu, 4,000 | 236.773 / 215.957 / 148.746 | 261.477 / 238.728 / 163.976 |
+
+The table gives medians of trial quantiles. Every paired P99 and
+P99.9 series exceeded the repeatability limits, including the
+unchanged Duplex controls at the lower offer rate. Throughput ratios
+met the repeatability limits in seven of eight paired series. The
+larger-rate Ubuntu Duplex A/B comparison was the exception.
+
+On Ubuntu at 1,000 offers/s per peer, 82.5% to 85.3% of post-offer
+time in the slowest 1% fell within intervals of at least 5 ms
+between verified replies across all eight peers. The figures give
+medians across trials. The APP mask (vCPUs 1 and 4) and observer mask
+(vCPUs 2 and 5) excluded the older MQTT load's vCPUs (0 and 3).
+The guest still shares the Windows host. The journal establishes
+missing reply progress within measured intervals. The available
+timestamps leave host scheduling, observer dispatch and APP progress
+inside those intervals unresolved. The strict TCP tail and release
+gates remain pending.
+
+The Ubuntu capture matched all 37 file digests. Build receipts,
+per-trial schedules and replay are under
+D:/XRT-results/service-extensions/xrpc-rate-controls-8a97f83e/.
