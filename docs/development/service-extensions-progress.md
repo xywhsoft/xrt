@@ -41222,3 +41222,49 @@ remains open.
 Source and reference receipts, raw schedules, peer ledgers and
 independent replay are under C:/XRT-results/service-extensions/
 xredis-current-tcp-808bcc18/.
+
+## 2026-12-01 xredis joins TCP wire retirement to reply processing
+
+An Ubuntu x64 QEMU/WHPX diagnostic generated its private header
+from ab00f3a1 and sampled every seventeenth offer. Its request
+markers cover publication, worker dequeue, send offer, release
+of the referenced TCP wire span, entry into the read that
+completes the reply, final RESP feed and resolution. Replay
+joins each sampled request to the original scheduled, submitted
+and completion times on the same monotonic clock.
+
+Stock xredis and Hiredis 1.3.0 reuse the exact binaries from the
+preceding TCP comparison. The three arms ran a warmup rotation
+and all six measured permutations against a private Redis 8.0.5
+peer. Each run used 32,000 mixed 1 KiB GET/SET offers at 12,000/s,
+eight RESP3 connections, one xredis worker and 256 credits.
+Replay matched 672,000 byte-exact replies, all Redis command
+deltas and 13,181 joined phase rows. Every sampled wire release
+preceded or coincided with entry into the final reply read.
+
+| Phase in the slowest sampled one percent | Median of per-trial means, us |
+| --- | ---: |
+| Publication to worker dequeue | 239.441 |
+| Send offer to wire release | 28.502 |
+| Wire release to entry into the final reply read | 358.435 |
+| Final RESP feed | 0.819 |
+| Parsed reply to Future resolution | 0.763 |
+
+These rows cover 114 measured tail samples. The publication-to-
+dequeue and wire-release-to-read intervals made up about 34%
+and 55% of the tail respectively by median per-trial share.
+The latter includes Redis peer work, TCP traffic and client
+read dispatch. Final feed timing covers the feed that completed
+the reply, including any remaining parser work in that call.
+
+The probe/stock throughput and process CPU ratios met repeatability
+at 1.000 and 1.003. The stock/Hiredis process CPU ratio of 1.465
+also met repeatability. Median scheduled P99 for stock, probe and
+Hiredis was 474, 423 and 215 us. Paired P99 and P99.9 varied across
+rotations. The phase times characterize the instrumented workload
+and strict timing acceptance remains open. Ordinary maturity passed
+and all eight mixed-load endurance supervisors were live.
+
+The archive, diagnostic sources, build and peer receipts, raw
+traces and independent replay are under C:/XRT-results/
+service-extensions/xredis-tcp-native-phases-ab00f3a1/.
