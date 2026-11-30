@@ -39831,3 +39831,38 @@ the same archived bytes. The strict TCP performance gate is open.
 
 Probe inputs, compiler receipts, sanitizer outputs and replay are
 under D:/XRT-results/service-extensions/xrpc-endpoint-lifetime-35c8f698/.
+
+## 2026-11-30 Ubuntu MQTT TLS restarts after a wide clock read
+
+The a0054a2e Ubuntu TLS observer exited after rejecting an
+awake-time reading. In its failed sample, elapsed awake time
+exceeded elapsed uptime by 270.15 ms. The previous complete
+journal entry had both elapsed clocks within 3 us. Its prefix
+replayed 4,900 samples, 4,639,637 valid workload rounds and
+24,538.78 awake seconds. The terminal checker rejected the
+interrupted run. The supervisor and both workloads had exited.
+
+The old observer sampled uptime once and then read awake time.
+A deterministic test reproduced the rejection by advancing
+both clocks 270 ms between those reads. The repaired observer
+takes a second uptime reading after awake time and retries if
+the bracket exceeds 31.25 ms. It checks the existing suspend,
+observation gap and duration limits. The same regression still
+rejects a simulated 500 ms suspend. Ten evidence tests passed
+on Windows and Ubuntu. A local Windows probe also passed 1,000
+real clock reads, with maximum elapsed clock difference of
+14.01 ms.
+
+The new Ubuntu TLS service uses the bc6f01d2 observer and a
+byte-identical workload binary built from that archive. Its
+20-second smoke verified 1,802 rounds. The deliberate broker
+loss returned a failed report after 284 verified rounds and
+the evidence checker rejected it. The new continuous run
+requests the full 259,200 seconds. Its first verified sample
+recorded 472 rounds and 5.158 awake seconds. Replay checked
+the source hash, binary hash, process identities and fixed
+CPU set. Its 72-hour time starts with this run.
+
+Archived failure, unit result, restored source, preflight and
+startup receipt are under
+D:/XRT-results/service-extensions/xmqtt-linux-tls-clock-restart-bc6f01d2/.
