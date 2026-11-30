@@ -38817,3 +38817,48 @@ also passed replay, at about 37.5 and 3.1 awake hours per host.
 
 Archive inputs, build receipts, trust tests, raw traces and replay are
 under D:/XRT-results/service-extensions/xredis-saturation-phases-32692189/.
+
+## 2026-11-30 Current MQTT broker starts longer native pressure trials
+
+The pressure campaign uses the 112499f1 Broker build and the source-bound
+independent TLS observer. The broker and observer digests match the native
+wildcard comparison. The relevant production inputs still match master
+at 19f902e7. Windows and Ubuntu use the same Git archive for the
+pressure controller and its independent peers.
+
+Each host is scheduled for five repetitions. Each repetition holds 9,968
+authenticated idle peers, two pressure peers and nine healthy peers.
+Two Broker workers and two observer workers run MQTT 5 over TLS 1.3.
+The baseline, pressured and recovered phases each offer 10,000 shared
+QoS 2 publications at 500/s. The 20-second phases increase the tail
+sample count over the four-second pressure trials while keeping the load,
+credit windows and admission checks.
+
+Windows passed the independent observer tests including TLS trust
+negative cases and replayed 4,500 publications and 9,000 deliveries in
+the small preflight. The first large repetition verified 9,968 TLS,
+CONNECT and CONNACK records and both idle PING barriers. It verified
+30,000 publication confirmations, 60,000 exact deliveries and 4,999
+quota refusals within the measured pressure interval. Its longest
+in-interval refusal gap was 15.7 ms. The slow subscriber drained 257
+reliable deliveries and reclaimed credit.
+
+| First Windows repetition | Baseline | Pressured | Recovered |
+| --- | ---: | ---: | ---: |
+| Delivery P99, ms | 2.648 | 10.785 | 6.125 |
+| Delivery P99.9, ms | 34.681 | 26.802 | 25.358 |
+
+These are quantiles from one repetition. Independent replay checked the
+original publication files and the quota acknowledgement timestamps.
+At the checkpoint the Windows controller, pressure runner and Broker
+were live. Ubuntu input hashes and executable identities were already
+verified. The Windows controller dispatches the Ubuntu service after
+the Windows process returns so the two pressure campaigns run serially.
+
+Ordinary xmqtt maturity passed. The extended repeatability and strict
+release checks remain open. All six current Redis and MQTT endurance
+journals passed replay at about 37.7 and 3.3 awake hours per host.
+The xcron campaign had ten complete processes per host.
+
+Inputs, runner, process audit, checkpoint, raw traces and replay are
+under D:/XRT-results/service-extensions/xmqtt-current-long-pressure-19f902e7/.
