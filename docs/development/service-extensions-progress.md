@@ -42361,3 +42361,51 @@ start time.
 The interrupted journal, failure result, preflight, source receipts
 and replacement proof are under
 C:/XRT-results/service-extensions/xredis-tcp-clock-recovery-7f1e6f05/.
+
+
+## 2026-12-01 xrpc compares two and four TCP executor workers
+
+The 7f1e6f05 TCP APP and native observer ran on Windows x64 and a separate
+six-vCPU Ubuntu QEMU/WHPX guest on the same physical host. The APP used
+four CPUs and the two observer shards used separate CPUs. Other long-run
+services continued. The XRT, xrpc, TCP APP and observer source inputs
+match current master.
+
+Each worker count ran all six orders of two identical Duplex controls
+and one minimal Dispatch arm from the same executable. Each trial
+offered 2,000 calls/s per peer across 32 staggered TCP peers, with
+8,003 measured calls per peer, eight records per write and 16 group
+credits per peer. Replay checked 72 trials, 18,438,912 replies, all
+group write brackets and reported percentiles. One Ubuntu two-worker
+Duplex B trial recorded 2,820 observer credit stalls. Every offered
+call received a byte-exact reply within the deadline.
+
+| Host and executor workers | Duplex B/A P99 | Duplex A/Dispatch and B/Dispatch P99 | Duplex A/Dispatch and B/Dispatch APP CPU |
+| --- | ---: | ---: | ---: |
+| Windows, 2 | 0.915 | 1.122 / 1.027 | 1.205 / 1.145 |
+| Windows, 4 | 0.995 | 1.071 / 1.130 | 1.130 / 1.072 |
+| Ubuntu, 2 | 1.021 | 1.218 / 1.241 | 1.163 / 1.148 |
+| Ubuntu, 4 | 0.884 | 1.160 / 1.060 | 1.162 / 1.144 |
+
+All ratios are paired medians. Throughput and observer CPU met
+repeatability. APP CPU met repeatability in the Ubuntu comparisons.
+The Duplex APP path used 14.4–16.3% more CPU than Dispatch there.
+All paired P99 and P99.9 series exceeded the variation limits, including
+identical controls. The results leave strict TCP timing open.
+
+Both platforms passed all 14 native observer tests and the full 37-case
+TCP peer suite. The first archive omitted the observer's common benchmark
+header. The first guest transfer lacked executable permission on the APP.
+The final run used the verified build with permissions restored. Its 42
+guest result files matched their capture hashes before the guest retired.
+The mainline generated-header check and ordinary maturity passed.
+
+All eight mixed-load prefixes passed follow-up replay. Redis TLS reached
+57.10–57.12 awake hours, Windows Redis TCP 5.78 hours, and the replacement
+Ubuntu Redis TCP 350.15 seconds. MQTT TCP and TLS reached 6.22–6.27 hours.
+Ordinary maturity passed for all four extensions. The four strict gates
+remain open.
+
+The sources, launch failures, raw timing and independent replay are under
+C:/XRT-results/service-extensions/xrpc-tcp-workers-7f1e6f05-r2/ and its
+initial build sibling.
