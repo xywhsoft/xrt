@@ -41308,3 +41308,49 @@ records. All eight mixed-load endurance supervisors were live.
 The exact binary, affinity helper, raw traces and independent
 replay are under C:/XRT-results/service-extensions/
 xredis-tcp-affinity-5d52f51e/.
+
+## 2026-12-01 current MQTT 5 QoS 2 TCP compares three subscription modes
+
+Windows x64 and Ubuntu x64 QEMU/WHPX compiled the TCP Broker
+example and the same fixed-arrival observer from db9ce27d.
+The xmqtt production sources and generated header match the
+4f14aca8 receive-credit revision. Both hosts used pinned
+Mosquitto 2.1.2 binaries and verified their reference inputs.
+The Windows and Ubuntu steady-state comparisons ran in sequence.
+
+Both brokers used the same two-CPU allowance on each host.
+xmqtt used two workers. Each sample used four publishers, eight
+subscribers, MQTT 5 QoS 2, a window of 16 on both sides and
+128-byte payloads. Each of the exact, wildcard and shared
+profiles offered 6,000 measured publications at 4,000/s after
+512 warmups. Both brokers ran five alternating repeats per
+profile. Replay checked 60 raw timing traces, 360,000 confirmed
+publications, zero measured quota refusals and 2,160,000
+verified deliveries. The shared profile delivered once per
+group across two groups.
+
+| Host and filter | Delivery P99 xmqtt / Mosquitto, us | Delivery P99.9 xmqtt / Mosquitto, us |
+| --- | ---: | ---: |
+| Windows, exact | 547 / 646 | 2,014 / 2,123 |
+| Windows, wildcard | 899 / 877 | 3,325 / 1,498 |
+| Windows, shared | 462 / 627 | 1,117 / 2,944 |
+| Ubuntu, exact | 1,512 / 1,471 | 2,715 / 2,313 |
+| Ubuntu, wildcard | 1,256 / 1,245 | 2,112 / 2,105 |
+| Ubuntu, shared | 884 / 812 | 1,415 / 1,522 |
+
+The table gives medians of individual trial quantiles. Paired
+goodput ratios met repeatability near 1.000 across all six
+profiles. No paired tail series met repeatability. The Ubuntu
+paired broker CPU ratios of 1.491, 1.500 and 1.536 for exact,
+wildcard and shared met repeatability. These are process CPU
+times over the same fixed workload with the prescribed masks.
+Ordinary maturity passed and strict performance remains open.
+
+All eight current endurance prefixes passed replay. Redis TLS
+reached 53.147/53.156 awake hours on Windows/Ubuntu. Redis TCP
+reached about 1.82 hours per host. The four MQTT runs reached
+2.26 to 2.31 hours.
+
+Build and reference receipts, all raw traces and independent
+replay are under C:/XRT-results/service-extensions/
+xmqtt-current-qos2-db9ce27d/.
