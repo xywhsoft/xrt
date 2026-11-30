@@ -39608,3 +39608,58 @@ still match the running 72-hour candidate.
 Source identities, failed attempts, protocol captures and
 terminal replay are under
 D:/XRT-results/service-extensions/xmqtt-client-timeline-88f6b061/.
+
+## 2026-11-30 Windows MQTT joins Broker publication timing
+
+A private Mosquitto 2.1.2 build added QPC markers after parsing
+a publisher's QoS 2 PUBLISH, at PUBREL handling, before queuing
+the outgoing PUBLISH, and at its first and final write boundaries.
+The same broker executable ran with the marker file enabled and
+disabled. The receiver traces come from the 70e4d620 xmqtt and
+Paho C 1.3.15 builds. Replay binds each payload sequence to
+the publisher and subscriber packet IDs and the matching
+application delivery. The final write marker covers a returned
+broker write, including the TLS path.
+
+Four smoke trials passed. The 24 main trials rotated marker
+on and off for both clients, with 6,000 measured messages at
+3,000/s, TLS 1.3 and a receive window of 16. Fifteen completed,
+with 90,000 exact application deliveries and 91,920 complete
+wire exchanges including warmup. Eight marker runs joined
+48,000 deliveries. Nine trials hit the publisher send deadline.
+Their partial broker counts and marker prefixes replayed
+separately. The completed trial medians reached only 873 to
+935 application deliveries/s across the four arms. Every
+implementation and marker setting had at least one failed trial.
+
+The slowest scheduled-arrival groups in this fixture spent a
+median 99.98% of their time before the publisher attempted to
+send. A separate replay ranks the same successful records from
+the send attempt to application delivery.
+
+| Receiver | Post-send P99, ms | Post-send P99.9, ms | PUBREL to outgoing queue share of slowest post-send 0.1% |
+| --- | ---: | ---: | ---: |
+| xmqtt | 114.608 | 119.057 | 99.19% |
+| Paho | 110.954 | 114.517 | 99.14% |
+
+These entries take medians of four measured marker trials per
+client. The interval between PUBREL and the outgoing queue
+includes routing and any broker scheduling before that queue
+call. In 249 xmqtt and 178 Paho records the APP received the
+message before the broker write returned. Replay bounds the
+write phase at delivery in those cases, preserving nonnegative
+intervals. The captured data localize a long post-send interval
+within this broker build. The workload missed its offered rate
+and only three matched on/off pairs completed for each client.
+Strict tail acceptance remains pending.
+
+The initial build needed the prior Windows reference build's
+threading and compiler compatibility options. The first probe
+also used a marker identifier that collided with a Windows
+header type. The successful build used prefixed identifiers.
+All broker changes live in the private fixture, and the
+production xmqtt inputs match the running endurance candidate.
+
+Build receipts, failed runs, mapped counter files and raw
+protocol replay are under
+D:/XRT-results/service-extensions/xmqtt-windows-broker-timing-70e4d620/.
