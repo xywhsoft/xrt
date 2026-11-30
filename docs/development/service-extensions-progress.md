@@ -39710,3 +39710,44 @@ D:/XRT-results/service-extensions/xmqtt-reference-receiver-window-ca4cad30/.
 The four ordinary product maturity checks passed again on master.
 The four strict runs still report developing modules. The production
 inputs and the running 72-hour candidates were unchanged.
+
+## 2026-11-30 Windows MQTT broker log write cost at the matched rate
+
+The private Mosquitto 2.1.2 control rebuilt byte for byte.
+The second build changes only the Windows stderr log write in
+src/logging.c. It sends the same CRLF-terminated debug records
+with one WriteFile call per line. Both builds use the same input
+tree, CMake options and byte-identical common and OpenSSL DLLs.
+The earlier timing markers were disabled. The official pinned
+package ran as an additional control with the same receiver
+binaries, CPU placement, TLS 1.3 subscriber connection, QoS 2
+and receive window of 16.
+
+Each arm rotated one warmup and five measured trials with 6,000
+scheduled publications at 3,000/s. Independent replay checked
+all 36 attempts. It verified 186,000 exact application deliveries
+in the 31 complete attempts, including 189,968 complete wire
+exchanges with the per-process warmup included. The other five
+attempts stopped on the publisher send deadline, all using the
+original private build. Their partial traces are retained.
+
+| Broker | xmqtt / Paho measured trials complete | Median verified deliveries/s, xmqtt / Paho | Broker CPU us per delivery, xmqtt / Paho |
+| --- | ---: | ---: | ---: |
+| Private fprintf | 2/5 / 4/5 | 938.85 / 964.28 | 1069.01 / 1039.06 |
+| Private WriteFile | 5/5 / 5/5 | 3000.32 / 3000.31 | 138.02 / 130.21 |
+| Pinned package | 5/5 / 5/5 | 3000.23 / 3000.27 | 164.06 / 169.27 |
+
+Medians use complete measured runs. Broker CPU is the process CPU
+difference from the publisher exchange through subscriber drain
+divided by the measured delivery count. The private logging write
+path accounts for the reproduced rate deficit in this fixture.
+The change keeps the live publisher credit checks and the full
+QoS 2 trace. The private WriteFile build permits phase diagnostics
+at the planned rate. The separate marker-on and marker-off smoke
+passed four trials and matched 512 application deliveries to all
+five broker timing phases. The extended phase run is in progress.
+Strict product tail acceptance is pending.
+
+Inputs, PE builds, the complete and partial wire captures, and
+independent replay are under
+D:/XRT-results/service-extensions/xmqtt-windows-broker-log-write-a9d50fd8/.
