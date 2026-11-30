@@ -40348,3 +40348,58 @@ and 3.223 and 3.787 hours on Ubuntu.
 
 Trial inputs, native traces, independent replay and storage receipts
 are under C:/XRT-results/service-extensions/xrpc-cpu-study-4afb0774/.
+
+## 2026-11-30 xrpc evaluates the decoded single-echo owner path
+
+The private 47b584e1 TCP APP candidate encodes and publishes a single
+already-decoded ordinary echo on the connection owner. Batches, groups
+of records from one read, escaped methods and general dispatch keep the
+executor path. The candidate reuses the existing encoder and transport
+ownership. Both variants record executor jobs and process CPU when the
+APP reaches its existing successful retirement barrier.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX passed the independent TCP wire
+fixtures for both variants and all 14 native observer tests. A dedicated
+peer sent the canonical single call, a one-element JSON-RPC batch and
+an escaped echo method independently. Both variants returned all three
+expected replies. The stock APP submitted three jobs and the candidate
+submitted two jobs on both hosts.
+
+The initial Windows driver could not import an observer module after
+extracting its committed archive. The final driver refreshes import
+locations after extraction and creates its output directories in the
+parent process. The corrected launcher and initial evidence are retained.
+
+Each host ran 36 fixed-arrival trials at 4,000 offers/s per connection,
+with eight peers, two executor workers and two observer shards. Five
+measured rotations per arrival depth used two identical stock controls
+and the candidate. Independent replay checked 2,305,728 exact replies
+across both hosts.
+
+| Host and records per write | Stock A / candidate / stock B median jobs | Candidate/stock A paired APP CPU | Candidate/stock B paired APP CPU |
+| --- | ---: | ---: | ---: |
+| Windows, 1 | 27,534 / 622 / 26,389 | 0.667 | 0.695 |
+| Ubuntu, 1 | 27,125 / 3,334 / 28,878 | 0.624 | 0.636 |
+| Windows, 8 | 4,072 / 4,072 / 4,072 | 0.800 | 1.000 |
+| Ubuntu, 8 | 8,136 / 8,136 / 8,136 | 1.011 | 0.971 |
+
+All paired throughputs met repeatability near 1.000. The Ubuntu
+single-write CPU ratio to stock A and the Windows grouped CPU ratio
+to stock A met the repeatability limit. Both stock controls had large
+tail differences. Every fixed-arrival paired P99 and P99.9 exceeded
+the variation limits. In the Ubuntu single-write series the candidate's
+paired P99 ratios to stock A and B were 1.358 and 2.519.
+
+The separate one-connection run admitted only one call at a time. The
+candidate completed every repeat with zero pool submissions and each
+stock run submitted 8,320 jobs including warmup. Replay checked 344,064
+exact measured replies across both hosts. The paired candidate
+throughput medians ranged from 1.613 to 1.617 on Windows and 1.798 to
+1.821 on Ubuntu. The Windows ratio to stock A met repeatability.
+One Ubuntu candidate/stock B throughput ratio was 0.895, and the
+paired tail ratios exceeded repeatability limits on both platforms.
+These results quantify the removed handoff and leave the candidate
+outside the example pending stable concurrent tail evidence.
+
+Source inputs, probes, binary receipts, exact offer traces and replays
+are under C:/XRT-results/service-extensions/xrpc-ready-echo-47b584e1/.
