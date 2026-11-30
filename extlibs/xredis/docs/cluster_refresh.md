@@ -25,8 +25,9 @@ epoch, not a Redis configuration epoch. A refresh racing newer demand can
 publish STALE but cannot clear Dirty. OK certifies demand at publication only;
 later invalidation can stale it. Failed replacement retains the previous view.
 The asynchronous client wires MOVED demand and automatically discovers future
-metadata seeds from each published map. Replica policy and final acceptance
-remain work.
+metadata seeds from each published map. The APP can select a replica using a
+retained topology snapshot. See [the replica-read example](../examples/cluster_client/README.md).
+Final acceptance remains open.
 
 Discover runs only with no active cohort/phase, otherwise OVERLOADED. One
 constructor-preallocated address arena, hash and index plan select at most

@@ -251,7 +251,7 @@ separate control/query outcomes. Bounded Cluster routing is described below.
 
 [Cluster route execution](docs/cluster_route.md) selects a master and follows
 bounded MOVED/ASK redirects under one original deadline using authorized shared
-node pools. Maintained node pools and coalesced refresh are described below; the managed facade remains work.
+node pools. The asynchronous Cluster client below combines routing and refresh.
 
 [Maintained Cluster nodes](docs/cluster_nodes.md) cache authorized node pools with
 bounded aggregate quotas, coalesced setup, allocation-free hits and explicit
@@ -259,16 +259,17 @@ physical retirement. Coalesced metadata fetching is described below.
 
 [Cluster metadata refresh](docs/cluster_refresh.md) fetches SHARDS or explicit SLOTS,
 coalesces concurrent demands, publishes bounded immutable generation/origin maps,
-and retains old views through failure. Explicit-seed bootstrap and invalidation
-are caller-driven; full automatic MOVED wiring and the managed facade remain work.
+and retains old views through failure. The refresh controller accepts explicit bootstrap seeds and caller-driven
+invalidation. The asynchronous Cluster client connects MOVED to refresh.
 
 [Asynchronous Cluster clients](docs/cluster_client.md) drive explicit-seed bootstrap,
 coalesced MOVED refresh and native routes on an existing worker. Admission bounds
 requests and bytes; parent cancellation and close preserve independent physical
-duties. CallReplica uses topology-based selection with managed READONLY pools
-for explicitly stale-tolerant reads and can fall back to the primary before
-native acceptance. Applications can also use managed READONLY on a direct
-connection to an explicitly selected replica. [Connection setup](docs/client-init.md)
+duties. The primary client takes an explicit slot. The
+[replica-read example](examples/cluster_client/README.md) shows how the APP
+selects a replica from a retained topology snapshot and uses a separate
+READONLY pool. The APP owns stale-read and pre-admission fallback policy.
+[Connection setup](docs/client-init.md)
 
 Cluster refresh automatically retains bounded discovered masters, query origin
 and explicit bootstrap fallbacks; failed cohorts rotate start candidates.
