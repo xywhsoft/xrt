@@ -40459,3 +40459,65 @@ free space increased from 103 MB to 324 MB during relocation.
 Sources, binaries, trial journals, raw timing, independent replay
 and the storage receipts are under
 C:/XRT-results/service-extensions/xrpc-ready-echo-shared-31cef32f/.
+
+## 2026-11-30 xredis measures TLS service with a ready request wave
+
+The private test builds the 86249654 stock client and the existing
+eight-span candidate. The measured harness posts one callback to the
+connection owner. The callback admits the entire wave and registers
+pending watches before the owner can dispatch the requests. The main
+thread blocks on an event until all watches release. The post-admission
+clock runs from the end of the owner callback's admissions to each
+reply notification. Service rate divides the replies by the sum of
+those intervals through the last reply of each wave. The fixture uses
+one client and one TLS echo peer on one pinned CPU. Redis/Hiredis
+matched runs retain their separate reports.
+
+The first two Windows archive attempts exposed missing declaration
+and core test headers. The next compile required the fixture's event
+selector. Both current variants then passed the TLS regression on
+Windows IOCP and Ubuntu epoll in QEMU/WHPX. The first Ubuntu campaign
+stopped in a stock trial after verifying all 512 replies because the
+counter check ran before the peer's command publication. The fixture
+publishes that counter after sending the reply. The rerun waits for
+the initial HELLO and final command counts outside the timed intervals.
+The earlier Windows and Ubuntu captures are retained.
+
+Each host completed 72 trials with six permutations of the two
+identical stock arms and the candidate. Each trial has 512 waves.
+Replay verified 903,168 exact binary replies, all peer command totals,
+the timing and source identities, and all 6,162 captured Ubuntu files.
+Both variants passed the TLS regression for partial writes, deadlines,
+cancellation, closure, verification, OOM and lifetime.
+
+| Host, ready requests, payload | Candidate / stock A and B post-admission P99 | Candidate / stock A and B service rate |
+| --- | ---: | ---: |
+| Windows, 8, 32 B | 1.034 / 0.975 | 1.031 / 1.026 |
+| Windows, 8, 1 KiB | 0.884 / 0.902 | 1.133 / 1.106 |
+| Windows, 32, 1 KiB | 1.011 / 1.005 | 0.917 / 1.024 |
+| Ubuntu, 8, 32 B | 0.995 / 0.972 | 0.944 / 1.001 |
+| Ubuntu, 8, 1 KiB | 1.019 / 1.008 | 0.966 / 0.960 |
+| Ubuntu, 32, 1 KiB | 0.969 / 0.980 | 1.021 / 1.004 |
+
+Ratios are the medians of six paired trials. All paired Windows
+service rates and P99.9 ratios exceeded the variation limits.
+Windows 32 at 1 KiB had repeatable candidate P99 ratios within 1.1%.
+Ubuntu eight at 32 B had repeatable P99 for all pairings, with the
+stock B/A service rate at 0.925 and the candidate ratios at 0.944
+and 1.001. All Ubuntu P99.9 comparisons exceeded the variation
+limits. The one-request controls are in the replay. The ready-wave
+evidence leaves the known reduction in native send calls without a
+repeatable two-platform service gain. The candidate stays private.
+Ordinary xredis maturity passed and strict maturity remains open.
+
+All six long-run prefixes replayed after the D: capacity incident.
+Redis TLS reached 45.79 and 45.80 awake hours on Windows and Ubuntu.
+MQTT TCP and TLS reached 11.41 hours on Windows and 3.91 and 4.47
+hours on Ubuntu. Three completed evidence trees moved to C: with
+their original paths preserved through junctions. All 8,849 file
+hashes matched. D: free space increased from 4 MB to 439 MB
+during the move.
+
+Sources, logs, prior attempts, terminal captures and independent
+replay are under C:/XRT-results/service-extensions/
+xredis-tls-ready-wave-86249654/.
