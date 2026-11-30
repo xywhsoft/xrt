@@ -41268,3 +41268,43 @@ and all eight mixed-load endurance supervisors were live.
 The archive, diagnostic sources, build and peer receipts, raw
 traces and independent replay are under C:/XRT-results/
 service-extensions/xredis-tcp-native-phases-ab00f3a1/.
+
+## 2026-12-01 xredis compares shared and split TCP observer CPUs
+
+The Ubuntu x64 QEMU/WHPX observer used the same phase binary as
+the preceding TCP attribution. A private startup helper checked
+the submission thread and network worker masks before the load
+and recorded their verified masks at thread retirement.
+Two shared controls both allowed vCPUs 2 and 4. The split arms
+pinned the submitter and worker to 2/4 and 4/2 respectively.
+Redis 8.0.5 ran on guest CPU 1. No production source was changed.
+
+One warmup and eight balanced measured rotations covered all
+four arms using eight RESP3 connections, 256 credits and 1 KiB
+mixed GET/SET requests at 12,000 scheduled offers/s. Replay
+verified 864,000 byte-exact replies, 50,832 matched phase rows,
+all 72 thread mask records and the complete Redis command ledger.
+
+| Submitter / worker policy | Scheduled P99, us | Scheduled P99.9, us | Tail publication to dequeue, us |
+| --- | ---: | ---: | ---: |
+| Shared A | 468 | 1,049 | 224 |
+| Shared B | 466 | 992 | 252 |
+| Split 2 / 4 | 518 | 1,098 | 341 |
+| Split 4 / 2 | 436 | 957 | 209 |
+
+The first two columns use per-trial quantile medians. The final
+column uses median per-trial means for the same slowest one
+percent of sampled offers. All paired goodput and process CPU
+ratios met repeatability near 1.000. The P99 and P99.9 ratios
+exceeded the variation limits, including the shared A/B control.
+The opposite P99 directions for the two split orientations leave
+the production CPU placement decision and strict timing open.
+
+The first helper build exhausted the guest root temporary
+filesystem before measurement. The retry compiled in the
+existing private test mount and retained the first failure
+records. All eight mixed-load endurance supervisors were live.
+
+The exact binary, affinity helper, raw traces and independent
+replay are under C:/XRT-results/service-extensions/
+xredis-tcp-affinity-5d52f51e/.
