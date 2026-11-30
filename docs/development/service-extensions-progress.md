@@ -39663,3 +39663,50 @@ production xmqtt inputs match the running endurance candidate.
 Build receipts, failed runs, mapped counter files and raw
 protocol replay are under
 D:/XRT-results/service-extensions/xmqtt-windows-broker-timing-70e4d620/.
+
+## 2026-11-30 Windows MQTT reference broker and receive credit
+
+The same checksum-verified xmqtt and Paho C receiver binaries
+ran against two Mosquitto 2.1.2 Windows builds. One was the pinned
+packaged reference. The other was the private timing build with its
+markers disabled. Each trial started a fresh broker and scheduled
+6,000 measured 32-byte QoS 2 publications at 3,000/s over verified
+TLS 1.3. The broker, publisher and receivers kept the same CPU
+placement. Each arm had one warmup and five rotated measured runs.
+
+| Broker and receiver window | xmqtt completed measured runs | Paho completed measured runs | xmqtt median goodput, deliveries/s | Paho median goodput, deliveries/s |
+| --- | ---: | ---: | ---: | ---: |
+| Pinned package, 16 | 5/5 | 5/5 | 3000.27 | 3000.26 |
+| Private build, 16 | 1/5 | 1/5 | 887.47 | 918.65 |
+| Private build, 64 | 2/5 | 2/5 | 885.29 | 895.26 |
+
+Replay checked all 36 attempts, including warmups, and 108,000
+exact measured application deliveries across the 18 complete
+attempts. The other 18 hit the publisher send deadline. Their
+partial broker exchanges remain in the ledger. Measured-window
+medians for the private build summarize the completed trials only.
+Expanding subscriber credit to 64 did not restore the target rate
+for either receiver. The packaged and private builds use different
+Windows binaries and OpenSSL major versions, so this comparison
+does not isolate a specific build or dependency difference.
+
+A separate protocol replay joined the preceding timing cohort's
+broker exchanges to its raw timestamps. For all 48 deliveries in
+the slowest 0.1% by send-to-APP time across the eight complete
+marker trials, the broker had 16 unmatched subscriber PUBLISH
+packets when it received the publisher's PUBREL. The broker
+received at least one subscriber PUBCOMP before forwarding each
+of those messages. This identifies saturated subscriber credit
+during those observed delays. In the historical packaged-broker
+control, the same replay found 1,431 of 147,072 observed releases
+at full credit across 24 complete trials, including warmups.
+The packaged broker is the source of the matched-rate receiver
+evidence. Strict receiver tail acceptance remains pending.
+
+Source and binary identities, failed trials, compressed MQTT
+logs and both replays are under
+D:/XRT-results/service-extensions/xmqtt-reference-receiver-window-ca4cad30/.
+
+The four ordinary product maturity checks passed again on master.
+The four strict runs still report developing modules. The production
+inputs and the running 72-hour candidates were unchanged.
