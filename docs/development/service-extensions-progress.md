@@ -39504,3 +39504,49 @@ xredis maturity and nine comparator tests passed.
 
 Both attempts, the replay, and the endurance prefixes are under
 D:/XRT-results/service-extensions/xredis-tls-route-2d2f2cfc/.
+
+## 2026-11-30 Current MQTT TLS receiver with two identical controls
+
+Windows x64 and native Ubuntu x64 QEMU/WHPX built the xmqtt receiver
+from their checksum-verified 8fac1d58 archive. The same receiver driver
+was used by the pinned Paho C 1.3.15 reference build. Each host reused
+its hash-verified Mosquitto 2.1.2 peer. One publisher and one broker CPU
+were distinct from the two receiver CPUs. Each host ran the two
+identical xmqtt controls and Paho in rotated order, with one warmup
+and five measured repeats for each QoS. Each trial scheduled 6,000
+32-byte publications at 3,000/s with a receive window of 16 over
+verified TLS 1.3. The Windows and Ubuntu workloads ran in sequence.
+
+Replay checked 72 trial records, 432,000 byte-exact application
+deliveries and 441,216 complete broker-side acknowledgement sequences
+including in-process warmup. Every receiver completed graceful
+retirement. The raw traces reconcile all QoS 1 PUBACK and QoS 2
+PUBREC, PUBREL and PUBCOMP exchanges.
+
+| Host and QoS | Application P99, us, xmqtt A / Paho / xmqtt B | Application P99.9, us, same order |
+| --- | ---: | ---: |
+| Windows QoS 1 | 485.2 / 860.3 / 1,709.6 | 2,565.5 / 2,663.7 / 6,813.4 |
+| Windows QoS 2 | 862.4 / 1,291.1 / 1,618.6 | 3,536.6 / 2,811.0 / 4,033.5 |
+| Ubuntu QoS 1 | 451.2 / 204.8 / 520.6 | 979.7 / 564.6 / 1,553.3 |
+| Ubuntu QoS 2 | 18,480.3 / 3,684.5 / 11,929.6 | 19,630.7 / 5,395.2 / 13,729.4 |
+
+These are medians of five trial quantiles. All four paired application
+goodput ratios were repeatable at 1.000 to three decimal places.
+Application P99 and P99.9 exceeded repeatability limits even between
+the identical xmqtt arms, and so did the paired ratios against Paho.
+In the Ubuntu QoS 2 trials the paired xmqtt/Paho process CPU ratio
+met repeatability at 1.123, with medians of about 0.365 seconds for
+xmqtt and 0.308 for Paho. The other CPU ratios exceeded the variation
+limits. Publisher offer lag also varied in the Ubuntu QoS 2 workload.
+Its per-trial P99 medians were 18.248 / 3.388 / 11.721 ms in the same
+arm order. The quantiles describe separate populations. The results
+keep strict receiver tail acceptance pending.
+
+The first Ubuntu staging path under /dev/shm was absent when the
+system service opened its output. The completed run staged its
+hash-verified inputs on a dedicated evidence mount. The terminal
+Ubuntu archive matched all 13 file digests. Current xmqtt client
+and broker production inputs match the running endurance candidate.
+
+Build receipts, rotated trials, compressed broker traces and replay
+are under D:/XRT-results/service-extensions/xmqtt-client-tls-controls-8fac1d58/.
