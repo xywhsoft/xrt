@@ -39132,3 +39132,34 @@ retains the repeatability requirement.
 
 Native captures and exact phase replay are under
 D:/XRT-results/service-extensions/xcron-current-wait-phases-b126360b/.
+
+## 2026-11-30 Windows completes the current relocated MQTT SDK rerun
+
+The 3ee2fa73 Windows archive passed the static and shared base
+and combined SDKs. Four package consumers, twelve linked APP
+examples, and six single-header programs executed outside their
+build directories. Replay checked all 144 relocated headers and
+matched 463 consumer inputs against the Git archive.
+
+Independent peers verified 155 client wire cases, 66 broker
+checks, 12 enhanced-auth cases and 30 recovery cases across TCP,
+TLS, WebSocket and secure WebSocket. Both combined kits passed
+the revised live QoS 2 and retained-replay peer. Both TLS Brokers
+delivered the same eight MQTT frames with two TLS records per
+frame. The shared Broker loaded both sibling DLLs from its
+relocated directory. The four Windows PE export name and ordinal
+tables match b9e9c525. Base and combined xmqtt exported 195 and
+228 symbols, and their XRT libraries exported 1,409 and 1,559.
+
+The first supervisor completed all four builds and then reported
+a missing credential fixture helper. The continuation verified
+the original helper's digest, kept the first failure record,
+and passed TLS records, single-header, packaged and ordinary
+maturity stages. The Ubuntu SDK results at 1d14dd11 used the same
+production inputs, and the revised wire peer also ran against
+its static and shared relocated Brokers. Strict release continues
+to depend on the native tail and endurance gates.
+
+Builds, loads, protocol peers, export comparison and terminal
+replays are under
+D:/XRT-results/service-extensions/xmqtt-release-sdk-3ee2fa73/.
