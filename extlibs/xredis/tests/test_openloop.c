@@ -105,7 +105,7 @@ static void testOpenMixed(void)
 			memchr(Args[1].Data, 0, Args[1].Size) != NULL, "binary key and command name");
 		if (Count == 3) {
 			testRequire(memcmp(Args[0].Data, "SET", 3) == 0 && Args[1].Data == RedisOpenWriteKey.Data &&
-				redisOpenBinary(Args[2], sizeof(Payload), Index), "SET uses its own key and carries the offer payload");
+				redisOpenBinary(Args[2], sizeof(Payload), Index, NULL), "SET uses its own key and carries the offer payload");
 			++Sets[Index % Config.Connections];
 		} else {
 			testRequire(memcmp(Args[0].Data, "GET", 3) == 0 && Args[1].Data == RedisOpenReadKey.Data,
