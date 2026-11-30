@@ -39216,3 +39216,46 @@ Its final capture matched all 48 file digests.
 
 Inputs, wire tests, partial and complete traces, and replays are under
 D:/XRT-results/service-extensions/xrpc-owner-capacity-14718359/.
+
+## 2026-11-30 xredis joins native TCP write completion and Redis execution
+
+An Ubuntu x64 QEMU/WHPX loopback probe binds each sampled request to
+the TLS ciphertext Produced cursor and the native TCP completion
+that reached it. The probe enables write progress on the owning
+worker. The same run joins Redis 8.0.5 SLOWLOG entries by local TCP
+port, accepted ordinal and verb. Replay checks every accepted
+command in every logged connection and compares each sampled offer
+against the original trace. Redis reports execution duration
+without socket I/O. [Redis SLOWLOG GET](https://redis.io/docs/latest/commands/slowlog-get/)
+
+The alternate Ubuntu guest ran the previous phase probe, the added
+write markers, and the write markers with the Redis log enabled.
+Each variant ran three times at each credit window with eight RESP3
+connections, one worker, TLS 1.3 and the same 48,000/s mixed 1 KiB
+GET/SET load. Replay reconciled 864,000 offers, 648,174 byte-exact
+replies, 215,826 credit refusals and the peer command ledger.
+All 26,777 native-marker samples reached their ciphertext cut by
+plaintext acceptance. The Redis command duration joined to 12,758
+of those samples. No measured native write completion overlapped
+the client TCP read for the same sampled request.
+
+| Credits | Slowest 1% mean scheduled latency, ms | Native acceptance to client TCP read, ms | Redis execution duration, us |
+| ---: | ---: | ---: | ---: |
+| 128 | 33.805 | 23.315 | 0.438 |
+| 1,024 | 14.862 | 8.652 | 0.379 |
+
+Cells are medians of per-trial means on the same slowest sampled
+requests, using the write-marker and Redis log arm. The remaining
+interval includes peer scheduling and I/O, loopback TCP, and the
+client's native read dispatch. SLOWLOG gives the command duration
+within that wider interval. The 128-credit acceptance and observed
+tails varied between arms. This diagnostic identifies timing
+boundaries for one native Linux fixture. Strict cross-platform
+performance and release gates remain open.
+
+The first two fixture attempts required the pinned Python tooling
+and the C test support headers. The completed run used both
+supplements and passed all nine comparator tests. The terminal
+capture matched 69 file digests. Timing data, build receipts and
+the joined replay are under
+D:/XRT-results/service-extensions/xredis-native-writes-727097a9/.
