@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from check_service_mixed import check_build, check_report, check_running, check_windows, digest
-from service_mixed_clock import CLOCK_BASIS, validate_clock
+from service_mixed_clock import CLOCK_BASIS, WorkloadClock, validate_clock
 
 
 class MixedEvidenceTest(unittest.TestCase):
@@ -157,6 +157,39 @@ class MixedEvidenceTest(unittest.TestCase):
         for step in (-40, 60):
             with self.subTest(step=step):
                 self.assertTrue(self.check_journal(5, wall_step=step)["complete"])
+
+    def test_clock_retries_delayed_linux_read_and_still_detects_suspend(self):
+        instant = 100.0
+        suspended = 7.0
+        delayed = 0.0
+
+        def read_reference(source):
+            nonlocal instant, delayed
+            if source == 0:
+                return instant + suspended
+            instant += delayed
+            delayed = 0.0
+            return instant
+
+        with (
+            patch("service_mixed_clock.sys.platform", "linux"),
+            patch("service_mixed_clock.time.CLOCK_BOOTTIME", 0, create=True),
+            patch("service_mixed_clock.time.CLOCK_MONOTONIC", 1, create=True),
+            patch("service_mixed_clock.time.clock_gettime", side_effect=read_reference, create=True),
+            patch("service_mixed_clock.time.perf_counter", side_effect=lambda: instant),
+            patch("service_mixed_clock.time.time", side_effect=lambda: instant + suspended),
+        ):
+            clock = WorkloadClock()
+            instant += 10
+            delayed = 0.27
+            observed = clock.sample()
+            self.assertAlmostEqual(observed["boot_elapsed_seconds"], 10.27)
+            self.assertAlmostEqual(observed["active_elapsed_seconds"], 10.27)
+
+            instant += 5
+            suspended += 0.5
+            with self.assertRaisesRegex(ValueError, "host suspend detected"):
+                clock.sample()
 
     def test_clock_requires_awake_duration_and_coverage(self):
         previous = dict(monotonic_elapsed_seconds=5, wall_elapsed_seconds=5, offset_seconds=0,

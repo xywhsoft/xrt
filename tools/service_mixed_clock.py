@@ -14,26 +14,38 @@ MAX_CLOCK_DELTA_SECONDS = 5
 MAX_SUSPEND_SECONDS = 0.25
 
 
+def _read_reference(boot, active):
+    # Bound clock skew from a scheduler pause between the two sources.
+    for _ in range(4):
+        before = boot()
+        awake = active()
+        after = boot()
+        span = after - before
+        if 0 <= span <= MAX_SUSPEND_SECONDS / 8:
+            return before + span / 2, awake
+    raise ValueError("cannot sample uptime and awake clocks together")
+
+
 def reference_clock():
     if sys.platform == "win32":
         kernel = ctypes.WinDLL("kernel32")
         boot = kernel.GetTickCount64
         boot.argtypes = ()
         boot.restype = ctypes.c_uint64
-        active = kernel.QueryUnbiasedInterruptTime
-        active.argtypes = (ctypes.POINTER(ctypes.c_uint64),)
-        active.restype = wintypes.BOOL
+        query_active = kernel.QueryUnbiasedInterruptTime
+        query_active.argtypes = (ctypes.POINTER(ctypes.c_uint64),)
+        query_active.restype = wintypes.BOOL
         ticks = ctypes.c_uint64()
 
-        def read():
-            uptime = boot() / 1_000
-            if not active(ctypes.byref(ticks)):
+        def active():
+            if not query_active(ctypes.byref(ticks)):
                 raise OSError("cannot read Windows awake time")
-            return uptime, ticks.value / 10_000_000
+            return ticks.value / 10_000_000
 
-        return read
+        return lambda: _read_reference(lambda: boot() / 1_000, active)
     if sys.platform == "linux":
-        return lambda: (time.clock_gettime(time.CLOCK_BOOTTIME), time.clock_gettime(time.CLOCK_MONOTONIC))
+        return lambda: _read_reference(lambda: time.clock_gettime(time.CLOCK_BOOTTIME),
+                                       lambda: time.clock_gettime(time.CLOCK_MONOTONIC))
     raise ValueError("mixed-load continuity requires Windows or Linux")
 
 
