@@ -139,6 +139,12 @@ int main(void)
 		iHeld < (sizeof(arrHeld) / sizeof(arrHeld[0])),
 		"value shell pool did not reach injected OOM"
 	);
+	str sOriginal = sText;
+	testRequire(
+		xrtValueStringTakeTerminated(&sText, 2048) == NULL && sText == sOriginal &&
+		sText[2048] == '\0' && xrtErrorKind(xrtGetError()) == XERR_MEMORY,
+		"terminated string shell OOM consumed source"
+	);
 	testRequire(
 		xrtValueBytesTake(&pBytes, 3) == NULL,
 		"value bytes take should fail"

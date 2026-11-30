@@ -342,6 +342,10 @@ XRT_API xvalue* xrtValueString(xstrview Text);
 /* 接管 XRT 字符串并清空独立来源槽；来源槽不得位于被接管内存中。 */
 XRT_API xvalue* xrtValueStringTake(str* pText, size_t iSize);
 
+/* 接管已有末尾零的 XRT 分配，不修改或重分配缓冲区。非空来源必须有
+ * iSize + 1 个可读字节，独立来源槽只在成功时清空。NULL/0 表示空字符串。 */
+XRT_API xvalue* xrtValueStringTakeTerminated(str* pText, size_t iSize);
+
 
 
 /* 复制任意字节并创建二进制值。 */

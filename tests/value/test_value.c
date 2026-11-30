@@ -215,6 +215,27 @@ static void testValueBlobs(void)
 	xrtValueRelease(pEmptyString);
 	xrtValueRelease(pBytes);
 	xrtValueRelease(pString);
+
+	/* A buffer larger than the text keeps its original address and contents. */
+	sOwned = (str)xrtMalloc(64);
+	testRequire(sOwned != NULL, "terminated string allocation failed");
+	memcpy(sOwned, "a\0b!", 5);
+	str sOriginal = sOwned;
+	testRequire(xrtValueStringTakeTerminated(&sOwned, 3) == NULL &&
+		sOwned == sOriginal && sOwned[3] == '!' &&
+		xrtErrorKind(xrtGetError()) == XERR_VALUE, "unterminated source was consumed");
+	xrtClearError();
+	sOwned[3] = '\0';
+	pTakenString = xrtValueStringTakeTerminated(&sOwned, 3);
+	testRequire(pTakenString != NULL && sOwned == NULL &&
+		xrtValueGetString(pTakenString, &Text) && Text.Data == sOriginal &&
+		Text.Size == 3 && memcmp(Text.Data, "a\0b", 4) == 0,
+		"terminated string take lost the original buffer");
+	xrtValueRelease(pTakenString);
+	pEmptyString = xrtValueStringTakeTerminated(&sOwned, 0);
+	testRequire(pEmptyString != NULL && xrtValueGetString(pEmptyString, &Text) &&
+		Text.Size == 0 && Text.Data[0] == '\0', "terminated empty string mismatch");
+	xrtValueRelease(pEmptyString);
 }
 
 
