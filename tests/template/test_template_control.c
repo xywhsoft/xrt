@@ -158,6 +158,35 @@ static void testTemplateConditions(void)
 
 
 
+static void testTemplateAmounts(void)
+{
+	xvalue* pData = xrtValueObject();
+	xlongcurrency Wide;
+	xlongcurrency Next;
+	xlongcurrency Small;
+
+	testRequire(pData != NULL &&
+		xrtLongCurrencyParse(XRT_STR_LITERAL("18446744073709551616.0001"), &Wide) &&
+		xrtLongCurrencyParse(XRT_STR_LITERAL("18446744073709551616.0002"), &Next) &&
+		xrtLongCurrencyParse(XRT_STR_LITERAL("-1.2345"), &Small),
+		"template amount fixture failed");
+	testRequire(xrtValueObjectSetNew(pData, XRT_STR_LITERAL("wide"), xrtValueLongCurrency(&Wide)) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("same"), xrtValueLongCurrency(&Wide)) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("next"), xrtValueLongCurrency(&Next)) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("small"), xrtValueLongCurrency(&Small)) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("narrow"), xrtValueCurrency(-12345)) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("narrowNext"), xrtValueCurrency(-12344)),
+		"template amount setup failed");
+	testTemplateControlRender(
+		XRT_STR_LITERAL(
+			"{#if:wide = same and wide < next and next >= wide}W{#end}"
+			"{#if:small = narrow and narrow < narrowNext}N{#end}"
+			"{#if:narrow < wide and wide != next}C{#end}"
+		), pData, XRT_STR_LITERAL("WNC"), "template exact currency comparison failed");
+	xrtValueRelease(pData);
+}
+
+
 /* 验证闭区间范围、自动方向、步长以及循环元数据。 */
 static void testTemplateFor(void)
 {
@@ -345,6 +374,7 @@ static void testTemplateControlLimits(void)
 int main(void)
 {
 	testTemplateConditions();
+	testTemplateAmounts();
 	testTemplateFor();
 	testTemplateForeach();
 	testTemplateControlErrors();

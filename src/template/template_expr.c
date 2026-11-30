@@ -852,6 +852,22 @@ static double __xrtTemplateNumberFloat(const xrt_template_number* pNumber)
 
 
 
+static bool __xrtTemplateIsAmount(xvaluetype Type)
+{
+	return (Type == XVALUE_CURRENCY) || (Type == XVALUE_LONG_CURRENCY);
+}
+
+static bool __xrtTemplateEvalAmount(const xrt_template_eval* pValue, xlongcurrency* pResult)
+{
+	if ( pValue->Type == XVALUE_LONG_CURRENCY ) {
+		return xrtValueGetLongCurrency(pValue->Value, pResult);
+	}
+	xcurrency Value;
+	return xrtValueGetCurrency(pValue->Value, &Value) &&
+		(xrtLongCurrencyFromCurrency(Value, pResult) == XINT128_OK);
+}
+
+
 /* 比较两个标量且不把它们临时转换为字符串。 */
 static bool __xrtTemplateEvalCompare(
 	xrt_template_render* pRender,
@@ -869,8 +885,18 @@ static bool __xrtTemplateEvalCompare(
 	bool bUnordered = false;
 	int iCompare = 0;
 
-	if ( __xrtTemplateEvalNumber(pLeft, &LeftNumber) &&
-		 __xrtTemplateEvalNumber(pRight, &RightNumber) ) {
+	if ( (Type != XRT_TEMPLATE_EXPR_APPROX) &&
+		 __xrtTemplateIsAmount(pLeft->Type) && __xrtTemplateIsAmount(pRight->Type) ) {
+		xlongcurrency Left;
+		xlongcurrency Right;
+
+		if ( !__xrtTemplateEvalAmount(pLeft, &Left) ||
+			 !__xrtTemplateEvalAmount(pRight, &Right) ) {
+			return false;
+		}
+		iCompare = xrtLongCurrencyCompare(&Left, &Right);
+	} else if ( __xrtTemplateEvalNumber(pLeft, &LeftNumber) &&
+			    __xrtTemplateEvalNumber(pRight, &RightNumber) ) {
 		fLeft = __xrtTemplateNumberFloat(&LeftNumber);
 		fRight = __xrtTemplateNumberFloat(&RightNumber);
 		if ( (LeftNumber.Kind == XRT_TEMPLATE_NUMBER_SIGNED) &&
