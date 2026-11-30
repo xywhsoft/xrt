@@ -40403,3 +40403,59 @@ outside the example pending stable concurrent tail evidence.
 
 Source inputs, probes, binary receipts, exact offer traces and replays
 are under C:/XRT-results/service-extensions/xrpc-ready-echo-47b584e1/.
+
+## 2026-11-30 xrpc compares single-echo paths in one TCP APP
+
+The private 31cef32f APP reads one setup byte per peer before warmup.
+Two arms use the same executor path and one arm completes a single
+already-decoded ordinary echo on its connection owner. All three arms
+share the APP process, its two executor workers and the two native
+observer shards. The setup byte is outside the measured request
+stream. Both Windows x64 and Ubuntu x64 QEMU/WHPX passed the ordinary
+TCP wire fixtures, all 14 native observer tests, and a tagged
+three-peer check that returned three exact replies and counted one,
+zero and one executor submissions.
+
+The 24 trials per host each use 24 peers, with eight per arm, and
+4,003 measured calls per peer. The six complete permutations of
+the three arms rotate through the same staggered peer positions.
+Each permutation runs 1,000 and 4,000 offers/s per peer at arrival
+depths of one and eight. Independent replay verified 4,611,456
+measured replies, all arrivals and arm totals, all build and raw
+trace hashes, and the 204 captured Ubuntu files.
+
+| Host and rate per peer, depth one | Stock A / candidate / stock B median executor jobs | Candidate/stock A and candidate/stock B P99 median ratios |
+| --- | ---: | ---: |
+| Windows, 1,000/s | 31,663 / 170 / 31,662 | 0.557 / 0.570 |
+| Windows, 4,000/s | 24,831 / 491 / 25,233 | 0.595 / 0.772 |
+| Ubuntu, 1,000/s | 29,462 / 1,466 / 29,473 | 0.996 / 1.008 |
+| Ubuntu, 4,000/s | 23,988 / 3,707 / 24,005 | 0.969 / 1.012 |
+
+Paired throughput ratios met repeatability for all four profiles
+on each host. The single-record P99 and P99.9 ratios exceeded the
+variation limits for both stock comparisons and both candidate
+comparisons. Median Windows single-record P99 improved, while
+Ubuntu medians stayed near parity. At depth eight the job counts
+were comparable across arms. Ubuntu's depth-eight 1,000/s profile
+had repeatable scheduled P99 ratios of 0.971 for stock B/A, 1.025
+for candidate/A, and 1.031 for candidate/B. Its P99.9 ratios were
+still variable. The simultaneous load estimates the change in a
+shared APP and does not establish per-arm CPU or a dedicated-server
+gain. The candidate remains private and strict TCP timing is open.
+
+The intervening 8b2ec739 Core currency change leaves the Windows
+APP translation unit byte-identical after preprocessing with the
+study selectors. Ordinary xrpc maturity passed at that revision.
+Strict maturity still reports two developing modules.
+
+All six mixed-load prefixes replayed. At this checkpoint Redis TLS
+reached 45.51 and 45.52 continuous awake hours on Windows and Ubuntu.
+MQTT TCP/TLS reached approximately 11.13 hours on Windows and
+3.63/4.20 hours on Ubuntu. The two completed Redis and MQTT timing
+evidence trees retained their original paths through verified
+junctions. All 2,988 file hashes matched their C: copies. Host D:
+free space increased from 103 MB to 324 MB during relocation.
+
+Sources, binaries, trial journals, raw timing, independent replay
+and the storage receipts are under
+C:/XRT-results/service-extensions/xrpc-ready-echo-shared-31cef32f/.
