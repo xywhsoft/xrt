@@ -40846,3 +40846,50 @@ The running MQTT journals identify the earlier broker binary.
 The changed receiver path needs a new qualifying mixed-load run.
 Source, protocol receipts and package evidence are under
 C:/XRT-results/service-extensions/xmqtt-incoming-window-1b29610a/.
+
+## 2026-12-01 MQTT starts 72-hour runs with connection-local receive credit
+
+A checksum-verified 4f14aca8 Git archive supplied both mixed-load
+builds on Windows x64 and Ubuntu x64 in QEMU/WHPX. The Linux builds
+ran in the separate validation guest. Build receipts bind the
+transport binaries and compiler inputs to that archive. The workload
+uses TCP and TLS 1.3 with 3 ms pacing and checks binary messages,
+QoS 0/1/2, shared and wildcard deliveries, reconnect and retained
+replay, and broker retirement.
+
+Each host passed a 20-second smoke per transport and a separate
+broker-loss probe. The verifier accepted the smoke reports and
+rejected the deliberately interrupted reports.
+
+| Host | Transport | Smoke rounds | Verified deliveries | Verified rounds before injected loss |
+| --- | --- | ---: | ---: | ---: |
+| Windows | TCP | 1,160 | 7,033 | 626 |
+| Windows | TLS 1.3 | 1,173 | 7,112 | 589 |
+| Ubuntu | TCP | 4,147 | 25,142 | 1,890 |
+| Ubuntu | TLS 1.3 | 2,813 | 17,054 | 1,052 |
+
+The four prior MQTT processes were superseded after preflight.
+Their final journals and reports were archived and replayed.
+Windows TCP and TLS reached 16.46 awake hours each. Ubuntu TCP
+and TLS reached 8.95 and 9.52 awake hours. The Windows reports
+record the deliberate broker retirement as failed. The Ubuntu
+observers recorded cancellation. The old durations stay attached
+to their own binary and observer receipts.
+
+Four new 259,200-second runs are active. Startup verification
+matched each supervisor, observer, broker and client process,
+their affinity and the build receipts. The first independent replay
+verified 12,664 and 2,424 rounds on Windows TCP and TLS, and
+10,401 and 7,571 on Ubuntu. The Windows launcher initially kept
+a captured output pipe open. The TCP workload had already
+started and its original process and journal were preserved.
+The remaining runs started after redirecting launch output to a file.
+
+The Ubuntu observer uses a separate 192 MiB journal mount with
+176 MiB available at startup. Windows and Ubuntu Redis TLS
+continued on the same process identities and passed prefix
+replay at 50.890 and 50.901 awake hours. Strict MQTT release awaits
+the new terminal reports and matched performance acceptance.
+
+Builds, preflight reports, superseded journals and initial proofs are
+under C:/XRT-results/service-extensions/xmqtt-endurance-4f14aca8/.
