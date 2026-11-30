@@ -42323,3 +42323,41 @@ report developing modules in all four extensions.
 The original reproduction, intermediate runs, final fixture hashes and
 negative control results are under
 C:/XRT-results/service-extensions/xredis-submit-batch-be2a69f6/.
+
+
+## 2026-12-01 Ubuntu Redis TCP recovers from repeated wide clock reads
+
+The original c9b8c9e0 Ubuntu TCP supervisor exited with a clock sampling
+error after 19,573.99 verified awake seconds. Replay matched 3,913
+complete journal windows and 4,989,413 rounds. The terminal report
+failed the 72-hour check. The Windows TCP process and the other six
+Redis TLS and MQTT runs passed their live prefix replay.
+
+The clock observer now retries within its existing five-second alignment
+allowance. Successful pairs still need the same 31.25 ms bracket. The
+report samples elapsed and wall times after obtaining that pair so a
+retry stays within the measured observation interval. The suspend,
+observation-gap and required awake-duration checks remain in force.
+Both Windows and Ubuntu passed all 12 evidence tests. They include six
+consecutive wide reads, a retry that pushes the gap over its limit,
+a confirmed suspend and exhaustion of the retry budget. Ubuntu also
+passed 2,048 coherent reads of the actual clocks.
+
+The recovered observer uses 01e2af50 with the byte-identical c9b8c9e0
+Ubuntu TCP workload and Redis 8.0.5 peer. The launcher verifies both
+source identities and the original build-input hashes. The current
+benchmark sources include a later arrival-schedule header, so the
+pinned TCP binary keeps its original build dependency in the archive.
+The new clock and its tests are overlaid from the committed revision.
+
+The 20-second preflight reconciled 5,032 rounds with the Redis command
+ledger. Retiring the separate test Redis instance produced a rejected
+terminal report after 1,266 verified rounds. The replacement 259,200
+second run verified 17,908 rounds across its first 14 journal windows
+and 70.03 awake seconds, with the expected supervisor, observer, workload
+and Redis processes. Its qualification interval begins at its own
+start time.
+
+The interrupted journal, failure result, preflight, source receipts
+and replacement proof are under
+C:/XRT-results/service-extensions/xredis-tcp-clock-recovery-7f1e6f05/.
