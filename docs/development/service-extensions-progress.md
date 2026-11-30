@@ -41904,3 +41904,58 @@ All eight mixed-load prefixes passed replay. Redis TLS reached about
 
 Source, executable receipts, raw timings, eventfd traces and replay are
 under C:/XRT-results/service-extensions/xmqtt-publisher-owner-post-4c1de21d/.
+
+## 2026-12-01 xredis compares atomic close observation on the worker
+
+A prototype at 50a919e9 published the first closing transition with a
+release store after recording its cause under the existing gate. The
+worker's close check used an acquire load in place of locking that gate.
+Close reason selection and request admission still used the gate. The
+candidate changed only the client source and its generated single header.
+
+Windows x64 IOCP used a private Redis 8.0.5 peer over a loopback SSH
+forward. Ubuntu x64 QEMU/WHPX used guest-local epoll and the same Redis
+binary. Its observer shared a CPU allowance with ongoing MQTT endurance.
+Eight balanced rotations compared two identical stock arms, the
+candidate and Hiredis 1.3.0. Both profiles used eight RESP3 connections,
+256 observer credits and mixed GET/SET traffic with 1 KiB values.
+
+Replay matched 128 trials, 2,688,000 scheduled offers, 2,686,906 exact
+replies and the four independent Redis command ledgers. Windows saw 29
+and 1,065 observer-credit refusals at 12,000 and 24,000 offers/s. All
+accepted commands had valid replies. No trial recorded a client overload,
+corrupt reply or missed deadline. The first Windows report expected an
+unversioned Hiredis name. The retained report marks those trials as
+rejected and independent replay verifies the executable identity,
+versioned output, raw result counts and server ledger. The Ubuntu runner
+uses the versioned name. The first Ubuntu run filled its scratch mount.
+Its retry compressed each finished trace outside the measured interval.
+
+| Host and offers/s | Complete candidate pairs, stock A / B | Process CPU ratio, candidate / stock A and B | CPU outside generator ratio, candidate / stock A and B |
+| --- | ---: | ---: | ---: |
+| Windows 12,000 | 8 / 7 | 0.977 / 0.952 | 1.090 / 1.057 |
+| Windows 24,000 | 3 / 3 | — | — |
+| Ubuntu 12,000 | 8 / 8 | 0.997 / 1.000 | 0.995 / 0.997 |
+| Ubuntu 24,000 | 8 / 8 | 0.986 / 1.000 | 0.996 / 1.006 |
+
+The table gives medians of paired ratios using fully successful trials.
+Both Ubuntu CPU series at 24,000/s met repeatability. The Windows CPU
+series at 12,000/s and all paired P99 and P99.9 series exceeded the
+variation limits. Ubuntu's Hiredis-to-stock-A process CPU ratios of
+0.722 and 0.649 met repeatability. The candidate's result against both
+controls leaves the case for a production change unproven.
+
+The candidate passed Windows modular and single-header client tests and
+Ubuntu single-header TCP, initialization, TLS and subscriber tests.
+The Ubuntu fixture needed the subscriber's dependency selection and the
+full shared TLS test headers. The failed build and benchmark attempts
+are retained. The mainline client source was restored and its single
+header regenerated and checked. The restored Windows modular and
+single-header client suites and ordinary xredis maturity passed.
+
+All eight mixed-load prefixes passed. Redis TLS reached about 55.2 awake
+hours per platform, Redis TCP about 3.86 hours and MQTT 4.30–4.35 hours.
+The Ubuntu xcron cohorts were live. Strict release acceptance stays open.
+
+The candidate patch, compiler receipts, raw ledgers and replay are under
+C:/XRT-results/service-extensions/xredis-close-publication-50a919e9/.
