@@ -41090,3 +41090,54 @@ The four current MQTT runs reached 1.166 to 1.212 hours.
 
 Source, timestamps, topology and replay receipts are under
 C:/XRT-results/service-extensions/xcron-shared-deadline-7f82e29d/.
+
+## 2026-12-01 xrpc generates plain string ID keys directly
+
+The ID codec checks quotes, limits and ASCII string bytes before
+using the raw content as the canonical string key. It checks for a
+backslash before scanning the body, and the existing JSON scan and
+escape iterator handle escaped strings and other ID forms. The
+public key format and pending table inputs stay the same.
+
+Each host compared 102,124 inputs and limit or capacity combinations
+against the base codec. Return statuses, error kinds and codes,
+written lengths, key bytes and untouched output bytes agreed.
+The added tests cover raw control bytes, multiple quoted tokens,
+escaped and plain equality, and exact output capacity.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX each ran six rotations with
+two copies of the same stock binary. Replay checked 201,600,000
+measured key operations and 10,512,000 in-memory Duplex calls.
+
+| Throughput, candidate / stock A and B | Windows | Ubuntu |
+| --- | ---: | ---: |
+| Plain 16-digit string ID key | 5.286 / 5.353 | 5.874 / 6.125 |
+| Escaped string ID key | 1.003 / 1.002 | 0.978 / 0.980 |
+| Serial Duplex round trip | 1.048 / 1.050 | 1.047 / 1.032 |
+| Four producers, Duplex round trip | 1.042 / 1.021 | 1.022 / 1.023 |
+
+The same-process fallback diagnostic reproduced extra work in the
+first candidate on input with a late escape. The backslash check
+reduced that cost. The final decimal-key throughput on Ubuntu
+varied across process trials. The same-process variant measured
+0.987 and 0.991 times the controls by per-thread CPU time. Ubuntu's
+final process trials overlapped a build on a separate guest of the
+same host. Both Windows four-producer throughput comparisons and
+both Ubuntu serial comparisons met repeatability. P99.9 and strict
+TCP latency acceptance remain open.
+
+Windows passed the full modular and single-header suite. Ubuntu
+passed the full modular suite and the ID, pending and Duplex
+single-header suites. Both passed static and shared Duplex consumers
+and ordinary maturity. Ubuntu passed the modular ID suite with ASan,
+leak detection and UBSan. The Linux full single-header build and a
+later monolithic sanitizer build were stopped during sustained
+memory reclaim. The first split-sanitizer attempt selected a shared
+test fixture absent from the transfer. The scoped rerun passed and
+the archive replay matched the exact source overlays. All eight
+Redis and MQTT endurance supervisors were live.
+
+Initial candidate evidence is under C:/XRT-results/service-extensions/
+xrpc-ascii-id-6d00a528/. Final candidate timings, verification and
+replay are under C:/XRT-results/service-extensions/
+xrpc-ascii-id-prefilter-6d00a528/.

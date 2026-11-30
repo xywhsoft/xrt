@@ -29,6 +29,7 @@ static void testRpcIdKnown(void)
 	rpcIdEqual("\"a\\u0000b\"","\"a\\u0000\\u0062\"",true);
 	rpcIdEqual("\"\\u4e2d\\uD83D\\uDE00\"","\"\xe4\xb8\xad\xf0\x9f\x98\x80\"",true);
 	rpcIdEqual("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\"","\"\\u0022\\u005c/\\u0008\\u000c\\u000a\\u000d\\u0009\"",true);
+	rpcIdEqual("\"1 2\""," \"1\\u00202\" ",true);
 	rpcIdEqual("\"A\"","\"a\"",false);rpcIdEqual("\"\\u00e9\"","\"e\\u0301\"",false);
 	rpcIdEqual("\"1\"","1",false);rpcIdEqual("\"\"","null",false);rpcIdEqual("\"null\"","null",false);
 	rpcIdEqual("\"\\u0012+1\\u00000\"","1",false);
@@ -111,12 +112,12 @@ static void rpcIdReject(xstrview Input,const xrpcidconfig* Config)
 }
 static void testRpcIdBounds(void)
 {
-	static const cstr Invalid[]={"","true","false","[]","{}","[1]","01","+1","1e","1e+","NaN","Infinity","\"a\"x","null 0","\"\\uD800\"","\"\\uDC00\"","\"\xc0\xaf\"","\"\xed\xa0\x80\""};
+	static const cstr Invalid[]={"","true","false","[]","{}","[1]","01","+1","1e","1e+","NaN","Infinity","\"a\"x","\"a\" \"b\"","\"a\nb\"","null 0","\"\\uD800\"","\"\\uDC00\"","\"\xc0\xaf\"","\"\xed\xa0\x80\""};
 	for(size_t Index=0;Index<sizeof(Invalid)/sizeof(Invalid[0]);++Index)rpcIdReject(rpcIdView(Invalid[Index]),NULL);
 	xrpcidconfig Config;xrpcIdConfigInit(&Config);Config.MaxInputBytes=3;rpcIdReject(XRT_STR_LITERAL("null"),&Config);
 	xrpcIdConfigInit(&Config);Config.MaxStringBytes=2;rpcIdReject(XRT_STR_LITERAL("\"abc\""),&Config);
 	xrpcIdConfigInit(&Config);Config.MaxKeyBytes=1;rpcIdReject(XRT_STR_LITERAL("0"),&Config);rpcIdReject(XRT_STR_LITERAL("\"a\""),&Config);
-	static const cstr Valid[]={"null","0","-0.1","100000e-10","\"a\\u0000\\uD83D\\uDE00\"","1e9999999999999999999999"};
+	static const cstr Valid[]={"null","0","-0.1","100000e-10","\"plain ASCII\"","\"a\\u0000\\uD83D\\uDE00\"","1e9999999999999999999999"};
 	for(size_t Index=0;Index<sizeof(Valid)/sizeof(Valid[0]);++Index){unsigned char Expected[8192],Output[8194];xstrview Input=rpcIdView(Valid[Index]);size_t Bytes=rpcIdKey(Input,Expected,sizeof(Expected));
 		xrpcIdConfigInit(&Config);Config.MaxKeyBytes=Bytes;size_t Required=0;testRequire(xrpcIdKeySize(Input,&Config,&Required) && Required==Bytes,"exact ID key limit");
 		if(Bytes>1){Config.MaxKeyBytes=Bytes-1u;rpcIdReject(Input,&Config);}xrpcIdConfigInit(&Config);

@@ -2667,6 +2667,7 @@ XRPC_API bool xrpcMethodsCall(const xrpcmessage* Request, xrpcreply* Reply, ptr 
 /* ========================================================================== */
 
 #if defined(XRPC_FEATURE_XRPC_ID)
+#include <string.h>
 
 #if defined(XRPC_FEATURE_XRPC_ID)
 typedef struct xrpcidexponent {
@@ -2788,6 +2789,20 @@ static bool xrpcIdPrepare(xrpcidplan* Plan, xstrview Input, const xrpcidconfig* 
 		return xrpcIdReport(XERR_ARGUMENT, XRPC_ID_ARGUMENT, "invalid RPC ID configuration");
 	if (Input.Size > Limits->MaxInputBytes)
 		return xrpcIdReport(XERR_RANGE, XRPC_ID_LIMIT, "RPC ID input byte limit exceeded");
+	/* Compact plain strings need no escape decoding or JSON token traversal. */
+	if (Input.Size >= 2 && Input.Data[0] == '"' && Input.Data[Input.Size-1u] == '"' &&
+		Input.Size-2u <= Limits->MaxStringBytes && Input.Size-1u <= Limits->MaxKeyBytes &&
+		!memchr(Input.Data+1, '\\', Input.Size-2u)) {
+		size_t End = Input.Size-1u, Index = 1;
+		for (; Index < End; ++Index) {
+			unsigned char Byte = (unsigned char)Input.Data[Index];
+			if (Byte < 0x20u || Byte >= 0x80u || Byte == '"') break;
+		}
+		if (Index == End) {
+			Plan->Type = XJSON_SCAN_STRING; Plan->Raw = Input; Plan->Bytes = End;
+			return true;
+		}
+	}
 	xjsonreadconfig Json; xrtJsonReadConfigInit(&Json);
 	Json.MaxInputBytes = Limits->MaxInputBytes; Json.MaxStringBytes = Limits->MaxStringBytes;
 	Json.MaxDepth = 1; Json.MaxValues = Json.MaxContainerItems = 1;
@@ -2825,7 +2840,13 @@ static void xrpcIdEmit(const xrpcidplan* Plan, unsigned char* Output)
 {
 	if (Plan->Type == XJSON_SCAN_NULL) { Output[0] = 0x10; return; }
 	if (Plan->Type == XJSON_SCAN_STRING) {
-		*Output++ = 0x11; xrpcstringiterator It = {Plan->Raw,1,{0},0,0}; unsigned char Byte;
+		*Output++ = 0x11;
+		/* Any JSON escape reduces the number of decoded bytes. */
+		if (Plan->Bytes == Plan->Raw.Size-1u) {
+			memcpy(Output, Plan->Raw.Data+1, Plan->Bytes-1u);
+			return;
+		}
+		xrpcstringiterator It = {Plan->Raw,1,{0},0,0}; unsigned char Byte;
 		while (xrpcStringNext(&It, &Byte)) *Output++ = Byte;
 		return;
 	}
