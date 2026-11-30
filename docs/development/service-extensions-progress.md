@@ -38989,3 +38989,37 @@ combined SDK qualification follows the full package and consumer rerun.
 The original negative evidence, trace builds, paired probes and Ubuntu
 reports are under
 D:/XRT-results/service-extensions/xmqtt-release-sdk-1d14dd11/.
+
+## 2026-11-30 Ubuntu completes extended MQTT pressure and recovery
+
+The Ubuntu x64 QEMU/WHPX service exited successfully. All five
+9,979-connection TLS 1.3 windows passed independent replay with
+150,000 publication confirmations, 300,000 exact shared QoS 2 deliveries,
+25,092 refusals during measured pressure, and 257 drained reliable
+deliveries per repetition. The longest measured refusal gap was
+104.2 ms. The small pilot adds 4,500 confirmations, 9,000 deliveries
+and 750 refusals. Idle TLS setup took 120.5 to 157.6 seconds. Every
+repeat verified both of its idle PING barriers and credit recovery.
+
+| Ubuntu metric | Baseline | Pressured | Recovered |
+| --- | ---: | ---: | ---: |
+| Median delivery P99, ms | 114.645 | 17.404 | 113.371 |
+| Median delivery P99.9, ms | 211.369 | 99.673 | 175.413 |
+| Median share of elapsed time in the observer pacer in the slowest 1% | 66.3% | 62.6% | 85.7% |
+| Median share after the observer submitted the publication in the slowest 1% | 32.1% | 36.2% | 13.7% |
+
+Replay slices each phase's actual slowest deliveries using the fixed
+schedule, publisher credit, offer and delivery timestamps. The paired
+pressured/baseline P99 ratios ranged from 0.080 to 0.931, with median
+0.334. P99.9 ratios ranged from 0.085 to 2.509, with median 0.557.
+Both Ubuntu tail metrics exceeded the repeatability limits. Windows
+also exceeded the limits in its completed series. The release tail
+gate needs a reproducible setup with measured observer scheduling.
+
+The final Ubuntu capture verified 45 file digests. Terminal replay,
+all publication and refusal timestamps, and the cross-host phase
+breakdown are under
+D:/XRT-results/service-extensions/xmqtt-current-long-pressure-19f902e7/.
+The Windows SDK rerun for the revised wire probe started from the
+3ee2fa73 archive. Its input digest comparison identified only
+the peer test change among 463 SDK inputs.
