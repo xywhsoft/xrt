@@ -42409,3 +42409,58 @@ remain open.
 The sources, launch failures, raw timing and independent replay are under
 C:/XRT-results/service-extensions/xrpc-tcp-workers-7f1e6f05-r2/ and its
 initial build sibling.
+
+
+## 2026-12-01 xrpc measures control-storage quota retention
+
+The isolated 4a6a51e2 variant relies on the Duplex reference for
+control allocation lifetime. The owner retires incoming jobs and
+outbound records pin Duplex through their final free. The variant
+removes the independent quota reference increment and decrement
+for those records. Output and result allocations keep their
+independent references. All quota counts and charge calculations
+use the same ledger operations.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX ran six balanced rotations
+against two identical controls. Replay verified 28,311,552 host
+calls and notifications, 5,760,000 serial Duplex calls and
+4,320,000 four-producer Duplex calls. The host timing uses
+256-call blocks and reports block quantiles.
+
+| Host and workload | Candidate throughput against stock A and B |
+| --- | ---: |
+| Windows host call | 1.004 / 1.015 |
+| Windows host notification | 0.992 / 1.009 |
+| Windows serial Duplex | 0.994 / 1.008 |
+| Windows four producers | 1.004 / 1.001 |
+| Ubuntu host call | 1.001 / 1.004 |
+| Ubuntu host notification | 1.001 / 1.029 |
+| Ubuntu serial Duplex | 1.008 / 0.995 |
+| Ubuntu four producers | 1.005 / 1.000 |
+
+The ratios are paired medians. Ubuntu host notification throughput
+met repeatability against both controls and its two identical
+controls differed by about 2.1%. The measured gains from the
+skipped reference operations did not establish a case for a
+production change.
+
+A focused fixture checked that inbound and outbound work compete
+for the same byte limit. Both builds retired their controls before
+destroying the endpoint. The retained reply wire and the Future
+result stayed readable afterward. The control ledger held two
+references during a live charge in stock and one in the variant.
+Ledger sizes matched within each platform at 72 bytes on Windows
+and 144 bytes on Ubuntu. The initial Windows build rejected an
+ambiguously indented allocation failure branch. The corrected
+sources passed both native fixtures.
+
+The mainline Windows modular and single-header Duplex suites,
+generated-header check and ordinary maturity passed. All eight
+mixed-load prefixes passed replay. Redis TLS reached 57.16–57.17
+awake hours, Windows Redis TCP 5.83 hours and the replacement
+Ubuntu TCP run 550.22 seconds. MQTT TCP and TLS reached
+6.28–6.32 awake hours. The strict release gates remain open.
+
+The frozen source, experiment, raw timing, fixtures and independent
+replay are under
+C:/XRT-results/service-extensions/xrpc-control-ledger-4a6a51e2/.
