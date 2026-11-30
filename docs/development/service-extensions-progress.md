@@ -39259,3 +39259,51 @@ supplements and passed all nine comparator tests. The terminal
 capture matched 69 file digests. Timing data, build receipts and
 the joined replay are under
 D:/XRT-results/service-extensions/xredis-native-writes-727097a9/.
+
+## 2026-11-30 xredis joins Redis TLS read and write timing
+
+The alternate Ubuntu x64 QEMU/WHPX fixture reused the previous
+instrumented xredis binary and Redis 8.0.5 server. Its Redis probe
+records monotonic OpenSSL read and write call boundaries and byte
+counts on the connection's local peer port. Replay joins the
+deterministic RESP byte cursors and accepted ordinals to the client
+trace and checks each peer command ledger. The probe retains no
+command or reply payload.
+[OpenSSL SSL_read](https://docs.openssl.org/3.0/man3/SSL_read/)
+[OpenSSL SSL_write](https://docs.openssl.org/3.0/man3/SSL_write/)
+
+There were five paired repeats at each credit window, with
+unmodified Redis and instrumented Redis alternating in order.
+Both arms used eight RESP3 connections, one client worker,
+TLS 1.3 and the same 48,000 offers/s of mixed 1 KiB GET/SET.
+The twenty measured trials reconciled 960,000 offers and
+709,150 exact replies. The instrumented arm joined 20,191
+samples to the Redis call boundaries.
+
+| Credits | Native write completion to full Redis read, ms | Full Redis read to reply write entry, ms | Redis reply write call, ms | Reply write return to client TCP read, ms | Share in the first and last intervals |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 4.160 | 0.055 | 0.006 | 12.686 | 99.64% |
+| 1,024 | 10.101 | 0.043 | 0.006 | 8.601 | 99.56% |
+
+The time columns give medians of per-trial means for the same
+slowest 1% of sampled successes. The share column takes the
+median of the per-trial combined shares. The replay bounds
+seven server-read overlaps and 68 client-read overlaps at the
+outer timestamps to keep the four intervals nonnegative. The
+outer intervals include I/O and scheduling in both processes.
+The timestamps locate the delay relative to the peer's TLS calls.
+
+Paired instrumented-to-unmodified median throughput ratios
+were 1.061 and 0.988 at 128 and 1,024 credits. Successful P99
+ratios were 0.748 and 1.314, and P99.9 ratios were 0.800 and
+1.307. Both throughput and tail comparisons exceeded the
+repeatability limits at both windows. This measures one Linux
+loopback fixture. Strict cross-platform release remains pending.
+
+The first pilot hit a probe teardown fault when the process title
+changed the environment storage used for the output path. The
+corrected probe opens its evidence file at startup. The rerun
+completed the pilot and all twenty trials, and the terminal
+archive matched all 114 file digests. The first attempt, corrected
+probe and independent terminal replay are under
+D:/XRT-results/service-extensions/xredis-peer-boundaries-f11fc17b/.
