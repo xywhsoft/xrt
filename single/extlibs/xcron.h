@@ -1077,7 +1077,6 @@ XCRON_API xcroncalendarstatus xcronCalendarCursorStepCivil(xcroncalendarcursor* 
 #define XCRON_NO_SLOT UINT32_MAX
 
 typedef struct xcronslot {
-    xcronexpression Expression;
     xcroncallback Callback;
     void* Context;
 } xcronslot;
@@ -1089,6 +1088,7 @@ typedef struct xcronduejob {
 } xcronduejob;
 
 struct xcronscheduler {
+    xcronexpression* Expressions;
     xcronslot* Jobs;
     xcronduejob* Heap;
     /* A live slot points into Heap. A vacant slot links the free list. */
@@ -1168,6 +1168,7 @@ static void xcronScheduleRemoveSlot(xcronscheduler* S, uint32 Slot)
         else
             xcronScheduleDown(S, Position, Last);
     }
+    S->Expressions[Slot] = (xcronexpression){0};
     S->Jobs[Slot] = (xcronslot){0};
     S->Positions[Slot] = S->Free;
     S->Free = Slot;
@@ -1176,18 +1177,26 @@ static void xcronScheduleRemoveSlot(xcronscheduler* S, uint32 Slot)
 
 XCRON_API bool xcronSchedulerCreate(size_t Capacity, xcrondialect Dialect, xcronscheduler** Output)
 {
+    size_t JobAlignment = _Alignof(xcronslot);
     if (!xrtMemRangeValid(Output, sizeof(*Output)) || !Capacity || Capacity >= UINT32_MAX ||
-        Capacity > SIZE_MAX / sizeof(xcronslot) || Capacity > SIZE_MAX / (sizeof(xcronduejob) + sizeof(uint32)) ||
+        Capacity > (SIZE_MAX - (JobAlignment - 1)) / (sizeof(xcronexpression) + sizeof(xcronslot)) ||
+        Capacity > SIZE_MAX / (sizeof(xcronduejob) + sizeof(uint32)) ||
         (Dialect != XCRON_UNIX5 && Dialect != XCRON_SECONDS6))
         return xcronScheduleError(XERR_ARGUMENT, "invalid scheduler capacity, dialect or output");
 
     xcronscheduler* S = xrtCalloc(1, sizeof(*S));
     if (!S) return false;
-    S->Jobs = xrtCalloc(Capacity, sizeof(*S->Jobs));
-    if (S->Jobs) S->Heap = xrtMalloc(Capacity * (sizeof(*S->Heap) + sizeof(*S->Positions)));
+    /* Keep callbacks contiguous while retaining one allocation for the slots. */
+    size_t RuleBytes = Capacity * sizeof(*S->Expressions);
+    size_t JobOffset = (RuleBytes + JobAlignment - 1) & ~(JobAlignment - 1);
+    S->Expressions = xrtCalloc(1, JobOffset + Capacity * sizeof(*S->Jobs));
+    if (S->Expressions) {
+        S->Jobs = (xcronslot*)((unsigned char*)S->Expressions + JobOffset);
+        S->Heap = xrtMalloc(Capacity * (sizeof(*S->Heap) + sizeof(*S->Positions)));
+    }
     if (!S->Heap || !xrtEventInit(&S->Wake, false, false)) {
         xrtFree(S->Heap);
-        xrtFree(S->Jobs);
+        xrtFree(S->Expressions);
         xrtFree(S);
         return false;
     }
@@ -1225,8 +1234,8 @@ XCRON_API bool xcronSchedulerAdd(xcronscheduler* S, xstrview Text, xcroncallback
     uint32 Slot = S->Free;
     S->Free = S->Positions[Slot];
     uint32 Serial = ++S->Serial;
-    S->Jobs[Slot] = (xcronslot){.Expression = Expression, .Callback = Callback,
-        .Context = Context};
+    S->Expressions[Slot] = Expression;
+    S->Jobs[Slot] = (xcronslot){Callback, Context};
     xcronScheduleUp(S, S->Count++, (xcronduejob){Next, Serial, Slot});
     S->WaveRule = NULL;
     *Output = ((uint64)Serial << 32) | ((uint64)Slot + 1);
@@ -1283,7 +1292,7 @@ static bool xcronScheduleOrderedWave(xcronscheduler* S, xtime Now, xcronnext Fir
         const xcronduejob* Entry = &S->Heap[I];
         if (Entry->Next != Due || Entry->Serial <= Serial) return false;
         Serial = Entry->Serial;
-        const xcronexpression* Rule = &S->Jobs[Entry->Slot].Expression;
+        const xcronexpression* Rule = &S->Expressions[Entry->Slot];
         if (xcronScheduleMatches(First.Rule, Rule)) continue;
         if (Second->Rule) {
             if (!xcronScheduleMatches(Second->Rule, Rule)) return false;
@@ -1302,19 +1311,20 @@ static xcronschedulestatus xcronScheduleDue(xcronscheduler* S, xtime Now, xcronp
     while (S->Count) {
         xcronduejob Entry = S->Heap[0];
         if (Entry.Next > Now) break;
-        xcronslot* Job = &S->Jobs[Entry.Slot];
+        const xcronexpression* Rule = &S->Expressions[Entry.Slot];
+        const xcronslot* Job = &S->Jobs[Entry.Slot];
         xcroncallback Callback = Job->Callback;
         void* Context = Job->Context;
         /* Now and the scheduler dialect are fixed for the wave. Pending
          * expressions stay immutable while callbacks run. */
         xcronnext Match = Recent;
-        if (!xcronScheduleMatches(Match.Rule, &Job->Expression)) {
+        if (!xcronScheduleMatches(Match.Rule, Rule)) {
             Match = Earlier;
-            if (!xcronScheduleMatches(Match.Rule, &Job->Expression)) {
-                xcroncalendarstatus Search = xcronCalendarNext(&Job->Expression, Now, INT64_MAX,
+            if (!xcronScheduleMatches(Match.Rule, Rule)) {
+                xcroncalendarstatus Search = xcronCalendarNext(Rule, Now, INT64_MAX,
                     XCRON_SEARCH_EXCLUSIVE, &Match.Next, NULL);
                 if (Search == XCRON_CALENDAR_ERROR) return XCRON_SCHEDULE_ERROR;
-                Match.Rule = Search == XCRON_CALENDAR_FOUND ? &Job->Expression : NULL;
+                Match.Rule = Search == XCRON_CALENDAR_FOUND ? Rule : NULL;
             }
             if (Match.Rule) {
                 Earlier = Recent;
@@ -1464,7 +1474,7 @@ XCRON_API bool xcronSchedulerDestroy(xcronscheduler* S)
     }
     if (!xrtEventUnit(&S->Wake)) return false;
     xrtFree(S->Heap);
-    xrtFree(S->Jobs);
+    xrtFree(S->Expressions);
     xrtFree(S);
     return true;
 }

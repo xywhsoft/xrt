@@ -38625,3 +38625,45 @@ product on the current production sources.
 Build receipts, smoke and fault reports, startup evidence and the
 checksummed Ubuntu mirror are under
 D:/XRT-results/service-extensions/xmqtt-broker-trie-endurance-112499f1/.
+
+## 2026-11-30 xcron keeps callback slots contiguous
+
+Callback and context pairs are contiguous. Compiled expressions occupy
+the other region of the same allocation. The arrays use slot indices and
+the existing heap order. x64 builds add one pointer per scheduler and
+keep the same per-job allocation size and creation allocation count.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX passed the modular and single-header
+suites, including stale-handle, allocation-limit and scripted-clock cases.
+Both passed the scheduler's static and shared package consumers. Ubuntu
+passed the scheduler and clock suites under ASan, UBSan and leak checks.
+Ordinary maturity passed. The first proof archive omitted modular XRT
+sources and then the root license inputs. The successful proof uses both
+supplemental archives from the same base revision.
+
+Each host rotated two copies of the c5c7520b scheduler and the candidate
+through the same 1,024 callbacks. Replay verified deadlines and order
+across 264,830,976 callbacks. Seven fixed-clock trials per rule profile
+produced the following paired completion median ratios against the mean
+of the two controls.
+
+| Host | Uniform | Two rules | Divergent | Four rules |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 1.000 | 1.000 | 1.040 | 1.019 |
+| Ubuntu | 0.957 | 0.962 | 1.008 | 1.025 |
+
+All fixed-clock completion median ratios met repeatability. Fixed-clock
+completion P99 ratios met repeatability for the Windows one- and two-rule
+cases. All fixed-clock P99.9 ratios exceeded the variation limits.
+
+Each host also ran 96 mixed-rule waves that shared a native timer wake.
+The paired median ratios for Poll completion were 0.676 on Windows and
+0.653 on Ubuntu. Median completion in control A / candidate / control B
+order was 7.50 / 5.20 / 6.80 us and 6.68 / 5.17 / 7.74 us, respectively.
+Median time to the first callback increased by about 0.4 us on both hosts.
+The native samples support a shorter whole-wave dispatch in this fixture.
+The differing control tails and short sample leave native tail
+repeatability and strict release open.
+
+Source receipts, raw samples, package and sanitizer evidence and replay
+are under D:/XRT-results/service-extensions/xcron-callback-layout-c5c7520b/.
