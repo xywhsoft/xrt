@@ -41829,3 +41829,28 @@ MQTT about 3.81–3.86 hours.
 Source and compiler receipts, failed Windows pilot, raw traces and replay
 are under C:/XRT-results/service-extensions/xmqtt-current-publisher-576cf573/
 and its successful -r2 sibling.
+
+## 2026-12-01 Windows completes the same-deadline xcron comparison
+
+Windows x64 completed all 12 cohort rotations pinned to CPUs 3, 5 and 7.
+Each role ran 1,536 waves per profile using the high-resolution Windows
+backend. Replay matched the frozen 78a0b05e inputs, three role placements,
+identical deadlines within each wave and 5,013,504 callbacks across 36
+process trials.
+
+| Active / dormant jobs | Last-callback P99, ms, scheduler / direct A / direct B | Last-callback P99.9, ms, scheduler / direct A / direct B | Return to first callback P99, us, scheduler |
+| --- | --- | --- | ---: |
+| 1,024 / 0 | 7.394 / 12.032 / 11.884 | 20.409 / 28.507 / 30.199 | 4.7 |
+| 64 / 960 | 6.720 / 8.971 / 13.684 | 22.035 / 14.787 / 25.737 | 5.7 |
+
+The table pools matched waves per role. Paired per-rotation P99 and P99.9
+ratios exceeded the variation limits in both profiles, including the
+identical direct waiters. Among the same slowest one percent of waves,
+the median fraction of last-callback lateness already present on wait
+return was at least 99.9% for every role. This locates the Windows tail
+before callback dispatch. Strict scheduler timing remains open.
+
+The controller captured Windows exit status 0 and started the Ubuntu x64
+QEMU/WHPX run after Windows retired. The Ubuntu service and its first three
+cohort processes were live. The checkpoints, raw waves and Windows replay
+are under C:/XRT-results/service-extensions/xcron-native-wake-78a0b05e/.
