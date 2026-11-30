@@ -40555,3 +40555,78 @@ on Ubuntu.
 
 Source snapshots, verified reports and log prefixes are under
 C:/XRT-results/service-extensions/xmqtt-qos2-wire-profiles-11543850/.
+
+## 2026-11-30 MQTT compares decoded QoS publish reuse through TCP
+
+A private 10ecbe05 candidate extends the current same-version,
+same-QoS wire copy to 3.1.1 and to MQTT 5 properties that preserve
+their bytes in forwarding. The property allowlist contains Payload
+Format Indicator, Content Type, Response Topic, Correlation Data
+and User Property. A changed QoS, expiry or another property takes
+the ordinary encoder. The candidate resets the shared identifier
+placeholder and the connection still assigns the actual outbound
+identifier. Each comparison generates the candidate single header
+from the canonical source overlay.
+
+Both native builds passed the independent TCP and TLS 1.3 suites,
+including the metadata, retention, repeat and packet-length cases
+added at 10ecbe05. The encode fixture independently checks expected
+wire bytes, identifier and expiry metadata before timing. It then
+measures publication construction and retirement with an already
+decoded packet. Two identical stock arms and the candidate ran in
+six permutations, with 320,000 operations per trial. Replay checked
+92,160,000 timed operations and their payload checksums across 288
+trials. The table gives median nanoseconds per operation.
+
+| Profile | Windows stock A / candidate / stock B | Ubuntu stock A / candidate / stock B |
+| --- | ---: | ---: |
+| MQTT 5 metadata, 32 B | 658 / 43 / 639 | 676 / 34 / 681 |
+| MQTT 5 metadata, 8 KiB | 817 / 200 / 807 | 841 / 167 / 847 |
+| MQTT 3.1.1, 32 B | 179 / 39 / 193 | 229 / 33 / 225 |
+| MQTT 3.1.1, 8 KiB | 350 / 196 / 351 | 364 / 168 / 372 |
+
+The Ubuntu MQTT 5 metadata series at 8 KiB had repeatable paired
+candidate time ratios of 0.198 and 0.199. At 32 B each candidate
+trial was below 0.076 of both paired controls on both hosts,
+with relative variation exceeding the repeatability limits.
+The empty property, expiry and QoS downgrade control profiles
+remain in the replay.
+
+The independent fixed-arrival TCP observer then checked the same
+empty-property and metadata variants with four publishers, eight
+wildcard subscribers, two Broker workers and QoS 2. It compares
+each delivery's complete on-wire property bytes and payload. The
+Windows pilot initially stopped after a successful trial because
+the progress print used the wrong confirmation field. The complete
+pilot verified 6,400 confirmations and 51,200 exact deliveries
+after correcting the logger. Its first raw trace is retained.
+
+Each full host run completed 36 trials, with 6,000 publications
+scheduled at 5,500/s in every trial. Replay reconciled 432,000
+offers, 423,045 confirmations, 3,384,360 exact deliveries and
+8,955 quota refusals. Windows confirmed every offer. The Ubuntu
+refusals are counted separately from delivered messages.
+
+| Metadata workload | Candidate / stock A and B throughput | Candidate / stock A and B scheduled P99 | Refusals stock A / candidate / stock B |
+| --- | ---: | ---: | ---: |
+| Windows IOCP | 1.000 / 1.000 | 1.125 / 1.485 | 0 / 0 / 0 |
+| Ubuntu epoll | 0.914 / 0.927 | 2.487 / 6.929 | 1,576 / 4,689 / 1,016 |
+
+The ratios are paired medians from six rotations. Windows
+throughput met repeatability. The Ubuntu metadata throughput, both
+hosts' metadata P99 and P99.9, and the P99 measured from actual
+offer time exceeded the repeatability limits, including the stock
+tail comparisons. Median Broker CPU per confirmed metadata
+publication was 264 / 258 / 262 us on Windows and 232 / 233 /
+223 us on Ubuntu, in stock A, candidate, stock B order. The
+encode reduction did not turn into a demonstrated network gain
+for this workload. The candidate stays private. Strict release
+acceptance is open.
+
+The six mixed-load prefixes replayed. Redis TLS reached 46.14
+and 46.15 awake hours on Windows and Ubuntu. MQTT TCP and TLS
+reached 11.76 hours on Windows and 4.26 and 4.82 hours on Ubuntu.
+The native measurements use Ubuntu x64 QEMU/WHPX.
+
+Inputs, builds, exact wire evidence and independent replays are
+under C:/XRT-results/service-extensions/xmqtt-qos2-reuse-10ecbe05/.
