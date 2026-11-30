@@ -15,8 +15,10 @@ owner mutation is refused.
 Set OnRequest for a peer that handles incoming work. The handler receives
 already parsed message descriptors and the original input and context views.
 They are valid during the callback. Copy the inputs needed by a deferred job.
-The endpoint reserves its own bounded record of the expected IDs and shape.
-A false handler return releases that credit. The handler transfers an accepted
+The endpoint reserves operation credit before allocating its bounded record
+of the expected IDs and shape. The allocation runs outside the admission gate.
+A request reserved before a concurrent Close can still reach the handler.
+Allocation failure or a false handler return releases the operation credit. The handler transfers an accepted
 opaque token to the APP, which may schedule work on its own executor. Keep the
 token with its originating endpoint. Its slot is resolved in constant time even
 for out-of-order completion. Host endpoints reserve an index sized by MaxIncoming

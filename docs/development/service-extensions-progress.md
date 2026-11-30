@@ -38701,3 +38701,61 @@ inputs and capture, raising its journal mount's free space to
 The cohort source archive, identities, preflight, native startup
 and Ubuntu mirror are under
 D:/XRT-results/service-extensions/xcron-release-cohorts-b126360b/.
+
+## 2026-11-30 xrpc reserves incoming credit before allocating APP work
+
+The owner reserves the shared operation under the endpoint gate and
+then allocates the APP job outside it. A failed allocation restores
+operation credit and retains the original error or overload outcome.
+The owner publishes the inbound slot and calls the handler after
+successful allocation. A concurrent Close can seal the endpoint while
+the owner is allocating. A job reserved before that close can reach
+the handler and the owner retires it during Step.
+
+The single-header regression pauses the APP allocation. Another thread
+submits an outbound call, verifies that the occupied inbound operation
+prevents one extra submission, and closes the endpoint before allocation
+resumes. It covers success and injected allocation failure. Both paths
+retire endpoint credit and return the first close reason with a NOT_SENT
+outbound result. The same regression fails against the 24d81e7b
+endpoint on both hosts at its bounded wait for the competing thread.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX passed the modular and single-header
+suites, static and shared Duplex consumers, ordinary maturity and both
+TCP modes with the independent 14-case peer. Ubuntu passed ASan, UBSan
+and leak checks, and three TSan Duplex runs. TSan used process-scoped
+address randomization control and retained the existing compiler warning
+for the Core atomic thread fence.
+
+The TCP comparator rotated two identical stock Duplex controls, the
+candidate Duplex and the candidate APP's Dispatch-only mode. It used
+two executor workers, two observer shards, eight connections and 4,003
+measured calls per connection at 4,000 offers/s. Each host completed
+40 trials. Replay checked 2,561,920 byte-exact replies and rebuilt the
+fixed-arrival and send-origin quantiles from the timestamps.
+
+| Host | Arrival depth | Scheduled P99, stock A / candidate / stock B / Dispatch in us |
+| --- | ---: | ---: |
+| Windows | 1 | 133.6 / 117.0 / 146.5 / 7,548.3 |
+| Windows | 8 | 261.5 / 236.3 / 1,905.4 / 485.9 |
+| Ubuntu | 1 | 36,171.0 / 34,098.8 / 38,672.2 / 37,544.0 |
+| Ubuntu | 8 | 35,757.8 / 40,671.6 / 39,823.5 / 36,313.4 |
+
+The table shows medians of per-trial quantiles. Paired candidate/stock
+throughput ratios ranged from 0.9983 to 1.0024 and met repeatability.
+All candidate/stock scheduled P99 and P99.9 series exceeded the
+variation limits. The allocation regression and qualification results
+remain separate evidence. The xrpc and xrpc_duplex strict release
+checks remain open.
+
+During this stage the extended xcron cohort journals each passed replay
+for eight of 30 processes with 524,288 callbacks. The current Redis TLS
+journals reached about 37.2 awake hours and MQTT TCP/TLS 2.8 hours
+per host. Their six running prefixes replayed. The Ubuntu xrpc
+evidence mirror matched all 70 captured files. Retiring 2,600 verified
+duplicate source inputs restored the shared journal mount to
+56,217,600 free bytes at the checkpoint.
+
+Source receipts, negative and positive probes, sanitizers, native TCP
+captures and replay are under
+D:/XRT-results/service-extensions/xrpc-inbound-allocation-24d81e7b/.

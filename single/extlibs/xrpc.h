@@ -3896,9 +3896,16 @@ static xrpcduplexadmission xrpcDuplexHostReceive(xrpcduplex* D, xstrview Input,
         xrtMutexUnlock(&D->Gate);
         return XRPC_DUPLEX_OVERLOADED;
     }
+    /* Reserve the shared operation before the owner allocates its job.
+     * A racing close can seal the endpoint without waiting for the allocator. */
+    ++D->Operations;
+    xrtMutexUnlock(&D->Gate);
+
     bool Limited = false;
     xrpcduplexhostjob* Job = xrpcResultQuotaAlloc(D->Control, Bytes, &Limited);
     if (!Job) {
+        xrtMutexLock(&D->Gate);
+        --D->Operations;
         if (Limited) ++D->Rejected;
         xrtMutexUnlock(&D->Gate);
         if (Limited) return XRPC_DUPLEX_OVERLOADED;
@@ -3914,9 +3921,7 @@ static xrpcduplexadmission xrpcDuplexHostReceive(xrpcduplex* D, xstrview Input,
     Job->Token = (++D->HostSerial << XRPC_DUPLEX_HOST_SLOT_BITS) | (Slot - 1u);
     Job->Count = Count;
     Job->Batch = Document && Document->Batch;
-    ++D->Operations;
     ++D->Incoming;
-    xrtMutexUnlock(&D->Gate);
 
     char* Copy = (char*)(Job->Ids + Count);
     size_t Index = 0;
@@ -4176,9 +4181,9 @@ XRPC_API bool xrpcDuplexInfo(xrpcduplex* D,xrpcduplexinfo* I)
     xrpcduplexinfo V={0};V.Size=sizeof(V);V.NextDeadline=INFINITY;
     xrtMutexLock(&D->Gate);V.OwnedBytes=D->FixedBytes;V.Reason=xrpcDuplexCloseReason(D);V.Closing=V.Reason!=XRPC_CALL_OK;
     V.Operations=D->Operations;V.PendingCalls=D->PendingCalls;
-    V.Incoming=D->Incoming;V.Constructing=D->Constructing;V.TemporaryBytes=D->TemporaryBytes;V.PeakTemporaryBytes=D->PeakTemporaryBytes;V.Accepted=D->Accepted;V.Rejected=D->Rejected;V.Completed=D->Completed;
+    V.Constructing=D->Constructing;V.TemporaryBytes=D->TemporaryBytes;V.PeakTemporaryBytes=D->PeakTemporaryBytes;V.Accepted=D->Accepted;V.Rejected=D->Rejected;V.Completed=D->Completed;
     bool Submit=D->SubmitHead!=NULL;
-    xrtMutexUnlock(&D->Gate);V.Received=D->Received;V.UnknownResponses=D->UnknownResponses;V.ProtocolFailures=D->ProtocolFailures;
+    xrtMutexUnlock(&D->Gate);V.Incoming=D->Incoming;V.Received=D->Received;V.UnknownResponses=D->UnknownResponses;V.ProtocolFailures=D->ProtocolFailures;
     xrpcResultQuotaInfo(D->Control,&V.ControlBlocks,&V.ControlBytes,&V.ControlRefusals);
     xrpcResultQuotaInfo(D->Wire,&V.Outputs,&V.OutputBytes,&V.OutputRefusals);xrpcResultQuotaInfo(D->Results,&V.Results,&V.ResultBytes,&V.ResultRefusals);
     V.Selected=D->Selection!=NULL;V.Started=D->Selection && D->Selection->Started;
