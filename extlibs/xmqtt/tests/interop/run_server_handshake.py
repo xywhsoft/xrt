@@ -284,36 +284,55 @@ def check_qos2_duplicate_alias(dial, retire):
         retire(peer)
 
 
-def check_same_qos_wire(endpoint, publisher):
-    key = topic(b"flow/wire")
+def check_same_qos_wire(open_peer, publisher, level, metadata=b""):
+    key = topic(f"flow/wire-{level}-{len(metadata)}".encode("ascii"))
+    subscribe_properties = b"\0" if level == 5 else b""
+    publish_properties = bytes((len(metadata),)) + metadata if level == 5 else b""
     with ExitStack() as peers:
         subscribers = []
         # Retain Handling 2 isolates live forwarding from retained replay
-        # when another connection publishes as the subscription is finishing.
-        for options in (2, 10):
-            subscriber, _ = connect(endpoint, 5, f"wire-{options}".encode("ascii"))
-            subscribers.append(peers.enter_context(subscriber))
-            subscriber.sendall(small_frame(0x82, b"\0\1\0" + key + bytes((options | 0x20,))))
-            assert read(subscriber, 6) == b"\x90\4\0\1\0\2"
+        # when another MQTT 5 connection publishes as the subscription is finishing.
+        options = (0x22, 0x2a) if level == 5 else (2,)
+        for option in options:
+            identity = f"wire-{level}-{len(metadata)}-{option}".encode("ascii")
+            subscriber = peers.enter_context(open_peer(level, identity))
+            subscribers.append((option, subscriber))
+            subscriber.sendall(small_frame(0x82, b"\0\1" + subscribe_properties + key + bytes((option,))))
+            suback = small_frame(0x90, b"\0\1" + subscribe_properties + b"\2")
+            assert read(subscriber, len(suback)) == suback
         # The server example accepts a maximum complete packet of 16 KiB.
         widths = ((126, b"\x7e"), (127, b"\x7f"), (128, b"\x80\x01"), (16381, b"\xfd\x7f"))
         for number, (size, width) in enumerate(widths, 1):
             source = struct.pack("!H", 0xa000 + number)
             target = struct.pack("!H", number)
-            length = size - len(key) - 3
+            length = size - len(key) - len(publish_properties) - 2
             payload = (bytes(range(256)) * ((length + 255) // 256))[:length]
             retain = number % 2
-            wire = bytes((0x3c | retain,)) + width + key + source + b"\0" + payload
+            wire = bytes((0x3c | retain,)) + width + key + source + publish_properties + payload
             for _ in range(2):
                 publisher.sendall(wire)
                 assert read(publisher, 4) == small_frame(0x50, source)
             publisher.sendall(small_frame(0x62, source))
             assert read(publisher, 4) == small_frame(0x70, source)
-            for flag, subscriber in zip((0x34, 0x34 | retain), subscribers, strict=True):
-                expected = bytes((flag,)) + width + key + target + b"\0" + payload
+            for option, subscriber in subscribers:
+                flag = 0x34 | (retain if option & 8 else 0)
+                expected = bytes((flag,)) + width + key + target + publish_properties + payload
                 assert read(subscriber, len(expected)) == expected
                 finish_qos2(subscriber, target)
-            ping(subscribers)
+            ping([subscriber for _, subscriber in subscribers])
+
+
+def check_same_qos_wire_profiles(open_peer):
+    metadata = (b"\x26" + topic(b"key") + topic(b"first") +
+                b"\x09" + topic(b"\0\xffdata") +
+                b"\x26" + topic(b"key") + topic(b"second") +
+                b"\x03" + topic(b"application/test"))
+    with open_peer(5, b"wire-publisher-5") as publisher:
+        check_same_qos_wire(open_peer, publisher, 5)
+        check_same_qos_wire(open_peer, publisher, 5, metadata)
+    with open_peer(4, b"wire-publisher-4") as publisher:
+        check_same_qos_wire(open_peer, publisher, 4)
+    return ["mqtt5", "mqtt5-properties", "mqtt311"]
 
 
 def eof(sock):
@@ -526,7 +545,8 @@ def probe(program):
                     check_qos1(legacy, newer)
                     check_qos2(legacy, newer)
                     check_qos2_duplicate_alias(lambda: socket.create_connection(endpoint, timeout=5), eof)
-                    check_same_qos_wire(endpoint, newer)
+                    same_qos_profiles = check_same_qos_wire_profiles(
+                        lambda level, name: connect(endpoint, level, name)[0])
                     check_zero_qos_ids(endpoint)
                     check_session_resume(endpoint, newer, 5)
                     check_session_resume(endpoint, newer, 4)
@@ -538,6 +558,7 @@ def probe(program):
     return {"mqtt5_connack": connack5, "mqtt311_connack": connack311,
             "takeover_connack": duplicate, "remaining_peer_ping": True,
             "zero_qos_ack_ids_rejected": 8, "explicit_negative_pubrec": True, "same_qos_wire_boundaries": 4,
+            "same_qos_wire_profiles": same_qos_profiles,
             "qos2_duplicate_alias_rejected": True,
             "takeover_qos2_will": True, "dual_version_routes": True, "wildcard_overlap": True, "shared_routing": True, "retained_routing": True, "parallel_replays": 2048, "bidirectional_qos1": True, "bidirectional_qos2": True, "persistent_resume": True, "live_takeover": True, "wills": True, "exact_case": True, "no_local": True, "unsubscribe": True}
 

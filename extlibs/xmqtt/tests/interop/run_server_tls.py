@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify the XRT MQTT/TLS listener with Python's independent TLS stack."""
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 import math
 import queue
@@ -13,8 +13,9 @@ from pathlib import Path
 from threading import Thread
 from time import perf_counter_ns
 
-from run_server_handshake import (check_qos2_duplicate_alias, check_takeover_qos2_will, finish_qos2, ping,
-                                  publish_qos2, read, receive_qos2, small_frame, topic)
+from run_server_handshake import (check_qos2_duplicate_alias, check_same_qos_wire_profiles,
+                                  check_takeover_qos2_will, finish_qos2, ping, publish_qos2, read,
+                                  receive_qos2, small_frame, topic)
 
 
 def frame(kind, body):
@@ -136,6 +137,17 @@ def verify(endpoint, context):
 
     check_qos2_duplicate_alias(connect, lambda peer: peer.unwrap().close())
     check_takeover_qos2_will(connect, lambda peer: peer.unwrap().close())
+
+    @contextmanager
+    def open_peer(level, name):
+        with connect() as peer:
+            mqtt_connect(peer, name, level=level)
+            connack(peer)
+            assert receive(peer) == (0xd0, b"")
+            yield peer
+            finish(peer)
+
+    return check_same_qos_wire_profiles(open_peer)
 
 
 def verify_quota_recovery(endpoint, context):
@@ -282,7 +294,7 @@ def main():
             host, sep, port = endpoint.get(timeout=10).strip().partition(":")
             assert host == "127.0.0.1" and sep
             address = (host, int(port))
-            verify(address, context)
+            same_qos_profiles = verify(address, context)
             quota = verify_quota_recovery(address, context)
             coalesced = verify_coalesced_credit(address, context)
             ping = ping_measurement(address, context, args.ping_samples) if args.ping_samples else None
@@ -295,7 +307,8 @@ def main():
     result = {"tls_1_3": True, "verified_identity": True, "mqtt_5_and_311": True,
               "fragmented_connect_and_publish": True, "qos_1_and_2": True,
               "live_tls_takeover": True, "takeover_qos2_will": True, "clean_tls_close": True, "queued_qos1_deliveries": 48,
-              "qos2_duplicate_alias_rejected": True,
+              "qos2_duplicate_alias_rejected": True, "same_qos_wire_boundaries": 4,
+              "same_qos_wire_profiles": same_qos_profiles,
               "qos2_quota_recovery": quota, "qos2_coalesced_credit": coalesced}
     if ping is not None:
         result["loopback_ping"] = ping

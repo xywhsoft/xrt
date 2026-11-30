@@ -40521,3 +40521,37 @@ during the move.
 Sources, logs, prior attempts, terminal captures and independent
 replay are under C:/XRT-results/service-extensions/
 xredis-tls-ready-wave-86249654/.
+
+## 2026-11-30 MQTT checks same-version QoS 2 forwarding with metadata
+
+The independent TCP and TLS peers use the same QoS 2 forwarding
+matrix. It covers MQTT 5 with empty properties, MQTT 5 with two
+ordered User Properties using the same name, binary Correlation Data
+and Content Type, and MQTT 3.1.1. Each profile includes Remaining
+Lengths 126, 127, 128 and 16,381. The last makes a 16 KiB packet.
+The peers send each identifier twice before PUBREL. They check exact
+outbound payload and property order, per-subscriber identifiers, the
+cleared DUP flag, retain-as-published on MQTT 5, and the completed
+publisher and subscriber exchanges. A PING barrier detects any extra
+deliveries. MQTT 5 subscriptions suppress retained replay to isolate
+live forwarding.
+
+Both Windows x64 and Ubuntu x64 QEMU/WHPX passed the complete
+independent TCP and TLS 1.3 suites with Broker binaries built from the
+11543850 production archive. The new profiles account for 80 exact
+subscriber deliveries across the four suites. The TLS tests also
+verified the server identity, two quota refusals and an ordered drain
+of 257 deliveries on each host. The Windows and Ubuntu build
+receipts, probe hashes and reports matched independent replay.
+The Ubuntu mirror verified 173 file digests.
+
+The ordinary xmqtt maturity check passed. Strict maturity still
+reports 39 developing modules. The test change establishes wire
+coverage for a future comparison of the same-version encode path.
+The six running longevity logs passed replay. Redis TLS reached
+45.99 and 46.00 awake hours on Windows and Ubuntu. MQTT TCP and
+TLS each reached 11.61 hours on Windows and 4.11 and 4.67 hours
+on Ubuntu.
+
+Source snapshots, verified reports and log prefixes are under
+C:/XRT-results/service-extensions/xmqtt-qos2-wire-profiles-11543850/.
