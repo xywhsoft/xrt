@@ -39103,3 +39103,32 @@ tail acceptance stays open.
 The matched prefix, untrimmed timing evidence and current diagnostic
 are under D:/XRT-results/service-extensions/xcron-release-cohorts-b126360b/
 and D:/XRT-results/service-extensions/xcron-current-wait-phases-b126360b/.
+
+## 2026-11-30 Current xcron timing separates waiter return and dispatch
+
+Both native phase measurements completed 128 interleaved blocks
+and verified 24,576 callbacks per host. The same 64 active and
+960 dormant jobs stayed registered while Wait, host-paced Poll,
+and the direct XRT waiter rotated across adjacent UTC seconds.
+The Ubuntu capture matches 11 source-bound artifacts and its user
+service completed successfully.
+
+| Scheduler Wait diagnostic | Windows | Ubuntu |
+| --- | ---: | ---: |
+| Last callback P99 from scheduled UTC deadline, ms | 12.231 | 4.639 |
+| Waiter return P99 from scheduled UTC deadline, ms | 12.223 | 4.625 |
+| Median waiter return to first callback, us | 3.90 | 3.88 |
+| P99 waiter return to first callback, us | 7.50 | 13.84 |
+
+On the same slowest 10% of Wait waves ranked by last callback,
+97.36% of Windows and 99.34% of Ubuntu accumulated lateness was already
+present at waiter return. Across all three arms the share ranged from
+95.70% to 99.83%. The instrumentation accounts for the return-to-first
+interval and callback span, and preserves the original scheduled
+deadline. The samples distinguish the phases but do not establish the
+source of lateness within the wait. The 128 observations per drive
+serve timing attribution. The separately running 30-process cohort
+retains the repeatability requirement.
+
+Native captures and exact phase replay are under
+D:/XRT-results/service-extensions/xcron-current-wait-phases-b126360b/.
