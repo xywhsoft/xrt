@@ -1,6 +1,7 @@
 #include "../internal/xrt_xlon.h"
 
 #include <xrt/currency.h>
+#include <xrt/long_currency.h>
 #include <math.h>
 
 
@@ -66,6 +67,17 @@ static void __xrtXlonEventError(
 }
 
 
+
+/* 把内置数值标签的解析错误映射到标签位置。 */
+static bool __xrtXlonNumericTagError(const xtextvalueevent* pSource, cstr sMessage)
+{
+	xerrkind Kind = xrtErrorKind(xrtGetError());
+	if ( Kind != XERR_MEMORY ) {
+		__xrtXlonEventError(pSource, Kind == XERR_RANGE ? XERR_RANGE : XERR_VALUE,
+			XXLON_ERROR_TAG, sMessage);
+	}
+	return false;
+}
 
 /* 把共享读取错误映射到 xrt.xlon 错误域。 */
 static void __xrtXlonReadError(
@@ -285,14 +297,22 @@ static bool __xrtXlonMakeEvent(
 	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "currency", 8u) ) {
 		pEvent->Type = XXLON_EVENT_CURRENCY;
 		if ( !xrtCurrencyParse(pSource->Value.Tag.Payload, &pEvent->Value.Currency) ) {
-			xerrkind Kind = xrtErrorKind(xrtGetError());
-
-			if ( Kind != XERR_MEMORY ) {
-				__xrtXlonEventError(pSource,
-					Kind == XERR_RANGE ? XERR_RANGE : XERR_VALUE,
-					XXLON_ERROR_TAG, "currency tag requires a valid fixed-point amount");
-			}
-			return false;
+			return __xrtXlonNumericTagError(pSource, "currency tag requires a valid fixed-point amount");
+		}
+	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "int128", 6u) ) {
+		pEvent->Type = XXLON_EVENT_INT128;
+		if ( !xrtInt128Parse(pSource->Value.Tag.Payload, 10, 0, &pEvent->Value.Integer128) ) {
+			return __xrtXlonNumericTagError(pSource, "int128 tag requires a signed 128-bit decimal integer");
+		}
+	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "uint128", 7u) ) {
+		pEvent->Type = XXLON_EVENT_UINT128;
+		if ( !xrtUInt128Parse(pSource->Value.Tag.Payload, 10, 0, &pEvent->Value.Unsigned128) ) {
+			return __xrtXlonNumericTagError(pSource, "uint128 tag requires an unsigned 128-bit decimal integer");
+		}
+	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "longcurrency", 12u) ) {
+		pEvent->Type = XXLON_EVENT_LONG_CURRENCY;
+		if ( !xrtLongCurrencyParse(pSource->Value.Tag.Payload, &pEvent->Value.LongCurrency) ) {
+			return __xrtXlonNumericTagError(pSource, "longcurrency tag requires a valid fixed-point amount");
 		}
 	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "float", 5u) ) {
 		pEvent->Type = XXLON_EVENT_FLOAT;
@@ -586,6 +606,12 @@ static xvalue* __xrtXlonDomScalar(
 			return xrtValueTime(pEvent->Value.Time);
 		case XXLON_EVENT_CURRENCY:
 			return xrtValueCurrency(pEvent->Value.Currency);
+		case XXLON_EVENT_INT128:
+			return xrtValueInt128(&pEvent->Value.Integer128);
+		case XXLON_EVENT_UINT128:
+			return xrtValueUInt128(&pEvent->Value.Unsigned128);
+		case XXLON_EVENT_LONG_CURRENCY:
+			return xrtValueLongCurrency(&pEvent->Value.LongCurrency);
 		case XXLON_EVENT_CUSTOM:
 			return __xrtXlonDecodeCustom(pBuilder, pEvent);
 		default:

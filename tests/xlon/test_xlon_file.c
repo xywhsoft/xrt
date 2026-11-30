@@ -118,6 +118,31 @@ static void testXlonFileRoundtrip(void)
 
 
 
+static void testXlonWideRoundtrip(void)
+{
+	xstrview Text = XRT_STR_LITERAL(
+		"[int128(\"-170141183460469231731687303715884105728\"),"
+		"uint128(\"340282366920938463463374607431768211455\"),"
+		"longcurrency(\"1000000000000000.0001\"),currency(\"1.0000\")]");
+	xvalue* pValue = xrtXlonParse(Text);
+	xint128 Signed;
+	xuint128 Unsigned;
+	xlongcurrency Amount;
+	testRequire(pValue && xrtValueGetInt128(xrtValueArrayGet(pValue, 0), &Signed) &&
+		Signed.Low == 0 && Signed.High == (UINT64_C(1) << 63u) &&
+		xrtValueGetUInt128(xrtValueArrayGet(pValue, 1), &Unsigned) &&
+		Unsigned.Low == UINT64_MAX && Unsigned.High == UINT64_MAX &&
+		xrtValueGetLongCurrency(xrtValueArrayGet(pValue, 2), &Amount) &&
+		xrtValueType(xrtValueArrayGet(pValue, 3)) == XVALUE_CURRENCY,
+		"XLON preserves all wide scalar kinds");
+	size_t Size = 0;
+	str sOutput = xrtXlonStringify(pValue, false, &Size);
+	testRequire(sOutput && Size == Text.Size && memcmp(sOutput, Text.Data, Size) == 0,
+		"XLON exact wide round trip");
+	xrtFree(sOutput);
+	xrtValueRelease(pValue);
+}
+
 /* 验证序列化失败不替换文件，限额和 I/O 原因链保持清晰。 */
 static void testXlonFileErrors(void)
 {
@@ -205,6 +230,7 @@ static void testXlonFileErrors(void)
 int main(void)
 {
 	testXlonFileRoundtrip();
+	testXlonWideRoundtrip();
 	testXlonFileErrors();
 	printf("[PASS] XLON file\n");
 	return 0;

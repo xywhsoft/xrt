@@ -14032,6 +14032,7 @@
 				"codec_base64",
 				"time_text",
 				"currency",
+				"long_currency",
 				"number_integer",
 				"number_float",
 				"unicode",
@@ -14069,6 +14070,7 @@
 				"codec_base64",
 				"time_text",
 				"currency",
+				"long_currency",
 				"number_integer",
 				"number_float",
 				"unicode",
@@ -14495,6 +14497,7 @@
 				"array",
 				"value_container",
 				"currency",
+				"long_currency",
 				"number_format",
 				"time_text"
 			],

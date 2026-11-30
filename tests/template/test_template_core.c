@@ -231,12 +231,19 @@ static void testTemplateCurrency(void)
 {
 	xvalue* pData = xrtValueObject();
 	testRequire(pData && xrtValueObjectSetNew(pData, XRT_STR_LITERAL("amount"),
-		xrtValueCurrency(INT64_MIN)), "template currency fixture");
-	xtemplate* pTemplate = xrtTemplateCompile(XRT_STR_LITERAL("{$amount}"));
+		xrtValueCurrency(INT64_MIN)) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("signed"),
+			xrtValueInt128(&(xint128){ 0, UINT64_MAX })) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("unsigned"),
+			xrtValueUInt128(&(xuint128){ UINT64_MAX, UINT64_MAX })) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("longamount"),
+			xrtValueLongCurrency(&(xlongcurrency){ { 1, 0 } })), "template numeric fixture");
+	xtemplate* pTemplate = xrtTemplateCompile(XRT_STR_LITERAL("{$amount} {$signed} {$unsigned} {$longamount}"));
 	testRequire(pTemplate != NULL, "template currency compile");
 	str sResult = xrtTemplateRender(pTemplate, pData, NULL);
-	testRequire(sResult && strcmp(sResult, "-922337203685477.5808") == 0,
-		"template currency renders four decimals without losing precision");
+	testRequire(sResult && strcmp(sResult, "-922337203685477.5808 -18446744073709551616 "
+		"340282366920938463463374607431768211455 0.0001") == 0,
+		"template preserves wide digits and currency precision");
 	xrtFree(sResult);
 	xrtTemplateRelease(pTemplate);
 	xrtValueRelease(pData);

@@ -1,6 +1,7 @@
 #include "../internal/xrt_template.h"
 
 #include <xrt/currency.h>
+#include <xrt/long_currency.h>
 
 
 
@@ -818,6 +819,29 @@ static bool __xrtTemplateWriteText(
 				 xrtCurrencyWrite(Amount, sText, sizeof(sText), &iSize) ) {
 				return __xrtTemplateEmit(pRender, pNode, (xstrview){ sText, iSize });
 			}
+			break;
+		}
+		case XVALUE_INT128:
+		case XVALUE_UINT128:
+		case XVALUE_LONG_CURRENCY:
+		{
+			char Text[XRT_INT128_TEXT_CAPACITY];
+			size_t Size;
+			bool bWritten;
+			if ( pValue->Type == XVALUE_INT128 ) {
+				xint128 Value;
+				bWritten = xrtValueGetInt128(pValue->Value, &Value) &&
+					xrtInt128Write(&Value, 10, Text, sizeof(Text), &Size, 0);
+			} else if ( pValue->Type == XVALUE_UINT128 ) {
+				xuint128 Value;
+				bWritten = xrtValueGetUInt128(pValue->Value, &Value) &&
+					xrtUInt128Write(&Value, 10, Text, sizeof(Text), &Size, 0);
+			} else {
+				xlongcurrency Value;
+				bWritten = xrtValueGetLongCurrency(pValue->Value, &Value) &&
+					xrtLongCurrencyWrite(&Value, Text, sizeof(Text), &Size);
+			}
+			if ( bWritten ) return __xrtTemplateEmit(pRender, pNode, (xstrview){ Text, Size });
 			break;
 		}
 		case XVALUE_TIME:

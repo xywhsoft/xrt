@@ -12,9 +12,10 @@
 	 !defined(XRT_FEATURE_ARRAY) || \
 	 !defined(XRT_FEATURE_VALUE_CONTAINER) || \
 	 !defined(XRT_FEATURE_CURRENCY) || \
+	 !defined(XRT_FEATURE_LONG_CURRENCY) || \
 	 !defined(XRT_FEATURE_NUMBER_FORMAT) || \
 	 !defined(XRT_FEATURE_TIME_TEXT))
-	#error "XRT_FEATURE_TEMPLATE_CORE requires string, array, value_container, currency, number_format and time_text"
+	#error "XRT_FEATURE_TEMPLATE_CORE requires string, array, value_container, currency, long_currency, number_format and time_text"
 #endif
 
 #if defined(XRT_FEATURE_TEMPLATE_CONTROL) && \

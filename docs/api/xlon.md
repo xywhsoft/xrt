@@ -177,7 +177,10 @@ typedef enum xxloneventtype {
 	XXLON_EVENT_OBJECT_END,
 	XXLON_EVENT_UINT,
 	XXLON_EVENT_CHAR,
-	XXLON_EVENT_CURRENCY
+	XXLON_EVENT_CURRENCY,
+	XXLON_EVENT_INT128,
+	XXLON_EVENT_UINT128,
+	XXLON_EVENT_LONG_CURRENCY
 } xxloneventtype;
 ```
 
@@ -202,6 +205,9 @@ typedef enum xxloneventtype {
 | `XXLON_EVENT_UINT` | 无符号整数事件 |
 | `XXLON_EVENT_CHAR` | Unicode 标量字符事件 |
 | `XXLON_EVENT_CURRENCY` | 四位定点金额事件 |
+| `XXLON_EVENT_INT128` | 有符号 128 位整数事件 |
+| `XXLON_EVENT_UINT128` | 无符号 128 位整数事件 |
+| `XXLON_EVENT_LONG_CURRENCY` | 128 位四位定点金额事件 |
 
 
 ### `xxlonvisitaction`
@@ -455,6 +461,9 @@ true
 bytes("AAEC/w==")
 time("2026-07-31T08:00:00+08:00")
 currency("3.1415")
+int128("-18446744073709551616")
+uint128("18446744073709551616")
+longcurrency("1000000000000000.0001")
 float("nan")
 float("inf")
 float("-inf")
@@ -471,7 +480,8 @@ app.id("42")
 - `set` 元素必须满足 `xvalue` 集合的可哈希标量约束。
 - 自定义标签名最长 128 字节，首字节是 ASCII 字母或下划线，后续还可使用数字、
   `.` 和 `-`；载荷始终是完成 JSON 反转义的 UTF-8 字符串。
-- `bytes`、`char`、`time`、`currency`、`float`、`intmap` 和 `set` 是保留名称。
+- `bytes`、`char`、`time`、`currency`、`float`、`intmap`、`set`、`int128`、
+  `uint128` 和 `longcurrency` 是保留名称。
   使用同名自定义标签的应用需要迁移该标签，旧版读取器需要升级才能读取内建金额值。
 
 格式不支持根据第一个元素猜测容器类型，也不支持旧版 `class(Base64)` 原始 ABI
@@ -690,6 +700,9 @@ bool xrtXlonValid(xstrview Text);
 | `bytes(...)` | `XVALUE_BYTES` |
 | `time(...)` | `XVALUE_TIME` |
 | `currency(...)` | `XVALUE_CURRENCY` |
+| `int128(...)` | `XVALUE_INT128` |
+| `uint128(...)` | `XVALUE_UINT128` |
+| `longcurrency(...)` | `XVALUE_LONG_CURRENCY` |
 | `[...]` | `XVALUE_ARRAY` |
 | `intmap{...}` | `XVALUE_INT_MAP` |
 | `set[...]` | `XVALUE_SET` |
@@ -837,6 +850,9 @@ typedef enum xxlonvisitresult {
 | `XXLON_EVENT_BYTES` | 已解码字节串，读取 `Value.Bytes` |
 | `XXLON_EVENT_TIME` | 已解析时间，读取 `Value.Time` |
 | `XXLON_EVENT_CURRENCY` | 已解析金额，读取 `Value.Currency` |
+| `XXLON_EVENT_INT128` | 已解析宽整数，读取 `Value.Integer128` |
+| `XXLON_EVENT_UINT128` | 已解析无符号宽整数，读取 `Value.Unsigned128` |
+| `XXLON_EVENT_LONG_CURRENCY` | 已解析长金额，读取 `Value.LongCurrency` |
 | `XXLON_EVENT_CUSTOM` | 自定义标签，读取 `Value.Tag` |
 | `XXLON_EVENT_ARRAY_BEGIN` / `XXLON_EVENT_ARRAY_END` | 数组开始与结束 |
 | `XXLON_EVENT_INT_MAP_BEGIN` / `XXLON_EVENT_INT_MAP_END` | 整数键映射开始与结束 |
@@ -866,6 +882,9 @@ typedef struct xxlonevent {
 		xbytesview Bytes;
 		xtime Time;
 		xcurrency Currency;
+		xint128 Integer128;
+		xuint128 Unsigned128;
+		xlongcurrency LongCurrency;
 		xxlontag Tag;
 	} Value;
 } xxlonevent;
@@ -1239,6 +1258,9 @@ bool xrtXlonWriterString(xxlonwriter* pWriter, xstrview Text);
 bool xrtXlonWriterBytes(xxlonwriter* pWriter, xbytesview Data);
 bool xrtXlonWriterTime(xxlonwriter* pWriter, xtime Time);
 bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value);
+bool xrtXlonWriterInt128(xxlonwriter* pWriter, const xint128* pValue);
+bool xrtXlonWriterUInt128(xxlonwriter* pWriter, const xuint128* pValue);
+bool xrtXlonWriterLongCurrency(xxlonwriter* pWriter, const xlongcurrency* pValue);
 bool xrtXlonWriterTag(
 	xxlonwriter* pWriter,
 	xstrview Tag,
@@ -1964,6 +1986,111 @@ bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value);
 
 ```c
 		!xrtXlonWriterCurrency(pWriter, 31415) ||
+```
+
+### `xrtXlonWriterInt128`
+
+以 `int128` 标签写入有符号整数。
+
+```c
+bool xrtXlonWriterInt128(xxlonwriter* pWriter, const xint128* pValue);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pWriter` | 输入 | 非空 | 借用的 XLON 写入器 |
+| `pValue` | 输入 | 非空 | 在调用期间借用的有符号整数 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 已写入完整标签 | — |
+| `false` | 写入失败 | 通过 `xrtGetError` 读取错误，sink 已收到的字节保留 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 写入器或输入值为空。
+- `xrt.xlon` 域错误 — 写入状态、限额或 sink 失败。
+
+#### 范例
+
+[XLON 写入器](../../examples/data/xlon_tour/main.c)
+
+```c
+!xrtXlonWriterInt128(pWriter, &(xint128){ UINT64_MAX, UINT64_MAX }) ||
+```
+
+### `xrtXlonWriterUInt128`
+
+以 `uint128` 标签写入无符号整数。
+
+```c
+bool xrtXlonWriterUInt128(xxlonwriter* pWriter, const xuint128* pValue);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pWriter` | 输入 | 非空 | 借用的 XLON 写入器 |
+| `pValue` | 输入 | 非空 | 在调用期间借用的无符号整数 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 已写入完整标签 | — |
+| `false` | 写入失败 | 通过 `xrtGetError` 读取错误，sink 已收到的字节保留 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 写入器或输入值为空。
+- `xrt.xlon` 域错误 — 写入状态、限额或 sink 失败。
+
+#### 范例
+
+[XLON 写入器](../../examples/data/xlon_tour/main.c)
+
+```c
+!xrtXlonWriterUInt128(pWriter, &(xuint128){ 0, 1 }) ||
+```
+
+### `xrtXlonWriterLongCurrency`
+
+以 `longcurrency` 标签写入四位定点长金额。
+
+```c
+bool xrtXlonWriterLongCurrency(xxlonwriter* pWriter, const xlongcurrency* pValue);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pWriter` | 输入 | 非空 | 借用的 XLON 写入器 |
+| `pValue` | 输入 | 非空 | 在调用期间借用的四位定点长金额 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 已写入完整标签 | — |
+| `false` | 写入失败 | 通过 `xrtGetError` 读取错误，sink 已收到的字节保留 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 写入器或输入值为空。
+- `xrt.xlon` 域错误 — 写入状态、限额或 sink 失败。
+
+#### 范例
+
+[XLON 写入器](../../examples/data/xlon_tour/main.c)
+
+```c
+!xrtXlonWriterLongCurrency(pWriter, &(xlongcurrency){ { 1, 0 } }) ||
 ```
 
 ### `xrtXlonWriterTag`

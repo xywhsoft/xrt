@@ -136,6 +136,9 @@ int main(void)
 			(xbytesview) { (const uint8*)"xy", 2u }) ||
 		!xrtXlonWriterTime(pWriter, (xtime)1000000) ||
 		!xrtXlonWriterCurrency(pWriter, 31415) ||
+		!xrtXlonWriterInt128(pWriter, &(xint128){ UINT64_MAX, UINT64_MAX }) ||
+		!xrtXlonWriterUInt128(pWriter, &(xuint128){ 0, 1 }) ||
+		!xrtXlonWriterLongCurrency(pWriter, &(xlongcurrency){ { 1, 0 } }) ||
 		!xrtXlonWriterTag(pWriter, XRT_STR_LITERAL("base64"),
 			XRT_STR_LITERAL("eHl6")) ||
 		!xrtXlonWriterValue(pWriter, pSub) ||

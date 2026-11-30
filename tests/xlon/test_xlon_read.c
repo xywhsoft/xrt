@@ -263,6 +263,48 @@ static void testXlonCurrency(void)
 
 
 
+static xxlonvisitaction testXlonWideVisitor(const xxlonevent* pEvent, ptr pState)
+{
+	uint32* pSeen = (uint32*)pState;
+	switch ( pEvent->Type ) {
+		case XXLON_EVENT_INT128:
+			testRequire(pEvent->Value.Integer128.High == UINT64_MAX &&
+				pEvent->Value.Integer128.Low == UINT64_MAX, "signed tag event");
+			*pSeen |= 1u;
+			break;
+		case XXLON_EVENT_UINT128:
+			testRequire(pEvent->Value.Unsigned128.High == 1 &&
+				pEvent->Value.Unsigned128.Low == 0, "unsigned tag event");
+			*pSeen |= 2u;
+			break;
+		case XXLON_EVENT_LONG_CURRENCY:
+			testRequire(pEvent->Value.LongCurrency.Raw.Low == 31415 &&
+				pEvent->Value.LongCurrency.Raw.High == 0, "long currency tag event");
+			*pSeen |= 4u;
+			break;
+		default:
+			break;
+	}
+	return XXLON_VISIT_NEXT;
+}
+
+static void testXlonWideVisit(void)
+{
+	xxlonreadconfig Config;
+	uint32 Seen = 0;
+	xrtXlonReadConfigInit(&Config);
+	testRequire(xrtXlonVisit(XRT_STR_LITERAL(
+		"[int128(\"-1\"),uint128(\"18446744073709551616\"),longcurrency(\"3.1415\")]"),
+		&Config, testXlonWideVisitor, &Seen) == XXLON_VISIT_DONE && Seen == 7u, "all wide events");
+	testRequire(!xrtXlonValid(XRT_STR_LITERAL("uint128(\"-1\")")), "unsigned tag rejects negative");
+	testXlonError(XXLON_ERROR_TAG, "unsigned tag syntax error");
+	xrtClearError();
+	testRequire(!xrtXlonValid(XRT_STR_LITERAL("int128(\"170141183460469231731687303715884105728\")")) &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE, "signed tag overflow");
+	testXlonError(XXLON_ERROR_TAG, "signed tag range error");
+	xrtClearError();
+}
+
 /* 验证扩展标签由输入总预算约束，不存在固定名称长度上限。 */
 static void testXlonLongTag(void)
 {
@@ -593,6 +635,7 @@ int main(void)
 	testXlonJsonSubset();
 	testXlonBuiltins();
 	testXlonCurrency();
+	testXlonWideVisit();
 	testXlonCustom();
 	testXlonLongTag();
 	testXlonVisit();

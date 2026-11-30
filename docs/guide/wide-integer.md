@@ -24,3 +24,7 @@ XRT 优先使用编译器的宽整数能力。可用 `XRT_INT128_FORCE_PORTABLE`
 显式指定 `XRT_INT128_NATIVE_DIVISION`。公开结果和类型布局遵循同一契约。
 
 [可运行范例](../../examples/number/int128/main.c) 将 2^64 乘以 3。
+
+`xrtValueInt128` 和 `xrtValueUInt128` 保存独立的动态类型。XLON 使用
+`int128("42")` 和 `uint128("42")` 保留具体类型。模板的 `{$path}` 输出
+完整十进制文本。JSON 交换可由双方显式约定字符串字段来保留所有数字。

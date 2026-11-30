@@ -929,7 +929,7 @@ void xrtTemplateRegistryRelease(const xtemplateregistry* pRegistry)
 
 | 写法 | 含义 |
 | --- | --- |
-| `{$path}` | 输出字符串或可直接表示为文本的标量，金额固定显示四位小数。 |
+| `{$path}` | 输出字符串或可直接表示为文本的标量。宽整数使用完整十进制数，长短金额均显示四位小数。 |
 | `{%path}` | 输出数字 |
 | `{%path:04d}` | 使用 XRT 数字格式输出数字 |
 | `{&path:%F}` | 使用 XRT 时间格式输出时间 |

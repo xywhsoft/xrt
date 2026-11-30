@@ -719,6 +719,9 @@
 #ifndef XRT_MODULE_CURRENCY
 #define XRT_MODULE_CURRENCY
 #endif
+#ifndef XRT_MODULE_LONG_CURRENCY
+#define XRT_MODULE_LONG_CURRENCY
+#endif
 #ifndef XRT_MODULE_NUMBER_FORMAT
 #define XRT_MODULE_NUMBER_FORMAT
 #endif
@@ -894,6 +897,9 @@
 #ifndef XRT_MODULE_CURRENCY
 #define XRT_MODULE_CURRENCY
 #endif
+#ifndef XRT_MODULE_LONG_CURRENCY
+#define XRT_MODULE_LONG_CURRENCY
+#endif
 #ifndef XRT_MODULE_NUMBER_INTEGER
 #define XRT_MODULE_NUMBER_INTEGER
 #endif
@@ -927,6 +933,9 @@
 #endif
 #ifndef XRT_MODULE_CURRENCY
 #define XRT_MODULE_CURRENCY
+#endif
+#ifndef XRT_MODULE_LONG_CURRENCY
+#define XRT_MODULE_LONG_CURRENCY
 #endif
 #ifndef XRT_MODULE_NUMBER_INTEGER
 #define XRT_MODULE_NUMBER_INTEGER
@@ -40251,6 +40260,11 @@ XRT_EXTERN_C_END
 	#error "XLON read and write features require XRT_FEATURE_CURRENCY"
 #endif
 
+#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+	!defined(XRT_FEATURE_LONG_CURRENCY)
+	#error "XLON read and write features require XRT_FEATURE_LONG_CURRENCY"
+#endif
+
 #if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_VALUE_CONTAINER)
 	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_VALUE_CONTAINER"
 #endif
@@ -40452,7 +40466,10 @@ typedef enum xxloneventtype {
 	XXLON_EVENT_UINT,
 	/* Appended to preserve the numeric identity of published event kinds. */
 	XXLON_EVENT_CHAR,
-	XXLON_EVENT_CURRENCY
+	XXLON_EVENT_CURRENCY,
+	XXLON_EVENT_INT128,
+	XXLON_EVENT_UINT128,
+	XXLON_EVENT_LONG_CURRENCY
 } xxloneventtype;
 
 
@@ -40500,6 +40517,9 @@ typedef struct xxlonevent {
 		xbytesview Bytes;
 		xtime Time;
 		xcurrency Currency;
+		xint128 Integer128;
+		xuint128 Unsigned128;
+		xlongcurrency LongCurrency;
 		xxlontag Tag;
 	} Value;
 } xxlonevent;
@@ -40746,6 +40766,11 @@ XRT_API bool xrtXlonWriterTime(xxlonwriter* pWriter, xtime Time);
 
 /* 写入带四位十进制小数的金额标签。 */
 XRT_API bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value);
+
+/* 写入保留类型的宽整数或长金额标签。 */
+XRT_API bool xrtXlonWriterInt128(xxlonwriter* pWriter, const xint128* pValue);
+XRT_API bool xrtXlonWriterUInt128(xxlonwriter* pWriter, const xuint128* pValue);
+XRT_API bool xrtXlonWriterLongCurrency(xxlonwriter* pWriter, const xlongcurrency* pValue);
 
 
 
@@ -41217,9 +41242,10 @@ XRT_EXTERN_C_END
 	 !defined(XRT_FEATURE_ARRAY) || \
 	 !defined(XRT_FEATURE_VALUE_CONTAINER) || \
 	 !defined(XRT_FEATURE_CURRENCY) || \
+	 !defined(XRT_FEATURE_LONG_CURRENCY) || \
 	 !defined(XRT_FEATURE_NUMBER_FORMAT) || \
 	 !defined(XRT_FEATURE_TIME_TEXT))
-	#error "XRT_FEATURE_TEMPLATE_CORE requires string, array, value_container, currency, number_format and time_text"
+	#error "XRT_FEATURE_TEMPLATE_CORE requires string, array, value_container, currency, long_currency, number_format and time_text"
 #endif
 
 #if defined(XRT_FEATURE_TEMPLATE_CONTROL) && \
@@ -307648,6 +307674,17 @@ static void __xrtXlonEventError(
 
 
 
+/* 把内置数值标签的解析错误映射到标签位置。 */
+static bool __xrtXlonNumericTagError(const xtextvalueevent* pSource, cstr sMessage)
+{
+	xerrkind Kind = xrtErrorKind(xrtGetError());
+	if ( Kind != XERR_MEMORY ) {
+		__xrtXlonEventError(pSource, Kind == XERR_RANGE ? XERR_RANGE : XERR_VALUE,
+			XXLON_ERROR_TAG, sMessage);
+	}
+	return false;
+}
+
 /* 把共享读取错误映射到 xrt.xlon 错误域。 */
 static void __xrtXlonReadError(
 	xerrkind Kind,
@@ -307866,14 +307903,22 @@ static bool __xrtXlonMakeEvent(
 	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "currency", 8u) ) {
 		pEvent->Type = XXLON_EVENT_CURRENCY;
 		if ( !xrtCurrencyParse(pSource->Value.Tag.Payload, &pEvent->Value.Currency) ) {
-			xerrkind Kind = xrtErrorKind(xrtGetError());
-
-			if ( Kind != XERR_MEMORY ) {
-				__xrtXlonEventError(pSource,
-					Kind == XERR_RANGE ? XERR_RANGE : XERR_VALUE,
-					XXLON_ERROR_TAG, "currency tag requires a valid fixed-point amount");
-			}
-			return false;
+			return __xrtXlonNumericTagError(pSource, "currency tag requires a valid fixed-point amount");
+		}
+	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "int128", 6u) ) {
+		pEvent->Type = XXLON_EVENT_INT128;
+		if ( !xrtInt128Parse(pSource->Value.Tag.Payload, 10, 0, &pEvent->Value.Integer128) ) {
+			return __xrtXlonNumericTagError(pSource, "int128 tag requires a signed 128-bit decimal integer");
+		}
+	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "uint128", 7u) ) {
+		pEvent->Type = XXLON_EVENT_UINT128;
+		if ( !xrtUInt128Parse(pSource->Value.Tag.Payload, 10, 0, &pEvent->Value.Unsigned128) ) {
+			return __xrtXlonNumericTagError(pSource, "uint128 tag requires an unsigned 128-bit decimal integer");
+		}
+	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "longcurrency", 12u) ) {
+		pEvent->Type = XXLON_EVENT_LONG_CURRENCY;
+		if ( !xrtLongCurrencyParse(pSource->Value.Tag.Payload, &pEvent->Value.LongCurrency) ) {
+			return __xrtXlonNumericTagError(pSource, "longcurrency tag requires a valid fixed-point amount");
 		}
 	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "float", 5u) ) {
 		pEvent->Type = XXLON_EVENT_FLOAT;
@@ -308167,6 +308212,12 @@ static xvalue* __xrtXlonDomScalar(
 			return xrtValueTime(pEvent->Value.Time);
 		case XXLON_EVENT_CURRENCY:
 			return xrtValueCurrency(pEvent->Value.Currency);
+		case XXLON_EVENT_INT128:
+			return xrtValueInt128(&pEvent->Value.Integer128);
+		case XXLON_EVENT_UINT128:
+			return xrtValueUInt128(&pEvent->Value.Unsigned128);
+		case XXLON_EVENT_LONG_CURRENCY:
+			return xrtValueLongCurrency(&pEvent->Value.LongCurrency);
 		case XXLON_EVENT_CUSTOM:
 			return __xrtXlonDecodeCustom(pBuilder, pEvent);
 		default:
@@ -308651,7 +308702,8 @@ static bool __xrtXlonWriterSkipValue(
 static bool __xrtXlonReservedTag(xstrview Tag)
 {
 	static const cstr arrNames[] = {
-		"bytes", "char", "time", "currency", "float", "set", "intmap"
+		"bytes", "char", "time", "currency", "float", "set", "intmap",
+		"int128", "uint128", "longcurrency"
 	};
 
 	for ( size_t i = 0; i < (sizeof(arrNames) / sizeof(arrNames[0])); i++ ) {
@@ -309081,6 +309133,30 @@ static bool __xrtXlonWriterTree(
 		}
 		return xrtXlonWriterCurrency(pWriter, Value);
 	}
+	if ( Type == XVALUE_INT128 ) {
+		xint128 Value;
+		if ( !xrtValueGetInt128(pValue, &Value) ) {
+			__xrtTextValueWriterPoison(pWriter->Core);
+			return false;
+		}
+		return xrtXlonWriterInt128(pWriter, &Value);
+	}
+	if ( Type == XVALUE_UINT128 ) {
+		xuint128 Value;
+		if ( !xrtValueGetUInt128(pValue, &Value) ) {
+			__xrtTextValueWriterPoison(pWriter->Core);
+			return false;
+		}
+		return xrtXlonWriterUInt128(pWriter, &Value);
+	}
+	if ( Type == XVALUE_LONG_CURRENCY ) {
+		xlongcurrency Value;
+		if ( !xrtValueGetLongCurrency(pValue, &Value) ) {
+			__xrtTextValueWriterPoison(pWriter->Core);
+			return false;
+		}
+		return xrtXlonWriterLongCurrency(pWriter, &Value);
+	}
 	if ( (Type == XVALUE_POINTER) || (Type == XVALUE_HANDLE) ) {
 		return __xrtXlonWriterCustomValue(pWriter, pValue);
 	}
@@ -309412,6 +309488,45 @@ XRT_API bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value)
 }
 
 
+
+XRT_API bool xrtXlonWriterInt128(xxlonwriter* pWriter, const xint128* pValue)
+{
+	char Text[XRT_INT128_TEXT_CAPACITY];
+	size_t Size;
+	if ( !pWriter || !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	if ( !xrtInt128Write(pValue, 10, Text, sizeof(Text), &Size, 0) ) {
+		__xrtTextValueWriterPoison(pWriter->Core);
+		return false;
+	}
+	return __xrtTextValueWriterTag(pWriter->Core,
+		XRT_STR_LITERAL("int128"), (xstrview){ Text, Size });
+}
+
+XRT_API bool xrtXlonWriterUInt128(xxlonwriter* pWriter, const xuint128* pValue)
+{
+	char Text[XRT_INT128_TEXT_CAPACITY];
+	size_t Size;
+	if ( !pWriter || !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	if ( !xrtUInt128Write(pValue, 10, Text, sizeof(Text), &Size, 0) ) {
+		__xrtTextValueWriterPoison(pWriter->Core);
+		return false;
+	}
+	return __xrtTextValueWriterTag(pWriter->Core,
+		XRT_STR_LITERAL("uint128"), (xstrview){ Text, Size });
+}
+
+XRT_API bool xrtXlonWriterLongCurrency(xxlonwriter* pWriter, const xlongcurrency* pValue)
+{
+	char Text[XRT_LONG_CURRENCY_TEXT_CAPACITY];
+	size_t Size;
+	if ( !pWriter || !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	if ( !xrtLongCurrencyWrite(pValue, Text, sizeof(Text), &Size) ) {
+		__xrtTextValueWriterPoison(pWriter->Core);
+		return false;
+	}
+	return __xrtTextValueWriterTag(pWriter->Core,
+		XRT_STR_LITERAL("longcurrency"), (xstrview){ Text, Size });
+}
 
 /* 写入非保留自定义标签。 */
 XRT_API bool xrtXlonWriterTag(
@@ -314529,6 +314644,29 @@ static bool __xrtTemplateWriteText(
 				 xrtCurrencyWrite(Amount, sText, sizeof(sText), &iSize) ) {
 				return __xrtTemplateEmit(pRender, pNode, (xstrview){ sText, iSize });
 			}
+			break;
+		}
+		case XVALUE_INT128:
+		case XVALUE_UINT128:
+		case XVALUE_LONG_CURRENCY:
+		{
+			char Text[XRT_INT128_TEXT_CAPACITY];
+			size_t Size;
+			bool bWritten;
+			if ( pValue->Type == XVALUE_INT128 ) {
+				xint128 Value;
+				bWritten = xrtValueGetInt128(pValue->Value, &Value) &&
+					xrtInt128Write(&Value, 10, Text, sizeof(Text), &Size, 0);
+			} else if ( pValue->Type == XVALUE_UINT128 ) {
+				xuint128 Value;
+				bWritten = xrtValueGetUInt128(pValue->Value, &Value) &&
+					xrtUInt128Write(&Value, 10, Text, sizeof(Text), &Size, 0);
+			} else {
+				xlongcurrency Value;
+				bWritten = xrtValueGetLongCurrency(pValue->Value, &Value) &&
+					xrtLongCurrencyWrite(&Value, Text, sizeof(Text), &Size);
+			}
+			if ( bWritten ) return __xrtTemplateEmit(pRender, pNode, (xstrview){ Text, Size });
 			break;
 		}
 		case XVALUE_TIME:

@@ -1,6 +1,7 @@
 #include "../internal/xrt_xlon.h"
 
 #include <xrt/currency.h>
+#include <xrt/long_currency.h>
 #include <math.h>
 
 
@@ -183,7 +184,8 @@ static bool __xrtXlonWriterSkipValue(
 static bool __xrtXlonReservedTag(xstrview Tag)
 {
 	static const cstr arrNames[] = {
-		"bytes", "char", "time", "currency", "float", "set", "intmap"
+		"bytes", "char", "time", "currency", "float", "set", "intmap",
+		"int128", "uint128", "longcurrency"
 	};
 
 	for ( size_t i = 0; i < (sizeof(arrNames) / sizeof(arrNames[0])); i++ ) {
@@ -613,6 +615,30 @@ static bool __xrtXlonWriterTree(
 		}
 		return xrtXlonWriterCurrency(pWriter, Value);
 	}
+	if ( Type == XVALUE_INT128 ) {
+		xint128 Value;
+		if ( !xrtValueGetInt128(pValue, &Value) ) {
+			__xrtTextValueWriterPoison(pWriter->Core);
+			return false;
+		}
+		return xrtXlonWriterInt128(pWriter, &Value);
+	}
+	if ( Type == XVALUE_UINT128 ) {
+		xuint128 Value;
+		if ( !xrtValueGetUInt128(pValue, &Value) ) {
+			__xrtTextValueWriterPoison(pWriter->Core);
+			return false;
+		}
+		return xrtXlonWriterUInt128(pWriter, &Value);
+	}
+	if ( Type == XVALUE_LONG_CURRENCY ) {
+		xlongcurrency Value;
+		if ( !xrtValueGetLongCurrency(pValue, &Value) ) {
+			__xrtTextValueWriterPoison(pWriter->Core);
+			return false;
+		}
+		return xrtXlonWriterLongCurrency(pWriter, &Value);
+	}
 	if ( (Type == XVALUE_POINTER) || (Type == XVALUE_HANDLE) ) {
 		return __xrtXlonWriterCustomValue(pWriter, pValue);
 	}
@@ -944,6 +970,45 @@ XRT_API bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value)
 }
 
 
+
+XRT_API bool xrtXlonWriterInt128(xxlonwriter* pWriter, const xint128* pValue)
+{
+	char Text[XRT_INT128_TEXT_CAPACITY];
+	size_t Size;
+	if ( !pWriter || !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	if ( !xrtInt128Write(pValue, 10, Text, sizeof(Text), &Size, 0) ) {
+		__xrtTextValueWriterPoison(pWriter->Core);
+		return false;
+	}
+	return __xrtTextValueWriterTag(pWriter->Core,
+		XRT_STR_LITERAL("int128"), (xstrview){ Text, Size });
+}
+
+XRT_API bool xrtXlonWriterUInt128(xxlonwriter* pWriter, const xuint128* pValue)
+{
+	char Text[XRT_INT128_TEXT_CAPACITY];
+	size_t Size;
+	if ( !pWriter || !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	if ( !xrtUInt128Write(pValue, 10, Text, sizeof(Text), &Size, 0) ) {
+		__xrtTextValueWriterPoison(pWriter->Core);
+		return false;
+	}
+	return __xrtTextValueWriterTag(pWriter->Core,
+		XRT_STR_LITERAL("uint128"), (xstrview){ Text, Size });
+}
+
+XRT_API bool xrtXlonWriterLongCurrency(xxlonwriter* pWriter, const xlongcurrency* pValue)
+{
+	char Text[XRT_LONG_CURRENCY_TEXT_CAPACITY];
+	size_t Size;
+	if ( !pWriter || !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	if ( !xrtLongCurrencyWrite(pValue, Text, sizeof(Text), &Size) ) {
+		__xrtTextValueWriterPoison(pWriter->Core);
+		return false;
+	}
+	return __xrtTextValueWriterTag(pWriter->Core,
+		XRT_STR_LITERAL("longcurrency"), (xstrview){ Text, Size });
+}
 
 /* 写入非保留自定义标签。 */
 XRT_API bool xrtXlonWriterTag(

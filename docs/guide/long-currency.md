@@ -18,3 +18,6 @@
 除以有符号 64 位分母，再按指定方式舍入一次，最后检查金额值域。
 
 [可运行范例](../../examples/number/long_currency/main.c) 演示超出 64 位金额范围的结算。
+
+`xrtValueLongCurrency` 保存长金额标量。XLON 使用 `longcurrency("3.1415")`，
+模板的 `{$path}` 固定显示四位小数。
