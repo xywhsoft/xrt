@@ -39163,3 +39163,56 @@ to depend on the native tail and endurance gates.
 Builds, loads, protocol peers, export comparison and terminal
 replays are under
 D:/XRT-results/service-extensions/xmqtt-release-sdk-3ee2fa73/.
+
+## 2026-11-30 xrpc measures shared completion gaps and APP CPU placement
+
+Independent replay joined the previously captured APP and observer
+traces for 1,280,960 requests across both platforms. For the same
+slowest 1% of scheduled replies, it intersected the time behind
+earlier replies with gaps of at least 5 ms between every peer's
+retirement timestamps. Separate passes use every worker start and
+ready timestamp and every connection owner resume timestamp.
+
+| Ubuntu Duplex arrival depth | Share of tail time behind earlier replies | Share of that wait in reply retirement gaps | Share in worker marker gaps |
+| --- | ---: | ---: | ---: |
+| 1 | 73.5% | 67.2% | 66.9% |
+| 8 | 82.2% | 55.3% | 55.3% |
+
+The Windows median gap shares were zero in both Duplex profiles.
+The measurements concern shared gaps in recorded progress with
+earlier work outstanding on the delayed connection. Peer-local
+processing and OS scheduling can both affect the timestamps.
+
+A fresh native test kept the 32692189 APP binary, executor worker
+count, observer shard masks, offered load, credit and peer count
+constant for each host. It rotated two identical two-CPU controls,
+a second two-CPU placement, and their four-CPU union. Both hosts
+passed the independent TCP peers and all 14 observer tests. Each
+host ran 40 trials, with eight peers offering 4,000 calls/s each and
+5,003 measured calls per peer. Replay validated 3,201,920 byte-exact
+replies across both hosts.
+
+| Host and arrival depth | Scheduled P99 medians by CPU layout, ms | Paired four-CPU/control P99 | Paired four-CPU/control P99.9 |
+| --- | ---: | ---: | ---: |
+| Windows 1 | 2.21 / 0.63 / 5.35 / 4.97 | 0.787 | 1.750 |
+| Windows 8 | 3.84 / 1.02 / 6.80 / 1.97 | 0.437 | 0.556 |
+| Ubuntu 1 | 110.31 / 153.54 / 91.08 / 351.26 | 2.418 | 2.147 |
+| Ubuntu 8 | 123.10 / 102.35 / 91.40 / 188.03 | 1.400 | 1.399 |
+
+Absolute columns use control A, control B, second placement, then the
+four-CPU union. The ratio columns divide within each repeat by the
+mean of its two controls and then take the median. Both end-to-end
+tail quantiles exceeded the repeatability limit in every two-CPU
+control pair and every four-CPU comparison. Ubuntu had concurrent
+host workloads on some trial CPUs, so the placement measurements
+describe this deployment. The strict xrpc tail gate remains open.
+
+The first Windows runner created its output folder when an observer
+process imported the module. The corrected runner initializes the
+folder only in its parent. The first Ubuntu service stopped when its
+login-lifetime user manager shut down after four trials. The complete
+Ubuntu rerun used a detached system service with the same guest UID.
+Its final capture matched all 48 file digests.
+
+Inputs, wire tests, partial and complete traces, and replays are under
+D:/XRT-results/service-extensions/xrpc-owner-capacity-14718359/.
