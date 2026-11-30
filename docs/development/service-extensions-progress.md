@@ -39903,3 +39903,41 @@ Native builds, source receipts and replay are under
 D:/XRT-results/service-extensions/xcron-calendar-boundary-7114514b/
 and D:/XRT-results/service-extensions/xcron-calendar-boundary-520bf586-current/.
 The extended scheduler timing and strict release checks remain open.
+
+## 2026-11-30 Ubuntu MQTT TCP restarts with the bracketed observer
+
+The original Ubuntu TCP run exited after rejecting a clock
+sample in which recorded awake time exceeded uptime by
+388.06 ms. Its preceding complete journal passed prefix replay
+with 5,340 windows, 6,044,847 mixed-load rounds, and 26,729.18
+awake seconds. The terminal verifier rejected the interrupted
+run. The stopped unit and its journal, report and binary were
+archived and checked against guest SHA-256 receipts.
+
+The guest had zero available memory around the interruption.
+A diagnostic build had timed out and left its cc1 child in
+the guest. The process owner and exact checkout were verified
+before terminating that compiler. Available memory recovered
+to about 340 MB. The failed clock reading has the same
+backward uptime-to-awake signature as the earlier TLS report.
+The recorded timing does not quantify the compiler's
+contribution to that window.
+
+The replacement runs the original byte-identical TCP workload
+with the bracketed observer from bc6f01d2. Every original
+compiler input matched both the observer archive and the
+extracted source tree. The original compiler receipt remains
+attached to the binary. Its separate observer receipt binds
+the archived clock source and actual runtime input hash.
+
+In the new Ubuntu process the 20-second smoke verified 3,396
+rounds. A separate broker-loss case stopped after 677 verified
+rounds and the checker rejected it. The new continuous run
+requests the full 259,200 seconds. The first captured prefix
+passed after 25.035 awake seconds and 3,804 mixed-load rounds,
+with both process identities and CPU affinity verified.
+The Ubuntu TLS candidate continued alongside it.
+
+The old failure, the lease and clock receipts, and replacement
+startup replay are under
+D:/XRT-results/service-extensions/xmqtt-linux-tcp-clock-restart-bc6f01d2/.
