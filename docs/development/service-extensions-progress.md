@@ -39796,3 +39796,38 @@ remains open.
 Binary identities, raw receipts, full timestamp replay and
 credit reconstruction are under
 D:/XRT-results/service-extensions/xmqtt-windows-broker-log-write-a9d50fd8/.
+
+## 2026-11-30 xrpc repeated endpoint retirement with retained replies
+
+Windows x64 and Ubuntu x64 QEMU/WHPX built the same single-header
+Duplex probe from the 35c8f698 source archive. On each host two
+fresh processes each completed 12,000 cycles. A third Ubuntu
+build completed 12,000 cycles under ASan, UBSan and leak
+checking. Each process exercised equal numbers of successful
+echo calls, cancellations before the first send offer, and
+transport close after a partial send. Every cycle checked the
+typed status and delivery state. It retained the Future and
+wire references through endpoint destruction. Successful calls
+also checked the returned 1,028-byte value byte for byte.
+
+Every cycle discharged endpoint, pending-call and APP job credit.
+The allocation budget still charged retained data after endpoint
+destruction and reached zero after its final releases. Each
+12,000-cycle process balanced 164,000 XRT block allocations and
+frees, including 36,000 backing allocations and frees.
+
+The native resource checks returned to 46 Windows process handles
+and three Ubuntu file descriptors. A live Windows event raised
+the count to 47 before removal. The corresponding Ubuntu control
+opened and closed a descriptor for /dev/null. The fixed resource
+counts cover this in-memory endpoint lifetime workload.
+
+The first probe build used a counter name that collided with a
+math declaration. The successful builds used the corrected probe.
+Independent replay matched the archive inputs and both binaries.
+The archive's Windows line endings were normalized only when
+comparing those source bytes to the Git blobs. Both hosts compiled
+the same archived bytes. The strict TCP performance gate is open.
+
+Probe inputs, compiler receipts, sanitizer outputs and replay are
+under D:/XRT-results/service-extensions/xrpc-endpoint-lifetime-35c8f698/.
