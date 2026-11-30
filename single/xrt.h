@@ -143344,8 +143344,9 @@ XRT_API bool xrtIntParse(xstrview Text, uint32 iBase,
 
 #if defined(XRT_FEATURE_INT128)
 
-/* clang-cl needs an explicitly verified runtime for native wide division. */
-#if defined(XRT_INTERNAL_NATIVE_UINT128) && (!defined(_MSC_VER) || defined(XRT_INT128_NATIVE_DIVISION))
+/* Native division may require support from the final linker's compiler runtime. */
+#if defined(XRT_INTERNAL_NATIVE_UINT128) && !defined(XRT_INT128_FORCE_PORTABLE_DIVISION) && \
+	(!defined(_MSC_VER) || defined(XRT_INT128_NATIVE_DIVISION))
 	#define XRT_INTERNAL_NATIVE_WIDE_DIVISION
 #endif
 

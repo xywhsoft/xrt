@@ -21,7 +21,8 @@ C 接口。跨系统交换数据时使用带明确字节序的编码或下面的
 
 XRT 优先使用编译器的宽整数能力。可用 `XRT_INT128_FORCE_PORTABLE` 验证双字实现。
 只有验证目标编译与链接后才启用替代的 `XRT_INT128_USE_BITINT`，或在 clang-cl 上
-显式指定 `XRT_INT128_NATIVE_DIVISION`。公开结果和类型布局遵循同一契约。
+显式指定 `XRT_INT128_NATIVE_DIVISION`。如果最终链接器不提供产生目标文件的编译器运行库，
+可以指定 `XRT_INT128_FORCE_PORTABLE_DIVISION`，仅切换除法和取余后端。公开结果和类型布局遵循同一契约。
 
 [可运行范例](../../examples/number/int128/main.c) 将 2^64 乘以 3。
 
