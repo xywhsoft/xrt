@@ -38759,3 +38759,61 @@ duplicate source inputs restored the shared journal mount to
 Source receipts, negative and positive probes, sanitizers, native TCP
 captures and replay are under
 D:/XRT-results/service-extensions/xrpc-inbound-allocation-24d81e7b/.
+
+## 2026-11-30 xredis worker and transport timing at 48,000 offers/s
+
+A private xredis probe marks publication, dequeue, first TLS send
+attempt, final plaintext acceptance, the encrypted TCP read callback,
+Redis read processing, final RESP feed and Future resolution. It samples
+every 17th offer, rotating across all eight connections and the GET/SET
+mix. The sidecar timestamps join to the original offer trace after
+measurement. The diagnostic pins its compiled inputs to 32692189.
+The retained xredis and Hiredis observer receipts match the same
+production inputs and workload, with one normalized newline difference
+in the archived open-loop header. Hiredis 1.3.0 and both OpenSSL
+runtime hashes match the previous comparison.
+
+The test rotated stock xredis, the probe and Hiredis five times per
+128- or 1,024-credit window. Both hosts used one xredis network worker,
+eight RESP3 connections, 1 KiB values, three GETs per SET and one pinned
+Redis 8.0.5 peer with TLS 1.3 AES-128-GCM. Windows used a scoped SSH
+relay, and Ubuntu x64 QEMU/WHPX used guest loopback. Separate tests
+rejected missing credentials, a wrong CA and a wrong hostname without
+sending Redis commands. The first run needed the comparator's Python
+imports from a supplemental archive of the same revision.
+
+Independent replay verified 60 trials, 2,880,000 scheduled offers,
+2,491,797 byte-exact replies, 388,203 credit refusals and every Redis
+command. No accepted reply missed the deadline. It joined 56,480
+phase sidecar rows to the offer traces, including 48,118 successful
+requests. Replay recalculated the quantiles from both timing origins.
+All sampled successful requests matched a TCP read callback on the
+same TLS stream. No measured send and receive bracket overlapped.
+
+The table reports medians of the per-trial means for the slowest 1%
+of sampled successful requests, ranked by scheduled-arrival latency.
+The reported shares use the elapsed times of those same requests.
+
+| Host | Credits | Publication to dequeue, ms | First TLS send to plaintext acceptance, us | Acceptance to TCP read callback, ms | Share of total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Windows | 128 | 0.042 | 11.4 | 24.620 | 93.7% |
+| Windows | 1,024 | 0.050 | 8.3 | 34.851 | 99.5% |
+| Ubuntu | 128 | 1.893 | 5.2 | 11.351 | 83.5% |
+| Ubuntu | 1,024 | 1.243 | 4.8 | 18.370 | 85.7% |
+
+The acceptance-to-read bracket includes the local ciphertext queue
+and transport, the peer, and dispatch before the client read callback.
+Final RESP feed medians were below 0.9 us. The paired probe/stock
+P99 and P99.9 series exceeded repeatability limits in every profile.
+These phase shares describe the instrumented runs. Strict matched
+performance and release remain open. Ordinary xredis maturity passed.
+
+The private peer and relay retired. The Ubuntu capture matched 56
+file identities. Retiring equivalent diagnostic copies reclaimed
+63,319,042 file bytes. Reclaiming the prior xrpc stage's 70 mirrored
+proof files restored the shared journal mount to 77,168,640 free bytes
+at its checkpoint. The six current Redis and MQTT endurance journals
+also passed replay, at about 37.5 and 3.1 awake hours per host.
+
+Archive inputs, build receipts, trust tests, raw traces and replay are
+under D:/XRT-results/service-extensions/xredis-saturation-phases-32692189/.
