@@ -719,7 +719,7 @@ static bool xrpcDuplexWorkCall(xrpcduplex* D,bool* OK,double Now)
     if(R==D->Scan)xrpcDuplexAdvanceScan(D);
     if(!R->Finishing){xrpccallstatus Reason=xrpcDuplexCloseReason(D);
         if(Reason!=XRPC_CALL_OK)xrpcDuplexPrepareFinish(D,R,Reason);
-        else {xrpccallfinish P=xrpcCallPoll(R->Call);if(P==XRPC_CALL_FINISH_ERROR){*OK=false;return true;}
+        else {xrpccallfinish P=xrpcCallPollAt(R->Call,Now);if(P==XRPC_CALL_FINISH_ERROR){*OK=false;return true;}
             if(P!=XRPC_CALL_PENDING)xrpcDuplexPrepareFinish(D,R,XRPC_CALL_CLOSED);}}
     if(R->Finishing)*OK=xrpcDuplexFinish(D,R);
     return true;

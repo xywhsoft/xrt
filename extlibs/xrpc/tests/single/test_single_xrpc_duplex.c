@@ -14,6 +14,16 @@ typedef struct duplexHostAllocationTest {
 } duplexHostAllocationTest;
 
 static _Thread_local duplexHostAllocationTest* PausedHostAllocation;
+static bool UseDuplexTestClock;
+static double DuplexTestTime;
+static size_t DuplexClockReads;
+
+static double duplexTestTimer(void)
+{
+    if (!UseDuplexTestClock) return xrtTimer();
+    ++DuplexClockReads;
+    return DuplexTestTime;
+}
 
 static ptr duplexHostAllocation(size_t Bytes)
 {
@@ -28,8 +38,10 @@ static ptr duplexHostAllocation(size_t Bytes)
 }
 
 #define xrtMalloc duplexHostAllocation
+#define xrtTimer duplexTestTimer
 #define XRPC_IMPLEMENTATION
 #include "../../../../single/extlibs/xrpc.h"
+#undef xrtTimer
 #undef xrtMalloc
 #define main duplexNormalTests
 #include "../test_duplex.c"
@@ -97,9 +109,59 @@ static void testDuplexGeneratedIdLimit(void)
         "encode the full quoted uint64 duplex identifier");
 }
 
+static void duplexAdvanceTestClock(ptr Data)
+{
+    DuplexTestTime = *(const double*)Data;
+}
+
+static void testDuplexScanClock(void)
+{
+    duplexTestContext Context;
+    duplexTestInit(&Context);
+    UseDuplexTestClock = true;
+    DuplexTestTime = 100.0;
+    xrpcduplex* Duplex = duplexTestCreate(&Context, NULL);
+    xfuture* Calls[3] = {0};
+    const int64 Timeouts[] = {100, 200, XRT_WAIT_FOREVER};
+    for (size_t Index = 0; Index < 3; ++Index) {
+        testRequire(xrpcDuplexCall(Duplex, XRT_STR_LITERAL("held"), (xstrview){0},
+            Timeouts[Index], &Calls[Index]) == XRPC_DUPLEX_ACCEPTED, "admit clock cohort");
+        uint64 Token;
+        xrpcDuplexOutputRelease(duplexTestSend(Duplex, &Token));
+    }
+    DuplexClockReads = 0;
+    testRequire(xrpcDuplexStep(Duplex) && DuplexClockReads == 1,
+        "pending cancellation scan shares one deadline sample");
+
+    double Later = 100.3;
+    xfuturewatch Watch;
+    testRequire(xrtFutureWatchInit(&Watch, duplexAdvanceTestClock, NULL, &Later) &&
+        xrtFutureWatchAdd(Calls[0], &Watch) == XFUTURE_WATCH_PENDING, "advance clock during the owner step");
+    xcancel* Cancel = xrtFutureCancelToken(Calls[0]);
+    testRequire(Cancel && xrtCancelRequest(Cancel), "request cancellation before the due owner step");
+    xrtCancelDestroy(Cancel);
+    DuplexTestTime = 100.15;
+    testRequire(xrpcDuplexStep(Duplex) && DuplexTestTime == Later && !xrtFutureDone(Calls[1]),
+        "a deadline crossed during a completion callback stays due for the next step");
+    duplexTestResult(Calls[0], XRPC_CALL_TIMEOUT, XRPC_MAY_HAVE_EXECUTED);
+    testRequire(duplexTestInfo(Duplex).NextDeadline <= DuplexTestTime, "expose the elapsed deadline to the APP");
+
+    Cancel = xrtFutureCancelToken(Calls[2]);
+    testRequire(Cancel && xrtCancelRequest(Cancel), "request an infinite call's raw cancellation");
+    xrtCancelDestroy(Cancel);
+    testRequire(xrpcDuplexStep(Duplex), "retire elapsed deadline and raw cancellation");
+    duplexTestResult(Calls[1], XRPC_CALL_TIMEOUT, XRPC_MAY_HAVE_EXECUTED);
+    duplexTestResult(Calls[2], XRPC_CALL_CANCELLED, XRPC_MAY_HAVE_EXECUTED);
+    xrtFutureWatchRemove(Calls[0], &Watch);
+    duplexTestClose(Duplex);
+    for (size_t Index = 0; Index < 3; ++Index) xrtFutureDestroy(Calls[Index]);
+    UseDuplexTestClock = false;
+}
+
 int main(void)
 {
     testDuplexGeneratedIdLimit();
+    testDuplexScanClock();
     testDuplexCloseWhileAllocatingHostJob(false);
     testDuplexCloseWhileAllocatingHostJob(true);
     puts("[PASS] xrpc duplex submission and close during APP allocation");

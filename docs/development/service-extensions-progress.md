@@ -42143,3 +42143,54 @@ All eight ongoing mixed-load prefixes passed replay. Redis TLS reached
 The candidate patch, source and build receipts, compressed raw traces,
 wire results and independent replay are under
 C:/XRT-results/service-extensions/xmqtt-post-admission-5f764f8d/.
+
+## 2026-12-01 xrpc shares the monotonic sample within an owner step
+
+The cancellation scan now shares the time already sampled for the
+deadline heap. Infinite call windows need no scan clock sample. Admission,
+first send and terminal completion still read the current time. The scan
+still checks raw cancellation tokens. A completion callback that advances
+time past a later deadline leaves that deadline available to the next Step.
+
+Six balanced rotations on Windows x64 and Ubuntu x64 QEMU/WHPX compared
+two identical b0b162d2 controls and the candidate. Replay checked 14,155,776
+scan steps, 4,147,200 verified reply-and-replacement cycles, and 6,480,000
+serial and four-producer in-memory Duplex calls. The scan and replacement
+profiles used a 64-unit Step budget and matched fixed storage on both hosts.
+
+| Host and profile | Paired throughput ratios against stock A and B | Both meet repeatability |
+| --- | --- | --- |
+| Windows scan, 1,024 infinite deadlines | 2.156 / 2.137 | Yes |
+| Windows scan, 1,024 finite deadlines | 2.133 / 2.177 | Yes |
+| Ubuntu scan, 1,024 infinite deadlines | 1.503 / 1.554 | No |
+| Ubuntu scan, 1,024 finite deadlines | 1.527 / 1.528 | Yes |
+| Windows replace completed calls, depth 1,024 | 1.348 / 1.323 | Yes |
+| Ubuntu replace completed calls, depth 1,024 | 1.197 / 1.195 | No |
+
+Serial Duplex throughput stayed within one percent against both controls
+on each host. Four-producer P99 and P99.9 series did not meet repeatability
+against both controls. The throughput improvements apply to library
+workloads with outstanding calls. Strict concurrent TCP timing stays open.
+
+The scripted single-header test counts one read on a live finite scan.
+It advances time inside a completion callback, checks the following
+deadline and verifies deadline precedence and raw-token cancellation.
+The same test rejects stock on the clock-read count. The first benchmark
+fixture checked More directly after Close without giving the owner its
+first Step. The corrected fixture explicitly drives that turn in both arms.
+The first Ubuntu sanitizer command selected the product module. Using
+the registered Duplex test suite ran the full focused test under ASan
+and UBSan with leak detection.
+
+Both hosts passed the generated and modular checks, pending and Duplex
+single-header tests, static and shared SDK consumers, runnable examples,
+37 TCP peer cases and 10 stdio cases. Both shared packages export the
+existing public poll function and keep the sampled helper private.
+Ordinary maturity passed and strict maturity still reports the two
+developing xrpc modules.
+
+All eight mixed-load prefixes passed replay. Redis TLS reached 56.10–56.11
+awake hours, Redis TCP about 4.78 hours and MQTT 5.22–5.26 hours.
+
+The frozen source, receipts, first fixture and replay are under
+C:/XRT-results/service-extensions/xrpc-step-clock-b0b162d2/ and its -r2 sibling.

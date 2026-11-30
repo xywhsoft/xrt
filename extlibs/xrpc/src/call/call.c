@@ -191,13 +191,17 @@ XRPC_API xrpccallfinish xrpcBatchCallFinish(xrpccall* C,xrpcresponses* Responses
 Argument:
 	xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"invalid RPC batch completion/map");return XRPC_CALL_FINISH_ERROR;
 }
-XRPC_API xrpccallfinish xrpcCallPoll(xrpccall* C)
+xrpccallfinish xrpcCallPollAt(xrpccall* C,double Now)
 {
 	if(!C){xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"RPC call is NULL");return XRPC_CALL_FINISH_ERROR;}
 	if(!C->Promise)return XRPC_CALL_ALREADY_DONE;
-	if(xrtTimer()>=C->Deadline)return xrpcCallFinish(C,XRPC_CALL_TIMEOUT,NULL,0,NULL);
+	if(Now>=C->Deadline)return xrpcCallFinish(C,XRPC_CALL_TIMEOUT,NULL,0,NULL);
 	if(xrtCancelRequested(C->Cancel))return xrpcCallFinish(C,XRPC_CALL_CANCELLED,NULL,0,NULL);
 	return XRPC_CALL_PENDING;
+}
+XRPC_API xrpccallfinish xrpcCallPoll(xrpccall* C)
+{
+	return xrpcCallPollAt(C,C && C->Promise ? xrtTimer() : -INFINITY);
 }
 XRPC_API bool xrpcCallDestroy(xrpccall* C)
 {

@@ -47,6 +47,10 @@ endpoint. A notification result reports its transport acceptance.
 
 Step retires timed-out and cancelled calls. An expired or cancelled partial
 send closes the endpoint and the APP must stop using that transport.
+A Step uses one monotonic sample for its scan of attached calls when finite
+deadlines exist. If a completion callback runs past another call's deadline,
+the deadline stays visible in NextDeadline for the next Step. Admission, the
+first send and terminal completion still check the current time.
 A whole sent request can still execute remotely after local cancellation.
 A result distinguishes local refusal, not sent, possibly executed, and
 received reply. The APP drives at the next monotonic deadline and on Wake.

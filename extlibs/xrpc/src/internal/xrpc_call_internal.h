@@ -9,6 +9,8 @@ bool xrpcCallCreateEntered(const xrpccallconfig* Config, xrpccall** Call,
     xfuture** Future, double Entered);
 bool xrpcBatchCallCreateEntered(const xrpccallconfig* Config, size_t Count,
     xrpccall** Call, xfuture** Future, double Entered);
+/* Use the owner's monotonic sample when scanning an existing call. */
+xrpccallfinish xrpcCallPollAt(xrpccall* Call, double Now);
 #if defined(XRPC_FEATURE_XRPC_RESULT_QUOTA)
 bool xrpcCallCreateQuota(const xrpccallconfig* Config,size_t Count,
     xrpccall** Call,xfuture** Future,double Entered,xrpcresultquota* Quota,bool* Limited);
