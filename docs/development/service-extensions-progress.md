@@ -39064,3 +39064,42 @@ passed for all four products and all four strict checks remained open.
 The tested source overlay, binaries, build and CPU receipts, terminal
 traces, and replay are under
 D:/XRT-results/service-extensions/xmqtt-precise-pacer-3a1ecfb5/.
+
+## 2026-11-30 Current xcron assigns cohort tail before the first callback
+
+The native scheduler journals each had 13 of 30 processes and
+851,968 verified callbacks. Independent replay matched the build and
+runner hashes to the b126360b archive, checked process order and
+sample bounds, and paired the first four complete rotations for the
+64-active and 960-dormant job mix. All six preflight cases per host
+also replayed. The remaining rotations and the all-active mix were
+still running.
+
+| Last callback lateness from its UTC deadline | Windows P99 / P99.9, ms | Ubuntu P99 / P99.9, ms |
+| --- | ---: | ---: |
+| Scheduler Wait | 5.783 / 14.708 | 3.502 / 537.054 |
+| Direct precise XRT waiter | 9.163 / 19.421 | 3.954 / 25.893 |
+| Host-paced Scheduler Poll | 7.896 / 25.026 | 7.855 / 28.217 |
+
+The table pools 4,096 matched waves per arm. On the same slowest 1%
+of last callbacks for each arm, 99.93% to 100% of accumulated lateness
+was present at the first callback. The Ubuntu Scheduler Wait P99.9
+comes from 12 waves over 100 ms within the first process. The longest
+was 890.787 ms. The later three paired Wait processes had P99.9 of
+3.011, 2.996 and 17.965 ms. The first process stays in the pooled
+evidence. Its records measure the delay before the first callback,
+which includes the wait, scheduling and first dispatch.
+
+A second diagnostic on the same source interleaves the three drive
+modes at adjacent UTC seconds and measures waiter return separately
+from the first callback. Windows logical CPU 8 and Ubuntu logical
+CPU 3 in the alternate guest passed the nine-wave preflight each.
+Both then began 128 complete blocks with the same 64 active jobs.
+Prefix replay verified 6,528 Windows and 4,992 Ubuntu callbacks and
+the Ubuntu capture matched all nine digests. This diagnostic and
+the separate extended series both have live measurements. Strict
+tail acceptance stays open.
+
+The matched prefix, untrimmed timing evidence and current diagnostic
+are under D:/XRT-results/service-extensions/xcron-release-cohorts-b126360b/
+and D:/XRT-results/service-extensions/xcron-current-wait-phases-b126360b/.
