@@ -42094,3 +42094,52 @@ directory preserved the previous proof and verified the live runs.
 
 The terminal archive, phase attribution and live checkpoints are under
 C:/XRT-results/service-extensions/xcron-native-wake-78a0b05e/.
+
+## 2026-12-01 MQTT Broker measures reuse of the worker submission gate
+
+The isolated 5f764f8d Core candidate reuses the public cross-thread
+Post's existing submitter reservation when enqueueing the internal
+command. It checks for gate closure before publication. The worker
+queue, callback ordering and native wake still use the original path.
+The Broker, observer and extension source are identical across arms.
+
+Windows x64 IOCP and Ubuntu x64 QEMU/WHPX epoll each compared
+two identical stock arms, the candidate and Mosquitto 2.1.2 in eight
+balanced rotations. Two broker workers served four MQTT 5 QoS 2
+publishers and eight exact subscribers with 128-byte payloads and
+windows of 16. Each trial scheduled 6,000 measured offers at 4,000
+or 8,000/s after 512 warmups. Replay checked 128 trials, 768,000
+offers, 767,792 confirmations and 6,142,336 exact deliveries. The
+first Ubuntu candidate trial at 8,000/s returned 208 quota refusals.
+All accepted publications had their expected deliveries.
+
+| Host and offers/s | Complete pairs, stock A / B | Paired broker CPU, candidate / stock A and B | Paired P99 delivery, candidate / stock A and B |
+| --- | ---: | ---: | ---: |
+| Windows 4,000 | 8 / 8 | 0.999 / 0.967 | 1.011 / 1.116 |
+| Windows 8,000 | 8 / 8 | 1.002 / 1.020 | 0.989 / 0.860 |
+| Ubuntu 4,000 | 8 / 8 | 1.012 / 0.991 | 0.894 / 0.981 |
+| Ubuntu 8,000 | 7 / 7 | 1.009 / 1.009 | 1.038 / 1.031 |
+
+Paired throughput met repeatability near 1.000. Only the Ubuntu
+8,000/s CPU series against stock B met repeatability among the
+candidate-to-stock CPU series. The candidate's Ubuntu CPU ratio
+against Mosquitto at that rate met repeatability at 1.520. All
+candidate-to-stock P99 and P99.9 ratios exceeded the variation
+limits. The candidate stays isolated.
+
+On both hosts the deterministic closure test stopped the engine
+after Post acquired its first reservation, then let the call finish.
+Both builds rejected the post, cleared its pending state and ran
+the same node once after restart. The successful cross-thread post
+acquired two reservations in stock and one in the candidate.
+Both builds passed the independent MQTT 5 and 3.1.1 wire peer,
+64-connection pressure and 66-connection persistent quota retirement.
+Generated headers and ordinary maturity passed on master. The strict
+xmqtt acceptance remains open.
+
+All eight ongoing mixed-load prefixes passed replay. Redis TLS reached
+55.87–55.88 awake hours, Redis TCP about 4.54 hours and MQTT 4.99–5.03 hours.
+
+The candidate patch, source and build receipts, compressed raw traces,
+wire results and independent replay are under
+C:/XRT-results/service-extensions/xmqtt-post-admission-5f764f8d/.
