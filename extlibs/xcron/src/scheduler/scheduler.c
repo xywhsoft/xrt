@@ -265,11 +265,24 @@ static xcronschedulestatus xcronScheduleDue(xcronscheduler* S, xtime Now, xcronp
                 Recent = Match;
             }
         }
+        bool FirstDispatched = false;
         if (Match.Rule) {
-            if (!Report.Count && S->Count > 1 &&
-                (S->WaveRule == Match.Rule || xcronScheduleOrderedWave(S, Now, Match, &Earlier))) {
+            bool Ordered = false;
+            if (!Report.Count && S->Count > 1) {
+                Ordered = S->WaveRule == Match.Rule;
+                if (!Ordered) {
+                    /* Start the known first job before checking the rest of a cold wave. */
+                    if (!S->WaveRule && S->Heap[S->Count - 1].Next == Entry.Next) {
+                        Callback(Context);
+                        FirstDispatched = true;
+                    }
+                    Ordered = xcronScheduleOrderedWave(S, Now, Match, &Earlier);
+                }
+            }
+            if (Ordered) {
                 /* Equal next deadlines preserve the verified order for this wave. */
-                for (uint32 I = 0; I < S->Count; ++I) {
+                if (FirstDispatched) S->Heap[0].Next = Match.Next;
+                for (uint32 I = FirstDispatched; I < S->Count; ++I) {
                     S->Heap[I].Next = Match.Next;
                     const xcronslot* Pending = &S->Jobs[S->Heap[I].Slot];
                     Pending->Callback(Pending->Context);
@@ -283,7 +296,7 @@ static xcronschedulestatus xcronScheduleDue(xcronscheduler* S, xtime Now, xcronp
             xcronScheduleRemoveSlot(S, Entry.Slot);
         }
         ++Report.Count;
-        Callback(Context);
+        if (!FirstDispatched) Callback(Context);
     }
     if (S->Count) {
         Report.HasNext = true;

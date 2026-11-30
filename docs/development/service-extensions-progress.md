@@ -41007,3 +41007,50 @@ The four Redis and four MQTT endurance supervisors were live.
 
 The source, raw trials, build receipts and native checks are under
 C:/XRT-results/service-extensions/xrpc-id-format-ee56fbe1/.
+
+
+## 2026-12-01 xcron starts the first due callback before checking the rest of the wave
+
+After a registration change invalidates cached order, the scheduler
+can invoke the heap root before inspecting the rest of an
+equal-deadline candidate. It calculates the root's next occurrence
+first. The ordered and heap fallback paths each advance that job
+and skip its already invoked callback. All callbacks still use the
+same sampled UTC cutoff and preserve deadline and registration order.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX ran six rotations of two
+identical cf2d8fa4 controls and the candidate. Registration changes
+occurred outside the timed interval. Each measured Poll verified the
+callback count, order and next deadline. The two hosts replayed
+1,443,889,152 measured callbacks. The table gives the pooled P99
+from entering Poll to the first callback.
+
+| Host and changed wave | Control A, us | Control B, us | Candidate, us |
+| --- | ---: | ---: | ---: |
+| Windows, 1,024 jobs | 4.000 | 4.500 | 0.200 |
+| Ubuntu, 1,024 jobs | 5.290 | 8.917 | 0.200 |
+| Windows, 16,384 jobs | 76.100 | 64.100 | 0.300 |
+| Ubuntu, 16,384 jobs | 85.173 | 85.598 | 0.311 |
+| Windows, 16,384 jobs across two rules | 77.600 | 93.200 | 0.300 |
+| Ubuntu, 16,384 jobs across two rules | 98.348 | 97.236 | 0.321 |
+
+Every rotation showed lower first-callback P99 in these six cases.
+The Windows 1,024-job ordered case had identical pooled whole-Poll
+medians of 4.5 us. Its paired median ratios were 1.048 and 1.078,
+with excess variation. The completed-wave tails also varied in the
+warm and unordered controls. The fixture measures synchronous
+dispatch after the APP enters Poll. Strict native wake and
+whole-wave tail acceptance remain open.
+
+Both hosts passed the modular and single-header xcron tests and
+the static and shared scheduler consumers. Ubuntu also passed the
+scripted-clock suite with ASan, leak detection and UBSan. The
+generated header and ordinary maturity checks passed. Ubuntu setup
+needed a missing setup script for the benchmark identity check and
+the shared test header for the modular run. Both inputs were checked
+on retry. The final archive verification matched the modified
+scheduler and generated header byte for byte on both hosts, and
+matched untouched inputs after line-ending normalization.
+
+The source, timings, test logs and independent receipts are under
+C:/XRT-results/service-extensions/xcron-first-callback-cf2d8fa4/.
