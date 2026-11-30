@@ -39941,3 +39941,42 @@ The Ubuntu TLS candidate continued alongside it.
 The old failure, the lease and clock receipts, and replacement
 startup replay are under
 D:/XRT-results/service-extensions/xmqtt-linux-tcp-clock-restart-bc6f01d2/.
+
+## 2026-11-30 Service extensions validate the Core currency update
+
+The 101ed8af archive had current xcron headers and three stale
+declaration headers. Independent Windows and Ubuntu generators
+produced identical xrpc, xredis and xmqtt declaration bytes.
+Each difference consisted of the three temporary currency feature
+guard blocks. The generated implementation headers matched.
+The concurrent Core commit 05743321 already contains those exact
+declarations. All four generated-header and ordinary maturity
+checks passed on that commit.
+
+Both native hosts built and ran one consumer of the four
+declaration-only headers linked with one selected Core and the
+four implementation headers. It checked a Cron recurrence,
+a JSON-RPC request, a byte-exact Redis PING command and an MQTT 5
+PINGREQ. With the base profile the currency feature remained
+absent after including the declarations. The currency profile
+preserved the feature and verified a fixed-point parse. The
+initial Ubuntu comparator looked up the manifests from its
+working directory. The corrected cross-platform replay resolves
+them inside the committed archive.
+
+Windows x64 and Ubuntu x64 independently rebuilt the Redis TLS,
+MQTT TCP and MQTT TLS mixed-load binaries from 05743321.
+All six executables matched the SHA-256 hashes of the verified
+live process images byte for byte, including the replacement
+Ubuntu TCP process. Source receipts bind the selected compiler
+inputs to that archive. The successful Ubuntu rebuild ran in the
+Redis guest on a separate CPU from the active Redis workload.
+This keeps the compiler load outside the MQTT endurance guest.
+Each running journal retains its original build and clock
+observer identities. Continuous duration and strict release
+checks remain pending.
+
+Native generation, consumer builds and active binary replay
+are under D:/XRT-results/service-extensions/
+service-declaration-currency-05743321/ and
+service-soak-core-equivalence-05743321/.
