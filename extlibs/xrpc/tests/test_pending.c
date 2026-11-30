@@ -56,6 +56,31 @@ static int rpcPendingModelFirst(rpcpendingmodel* Model)
 		(Model[Key].Deadline==Model[Best].Deadline && Model[Key].Token.Serial<Model[Best].Token.Serial)))Best=Key;
 	return Best;
 }
+#if defined(XRPC_PENDING_SINGLE_TEST)
+static uint32 rpcPendingCheckBranch(xrpcpending* P,uint32 Slot,uint32 Parent,size_t* Nodes)
+{
+	if(!Slot)return 0;
+	testRequire(Slot<=P->Config.MaxCalls,"pending tree slot range");
+	xrpcpendingentry* E=xrpcPendingEntry(P,Slot);
+	testRequire(E->Serial && E->Parent==Parent && (!E->Left || E->Left!=E->Right),"pending tree parent and children");
+	++*Nodes;
+	uint32 L=rpcPendingCheckBranch(P,E->Left,Slot,Nodes),R=rpcPendingCheckBranch(P,E->Right,Slot,Nodes);
+	testRequire(E->Height==1u+(L>R?L:R) && L<=R+1u && R<=L+1u,"pending AVL height and balance");
+	return E->Height;
+}
+
+static void rpcPendingCheckSlots(xrpcpending* P)
+{
+	size_t Nodes=0,Free=0;
+	(void)rpcPendingCheckBranch(P,P->Root,0,&Nodes);
+	for(uint32 Slot=P->Free;Slot;Slot=xrpcPendingEntry(P,Slot)->NextFree){
+		testRequire(Slot<=P->Config.MaxCalls && ++Free<=P->Config.MaxCalls &&
+			!xrpcPendingEntry(P,Slot)->Serial,"pending free-slot link");
+	}
+	testRequire(Nodes==P->Count && Nodes+Free==P->Config.MaxCalls,"pending slot accounting");
+}
+#endif
+
 static void testRpcPendingModel(void)
 {
 	xrpcpending* P=rpcPendingNew(127);rpcpendingmodel Model[257]={0};uint32 State=0x713851u;size_t Count=0;
@@ -81,6 +106,9 @@ static void testRpcPendingModel(void)
 		else if(Operation>=3)testRequire(!memcmp(&Call,&Before,sizeof(Call)),"model missing changed output");
 		xrpcpendinginfo Info=rpcPendingGet(P);int Best=rpcPendingModelFirst(Model);
 		testRequire(Info.Count==Count && Info.Capacity==127 && Info.NextDeadline==(Best<0?UINT64_MAX:Model[Best].Deadline),"model table info");
+#if defined(XRPC_PENDING_SINGLE_TEST)
+		rpcPendingCheckSlots(P);
+#endif
 	}
 	xrpcPendingDestroy(P);
 }

@@ -42013,3 +42013,47 @@ The Ubuntu xcron cohorts were still running.
 The canonical input, candidate patch, raw traces, functional fixtures and
 independent replays are under
 C:/XRT-results/service-extensions/xredis-tcp-bursts-5c378604/.
+
+## 2026-12-01 xrpc retires pending IDs from their known slots
+
+The pending AVL tree reuses each empty-slot link for the parent of an
+occupied slot. A response now finds its slot by ID once. Cancellation and
+expiry already have the slot. Removal preserves live token slots and
+rebalances upward until the subtree height stabilizes. The deadline heap
+and public API are unchanged. Recorded allocation sizes match both controls.
+
+Six balanced rotations ran against two identical d1721c8e controls on
+Windows x64 and Ubuntu x64 QEMU/WHPX. Each host measured four response
+depths, cancellation and expiry at depth 1,024, plus serial and
+four-producer in-memory Duplex. Replay matched 75.6 million pending cycles,
+8.208 million Duplex calls, and the original source and executable receipts.
+The Ubuntu allowance shared one vCPU with a mixed-load worker.
+
+| Host and profile | Paired throughput ratios against stock A and B | Both meet repeatability |
+| --- | --- | --- |
+| Windows response depth 1 | 1.044 / 1.099 | Yes |
+| Ubuntu response depth 1,024 | 1.052 / 1.033 | Yes |
+| Ubuntu response depth 4,096 | 1.064 / 1.054 | Yes |
+| Ubuntu cancellation depth 1,024 | 1.046 / 1.024 | Yes |
+| Windows serial Duplex | 1.004 / 1.019 | Yes |
+| Ubuntu serial Duplex | 1.000 / 1.019 | Yes |
+
+The four-producer P99 and P99.9 ratios exceeded the variation limits on
+both hosts, including the identical controls. The Windows candidate P99
+ratios were 1.123 and 1.153. These measurements leave the concurrent tail
+question open. They do not establish the strict TCP latency gate.
+
+Both hosts passed generated-header checks, modular tests, pending and
+Duplex single-header tests, static and shared SDK verification, runnable
+examples, and 37 TCP plus 10 stdio peer cases per host. The pending model
+also checks parent links, AVL heights and live/free slot counts after each
+operation. Ubuntu passed the ASan and UBSan pending build with leak
+detection. Ordinary maturity passed on both hosts and strict maturity
+still rejected the developing modules.
+
+All eight mixed-load prefixes passed replay. Redis TLS reached 55.62–55.63
+awake hours, Redis TCP 4.30 hours and MQTT 4.74–4.78 hours. The Ubuntu xcron
+cohorts were still running after ten completed rotations.
+
+The frozen source, overlay, native reports and independent replay are under
+C:/XRT-results/service-extensions/xrpc-pending-parent-d1721c8e/.

@@ -7,7 +7,8 @@ typedef struct xrpcpendingentry {
 	size_t KeyBytes;
 	uint64 Serial, Deadline;
 	ptr User;
-	uint32 Left, Right, Height, HeapIndex, NextFree;
+	uint32 Left, Right, Height, HeapIndex;
+	union { uint32 Parent, NextFree; }; /* Live tree link or free-slot link. */
 } xrpcpendingentry;
 struct xrpcpending {
 	xrpcpendingconfig Config;
@@ -38,7 +39,10 @@ static uint32 xrpcPendingRotate(xrpcpending* P,uint32 Root,bool Left)
 {
 	xrpcpendingentry* E=xrpcPendingEntry(P,Root);uint32 Next=Left?E->Right:E->Left;
 	xrpcpendingentry* N=xrpcPendingEntry(P,Next);
-	if(Left){E->Right=N->Left;N->Left=Root;}else{E->Left=N->Right;N->Right=Root;}
+	uint32 Between=Left?N->Left:N->Right;
+	if(Left){E->Right=Between;N->Left=Root;}else{E->Left=Between;N->Right=Root;}
+	if(Between)xrpcPendingEntry(P,Between)->Parent=Root;
+	N->Parent=E->Parent;E->Parent=Next;
 	xrpcPendingHeightSet(P,Root);xrpcPendingHeightSet(P,Next);return Next;
 }
 static uint32 xrpcPendingBalance(xrpcpending* P,uint32 Root)
@@ -59,7 +63,7 @@ static uint32 xrpcPendingBalance(xrpcpending* P,uint32 Root)
 }
 /* A duplicate leaves the path and the free slot untouched. Publish the slot
  * at the missing child, then rebalance only the path that changed. */
-static bool xrpcPendingTreeInsert(xrpcpending* P,uint32* Link,const xrpcpendingentry* Entry)
+static bool xrpcPendingTreeInsert(xrpcpending* P,uint32* Link,uint32 Parent,const xrpcpendingentry* Entry)
 {
 	uint32 Root=*Link;
 	if(!Root){
@@ -67,6 +71,7 @@ static bool xrpcPendingTreeInsert(xrpcpending* P,uint32* Link,const xrpcpendinge
 		xrpcpendingentry* E=xrpcPendingEntry(P,Slot);
 		P->Free=E->NextFree;
 		*E=*Entry;
+		E->Parent=Parent;
 		memcpy(xrpcPendingKey(P,Slot),xrpcPendingScratch(P),Entry->KeyBytes);
 		*Link=Slot;
 		return true;
@@ -74,31 +79,49 @@ static bool xrpcPendingTreeInsert(xrpcpending* P,uint32* Link,const xrpcpendinge
 	int Order=xrpcPendingCompare(P,xrpcPendingScratch(P),Entry->KeyBytes,Root);
 	if(!Order)return false;
 	xrpcpendingentry* E=xrpcPendingEntry(P,Root);
-	if(!xrpcPendingTreeInsert(P,Order<0?&E->Left:&E->Right,Entry))return false;
+	if(!xrpcPendingTreeInsert(P,Order<0?&E->Left:&E->Right,Root,Entry))return false;
 	*Link=xrpcPendingBalance(P,Root);
 	return true;
 }
 static uint32 xrpcPendingExtractMin(xrpcpending* P,uint32 Root,uint32* Min)
 {
 	xrpcpendingentry* E=xrpcPendingEntry(P,Root);
-	if(!E->Left){*Min=Root;return E->Right;}
+	if(!E->Left){
+		if(E->Right)xrpcPendingEntry(P,E->Right)->Parent=E->Parent;
+		*Min=Root;return E->Right;
+	}
 	E->Left=xrpcPendingExtractMin(P,E->Left,Min);return xrpcPendingBalance(P,Root);
 }
-/* Structural transplantation keeps each live token bound to its original slot. */
-static uint32 xrpcPendingTreeRemove(xrpcpending* P,uint32 Root,uint32 Slot)
+static uint32* xrpcPendingTreeLink(xrpcpending* P,uint32 Parent,uint32 Child)
 {
-	xrpcpendingentry* E=xrpcPendingEntry(P,Root);
-	if(Root==Slot){
-		if(!E->Left)return E->Right;
-		if(!E->Right)return E->Left;
+	if(!Parent)return &P->Root;
+	xrpcpendingentry* E=xrpcPendingEntry(P,Parent);
+	return E->Left==Child?&E->Left:&E->Right;
+}
+/* Structural transplantation keeps each live token bound to its original slot. */
+static void xrpcPendingTreeRemove(xrpcpending* P,uint32 Slot)
+{
+	xrpcpendingentry* E=xrpcPendingEntry(P,Slot);
+	uint32 Parent=E->Parent,Replacement=E->Left?E->Left:E->Right;
+	if(E->Left && E->Right){
 		uint32 Next=0,Right=xrpcPendingExtractMin(P,E->Right,&Next);
 		xrpcpendingentry* N=xrpcPendingEntry(P,Next);N->Left=E->Left;N->Right=Right;
-		return xrpcPendingBalance(P,Next);
+		N->Parent=Parent;
+		xrpcPendingEntry(P,N->Left)->Parent=Next;
+		if(Right)xrpcPendingEntry(P,Right)->Parent=Next;
+		Replacement=xrpcPendingBalance(P,Next);
 	}
-	if(xrpcPendingCompare(P,xrpcPendingKey(P,Slot),xrpcPendingEntry(P,Slot)->KeyBytes,Root)<0)
-		E->Left=xrpcPendingTreeRemove(P,E->Left,Slot);
-	else E->Right=xrpcPendingTreeRemove(P,E->Right,Slot);
-	return xrpcPendingBalance(P,Root);
+	else if(Replacement)xrpcPendingEntry(P,Replacement)->Parent=Parent;
+	*xrpcPendingTreeLink(P,Parent,Slot)=Replacement;
+	/* The caller already has the slot. Repair its ancestors by their links. */
+	while(Parent){
+		E=xrpcPendingEntry(P,Parent);
+		uint32 Above=E->Parent,Height=E->Height;
+		uint32 Balanced=xrpcPendingBalance(P,Parent);
+		*xrpcPendingTreeLink(P,Above,Parent)=Balanced;
+		if(xrpcPendingEntry(P,Balanced)->Height==Height)break;
+		Parent=Above;
+	}
 }
 static uint32 xrpcPendingFind(xrpcpending* P,size_t Bytes)
 {
@@ -195,8 +218,8 @@ XRPC_API xrpcpendingstatus xrpcPendingInsert(xrpcpending* P,xstrview Id,uint64 D
 		if(!Slot)return XRPC_PENDING_FULL;
 		return xrpcPendingReport(XERR_RANGE,XRPC_PENDING_LIMIT,"RPC pending serial exhausted");
 	}
-	xrpcpendingentry Entry={Bytes,P->Serial+1u,Deadline,User,0,0,1,0,0};
-	if(!xrpcPendingTreeInsert(P,&P->Root,&Entry))return XRPC_PENDING_DUPLICATE;
+	xrpcpendingentry Entry={.KeyBytes=Bytes,.Serial=P->Serial+1u,.Deadline=Deadline,.User=User,.Height=1};
+	if(!xrpcPendingTreeInsert(P,&P->Root,0,&Entry))return XRPC_PENDING_DUPLICATE;
 	P->Serial=Entry.Serial;
 	++P->Count;xrpcPendingHeapUp(P,P->Count-1u,Slot);
 	*Token=(xrpcpendingtoken){Entry.Serial,(size_t)Slot-1u};return XRPC_PENDING_OK;
@@ -205,7 +228,7 @@ static xrpcpendingstatus xrpcPendingTake(xrpcpending* P,uint32 Slot,xrpcpendingc
 {
 	xrpcpendingentry* E=xrpcPendingEntry(P,Slot);
 	xrpcpendingcall Value={{E->Serial,(size_t)Slot-1u},E->Deadline,E->User};
-	P->Root=xrpcPendingTreeRemove(P,P->Root,Slot);
+	xrpcPendingTreeRemove(P,Slot);
 	size_t Index=E->HeapIndex;uint32 Last=xrpcPendingHeap(P)[--P->Count];
 	if(Index<P->Count){
 		if(Index && xrpcPendingBefore(P,Last,xrpcPendingHeap(P)[(Index-1u)/2u]))xrpcPendingHeapUp(P,Index,Last);

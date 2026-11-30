@@ -5,4 +5,5 @@
 #include "../../../../single/xrt.h"
 #define XRPC_IMPLEMENTATION
 #include "../../../../single/extlibs/xrpc.h"
+#define XRPC_PENDING_SINGLE_TEST
 #include "../test_pending.c"

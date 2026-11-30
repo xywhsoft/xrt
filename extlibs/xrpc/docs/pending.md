@@ -52,19 +52,18 @@ successful JSON/error-reference bookkeeping can still synchronize in XRT.
 
 An AVL comparison tree provides worst-case logarithmic search depth independently
 of attacker-chosen hash collisions. Each comparison can scan a common key prefix.
-The private tree uses 32-bit slot links, keeping keys and tokens in the fixed
-slot layout; this is a memory-layout choice, not a measured speed advantage over
-the public XRT pointer-node AVL. No shared runtime is added. Removal transplants
-nodes structurally so live token slots never change. A binary
-min-heap provides logarithmic deadline insertion/removal; tokens check a slot in
-constant time before normal tree/heap removal. Tree mutations recurse only to AVL
-height. Success does no per-operation ordinary allocation. `Insert`/`TakeId`
-independently validate/canonicalize the ID once per call, copy on insert and compare
-keys along the tree path. Insert first searches for a duplicate, then makes a
-second tree traversal for insertion. TakeId searches, then traverses again for
-structural removal. Token/expiry removal skips the initial ID search but still
-traverses the comparison tree to remove its known slot. Cancellation/expiry do
-not parse a raw ID. These passes are included in the benchmark.
+The private tree uses 32-bit slot links. A live slot stores its parent in the
+same field that links an empty slot into the free list. Removal transplants nodes
+structurally and preserves each live token's slot. A binary min-heap provides
+logarithmic deadline insertion and removal. Successful mutations use the storage
+reserved at construction.
+
+`Insert` and `TakeId` each validate and canonicalize their raw ID once. Insert
+checks for duplicates as it walks the insertion path and copies the key into
+the new slot. `TakeId` finds the slot by key once. Token and expiry removal
+already have the slot. All removal paths rebalance through the parent links
+and stop when the subtree height stabilizes. The benchmark includes the tree
+and heap mutations.
 
 Run the documented [build commands](../README.md) with suite `xrpc_pending` to
 execute the example. It demonstrates one response winning over stale cancellation
