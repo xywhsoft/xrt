@@ -70,6 +70,13 @@ static inline bool __xrtNumberWriteResult(
 
 #endif
 
+#if defined(XRT_FEATURE_NUMBER_INTEGER)
+bool __xrtNumberDigit(uint8 iByte, uint32* pValue);
+bool __xrtNumberTrim(xstrview Text, uint32 iFlags, xstrview* pTrimmed, cstr sOperation);
+bool __xrtNumberBasePrefix(xstrview Text, size_t* pPosition, uint32* pBase,
+	uint32 iFlags, cstr sOperation);
+bool __xrtNumberWriteConfig(uint32 iBase, uint32 iFlags, size_t* pPrefixSize, cstr sOperation);
+#endif
 
 
 #if defined(XRT_FEATURE_NUMBER_FLOAT)

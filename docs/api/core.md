@@ -231,6 +231,38 @@ typedef int64 xcurrency;
 文本转换、舍入和算术接口见[货币金额](currency.md)。
 
 
+### `xint128`
+
+有符号 128 位补码整数。两个字的次序为低字在前。
+
+```c
+typedef struct xint128 {
+	uint64 Low;
+	uint64 High;
+} xint128;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `Low` | `uint64` | 低 64 位 |
+| `High` | `uint64` | 高 64 位，最高位是符号位 |
+
+### `xuint128`
+
+无符号 128 位整数。
+
+```c
+typedef struct xuint128 {
+	uint64 Low;
+	uint64 High;
+} xuint128;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `Low` | `uint64` | 低 64 位 |
+| `High` | `uint64` | 高 64 位 |
+
 ### `xrtprogressproc`
 
 返回 false 请求取消。实现不得在回调返回后继续保存 pProgress 或 pUserData。

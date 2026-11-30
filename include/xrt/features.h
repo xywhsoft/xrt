@@ -4208,6 +4208,16 @@
 #endif
 #endif
 
+/* int128 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_INT128)
+#ifndef XRT_FEATURE_INT128
+#define XRT_FEATURE_INT128
+#endif
+#ifndef XRT_MODULE_NUMBER_INTEGER
+#define XRT_MODULE_NUMBER_INTEGER
+#endif
+#endif
+
 /* number_integer 及其直接依赖。 */
 #if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_INTEGER)
 #ifndef XRT_FEATURE_NUMBER_INTEGER

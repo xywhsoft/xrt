@@ -88,6 +88,19 @@ typedef int64 xcurrency;
 
 
 
+/* 低字在前。整数的位布局不随编译器原生宽整数支持变化。 */
+typedef struct xint128 {
+	uint64 Low;
+	uint64 High;
+} xint128;
+
+typedef struct xuint128 {
+	uint64 Low;
+	uint64 High;
+} xuint128;
+
+
+
 /* 解析器、压缩器与归档器共用的资源边界。零值表示不限制对应项目。 */
 #define XRT_RESOURCE_LIMITS_VERSION 1u
 #define XRT_RESOURCE_ALLOW_SYMLINKS 0x00000001u

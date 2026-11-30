@@ -3,7 +3,7 @@
 此文件由 `tools/generate_example_index.py` 从 `config/modules.json` 生成，
 不要手工维护第二份示例清单。构建器会按所属模块的真实依赖闭包编译并运行示例。
 
-当前共登记 `425` 个可运行示例。
+当前共登记 `426` 个可运行示例。
 
 ## asn1 (5)
 
@@ -363,11 +363,12 @@
 - [network/udp_send_tour](../examples/network/udp_send_tour/main.c) - `net_udp`
 - [network/udp_sync](../examples/network/udp_sync/main.c) - `net_udp_sync`
 
-## number (5)
+## number (6)
 
 - [number/currency](../examples/number/currency/main.c) - `currency`
 - [number/float](../examples/number/float/main.c) - `number_float`
 - [number/format](../examples/number/format/main.c) - `number_format`
+- [number/int128](../examples/number/int128/main.c) - `int128`
 - [number/integer](../examples/number/integer/main.c) - `number_integer`
 - [number/variants](../examples/number/variants/main.c) - `number_format`
 

@@ -42,7 +42,7 @@ static const char __xrtNumberDigits100[200] = {
 
 
 /* 校验输出基数和标志，并计算可选前缀长度。 */
-static bool __xrtNumberWriteConfig(
+bool __xrtNumberWriteConfig(
 	uint32 iBase,
 	uint32 iFlags,
 	size_t* pPrefixSize,
@@ -280,7 +280,7 @@ XRT_API str xrtIntString(int64 iValue, uint32 iBase, uint32 iFlags)
 
 
 /* 把 ASCII 数字转换为 0 到 35 的值。 */
-static bool __xrtNumberDigit(uint8 iByte, uint32* pValue)
+bool __xrtNumberDigit(uint8 iByte, uint32* pValue)
 {
 	if ( (iByte >= (uint8)'0') && (iByte <= (uint8)'9') ) {
 		*pValue = (uint32)(iByte - (uint8)'0');
@@ -300,7 +300,7 @@ static bool __xrtNumberDigit(uint8 iByte, uint32* pValue)
 
 
 /* 根据解析标志裁剪两端 ASCII 空白。 */
-static bool __xrtNumberTrim(
+bool __xrtNumberTrim(
 	xstrview Text,
 	uint32 iFlags,
 	xstrview* pTrimmed,
@@ -338,7 +338,7 @@ static bool __xrtNumberTrim(
 
 
 /* 识别可选进制前缀，并完成自动基数选择。 */
-static bool __xrtNumberBasePrefix(
+bool __xrtNumberBasePrefix(
 	xstrview Text,
 	size_t* pPosition,
 	uint32* pBase,

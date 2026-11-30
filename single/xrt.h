@@ -4261,6 +4261,16 @@
 #endif
 #endif
 
+/* int128 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_INT128)
+#ifndef XRT_FEATURE_INT128
+#define XRT_FEATURE_INT128
+#endif
+#ifndef XRT_MODULE_NUMBER_INTEGER
+#define XRT_MODULE_NUMBER_INTEGER
+#endif
+#endif
+
 /* number_integer 及其直接依赖。 */
 #if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_INTEGER)
 #ifndef XRT_FEATURE_NUMBER_INTEGER
@@ -5178,6 +5188,19 @@ typedef int64 xtime;
 
 /* 货币金额的底层有符号整数，每单位包含 10000 个最小单位。 */
 typedef int64 xcurrency;
+
+
+
+/* 低字在前。整数的位布局不随编译器原生宽整数支持变化。 */
+typedef struct xint128 {
+	uint64 Low;
+	uint64 High;
+} xint128;
+
+typedef struct xuint128 {
+	uint64 Low;
+	uint64 High;
+} xuint128;
 
 
 
@@ -20575,6 +20598,88 @@ XRT_EXTERN_C_END
 
 #endif
 
+#endif
+
+
+/* ========================================================================== */
+/* public: include/xrt/int128.h */
+/* ========================================================================== */
+
+#ifndef XRT_INT128_H
+#define XRT_INT128_H
+
+
+#if defined(XRT_FEATURE_INT128) && !defined(XRT_FEATURE_NUMBER_INTEGER)
+	#error "XRT_FEATURE_INT128 requires XRT_FEATURE_NUMBER_INTEGER"
+#endif
+
+#define XRT_INT128_TEXT_CAPACITY 132u
+
+#if defined(XRT_FEATURE_INT128)
+
+/* 受检运算返回状态，失败时保留输出。 */
+typedef enum xint128status {
+	XINT128_OK = 0,
+	XINT128_INVALID_ARGUMENT,
+	XINT128_OVERFLOW,
+	XINT128_DIVISION_BY_ZERO,
+	XINT128_INVALID_SHIFT
+} xint128status;
+
+XRT_EXTERN_C_BEGIN
+
+/* 比较的两个输入均须非空，结果为 -1、0 或 1。 */
+XRT_API int32 xrtInt128Compare(const xint128* pLeft, const xint128* pRight);
+XRT_API int32 xrtUInt128Compare(const xuint128* pLeft, const xuint128* pRight);
+
+XRT_API xint128status xrtInt128Add(const xint128* pLeft, const xint128* pRight, xint128* pResult);
+XRT_API xint128status xrtInt128Sub(const xint128* pLeft, const xint128* pRight, xint128* pResult);
+XRT_API xint128status xrtInt128Mul(const xint128* pLeft, const xint128* pRight, xint128* pResult);
+XRT_API xint128status xrtInt128Neg(const xint128* pValue, xint128* pResult);
+XRT_API xint128status xrtUInt128Add(const xuint128* pLeft, const xuint128* pRight, xuint128* pResult);
+XRT_API xint128status xrtUInt128Sub(const xuint128* pLeft, const xuint128* pRight, xuint128* pResult);
+XRT_API xint128status xrtUInt128Mul(const xuint128* pLeft, const xuint128* pRight, xuint128* pResult);
+
+/* 商向零截断。商和余数至少请求一项，两个输出不得重叠。 */
+XRT_API xint128status xrtInt128DivRem(const xint128* pLeft, const xint128* pRight,
+	xint128* pQuotient, xint128* pRemainder);
+XRT_API xint128status xrtUInt128DivRem(const xuint128* pLeft, const xuint128* pRight,
+	xuint128* pQuotient, xuint128* pRemainder);
+
+/* 移位计数须在 0..127 内。有符号左移要求非负，右移保留符号。 */
+XRT_API xint128status xrtInt128ShiftLeft(const xint128* pValue, uint64 iBits, xint128* pResult);
+XRT_API xint128status xrtInt128ShiftRight(const xint128* pValue, uint64 iBits, xint128* pResult);
+XRT_API xint128status xrtUInt128ShiftLeft(const xuint128* pValue, uint64 iBits, xuint128* pResult);
+XRT_API xint128status xrtUInt128ShiftRight(const xuint128* pValue, uint64 iBits, xuint128* pResult);
+
+XRT_API xint128status xrtInt128And(const xint128* pLeft, const xint128* pRight, xint128* pResult);
+XRT_API xint128status xrtInt128Or(const xint128* pLeft, const xint128* pRight, xint128* pResult);
+XRT_API xint128status xrtInt128Xor(const xint128* pLeft, const xint128* pRight, xint128* pResult);
+XRT_API xint128status xrtInt128Not(const xint128* pValue, xint128* pResult);
+XRT_API xint128status xrtUInt128And(const xuint128* pLeft, const xuint128* pRight, xuint128* pResult);
+XRT_API xint128status xrtUInt128Or(const xuint128* pLeft, const xuint128* pRight, xuint128* pResult);
+XRT_API xint128status xrtUInt128Xor(const xuint128* pLeft, const xuint128* pRight, xuint128* pResult);
+XRT_API xint128status xrtUInt128Not(const xuint128* pValue, xuint128* pResult);
+
+XRT_API xint128status xrtInt128FromInt64(int64 iValue, xint128* pResult);
+XRT_API xint128status xrtInt128ToInt64(const xint128* pValue, int64* pResult);
+XRT_API xint128status xrtUInt128FromUInt64(uint64 iValue, xuint128* pResult);
+XRT_API xint128status xrtUInt128ToUInt64(const xuint128* pValue, uint64* pResult);
+XRT_API xint128status xrtInt128FromUInt128(const xuint128* pValue, xint128* pResult);
+XRT_API xint128status xrtUInt128FromInt128(const xint128* pValue, xuint128* pResult);
+
+/* 沿用 number.h 的基数、标志、缓冲区与错误契约。 */
+XRT_API bool xrtInt128Parse(xstrview Text, uint32 iBase, uint32 iFlags, xint128* pValue);
+XRT_API bool xrtUInt128Parse(xstrview Text, uint32 iBase, uint32 iFlags, xuint128* pValue);
+XRT_API bool xrtInt128Write(const xint128* pValue, uint32 iBase,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize, uint32 iFlags);
+XRT_API bool xrtUInt128Write(const xuint128* pValue, uint32 iBase,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize, uint32 iFlags);
+XRT_API str xrtInt128String(const xint128* pValue, uint32 iBase, uint32 iFlags);
+XRT_API str xrtUInt128String(const xuint128* pValue, uint32 iBase, uint32 iFlags);
+
+XRT_EXTERN_C_END
+#endif
 #endif
 
 
@@ -51581,6 +51686,13 @@ static inline bool __xrtNumberWriteResult(
 
 #endif
 
+#if defined(XRT_FEATURE_NUMBER_INTEGER)
+bool __xrtNumberDigit(uint8 iByte, uint32* pValue);
+bool __xrtNumberTrim(xstrview Text, uint32 iFlags, xstrview* pTrimmed, cstr sOperation);
+bool __xrtNumberBasePrefix(xstrview Text, size_t* pPosition, uint32* pBase,
+	uint32 iFlags, cstr sOperation);
+bool __xrtNumberWriteConfig(uint32 iBase, uint32 iFlags, size_t* pPrefixSize, cstr sOperation);
+#endif
 
 
 #if defined(XRT_FEATURE_NUMBER_FLOAT)
@@ -51609,6 +51721,165 @@ size_t __xrtNumberFloatFormat(
 
 #endif
 
+#endif
+#endif
+
+
+/* ========================================================================== */
+/* internal: src/internal/xrt_int128.h */
+/* ========================================================================== */
+
+#if defined(XRT_FEATURE_INT128)
+#ifndef XRT_INTERNAL_INT128_H
+#define XRT_INTERNAL_INT128_H
+
+
+#if defined(XRT_FEATURE_INT128)
+
+/* _BitInt is enabled by a build that has verified its arithmetic and linkage. */
+#if !defined(XRT_INT128_FORCE_PORTABLE)
+	#if defined(__SIZEOF_INT128__) && (__SIZEOF_INT128__ == 16)
+		typedef unsigned __int128 xrt_native_uint128;
+		#define XRT_INTERNAL_NATIVE_UINT128
+	#elif defined(XRT_INT128_USE_BITINT) && defined(__BITINT_MAXWIDTH__) && (__BITINT_MAXWIDTH__ >= 128)
+		typedef unsigned _BitInt(128) xrt_native_uint128;
+		#define XRT_INTERNAL_NATIVE_UINT128
+	#endif
+#endif
+
+#define XRT_INT128_SIGN (UINT64_C(1) << 63u)
+
+static inline xuint128 __xrtWideBits(xint128 Value)
+{
+	return (xuint128){ Value.Low, Value.High };
+}
+
+static inline xint128 __xrtWideSigned(xuint128 Value)
+{
+	return (xint128){ Value.Low, Value.High };
+}
+
+static inline bool __xrtWideNegative(xuint128 Value)
+{
+	return (Value.High & XRT_INT128_SIGN) != 0;
+}
+
+static inline bool __xrtWideZero(xuint128 Value)
+{
+	return (Value.Low | Value.High) == 0;
+}
+
+static inline int32 __xrtWideCompare(xuint128 Left, xuint128 Right)
+{
+	if ( Left.High != Right.High ) {
+		return Left.High < Right.High ? -1 : 1;
+	}
+	return (Left.Low > Right.Low) - (Left.Low < Right.Low);
+}
+
+#if defined(XRT_INTERNAL_NATIVE_UINT128)
+static inline xrt_native_uint128 __xrtWideNative(xuint128 Value)
+{
+	return ((xrt_native_uint128)Value.High << 64u) | Value.Low;
+}
+
+static inline xuint128 __xrtWideSplit(xrt_native_uint128 Value)
+{
+	return (xuint128){ (uint64)Value, (uint64)(Value >> 64u) };
+}
+#endif
+
+static inline xuint128 __xrtWideAdd(xuint128 Left, xuint128 Right)
+{
+	#if defined(XRT_INTERNAL_NATIVE_UINT128)
+		return __xrtWideSplit(__xrtWideNative(Left) + __xrtWideNative(Right));
+	#else
+		uint64 iLow = Left.Low + Right.Low;
+		return (xuint128){ iLow, Left.High + Right.High + (iLow < Left.Low) };
+	#endif
+}
+
+static inline xuint128 __xrtWideSub(xuint128 Left, xuint128 Right)
+{
+	#if defined(XRT_INTERNAL_NATIVE_UINT128)
+		return __xrtWideSplit(__xrtWideNative(Left) - __xrtWideNative(Right));
+	#else
+		return (xuint128){ Left.Low - Right.Low, Left.High - Right.High - (Left.Low < Right.Low) };
+	#endif
+}
+
+static inline xuint128 __xrtWideNeg(xuint128 Value)
+{
+	return __xrtWideSub((xuint128){ 0, 0 }, Value);
+}
+
+static inline xuint128 __xrtWideMagnitude(xuint128 Value)
+{
+	return __xrtWideNegative(Value) ? __xrtWideNeg(Value) : Value;
+}
+
+static inline xuint128 __xrtWideSignedLimit(bool bNegative)
+{
+	return bNegative ? (xuint128){ 0, XRT_INT128_SIGN } :
+		(xuint128){ UINT64_MAX, XRT_INT128_SIGN - 1u };
+}
+
+/* Internal shifts take a validated count in 0..127. */
+static inline xuint128 __xrtWideLeft(xuint128 Value, uint32 iBits)
+{
+	#if defined(XRT_INTERNAL_NATIVE_UINT128)
+		return __xrtWideSplit(__xrtWideNative(Value) << iBits);
+	#else
+		if ( iBits == 0 ) return Value;
+		if ( iBits >= 64u ) return (xuint128){ 0, Value.Low << (iBits - 64u) };
+		return (xuint128){ Value.Low << iBits, (Value.High << iBits) | (Value.Low >> (64u - iBits)) };
+	#endif
+}
+
+static inline xuint128 __xrtWideRight(xuint128 Value, uint32 iBits)
+{
+	#if defined(XRT_INTERNAL_NATIVE_UINT128)
+		return __xrtWideSplit(__xrtWideNative(Value) >> iBits);
+	#else
+		if ( iBits == 0 ) return Value;
+		if ( iBits >= 64u ) return (xuint128){ Value.High >> (iBits - 64u), 0 };
+		return (xuint128){ (Value.Low >> iBits) | (Value.High << (64u - iBits)), Value.High >> iBits };
+	#endif
+}
+
+static inline xuint128 __xrtWideMul64(uint64 iLeft, uint64 iRight)
+{
+	#if defined(XRT_INTERNAL_NATIVE_UINT128)
+		return __xrtWideSplit((xrt_native_uint128)iLeft * iRight);
+	#else
+		uint64 iLeftLow = (uint32)iLeft, iLeftHigh = iLeft >> 32u;
+		uint64 iRightLow = (uint32)iRight, iRightHigh = iRight >> 32u;
+		uint64 iLow = iLeftLow * iRightLow;
+		uint64 iMiddle = iLeftHigh * iRightLow + (iLow >> 32u);
+		uint64 iCross = iLeftLow * iRightHigh + (uint32)iMiddle;
+		return (xuint128){ (iCross << 32u) | (uint32)iLow,
+			iLeftHigh * iRightHigh + (iMiddle >> 32u) + (iCross >> 32u) };
+	#endif
+}
+
+/* Full 128 by 64 product. The return value holds bits 128..191. */
+static inline uint64 __xrtWideMulWord(xuint128 Value, uint64 iFactor, xuint128* pLow)
+{
+	xuint128 Low = __xrtWideMul64(Value.Low, iFactor);
+	xuint128 High = __xrtWideMul64(Value.High, iFactor);
+	pLow->Low = Low.Low;
+	pLow->High = Low.High + High.Low;
+	return High.High + (pLow->High < Low.High);
+}
+
+/* Divide (High:Low) by Word with High < Word. Only the quotient's low word fits. */
+uint64 __xrtWideDivWord(uint64 iHigh, uint64 iLow, uint64 iWord, uint64* pRemainder);
+void __xrtWideDivide(xuint128 Left, xuint128 Right, xuint128* pQuotient, xuint128* pRemainder);
+bool __xrtWideMultiply(xuint128 Left, xuint128 Right, xuint128* pProduct);
+bool __xrtWideAppendDigit(xuint128* pValue, uint32 iBase, uint32 iDigit, xuint128 Limit);
+char* __xrtWideDigits(xuint128 Value, uint32 iBase, bool bUpper, char* sEnd);
+
+#endif
 #endif
 #endif
 
@@ -142194,7 +142465,7 @@ static const char __xrtNumberDigits100[200] = {
 
 
 /* 校验输出基数和标志，并计算可选前缀长度。 */
-static bool __xrtNumberWriteConfig(
+bool __xrtNumberWriteConfig(
 	uint32 iBase,
 	uint32 iFlags,
 	size_t* pPrefixSize,
@@ -142432,7 +142703,7 @@ XRT_API str xrtIntString(int64 iValue, uint32 iBase, uint32 iFlags)
 
 
 /* 把 ASCII 数字转换为 0 到 35 的值。 */
-static bool __xrtNumberDigit(uint8 iByte, uint32* pValue)
+bool __xrtNumberDigit(uint8 iByte, uint32* pValue)
 {
 	if ( (iByte >= (uint8)'0') && (iByte <= (uint8)'9') ) {
 		*pValue = (uint32)(iByte - (uint8)'0');
@@ -142452,7 +142723,7 @@ static bool __xrtNumberDigit(uint8 iByte, uint32* pValue)
 
 
 /* 根据解析标志裁剪两端 ASCII 空白。 */
-static bool __xrtNumberTrim(
+bool __xrtNumberTrim(
 	xstrview Text,
 	uint32 iFlags,
 	xstrview* pTrimmed,
@@ -142490,7 +142761,7 @@ static bool __xrtNumberTrim(
 
 
 /* 识别可选进制前缀，并完成自动基数选择。 */
-static bool __xrtNumberBasePrefix(
+bool __xrtNumberBasePrefix(
 	xstrview Text,
 	size_t* pPosition,
 	uint32* pBase,
@@ -142684,6 +142955,515 @@ XRT_API bool xrtIntParse(xstrview Text, uint32 iBase,
 
 #undef XRT_NUMBER_WRITE_FLAGS
 #undef XRT_NUMBER_PARSE_FLAGS
+
+#endif
+#endif
+
+
+/* ========================================================================== */
+/* source: src/text/int128.c */
+/* ========================================================================== */
+
+#if defined(XRT_FEATURE_INT128)
+
+#if defined(XRT_FEATURE_INT128)
+
+/* clang-cl needs an explicitly verified runtime for native wide division. */
+#if defined(XRT_INTERNAL_NATIVE_UINT128) && (!defined(_MSC_VER) || defined(XRT_INT128_NATIVE_DIVISION))
+	#define XRT_INTERNAL_NATIVE_WIDE_DIVISION
+#endif
+
+uint64 __xrtWideDivWord(uint64 iHigh, uint64 iLow, uint64 iWord, uint64* pRemainder)
+{
+	if ( iHigh == 0 ) {
+		*pRemainder = iLow % iWord;
+		return iLow / iWord;
+	}
+	if ( iWord <= UINT32_MAX ) {
+		uint64 iTop = (iHigh << 32u) | (iLow >> 32u);
+		uint64 iBottom = ((iTop % iWord) << 32u) | (uint32)iLow;
+		*pRemainder = iBottom % iWord;
+		return ((iTop / iWord) << 32u) | (iBottom / iWord);
+	}
+	#if defined(XRT_INTERNAL_NATIVE_WIDE_DIVISION)
+		xrt_native_uint128 Dividend = __xrtWideNative((xuint128){ iLow, iHigh });
+		*pRemainder = (uint64)(Dividend % iWord);
+		return (uint64)(Dividend / iWord);
+	#else
+		uint64 iQuotient = 0;
+		for ( uint32 iBits = 64u; iBits != 0; --iBits ) {
+			bool bCarry = (iHigh & XRT_INT128_SIGN) != 0;
+			iHigh = (iHigh << 1u) | ((iLow >> (iBits - 1u)) & 1u);
+			iQuotient <<= 1u;
+			if ( bCarry || (iHigh >= iWord) ) {
+				iHigh -= iWord;
+				iQuotient |= 1u;
+			}
+		}
+		*pRemainder = iHigh;
+		return iQuotient;
+	#endif
+}
+
+void __xrtWideDivide(xuint128 Left, xuint128 Right,
+	xuint128* pQuotient, xuint128* pRemainder)
+{
+	if ( Right.High == 0 ) {
+		pQuotient->High = Left.High / Right.Low;
+		pQuotient->Low = __xrtWideDivWord(Left.High % Right.Low,
+			Left.Low, Right.Low, &pRemainder->Low);
+		pRemainder->High = 0;
+		return;
+	}
+	#if defined(XRT_INTERNAL_NATIVE_WIDE_DIVISION)
+		xrt_native_uint128 Dividend = __xrtWideNative(Left);
+		xrt_native_uint128 Divisor = __xrtWideNative(Right);
+		*pQuotient = __xrtWideSplit(Dividend / Divisor);
+		*pRemainder = __xrtWideSplit(Dividend % Divisor);
+	#else
+		/* Divisor is at least 2^64; at most 64 quotient bits are needed. */
+		uint64 iQuotient = 0;
+		for ( uint32 iBits = 64u; iBits != 0; --iBits ) {
+			uint32 iShift = iBits - 1u;
+			if ( __xrtWideCompare(__xrtWideRight(Left, iShift), Right) >= 0 ) {
+				Left = __xrtWideSub(Left, __xrtWideLeft(Right, iShift));
+				iQuotient |= UINT64_C(1) << iShift;
+			}
+		}
+		*pQuotient = (xuint128){ iQuotient, 0 };
+		*pRemainder = Left;
+	#endif
+}
+
+bool __xrtWideMultiply(xuint128 Left, xuint128 Right, xuint128* pProduct)
+{
+	#if defined(XRT_INTERNAL_NATIVE_UINT128) && (defined(__GNUC__) || defined(__clang__))
+		xrt_native_uint128 Product;
+		if ( __builtin_mul_overflow(__xrtWideNative(Left), __xrtWideNative(Right), &Product) ) {
+			return false;
+		}
+		*pProduct = __xrtWideSplit(Product);
+		return true;
+	#else
+	xuint128 Low, Cross;
+
+	if ( ((Left.High != 0) && (Right.High != 0)) ||
+		 (__xrtWideMulWord(Left, Right.Low, &Low) != 0) ) {
+		return false;
+	}
+	Cross = __xrtWideMul64(Left.Low, Right.High);
+	if ( (Cross.High != 0) || (UINT64_MAX - Low.High < Cross.Low) ) {
+		return false;
+	}
+	*pProduct = (xuint128){ Low.Low, Low.High + Cross.Low };
+	return true;
+	#endif
+}
+
+XRT_API int32 xrtInt128Compare(const xint128* pLeft, const xint128* pRight)
+{
+	xuint128 Left = __xrtWideBits(*pLeft), Right = __xrtWideBits(*pRight);
+	if ( __xrtWideNegative(Left) != __xrtWideNegative(Right) ) {
+		return __xrtWideNegative(Left) ? -1 : 1;
+	}
+	return __xrtWideCompare(Left, Right);
+}
+
+XRT_API int32 xrtUInt128Compare(const xuint128* pLeft, const xuint128* pRight)
+{
+	return __xrtWideCompare(*pLeft, *pRight);
+}
+
+XRT_API xint128status xrtInt128Add(const xint128* pLeft, const xint128* pRight, xint128* pResult)
+{
+	if ( !pLeft || !pRight || !pResult ) return XINT128_INVALID_ARGUMENT;
+	xuint128 Left = __xrtWideBits(*pLeft), Right = __xrtWideBits(*pRight);
+	xuint128 Sum = __xrtWideAdd(Left, Right);
+	if ( ((Left.High ^ Sum.High) & (Right.High ^ Sum.High) & XRT_INT128_SIGN) != 0 ) {
+		return XINT128_OVERFLOW;
+	}
+	*pResult = __xrtWideSigned(Sum);
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtInt128Sub(const xint128* pLeft, const xint128* pRight, xint128* pResult)
+{
+	if ( !pLeft || !pRight || !pResult ) return XINT128_INVALID_ARGUMENT;
+	xuint128 Left = __xrtWideBits(*pLeft), Right = __xrtWideBits(*pRight);
+	xuint128 Difference = __xrtWideSub(Left, Right);
+	if ( ((Left.High ^ Right.High) & (Left.High ^ Difference.High) & XRT_INT128_SIGN) != 0 ) {
+		return XINT128_OVERFLOW;
+	}
+	*pResult = __xrtWideSigned(Difference);
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtInt128Mul(const xint128* pLeft, const xint128* pRight, xint128* pResult)
+{
+	xuint128 Product;
+	if ( !pLeft || !pRight || !pResult ) return XINT128_INVALID_ARGUMENT;
+	xuint128 Left = __xrtWideBits(*pLeft), Right = __xrtWideBits(*pRight);
+	bool bNegative = __xrtWideNegative(Left) != __xrtWideNegative(Right);
+	if ( !__xrtWideMultiply(__xrtWideMagnitude(Left), __xrtWideMagnitude(Right), &Product) ||
+		 (__xrtWideCompare(Product, __xrtWideSignedLimit(bNegative)) > 0) ) {
+		return XINT128_OVERFLOW;
+	}
+	*pResult = __xrtWideSigned(bNegative ? __xrtWideNeg(Product) : Product);
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtInt128Neg(const xint128* pValue, xint128* pResult)
+{
+	const xint128 Zero = { 0, 0 };
+	return xrtInt128Sub(&Zero, pValue, pResult);
+}
+
+XRT_API xint128status xrtUInt128Add(const xuint128* pLeft, const xuint128* pRight, xuint128* pResult)
+{
+	if ( !pLeft || !pRight || !pResult ) return XINT128_INVALID_ARGUMENT;
+	xuint128 Sum = __xrtWideAdd(*pLeft, *pRight);
+	if ( __xrtWideCompare(Sum, *pLeft) < 0 ) return XINT128_OVERFLOW;
+	*pResult = Sum;
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtUInt128Sub(const xuint128* pLeft, const xuint128* pRight, xuint128* pResult)
+{
+	if ( !pLeft || !pRight || !pResult ) return XINT128_INVALID_ARGUMENT;
+	if ( __xrtWideCompare(*pLeft, *pRight) < 0 ) return XINT128_OVERFLOW;
+	*pResult = __xrtWideSub(*pLeft, *pRight);
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtUInt128Mul(const xuint128* pLeft, const xuint128* pRight, xuint128* pResult)
+{
+	if ( !pLeft || !pRight || !pResult ) return XINT128_INVALID_ARGUMENT;
+	return __xrtWideMultiply(*pLeft, *pRight, pResult) ? XINT128_OK : XINT128_OVERFLOW;
+}
+
+static bool __xrtWideValidDivOutputs(const void* pQuotient, const void* pRemainder, size_t iSize)
+{
+	return (pQuotient || pRemainder) &&
+		(!pQuotient || !pRemainder || !__xrtRangesOverlap(pQuotient, iSize, pRemainder, iSize));
+}
+
+XRT_API xint128status xrtUInt128DivRem(const xuint128* pLeft, const xuint128* pRight,
+	xuint128* pQuotient, xuint128* pRemainder)
+{
+	xuint128 Quotient, Remainder;
+	if ( !pLeft || !pRight || !__xrtWideValidDivOutputs(pQuotient, pRemainder, sizeof(Quotient)) ) {
+		return XINT128_INVALID_ARGUMENT;
+	}
+	if ( __xrtWideZero(*pRight) ) return XINT128_DIVISION_BY_ZERO;
+	__xrtWideDivide(*pLeft, *pRight, &Quotient, &Remainder);
+	if ( pQuotient ) *pQuotient = Quotient;
+	if ( pRemainder ) *pRemainder = Remainder;
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtInt128DivRem(const xint128* pLeft, const xint128* pRight,
+	xint128* pQuotient, xint128* pRemainder)
+{
+	xuint128 Quotient, Remainder;
+	if ( !pLeft || !pRight || !__xrtWideValidDivOutputs(pQuotient, pRemainder, sizeof(*pQuotient)) ) {
+		return XINT128_INVALID_ARGUMENT;
+	}
+	xuint128 Left = __xrtWideBits(*pLeft), Right = __xrtWideBits(*pRight);
+	if ( __xrtWideZero(Right) ) return XINT128_DIVISION_BY_ZERO;
+	bool bLeftNegative = __xrtWideNegative(Left);
+	bool bNegative = bLeftNegative != __xrtWideNegative(Right);
+	__xrtWideDivide(__xrtWideMagnitude(Left), __xrtWideMagnitude(Right), &Quotient, &Remainder);
+	if ( __xrtWideCompare(Quotient, __xrtWideSignedLimit(bNegative)) > 0 ) return XINT128_OVERFLOW;
+	if ( pQuotient ) *pQuotient = __xrtWideSigned(bNegative ? __xrtWideNeg(Quotient) : Quotient);
+	if ( pRemainder ) *pRemainder = __xrtWideSigned(bLeftNegative ? __xrtWideNeg(Remainder) : Remainder);
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtInt128ShiftLeft(const xint128* pValue, uint64 iBits, xint128* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	if ( iBits >= 128u ) return XINT128_INVALID_SHIFT;
+	xuint128 Bits = __xrtWideBits(*pValue);
+	if ( __xrtWideCompare(Bits, __xrtWideRight(__xrtWideSignedLimit(false), (uint32)iBits)) > 0 ) {
+		return XINT128_OVERFLOW;
+	}
+	*pResult = __xrtWideSigned(__xrtWideLeft(Bits, (uint32)iBits));
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtInt128ShiftRight(const xint128* pValue, uint64 iBits, xint128* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	if ( iBits >= 128u ) return XINT128_INVALID_SHIFT;
+	xuint128 Bits = __xrtWideBits(*pValue);
+	xuint128 Shifted = __xrtWideRight(Bits, (uint32)iBits);
+	if ( __xrtWideNegative(Bits) ) {
+		xuint128 Mask = __xrtWideRight((xuint128){ UINT64_MAX, UINT64_MAX }, (uint32)iBits);
+		Shifted.Low |= ~Mask.Low;
+		Shifted.High |= ~Mask.High;
+	}
+	*pResult = __xrtWideSigned(Shifted);
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtUInt128ShiftLeft(const xuint128* pValue, uint64 iBits, xuint128* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	if ( iBits >= 128u ) return XINT128_INVALID_SHIFT;
+	xuint128 Shifted = __xrtWideLeft(*pValue, (uint32)iBits);
+	if ( __xrtWideCompare(__xrtWideRight(Shifted, (uint32)iBits), *pValue) != 0 ) {
+		return XINT128_OVERFLOW;
+	}
+	*pResult = Shifted;
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtUInt128ShiftRight(const xuint128* pValue, uint64 iBits, xuint128* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	if ( iBits >= 128u ) return XINT128_INVALID_SHIFT;
+	*pResult = __xrtWideRight(*pValue, (uint32)iBits);
+	return XINT128_OK;
+}
+
+#define XRT_WIDE_BITWISE(Name, Type, Op) \
+	XRT_API xint128status Name(const Type* pLeft, const Type* pRight, Type* pResult) \
+	{ \
+		if ( !pLeft || !pRight || !pResult ) return XINT128_INVALID_ARGUMENT; \
+		*pResult = (Type){ pLeft->Low Op pRight->Low, pLeft->High Op pRight->High }; \
+		return XINT128_OK; \
+	}
+
+XRT_WIDE_BITWISE(xrtInt128And, xint128, &)
+XRT_WIDE_BITWISE(xrtInt128Or, xint128, |)
+XRT_WIDE_BITWISE(xrtInt128Xor, xint128, ^)
+XRT_WIDE_BITWISE(xrtUInt128And, xuint128, &)
+XRT_WIDE_BITWISE(xrtUInt128Or, xuint128, |)
+XRT_WIDE_BITWISE(xrtUInt128Xor, xuint128, ^)
+#undef XRT_WIDE_BITWISE
+
+XRT_API xint128status xrtInt128Not(const xint128* pValue, xint128* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	*pResult = (xint128){ ~pValue->Low, ~pValue->High };
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtUInt128Not(const xuint128* pValue, xuint128* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	*pResult = (xuint128){ ~pValue->Low, ~pValue->High };
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtInt128FromInt64(int64 iValue, xint128* pResult)
+{
+	if ( !pResult ) return XINT128_INVALID_ARGUMENT;
+	*pResult = (xint128){ (uint64)iValue, iValue < 0 ? UINT64_MAX : 0 };
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtInt128ToInt64(const xint128* pValue, int64* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	if ( (pValue->High == 0) && (pValue->Low < XRT_INT128_SIGN) ) {
+		*pResult = (int64)pValue->Low;
+	} else if ( (pValue->High == UINT64_MAX) && (pValue->Low >= XRT_INT128_SIGN) ) {
+		*pResult = INT64_MIN + (int64)(pValue->Low - XRT_INT128_SIGN);
+	} else {
+		return XINT128_OVERFLOW;
+	}
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtUInt128FromUInt64(uint64 iValue, xuint128* pResult)
+{
+	if ( !pResult ) return XINT128_INVALID_ARGUMENT;
+	*pResult = (xuint128){ iValue, 0 };
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtUInt128ToUInt64(const xuint128* pValue, uint64* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	if ( pValue->High != 0 ) return XINT128_OVERFLOW;
+	*pResult = pValue->Low;
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtInt128FromUInt128(const xuint128* pValue, xint128* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	if ( __xrtWideNegative(*pValue) ) return XINT128_OVERFLOW;
+	*pResult = __xrtWideSigned(*pValue);
+	return XINT128_OK;
+}
+
+XRT_API xint128status xrtUInt128FromInt128(const xint128* pValue, xuint128* pResult)
+{
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	xuint128 Bits = __xrtWideBits(*pValue);
+	if ( __xrtWideNegative(Bits) ) return XINT128_OVERFLOW;
+	*pResult = Bits;
+	return XINT128_OK;
+}
+
+#undef XRT_INTERNAL_NATIVE_WIDE_DIVISION
+#endif
+#endif
+
+
+/* ========================================================================== */
+/* source: src/text/int128_text.c */
+/* ========================================================================== */
+
+#if defined(XRT_FEATURE_INT128)
+
+#if defined(XRT_FEATURE_INT128)
+
+bool __xrtWideAppendDigit(xuint128* pValue, uint32 iBase, uint32 iDigit, xuint128 Limit)
+{
+	xuint128 Product;
+	if ( __xrtWideMulWord(*pValue, iBase, &Product) != 0 ) return false;
+	xuint128 Result = __xrtWideAdd(Product, (xuint128){ iDigit, 0 });
+	if ( (__xrtWideCompare(Result, Product) < 0) ||
+		 (__xrtWideCompare(Result, Limit) > 0) ) return false;
+	*pValue = Result;
+	return true;
+}
+
+char* __xrtWideDigits(xuint128 Value, uint32 iBase, bool bUpper, char* sEnd)
+{
+	cstr sDigits = bUpper ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" :
+		"0123456789abcdefghijklmnopqrstuvwxyz";
+	do {
+		uint64 iDigit;
+		uint64 iLow = __xrtWideDivWord(Value.High % iBase, Value.Low, iBase, &iDigit);
+		Value = (xuint128){ iLow, Value.High / iBase };
+		*--sEnd = sDigits[iDigit];
+	} while ( !__xrtWideZero(Value) );
+	return sEnd;
+}
+
+static bool __xrtWideParse(xstrview Text, uint32 iBase, uint32 iFlags,
+	bool bSigned, xuint128* pBits)
+{
+	cstr sOperation = bSigned ? "int128-parse" : "uint128-parse";
+	xstrview Trimmed;
+	size_t i = 0;
+	bool bNegative = false, bDigit = false;
+	xuint128 Value = { 0, 0 };
+
+	if ( !__xrtNumberTrim(Text, iFlags, &Trimmed, sOperation) ) return false;
+	if ( Trimmed.Size && ((Trimmed.Data[0] == '-') || (Trimmed.Data[0] == '+')) ) {
+		if ( !bSigned ) goto Invalid;
+		bNegative = Trimmed.Data[0] == '-';
+		++i;
+	}
+	if ( !__xrtNumberBasePrefix(Trimmed, &i, &iBase, iFlags, sOperation) ) return false;
+	xuint128 Limit = bSigned ? __xrtWideSignedLimit(bNegative) :
+		(xuint128){ UINT64_MAX, UINT64_MAX };
+	for ( ; i < Trimmed.Size; ++i ) {
+		uint8 iByte = (uint8)Trimmed.Data[i];
+		uint32 iDigit;
+		if ( (iByte == (uint8)'_') && (iFlags & XNUMBER_PARSE_SEPARATOR) ) {
+			if ( !bDigit ) goto Invalid;
+			bDigit = false;
+			continue;
+		}
+		if ( !__xrtNumberDigit(iByte, &iDigit) || (iDigit >= iBase) ) goto Invalid;
+		if ( !__xrtWideAppendDigit(&Value, iBase, iDigit, Limit) ) {
+			__xrtNumberError(XERR_RANGE, XNUMBER_ERROR_RANGE,
+				sOperation, "integer text is outside the destination range");
+			return false;
+		}
+		bDigit = true;
+	}
+	if ( !bDigit ) goto Invalid;
+	*pBits = bNegative ? __xrtWideNeg(Value) : Value;
+	return true;
+
+Invalid:
+	__xrtNumberError(XERR_PROTOCOL, XNUMBER_ERROR_FORMAT, sOperation,
+		"expected an integer with valid digits and separators");
+	return false;
+}
+
+XRT_API bool xrtInt128Parse(xstrview Text, uint32 iBase, uint32 iFlags, xint128* pValue)
+{
+	xuint128 Bits;
+	if ( !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	if ( !__xrtWideParse(Text, iBase, iFlags, true, &Bits) ) return false;
+	*pValue = __xrtWideSigned(Bits);
+	return true;
+}
+
+XRT_API bool xrtUInt128Parse(xstrview Text, uint32 iBase, uint32 iFlags, xuint128* pValue)
+{
+	if ( !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	return __xrtWideParse(Text, iBase, iFlags, false, pValue);
+}
+
+static bool __xrtWideWrite(xuint128 Magnitude, bool bNegative, uint32 iBase, uint32 iFlags,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize)
+{
+	char Buffer[XRT_INT128_TEXT_CAPACITY];
+	char* sEnd = Buffer + sizeof(Buffer);
+	size_t iPrefix;
+
+	if ( !pOutputSize || (!sOutput && iCapacity) ||
+		 (sOutput && __xrtRangesOverlap(pOutputSize, sizeof(*pOutputSize), sOutput, iCapacity)) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( !__xrtNumberWriteConfig(iBase, iFlags, &iPrefix, "int128-write") ) return false;
+	bool bUpper = (iFlags & XNUMBER_UPPER) != 0;
+	char* sText = __xrtWideDigits(Magnitude, iBase, bUpper, sEnd);
+	if ( iPrefix ) {
+		cstr sPrefixes = bUpper ? "BOX" : "box";
+		*--sText = sPrefixes[iBase == 2u ? 0 : (iBase == 8u ? 1 : 2)];
+		*--sText = '0';
+	}
+	if ( bNegative || (iFlags & XNUMBER_PLUS) ) *--sText = bNegative ? '-' : '+';
+	return __xrtNumberWriteResult(sText, (size_t)(sEnd - sText),
+		sOutput, iCapacity, pOutputSize);
+}
+
+XRT_API bool xrtInt128Write(const xint128* pValue, uint32 iBase,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize, uint32 iFlags)
+{
+	if ( !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	xuint128 Bits = __xrtWideBits(*pValue);
+	return __xrtWideWrite(__xrtWideMagnitude(Bits), __xrtWideNegative(Bits),
+		iBase, iFlags, sOutput, iCapacity, pOutputSize);
+}
+
+XRT_API bool xrtUInt128Write(const xuint128* pValue, uint32 iBase,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize, uint32 iFlags)
+{
+	if ( !pValue ) { __xrtErrorSetInvalidArgument(); return false; }
+	return __xrtWideWrite(*pValue, false, iBase, iFlags, sOutput, iCapacity, pOutputSize);
+}
+
+XRT_API str xrtInt128String(const xint128* pValue, uint32 iBase, uint32 iFlags)
+{
+	char Buffer[XRT_INT128_TEXT_CAPACITY];
+	size_t iSize;
+	if ( !xrtInt128Write(pValue, iBase, Buffer, sizeof(Buffer), &iSize, iFlags) ) return NULL;
+	str sText = (str)xrtMalloc(iSize + 1u);
+	if ( sText ) memcpy(sText, Buffer, iSize + 1u);
+	return sText;
+}
+
+XRT_API str xrtUInt128String(const xuint128* pValue, uint32 iBase, uint32 iFlags)
+{
+	char Buffer[XRT_INT128_TEXT_CAPACITY];
+	size_t iSize;
+	if ( !xrtUInt128Write(pValue, iBase, Buffer, sizeof(Buffer), &iSize, iFlags) ) return NULL;
+	str sText = (str)xrtMalloc(iSize + 1u);
+	if ( sText ) memcpy(sText, Buffer, iSize + 1u);
+	return sText;
+}
 
 #endif
 #endif

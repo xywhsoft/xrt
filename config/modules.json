@@ -1356,6 +1356,19 @@
 			]
 		},
 		{
+			"name": "int128",
+			"state": "implemented",
+			"feature": "XRT_FEATURE_INT128",
+			"depends": ["number_integer"],
+			"public_headers": ["include/xrt/int128.h"],
+			"internal_headers": ["src/internal/xrt_int128.h"],
+			"sources": ["src/text/int128.c", "src/text/int128_text.c"],
+			"tests": ["tests/number/test_int128.c"],
+			"single_tests": ["tests/single/test_single_int128.c"],
+			"examples": ["examples/number/int128/main.c"],
+			"docs": ["docs/guide/wide-integer.md"]
+		},
+		{
 			"name": "currency",
 			"state": "implemented",
 			"feature": "XRT_FEATURE_CURRENCY",
