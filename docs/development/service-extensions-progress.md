@@ -41426,3 +41426,78 @@ runs were checked live.
 Build identities, all raw traces and counters, perf recordings,
 pilot failures and independent replay are under
 C:/XRT-results/service-extensions/xmqtt-qos2-cpu-4dede629/.
+
+## 2026-12-01 MQTT 5 QoS 2 worker count and cross-worker wakes
+
+The current TCP Broker example used the same verified binary for
+both worker settings on each platform. The binaries and observer
+came from db9ce27d and their source inputs match master. Windows
+x64 allowed Broker CPUs 4 and 6 and observer CPUs 1 and 3.
+Ubuntu x64 QEMU/WHPX allowed Broker CPUs 1 and 2 and observer
+CPUs 4 and 5. Both settings used the same masks. Each trial had
+four publishers, eight exact subscribers, 128-byte payloads,
+windows of 16, 512 warmup and 6,000 measured publications.
+
+The two rates were 4,000 and 8,000 scheduled publications/s.
+Each rate ran six alternating pairs per platform without
+instrumentation, plus six alternate counter pairs on Ubuntu.
+The platforms ran in sequence. Replay verified the launch and
+CPU identities and all 72 measured traces. The trials confirmed
+431,864 publications and 3,454,912 deliveries. At 8,000/s,
+Ubuntu recorded 7 and 33 quota refusals in separate counted
+trials with one and two workers respectively. Windows recorded
+96 in one two-worker uninstrumented trial. Replay retains all
+those offers and excludes the affected pairs from full-delivery
+timing comparisons. The remaining paired throughput ratios
+met repeatability near 1.000 in every uninstrumented group.
+
+| Uninstrumented host and rate | Full pairs | CPU seconds, one / two workers | Delivery P99 in us, one / two workers |
+| --- | ---: | ---: | ---: |
+| Ubuntu, 4,000/s | 6 | 1.19 / 1.64 | 1,112 / 1,285 |
+| Ubuntu, 8,000/s | 6 | 0.79 / 1.15 | 4,053 / 2,119 |
+| Windows, 4,000/s | 6 | 1.312 / 1.242 | 662 / 542 |
+| Windows, 8,000/s | 5 | 0.797 / 1.203 | 1,087 / 947 |
+
+The table uses per-trial medians. The paired Ubuntu CPU ratios
+for two relative to one worker met repeatability at 1.367 and
+1.456 respectively. The paired Windows CPU ratios and all
+paired delivery P99 and P99.9 series exceeded the repeatability
+limits. The Windows numbers apply to this host and workload.
+
+The Ubuntu counters filtered write and epoll-wait tracepoints
+by descriptor. Each eventfd identity and its registration in
+the owning epoll port matched before and after each observer
+run. The epoll counters independently associated one waiter
+thread with each port. This lets replay attribute a write to
+the current worker, another worker or the control thread.
+The counted interval includes setup, warmup and teardown.
+
+| Counter median at 4,000/s | One worker | Two workers |
+| --- | ---: | ---: |
+| Socket sends | 117,248 | 117,248 |
+| Eventfd writes, all owners | 6,398 | 12,651 |
+| Eventfd writes to a different worker | 0 | 6,386 |
+| Context switches | 10,392 | 30,558 |
+| epoll waits | 37,126 | 59,333 |
+
+Cross-worker writes account for about half the two-worker
+eventfd traffic at 4,000/s. These counters locate the extra
+wake activity. The previous same-worker wake prototype's
+modest CPU gains and the instrumented tail variation leave
+its contribution to total CPU and the production change open.
+In particular, the Ubuntu two-worker counter arm's P99 rose
+relative to uninstrumented trials at 4,000/s, with an unstable
+paired ratio of 2.955.
+
+The first Ubuntu rotation stopped while inspecting a socket
+descriptor that closed during teardown. The retry accepts
+concurrent socket closure and verifies stable reactor
+identities. The first Windows pilot assumed the Linux thread
+count. The final Windows trials check every observed thread
+mask and the exact worker launch options. Ordinary xmqtt
+maturity passed. The strict performance gate remains open.
+All eight current long-run jobs were checked live.
+
+The exact launch receipts, counters, raw traces and independent
+replay are under C:/XRT-results/service-extensions/
+xmqtt-workers-92bd8975/.
