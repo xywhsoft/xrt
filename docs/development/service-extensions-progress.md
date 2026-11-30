@@ -38862,3 +38862,42 @@ The xcron campaign had ten complete processes per host.
 
 Inputs, runner, process audit, checkpoint, raw traces and replay are
 under D:/XRT-results/service-extensions/xmqtt-current-long-pressure-19f902e7/.
+
+## 2026-11-30 Windows extended MQTT pressure completes and Ubuntu starts
+
+Windows completed all five 9,979-connection TLS repetitions using the
+current Broker. The 20-second MQTT 5 shared QoS 2 phases confirmed
+150,000 publications and 300,000 exact deliveries. Replay checked all
+publication timestamps, both idle PING barriers, 24,999 quota refusals
+inside the pressure intervals and 257 drained deliveries per repeat.
+The longest measured refusal gap was 52.5 ms. The small pilot adds
+4,500 confirmations and 9,000 exact deliveries.
+
+| Windows metric | Baseline | Pressured | Recovered |
+| --- | ---: | ---: | ---: |
+| Median delivery P99, ms | 4.080 | 12.010 | 17.251 |
+| Median delivery P99.9, ms | 34.681 | 31.452 | 44.782 |
+
+The paired pressured/baseline P99 ratio had median 1.969 and ranged
+from 1.431 to 5.346. The paired P99.9 ratio ranged from 0.773 to
+6.702. The series exceeded the repeatability limits. For the same
+slowest 1% of deliveries, the median share from the actual offer to
+observed delivery was 95.4%, 89.9% and 51.8% by phase. The measured
+post-offer interval includes the broker, transport and receiver.
+
+The serial controller dispatched Ubuntu after Windows exited
+successfully. Ubuntu's pilot passed replay. Its first large repetition
+confirmed 30,000 publications and 60,000 exact deliveries, reclaimed
+the quota and recorded 5,086 refusals during measured pressure. P99
+was 417.7, 93.1 and 49.2 ms by phase. For the baseline's slowest 1%
+of deliveries, 96.7% of elapsed time accrued in the observer before
+it offered the publication, and a further 0.4% accrued waiting for
+credit. The current observations support accounting for scheduling
+delay when judging the tail. The Ubuntu controller and broker were
+live in the next repetition.
+
+The six current Redis and MQTT endurance prefixes passed replay at
+about 38.0 and 3.6 awake hours per host. Matched pressure repeatability
+and strict release remain open. Terminal Windows data, the first
+Ubuntu checkpoint, raw traces and the timing decomposition are under
+D:/XRT-results/service-extensions/xmqtt-current-long-pressure-19f902e7/.
