@@ -41854,3 +41854,53 @@ The controller captured Windows exit status 0 and started the Ubuntu x64
 QEMU/WHPX run after Windows retired. The Ubuntu service and its first three
 cohort processes were live. The checkpoints, raw waves and Windows replay
 are under C:/XRT-results/service-extensions/xcron-native-wake-78a0b05e/.
+
+## 2026-12-01 MQTT 5 publisher verifies the Linux same-worker wake cost
+
+An isolated Ubuntu x64 QEMU/WHPX build at 4c1de21d skipped the port wake
+for an internal post issued by its destination worker. The same worker
+observes the queued command before its next port wait. The prototype
+retains cross-thread wakes. Replay verified that this was the only change
+to the Core header used by the benchmark executable.
+
+Eight balanced rotations compared two identical stock builds, the
+prototype and Paho C 1.3.15 against the same Mosquitto 2.1.2 listener.
+Each trial measured 12,000 32-byte MQTT 5 QoS 2 TCP offers at 6,000/s,
+using volatile sessions and a window of 16. The independent subscriber
+verified 388,096 deliveries including warmup and replay verified all
+384,000 measured confirmations. Paired goodput met repeatability near
+1.000. All paired P99 and P99.9 series exceeded the variation limits,
+including the identical stock controls.
+
+The prototype used 1.3–1.5% less process CPU and 4.3–5.1% less CPU
+outside the submitter than the two identical controls. Both measures
+met repeatability against both controls. Its CPU outside the submitter
+was still about 6.5% above Paho in the same workload. Two separate
+tracepoint trials completed 1,800 measured offers each and recorded
+the descriptors from eventfd creation to process exit. Replay found
+no trace loss or throttling records.
+
+| Eventfd calls | Stock | Prototype |
+| --- | ---: | ---: |
+| Worker writes | 5,257 | 0 |
+| External submitter writes | 1,788 | 1,823 |
+| Worker read attempts | 14,071 | 3,646 |
+
+Stock and prototype each passed 128 parked-worker rounds with one post
+from the calling thread, one same-worker post and one post to a different
+parked worker per round. The prototype passed the ordinary TCP client,
+in-memory session and durable client single-header suites. The durable
+suite covered both MQTT versions, PUBREC-before-PUBREL persistence and
+replay, plus physical END retirement. The first fixture builds missed
+the event and temporary-file module selections. The repaired builds
+enabled those modules. An intermediate script had a quoting error before
+starting the compiler. All three attempts are retained. Ordinary xmqtt
+maturity passed. The prototype remains isolated while tail acceptance
+is open.
+
+All eight mixed-load prefixes passed replay. Redis TLS reached about
+54.9 awake hours per platform, Redis TCP about 3.61 hours and MQTT about
+4.05–4.10 hours. Windows xcron finished and the Ubuntu campaign was live.
+
+Source, executable receipts, raw timings, eventfd traces and replay are
+under C:/XRT-results/service-extensions/xmqtt-publisher-owner-post-4c1de21d/.
