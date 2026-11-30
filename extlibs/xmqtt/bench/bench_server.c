@@ -16,6 +16,13 @@
 #endif
 #include "../examples/server/app_listener.h"
 #include <xrt/memory_stats.h>
+#if defined(XMQTT_BENCH_PRECISE_PACER)
+#include <xrt/detail/wait.h>
+#include <xrt/event_waiter.h>
+#if !defined(XRT_FEATURE_EVENT_WAITER)
+#error "XMQTT_BENCH_PRECISE_PACER requires XRT_FEATURE_EVENT_WAITER"
+#endif
+#endif
 #if defined(XMQTT_BENCH_TLS)
 #include <xrt/tls_client.h>
 #include <xrt/tls_stream.h>
@@ -31,6 +38,50 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+typedef struct benchPacer {
+#if defined(XMQTT_BENCH_PRECISE_PACER)
+	xevent Event;
+	xeventwaiter Waiter;
+#endif
+	bool Initialized;
+} benchPacer;
+
+static bool benchPacerInit(benchPacer* Pacer)
+{
+#if defined(XMQTT_BENCH_PRECISE_PACER)
+	if (!xrtEventInit(&Pacer->Event, false, false)) return false;
+	if (!xrtEventWaiterInit(&Pacer->Waiter, &Pacer->Event, XRT_EVENT_WAITER_REQUIRE_PRECISE)) {
+		(void)xrtEventUnit(&Pacer->Event);
+		return false;
+	}
+#endif
+	Pacer->Initialized = true;
+	return true;
+}
+
+static bool benchPacerUnit(benchPacer* Pacer)
+{
+#if defined(XMQTT_BENCH_PRECISE_PACER)
+	if (Pacer->Initialized)
+		return xrtEventWaiterUnit(&Pacer->Waiter) && xrtEventUnit(&Pacer->Event);
+#else
+	(void)Pacer;
+#endif
+	return true;
+}
+
+static bool benchPacerWait(benchPacer* Pacer, double Due, double Now)
+{
+#if defined(XMQTT_BENCH_PRECISE_PACER)
+	(void)Now;
+	return __xrtEventWaiterWaitUntil(&Pacer->Waiter, Due) == XWAIT_TIMEOUT;
+#else
+	(void)Pacer;
+	if (Due - Now > 0.003) xrtSleep(1);
+	return true;
+#endif
+}
 
 static double benchObserverCpu(bool Pacer)
 {
@@ -937,7 +988,7 @@ static int32 benchRemoteConfirm(ptr Context)
  * A flow without credit does not delay offers on eligible flows. */
 static bool benchRemoteOfferMany(benchRemotePublisher* Publishers, size_t Count, size_t Warmup,
 	size_t Rounds, double Start, double Rate, double* Lag, double* PacerLag, double* CreditWait,
-	double Deadline)
+	double Deadline, benchPacer* Pacer)
 {
 	benchRemoteCredit* Credit = Publishers[0].Credit;
 	size_t Total = Warmup + Rounds, Offered = 0, Cursor = 0;
@@ -993,7 +1044,7 @@ static bool benchRemoteOfferMany(benchRemotePublisher* Publishers, size_t Count,
 				xrtAtomic32Store(&Credit->Waiting, 0, XMEMORY_RELEASE);
 				Waiting = false;
 			}
-			if (!Sent && NextDue - Now > 0.003) xrtSleep(1);
+			if (!Sent && !benchPacerWait(Pacer, NextDue, Now)) return false;
 		} else if (!Waiting) {
 			/* Register before rechecking the credits under the publisher gates. */
 			xrtAtomic32Store(&Credit->Waiting, 1, XMEMORY_RELEASE);
@@ -1283,6 +1334,7 @@ static int benchRemote(int Argc, char** Argv)
 	xthread* Confirmations[BENCH_MAX_PUBLISHERS] = {0};
 	bool Gates[BENCH_MAX_PUBLISHERS] = {0}, Changed = false, CreditGate = false, CreditReady = false;
 	benchRemoteCredit Credit = {0};
+	benchPacer Pacer = {0};
 	double* ConfirmationSamples = NULL;
 	bool OK = false;
 	const char* Stage = "allocate measurement buffers";
@@ -1344,6 +1396,8 @@ static int benchRemote(int Argc, char** Argv)
 		if (!benchRemoteConnect(&Publishers[I].Connection, &Transport, &Address, Peers + I, 0, Qos ? (uint16)Window : 0))
 			goto Done;
 
+	Stage = "initialize publication pacer";
+	if (!benchPacerInit(&Pacer)) goto Done;
 	Stage = "start subscribers";
 	double Start = xrtTimer() + 0.05;
 	if (Qos) for (size_t I = 0; I < PublisherCount; ++I) {
@@ -1378,12 +1432,12 @@ static int benchRemote(int Argc, char** Argv)
 	double OfferDeadline = Start + (double)(Warmup + Rounds) / (double)Rate + 5.0;
 	if (PublisherCount > 1) {
 		if (!benchRemoteOfferMany(Publishers, PublisherCount, Warmup, Rounds, Start, (double)Rate,
-			Lag, PacerLag, CreditWait, OfferDeadline)) goto Done;
+			Lag, PacerLag, CreditWait, OfferDeadline, &Pacer)) goto Done;
 	} else for (size_t Round = 0; Round < Warmup + Rounds; ++Round) {
 		double Scheduled = Start + (double)Round / (double)Rate;
 		double Now;
 		while ((Now = xrtTimer()) < Scheduled) {
-			if (Scheduled - Now > 0.003) xrtSleep(1);
+			if (!benchPacerWait(&Pacer, Scheduled, Now)) goto Done;
 		}
 		if (Now >= OfferDeadline) goto Done;
 		bool Measured = Round >= Warmup;
@@ -1513,7 +1567,8 @@ static int benchRemote(int Argc, char** Argv)
 	OK = true;
 
 Done:
-	if (OK) Stage = "retire observer connections";
+	if (OK) Stage = "retire observer resources";
+	if (!benchPacerUnit(&Pacer)) OK = false;
 	if (TrackDeliveries) xrtAtomic32Store(&Group.Failed, 1, XMEMORY_RELEASE);
 	for (size_t I = 0; I < Peers; ++I)
 		if (Readers[I]) benchRemoteAbort(State[I].Connection);

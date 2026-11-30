@@ -39023,3 +39023,44 @@ D:/XRT-results/service-extensions/xmqtt-current-long-pressure-19f902e7/.
 The Windows SDK rerun for the revised wire probe started from the
 3ee2fa73 archive. Its input digest comparison identified only
 the peer test change among 3,097 hashed archive inputs.
+
+## 2026-11-30 MQTT compares an absolute-deadline observer pacer
+
+The broker benchmark accepts an opt-in build using the XRT EventWaiter.
+The observer arms the original absolute deadline when every publication
+is still in the future and keeps the existing credit waits when a due
+publisher has no free slot. Windows requires the high-resolution timer
+and Ubuntu uses a monotonic waiter. Existing builds keep the same pacer
+and count scheduled-arrival time, including delays before the offer.
+
+The default and deadline observers passed the independent plain and TLS
+wire probes. Three alternating pairs per host exercised 120 idle TLS
+connections, two pressure peers and nine healthy peers. Each three-second
+phase offered 1,500 QoS 2 publications at 500/s. Exact replay on each host
+checked 27,000 confirmations, 54,000 deliveries, measured quota refusals,
+and recovery. Windows used two logical CPUs each for the Broker and
+observer. The alternate Ubuntu QEMU/WHPX guest assigned one CPU to both
+Broker workers and two CPUs to the observer. Each within-host pair used
+the same pinned Broker binary and CPU budget. The first Ubuntu guest's
+compiler attempt was stopped while the guest was under memory pressure;
+its endurance services and scheduler tests continued.
+
+| Median baseline measurement | Windows default / deadline | Ubuntu default / deadline |
+| --- | ---: | ---: |
+| Pacer CPU, seconds | 3.688 / 0.000 | 3.606 / 0.090 |
+| Pacer lag P99, ms | 0.009 / 1.017 | 2.994 / 7.168 |
+| Delivery P99 from schedule, ms | 10.832 / 5.930 | 10.242 / 10.675 |
+| Delivery P99.9 from schedule, ms | 36.619 / 30.709 | 15.457 / 20.389 |
+
+The Windows thread CPU counter reported zero for the short deadline
+samples. On Ubuntu the deadline mode reduced measured pacer CPU by
+97.5% in the baseline phase. Pacer lag increased on both hosts and
+delivery tails varied by phase. The default remains in place for
+comparisons, and strict tail acceptance stays open. At the checkpoint,
+running Redis TLS and MQTT TCP/TLS journals passed independent prefix
+replays at about 38.4 and 4.1 awake hours per host. Ordinary maturity
+passed for all four products and all four strict checks remained open.
+
+The tested source overlay, binaries, build and CPU receipts, terminal
+traces, and replay are under
+D:/XRT-results/service-extensions/xmqtt-precise-pacer-3a1ecfb5/.

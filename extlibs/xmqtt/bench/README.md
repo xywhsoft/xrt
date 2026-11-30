@@ -557,6 +557,15 @@ python extlibs/xmqtt/bench/compare_broker.py --xmqtt out/compare-server-tls \
   --qos 2 --workload exact:1:1000 --workload shared:8:2000 --report out/broker-tls-q2.json
 ```
 
+To compare deadline waiting with the default pacer, add
+`-DXRT_MODULE_EVENT_WAITER -DXMQTT_BENCH_PRECISE_PACER` to the observer build.
+This mode requires a Windows high-resolution or POSIX monotonic waiter.
+It waits on the original absolute arrival deadline while no publication
+is due. A publisher with no free credit still follows the credit wait
+path. Compare both observers with the same CPU placement, publication
+schedule and Broker build. Use scheduled-arrival latency for the
+end-to-end result and record the pacer CPU and lag alongside it.
+
 For TLS QoS 2, each subscriber combines up to 32 acknowledgements
 from already buffered input. It flushes before reading more bytes and
 records delivery completion after the corresponding write succeeds.
