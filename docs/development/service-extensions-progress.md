@@ -41623,3 +41623,46 @@ The final source, timings and build receipts are under
 C:/XRT-results/service-extensions/xcron-next-utc-48bc1aa9/.
 The two earlier runs are retained alongside it under
 xcron-within-day-48bc1aa9 and xcron-day-scan-48bc1aa9.
+
+## 2026-12-01 xcron starts the extended same-deadline native scheduler comparison
+
+The 78a0b05e scheduler and two identical direct XRT waiters
+run on three distinct CPUs at the same UTC deadline. Each
+platform has six 256-wave rotations for 1,024 active jobs
+and for 64 active plus 960 dormant jobs. The roles rotate
+across Windows CPUs 3, 5 and 7 or Ubuntu QEMU/WHPX vCPUs
+1, 2 and 4. Windows runs first. The controller starts the
+Ubuntu systemd unit when Windows has retired and captures
+the terminal ledgers. Each finished rotation publishes a
+separate checkpoint while the following one runs.
+
+The Windows high-resolution and Ubuntu monotonic smoke
+runs both passed. Replay verified 26,112 callbacks, pin
+acknowledgements, matching deadlines and exact source and
+binary receipts. The replay also rejected a false callback
+total and reordered deadlines in modified smoke copies.
+Ordinary xcron maturity passed.
+
+The first Windows rotation with 1,024 jobs verified 786,432
+callbacks across the three arms. The last-callback P99 was
+13.119 ms for Scheduler Wait and 1.005/1.424 ms for the direct
+controls. P99 from waiter return to the first callback was
+4.1 us and 2.3/2.4 us respectively. The scheduler used one
+wait per measured deadline. Its three slowest returns in
+this rotation occurred after waits entered about 989–999 ms
+before the deadline. The direct controls returned within
+0.8 ms of each of those same deadlines. This first rotation
+confounds role and CPU. The remaining rotations and both
+native tail series are pending. Replay verified that all
+three processes in the next Windows group were live on
+their assigned CPUs.
+
+All eight Redis and MQTT mixed-load prefixes passed
+concurrent acceptance replay. Redis TLS reached 54.024
+and 54.033 awake hours on Windows and Ubuntu respectively.
+The current Redis TCP runs reached about 2.70 hours and
+MQTT reached about 3.14–3.18 hours.
+
+The source, startup and process receipts, control runs,
+first checkpoint and ongoing supervisor log are under
+C:/XRT-results/service-extensions/xcron-native-wake-78a0b05e/.
