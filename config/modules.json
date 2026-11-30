@@ -1398,6 +1398,19 @@
 			]
 		},
 		{
+			"name": "long_currency",
+			"state": "implemented",
+			"feature": "XRT_FEATURE_LONG_CURRENCY",
+			"depends": ["int128", "currency"],
+			"public_headers": ["include/xrt/long_currency.h"],
+			"internal_headers": ["src/internal/xrt_int128.h"],
+			"sources": ["src/text/long_currency.c"],
+			"tests": ["tests/number/test_long_currency.c"],
+			"single_tests": ["tests/single/test_single_long_currency.c"],
+			"examples": ["examples/number/long_currency/main.c"],
+			"docs": ["docs/guide/long-currency.md"]
+		},
+		{
 			"name": "number_float",
 			"state": "implemented",
 			"feature": "XRT_FEATURE_NUMBER_FLOAT",

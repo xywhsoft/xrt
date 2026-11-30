@@ -539,6 +539,9 @@
 #if !defined(XRT_FEATURE_LOGGER_RING)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_LOGGER_RING 1
 #endif
+#if !defined(XRT_FEATURE_LONG_CURRENCY)
+#define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_LONG_CURRENCY 1
+#endif
 #if !defined(XRT_FEATURE_MAP)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_MAP 1
 #endif
@@ -1759,6 +1762,9 @@
 #endif
 #if !defined(XRT_MODULE_LOGGER_RING)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_LOGGER_RING 1
+#endif
+#if !defined(XRT_MODULE_LONG_CURRENCY)
+#define XRT_DECLARATIONS_RESTORE_XRT_MODULE_LONG_CURRENCY 1
 #endif
 #if !defined(XRT_MODULE_MAP)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_MAP 1
@@ -6679,6 +6685,19 @@
 #endif
 #endif
 
+/* long_currency 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_LONG_CURRENCY)
+#ifndef XRT_FEATURE_LONG_CURRENCY
+#define XRT_FEATURE_LONG_CURRENCY
+#endif
+#ifndef XRT_MODULE_INT128
+#define XRT_MODULE_INT128
+#endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
+#endif
+#endif
+
 /* currency 及其直接依赖。 */
 #if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_CURRENCY)
 #ifndef XRT_FEATURE_CURRENCY
@@ -7629,6 +7648,11 @@ typedef struct xuint128 {
 	uint64 Low;
 	uint64 High;
 } xuint128;
+
+/* 与 xcurrency 使用相同的小数位数。 */
+typedef struct xlongcurrency {
+	xint128 Raw;
+} xlongcurrency;
 
 
 
@@ -23184,6 +23208,58 @@ XRT_EXTERN_C_END
 
 #endif
 
+#endif
+
+
+/* ========================================================================== */
+/* public: include/xrt/long_currency.h */
+/* ========================================================================== */
+
+#ifndef XRT_LONG_CURRENCY_H
+#define XRT_LONG_CURRENCY_H
+
+
+#if defined(XRT_FEATURE_LONG_CURRENCY) && \
+	(!defined(XRT_FEATURE_CURRENCY) || !defined(XRT_FEATURE_INT128))
+	#error "XRT_FEATURE_LONG_CURRENCY requires XRT_FEATURE_CURRENCY and XRT_FEATURE_INT128"
+#endif
+
+#define XRT_LONG_CURRENCY_TEXT_CAPACITY 42u
+
+#if defined(XRT_FEATURE_LONG_CURRENCY)
+XRT_EXTERN_C_BEGIN
+
+XRT_API bool xrtLongCurrencyParse(xstrview Text, xlongcurrency* pValue);
+XRT_API bool xrtLongCurrencyWrite(const xlongcurrency* pValue,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize);
+XRT_API str xrtLongCurrencyString(const xlongcurrency* pValue);
+
+/* 64 位和 128 位金额互转时，原始整数单位相同。 */
+XRT_API xint128status xrtLongCurrencyFromCurrency(xcurrency Value, xlongcurrency* pResult);
+XRT_API xint128status xrtLongCurrencyToCurrency(const xlongcurrency* pValue, xcurrency* pResult);
+/* 完整金额单位与四位定点之间转换。 */
+XRT_API xint128status xrtLongCurrencyFromInt(const xint128* pWhole, xlongcurrency* pResult);
+XRT_API xint128status xrtLongCurrencyToInt(const xlongcurrency* pValue,
+	xcurrencyround Mode, xint128* pWhole);
+
+/* 比较的两个输入均须非空。 */
+XRT_API int32 xrtLongCurrencyCompare(const xlongcurrency* pLeft, const xlongcurrency* pRight);
+XRT_API xint128status xrtLongCurrencyAdd(const xlongcurrency* pLeft,
+	const xlongcurrency* pRight, xlongcurrency* pResult);
+XRT_API xint128status xrtLongCurrencySub(const xlongcurrency* pLeft,
+	const xlongcurrency* pRight, xlongcurrency* pResult);
+XRT_API xint128status xrtLongCurrencyNeg(const xlongcurrency* pValue, xlongcurrency* pResult);
+XRT_API xint128status xrtLongCurrencyAbs(const xlongcurrency* pValue, xlongcurrency* pResult);
+XRT_API xint128status xrtLongCurrencyMulInt(const xlongcurrency* pValue,
+	int64 iFactor, xlongcurrency* pResult);
+/* 保留完整乘积，除法后舍入一次，失败时保留结果。 */
+XRT_API xint128status xrtLongCurrencyMulRatio(const xlongcurrency* pValue, int64 iNumerator,
+	int64 iDenominator, xcurrencyround Mode, xlongcurrency* pResult);
+XRT_API xint128status xrtLongCurrencyRound(const xlongcurrency* pValue, uint32 iDigits,
+	xcurrencyround Mode, xlongcurrency* pResult);
+
+XRT_EXTERN_C_END
+#endif
 #endif
 
 
@@ -48784,6 +48860,10 @@ XRT_EXTERN_C_END
 #undef XRT_FEATURE_LOGGER_RING
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_LOGGER_RING
 #endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_LONG_CURRENCY)
+#undef XRT_FEATURE_LONG_CURRENCY
+#undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_LONG_CURRENCY
+#endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_MAP)
 #undef XRT_FEATURE_MAP
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_MAP
@@ -50411,6 +50491,10 @@ XRT_EXTERN_C_END
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_LOGGER_RING)
 #undef XRT_MODULE_LOGGER_RING
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_LOGGER_RING
+#endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_LONG_CURRENCY)
+#undef XRT_MODULE_LONG_CURRENCY
+#undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_LONG_CURRENCY
 #endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_MAP)
 #undef XRT_MODULE_MAP
@@ -55564,6 +55648,19 @@ XRT_EXTERN_C_END
 #if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_FLOAT)
 #ifndef XRT_FEATURE_NUMBER_FLOAT
 #define XRT_FEATURE_NUMBER_FLOAT
+#endif
+#endif
+
+/* long_currency 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_LONG_CURRENCY)
+#ifndef XRT_FEATURE_LONG_CURRENCY
+#define XRT_FEATURE_LONG_CURRENCY
+#endif
+#ifndef XRT_MODULE_INT128
+#define XRT_MODULE_INT128
+#endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
 #endif
 #endif
 

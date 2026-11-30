@@ -263,6 +263,20 @@ typedef struct xuint128 {
 | `Low` | `uint64` | 低 64 位 |
 | `High` | `uint64` | 高 64 位 |
 
+### `xlongcurrency`
+
+使用有符号 128 位原始整数存储四位定点金额。
+
+```c
+typedef struct xlongcurrency {
+	xint128 Raw;
+} xlongcurrency;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `Raw` | `xint128` | 每 10000 个原始单位为一单位金额 |
+
 ### `xrtprogressproc`
 
 返回 false 请求取消。实现不得在回调返回后继续保存 pProgress 或 pUserData。

@@ -99,6 +99,11 @@ typedef struct xuint128 {
 	uint64 High;
 } xuint128;
 
+/* 与 xcurrency 使用相同的小数位数。 */
+typedef struct xlongcurrency {
+	xint128 Raw;
+} xlongcurrency;
+
 
 
 /* 解析器、压缩器与归档器共用的资源边界。零值表示不限制对应项目。 */

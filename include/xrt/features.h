@@ -4198,6 +4198,19 @@
 #endif
 #endif
 
+/* long_currency 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_LONG_CURRENCY)
+#ifndef XRT_FEATURE_LONG_CURRENCY
+#define XRT_FEATURE_LONG_CURRENCY
+#endif
+#ifndef XRT_MODULE_INT128
+#define XRT_MODULE_INT128
+#endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
+#endif
+#endif
+
 /* currency 及其直接依赖。 */
 #if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_CURRENCY)
 #ifndef XRT_FEATURE_CURRENCY

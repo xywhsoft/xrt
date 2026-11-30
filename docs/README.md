@@ -32,6 +32,7 @@
 - [JSONL](api/jsonl.md) 与 [XLONL](api/xlonl.md)：逐行记录与 Array 转换。
 - [货币金额](api/currency.md)：四位定点金额的文本、算术和动态值。
 - [128 位整数](guide/wide-integer.md)：宽整数算术、文本接口和类型布局。
+- [128 位货币金额](guide/long-currency.md)：长金额的转换、比例运算和舍入。
 - [日志](design/logger.md)
 - [进程](design/process.md)
 - [Pattern](design/pattern.md)
