@@ -524,6 +524,22 @@ static void testJsonWriteConfig(void)
 
 
 
+static void testJsonCurrency(void)
+{
+	xvalue* pAmount = xrtValueCurrency(31415);
+	size_t iSize = 0;
+
+	testRequire(pAmount != NULL, "JSON currency fixture");
+	xrtClearError();
+	testRequire(xrtJsonStringify(pAmount, false, &iSize) == NULL &&
+		xrtErrorCode(xrtGetError()) == XJSON_ERROR_UNSUPPORTED,
+		"JSON requires explicit application conversion of currency");
+	xrtClearError();
+	xrtValueRelease(pAmount);
+}
+
+
+
 /* 运行 JSON Value 写出、直接写入和 sink 合同测试。 */
 int main(void)
 {
@@ -531,6 +547,7 @@ int main(void)
 	testJsonEscapes();
 	testJsonNonFinite();
 	testJsonExtendedValues();
+	testJsonCurrency();
 	testJsonDirectWriter();
 	testJsonSink();
 	testJsonWriteConfig();

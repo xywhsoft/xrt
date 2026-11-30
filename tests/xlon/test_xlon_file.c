@@ -32,6 +32,7 @@ static xvalue* testXlonFileValue(void)
 	}
 	bResult =
 		xrtValueSetAddNew(pSet, xrtValueInt(1)) &&
+		xrtValueSetAddNew(pSet, xrtValueCurrency(10000)) &&
 		xrtValueSetAddNew(
 			pSet,
 			xrtValueString(XRT_STR_LITERAL("x"))
@@ -65,6 +66,7 @@ static void testXlonFileRoundtrip(void)
 	xvalue* pRead;
 	xvalue* pSet;
 	xvalue* pOne;
+	xvalue* pAmount;
 	xvalue* pText;
 	xbytesview Data;
 	xtime Time;
@@ -81,9 +83,11 @@ static void testXlonFileRoundtrip(void)
 	testRequire(pRead != NULL, "XLON file read failed");
 	pSet = xrtValueObjectGet(pRead, XRT_STR_LITERAL("set"));
 	pOne = xrtValueInt(1);
+	pAmount = xrtValueCurrency(10000);
 	pText = xrtValueString(XRT_STR_LITERAL("x"));
 	testRequire(
-		(pSet != NULL) && (pOne != NULL) && (pText != NULL) &&
+		(pSet != NULL) && (pOne != NULL) && (pText != NULL) && (pAmount != NULL) &&
+		(xrtValueCount(pSet) == 3u) && xrtValueSetHas(pSet, pAmount) &&
 		xrtValueSetHas(pSet, pOne) &&
 		xrtValueSetHas(pSet, pText) &&
 		xrtValueGetBytes(
@@ -105,6 +109,7 @@ static void testXlonFileRoundtrip(void)
 		"XLON file roundtrip value mismatch"
 	);
 	xrtValueRelease(pText);
+	xrtValueRelease(pAmount);
 	xrtValueRelease(pOne);
 	xrtValueRelease(pRead);
 	xrtValueRelease(pRoot);

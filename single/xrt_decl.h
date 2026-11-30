@@ -3138,6 +3138,9 @@
 #ifndef XRT_MODULE_VALUE_CONTAINER
 #define XRT_MODULE_VALUE_CONTAINER
 #endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
+#endif
 #ifndef XRT_MODULE_NUMBER_FORMAT
 #define XRT_MODULE_NUMBER_FORMAT
 #endif
@@ -3310,6 +3313,9 @@
 #ifndef XRT_MODULE_TIME_TEXT
 #define XRT_MODULE_TIME_TEXT
 #endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
+#endif
 #ifndef XRT_MODULE_NUMBER_INTEGER
 #define XRT_MODULE_NUMBER_INTEGER
 #endif
@@ -3340,6 +3346,9 @@
 #endif
 #ifndef XRT_MODULE_TIME_TEXT
 #define XRT_MODULE_TIME_TEXT
+#endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
 #endif
 #ifndef XRT_MODULE_NUMBER_INTEGER
 #define XRT_MODULE_NUMBER_INTEGER
@@ -23001,6 +23010,12 @@ XRT_EXTERN_C_END
 
 
 
+#if defined(XRT_FEATURE_CURRENCY) && !defined(XRT_FEATURE_NUMBER_INTEGER)
+	#error "XRT_FEATURE_CURRENCY requires XRT_FEATURE_NUMBER_INTEGER"
+#endif
+
+
+
 #define XRT_CURRENCY_SCALE INT64_C(10000)
 #define XRT_CURRENCY_TEXT_CAPACITY 22u
 
@@ -42465,6 +42480,11 @@ XRT_EXTERN_C_END
 	#error "XLON read and write features require XRT_FEATURE_XLON_CORE"
 #endif
 
+#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+	!defined(XRT_FEATURE_CURRENCY)
+	#error "XLON read and write features require XRT_FEATURE_CURRENCY"
+#endif
+
 #if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_VALUE_CONTAINER)
 	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_VALUE_CONTAINER"
 #endif
@@ -42665,7 +42685,8 @@ typedef enum xxloneventtype {
 	XXLON_EVENT_OBJECT_END,
 	XXLON_EVENT_UINT,
 	/* Appended to preserve the numeric identity of published event kinds. */
-	XXLON_EVENT_CHAR
+	XXLON_EVENT_CHAR,
+	XXLON_EVENT_CURRENCY
 } xxloneventtype;
 
 
@@ -42712,6 +42733,7 @@ typedef struct xxlonevent {
 		xstrview String;
 		xbytesview Bytes;
 		xtime Time;
+		xcurrency Currency;
 		xxlontag Tag;
 	} Value;
 } xxlonevent;
@@ -42953,6 +42975,11 @@ XRT_API bool xrtXlonWriterBytes(xxlonwriter* pWriter, xbytesview Data);
 
 /* 写入 UTC RFC 3339 时间标签。 */
 XRT_API bool xrtXlonWriterTime(xxlonwriter* pWriter, xtime Time);
+
+
+
+/* 写入带四位十进制小数的金额标签。 */
+XRT_API bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value);
 
 
 
@@ -43423,9 +43450,10 @@ XRT_EXTERN_C_END
 	(!defined(XRT_FEATURE_STRING) || \
 	 !defined(XRT_FEATURE_ARRAY) || \
 	 !defined(XRT_FEATURE_VALUE_CONTAINER) || \
+	 !defined(XRT_FEATURE_CURRENCY) || \
 	 !defined(XRT_FEATURE_NUMBER_FORMAT) || \
 	 !defined(XRT_FEATURE_TIME_TEXT))
-	#error "XRT_FEATURE_TEMPLATE_CORE requires string, array, value_container, number_format and time_text"
+	#error "XRT_FEATURE_TEMPLATE_CORE requires string, array, value_container, currency, number_format and time_text"
 #endif
 
 #if defined(XRT_FEATURE_TEMPLATE_CONTROL) && \
@@ -43593,7 +43621,7 @@ typedef struct xtemplatevalue {
 	xvaluetype Type;
 	const xvalue* Value;
 	bool Bool;
-	int64 Integer;
+	int64 Integer; /* XVALUE_INT 或 XVALUE_CURRENCY 的原始值。 */
 	uint64 Unsigned;
 	double Float;
 	xstrview Text;
@@ -51885,6 +51913,9 @@ XRT_EXTERN_C_END
 #ifndef XRT_MODULE_VALUE_CONTAINER
 #define XRT_MODULE_VALUE_CONTAINER
 #endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
+#endif
 #ifndef XRT_MODULE_NUMBER_FORMAT
 #define XRT_MODULE_NUMBER_FORMAT
 #endif
@@ -52057,6 +52088,9 @@ XRT_EXTERN_C_END
 #ifndef XRT_MODULE_TIME_TEXT
 #define XRT_MODULE_TIME_TEXT
 #endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
+#endif
 #ifndef XRT_MODULE_NUMBER_INTEGER
 #define XRT_MODULE_NUMBER_INTEGER
 #endif
@@ -52087,6 +52121,9 @@ XRT_EXTERN_C_END
 #endif
 #ifndef XRT_MODULE_TIME_TEXT
 #define XRT_MODULE_TIME_TEXT
+#endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
 #endif
 #ifndef XRT_MODULE_NUMBER_INTEGER
 #define XRT_MODULE_NUMBER_INTEGER

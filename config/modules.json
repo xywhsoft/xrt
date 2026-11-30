@@ -1377,7 +1377,9 @@
 			"single_tests": [
 				"tests/single/test_single_currency.c"
 			],
-			"examples": [],
+			"examples": [
+				"examples/number/currency/main.c"
+			],
 			"docs": [
 				"docs/api/currency.md"
 			]
@@ -14003,6 +14005,7 @@
 				"buffer",
 				"codec_base64",
 				"time_text",
+				"currency",
 				"number_integer",
 				"number_float",
 				"unicode",
@@ -14039,6 +14042,7 @@
 				"buffer",
 				"codec_base64",
 				"time_text",
+				"currency",
 				"number_integer",
 				"number_float",
 				"unicode",
@@ -14464,6 +14468,7 @@
 				"string",
 				"array",
 				"value_container",
+				"currency",
 				"number_format",
 				"time_text"
 			],

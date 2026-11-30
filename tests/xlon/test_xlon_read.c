@@ -238,6 +238,31 @@ static xxlonvisitaction testXlonLongVisitor(
 
 
 
+/* 验证金额精度、值域与 XLON 错误分类。 */
+static void testXlonCurrency(void)
+{
+	xvalue* pValue = xrtXlonParse(XRT_STR_LITERAL("currency(\"-922337203685477.5808\")"));
+	xcurrency Amount;
+
+	testRequire(pValue && xrtValueGetCurrency(pValue, &Amount) &&
+		Amount == INT64_MIN, "XLON currency minimum");
+	xrtValueRelease(pValue);
+	testRequire(xrtXlonValid(XRT_STR_LITERAL("currency(\"+3.14\")")),
+		"XLON validates exact decimal currency");
+
+	xrtClearError();
+	testRequire(xrtXlonParse(XRT_STR_LITERAL("currency(\"3.14150\")")) == NULL,
+		"XLON rejects excess currency precision");
+	testXlonError(XXLON_ERROR_TAG, "XLON currency precision error");
+	xrtClearError();
+	testRequire(!xrtXlonValid(XRT_STR_LITERAL("currency(\"922337203685477.5808\")")) &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE, "XLON currency overflow");
+	testXlonError(XXLON_ERROR_TAG, "XLON currency range error");
+	xrtClearError();
+}
+
+
+
 /* 验证扩展标签由输入总预算约束，不存在固定名称长度上限。 */
 static void testXlonLongTag(void)
 {
@@ -331,6 +356,7 @@ typedef struct testxlonvisitstate {
 	bool SawBytes;
 	bool SawCustom;
 	bool SawUInt;
+	bool SawCurrency;
 	bool Stop;
 	bool Fail;
 } testxlonvisitstate;
@@ -365,6 +391,10 @@ static xxlonvisitaction testXlonVisitor(
 	) {
 		pState->SawUInt = true;
 	}
+	if ( (pEvent->Type == XXLON_EVENT_CURRENCY) &&
+		 (pEvent->Value.Currency == 31415) ) {
+		pState->SawCurrency = true;
+	}
 	if (
 		(pEvent->Type == XXLON_EVENT_CUSTOM) &&
 		(pEvent->Value.Tag.Name.Size == 4u)
@@ -395,7 +425,7 @@ static void testXlonVisit(void)
 		xrtXlonVisit(
 			XRT_STR_LITERAL(
 				"[intmap{-7:1},bytes(\"/w==\"),demo(\"x\"),"
-				"18446744073709551615]"
+				"18446744073709551615,currency(\"3.1415\")]"
 			),
 			&Config,
 			testXlonVisitor,
@@ -404,7 +434,8 @@ static void testXlonVisit(void)
 		"XLON visitor failed"
 	);
 	testRequire(
-		State.SawIntKey && State.SawBytes && State.SawCustom && State.SawUInt,
+		State.SawIntKey && State.SawBytes && State.SawCustom && State.SawUInt &&
+		State.SawCurrency,
 		"XLON visitor event content mismatch"
 	);
 
@@ -561,6 +592,7 @@ int main(void)
 {
 	testXlonJsonSubset();
 	testXlonBuiltins();
+	testXlonCurrency();
 	testXlonCustom();
 	testXlonLongTag();
 	testXlonVisit();

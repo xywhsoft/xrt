@@ -252,6 +252,7 @@ static void testXlonDirectWriter(void)
 		xrtXlonWriterNull(pWriter) &&
 		xrtXlonWriterBool(pWriter, true) &&
 		xrtXlonWriterFloat(pWriter, INFINITY) &&
+		xrtXlonWriterCurrency(pWriter, -1) &&
 		xrtXlonWriterBytes(
 			pWriter,
 			(xbytesview){ arrBytes, sizeof(arrBytes) }
@@ -271,7 +272,7 @@ static void testXlonDirectWriter(void)
 		sText,
 		iSize,
 		"{\"map\":intmap{-1:set[\"x\",2,18446744073709551615]},"
-		"\"array\":[null,true,float(\"inf\"),bytes(\"AQI=\"),app.id(\"42\")]}",
+		"\"array\":[null,true,float(\"inf\"),currency(\"-0.0001\"),bytes(\"AQI=\"),app.id(\"42\")]}",
 		"XLON direct writer output mismatch"
 	);
 	xrtXlonWriterFree(pWriter);
@@ -672,6 +673,30 @@ static void testXlonWriteState(void)
 
 
 
+static void testXlonCurrencyWrite(void)
+{
+	xvalue* pAmount = xrtValueCurrency(INT64_MIN);
+	size_t iSize = 0;
+	testRequire(pAmount != NULL, "XLON boxed currency fixture");
+	str sText = xrtXlonStringify(pAmount, false, &iSize);
+	testXlonText(sText, iSize, "currency(\"-922337203685477.5808\")",
+		"XLON preserves the currency type and all digits");
+	xrtFree(sText);
+	xrtValueRelease(pAmount);
+
+	xxlonwriteconfig Config;
+	xrtXlonWriteConfigInit(&Config);
+	xxlonwriter* pWriter = xrtXlonWriterCreate(&Config);
+	testRequire(pWriter && !xrtXlonWriterTag(pWriter,
+		XRT_STR_LITERAL("currency"), XRT_STR_LITERAL("3.1415")),
+		"XLON reserves the built-in currency tag");
+	testXlonWriteError(XXLON_ERROR_UNSUPPORTED, "XLON reserved currency tag error");
+	xrtXlonWriterFree(pWriter);
+	xrtClearError();
+}
+
+
+
 /* 运行 XLON Value 写出、直接写入、扩展和 sink 合同测试。 */
 int main(void)
 {
@@ -681,6 +706,7 @@ int main(void)
 	testXlonSink();
 	testXlonCustomWrite();
 	testXlonWriteState();
+	testXlonCurrencyWrite();
 	printf("[PASS] XLON write\n");
 	return 0;
 }

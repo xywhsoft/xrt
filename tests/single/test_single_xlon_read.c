@@ -9,12 +9,14 @@ int main(void)
 {
 	xvalue* pValue;
 	xbytesview Data;
+	xcurrency Amount;
 	int iResult = 1;
 
 	#if !defined(XRT_FEATURE_XLON_READ) || \
 		!defined(XRT_FEATURE_VALUE_CONTAINER) || \
 		!defined(XRT_FEATURE_CODEC_BASE64) || \
 		!defined(XRT_FEATURE_TIME_TEXT) || \
+		!defined(XRT_FEATURE_CURRENCY) || \
 		!defined(XRT_FEATURE_UNICODE) || \
 		!defined(XRT_FEATURE_BUFFER)
 		#error "XRT_MODULE_XLON_READ did not enable its dependency closure"
@@ -27,6 +29,11 @@ int main(void)
 		(Data.Data[1] == 2u)
 	) {
 		iResult = 0;
+	}
+	xrtValueRelease(pValue);
+	pValue = xrtXlonParse(XRT_STR_LITERAL("currency(\"-0.0001\")"));
+	if ( !pValue || !xrtValueGetCurrency(pValue, &Amount) || (Amount != -1) ) {
+		iResult = 1;
 	}
 	xrtValueRelease(pValue);
 	return iResult;

@@ -387,6 +387,8 @@ static bool __xrtTemplateCallValue(
 			return xrtValueGetBool(pSource->Value, &pValue->Bool);
 		case XVALUE_INT:
 			return xrtValueGetInt(pSource->Value, &pValue->Integer);
+		case XVALUE_CURRENCY:
+			return xrtValueGetCurrency(pSource->Value, &pValue->Integer);
 		case XVALUE_UINT:
 			return xrtValueGetUInt(pSource->Value, &pValue->Unsigned);
 		case XVALUE_CHAR:

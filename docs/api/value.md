@@ -82,9 +82,74 @@ Release 若释放最后一份代码租约，Release 本身须常驻；XRT 不会
 Set 可同时保存金额 1.0000 和整数 1。用 `xrtValueIs` 查询类型。
 完整的金额转换与算术见[货币金额](currency.md)。
 
+### `xrtValueCurrency`
+
+创建一个不可变的金额值。
+
 ```c
 xvalue* xrtValueCurrency(xcurrency Value);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Value` | 输入 | — | 四位定点金额的原始整数。 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| 非空 | 拥有的值引用，用完调用 `xrtValueRelease`。 | — |
+| `NULL` | 创建失败。 | 使用 `xrtGetError` 读取错误。 |
+
+#### 错误
+
+- `XERR_MEMORY` — 值外壳分配失败。
+
+#### 范例
+
+[标量速览](../../examples/value/basic/main.c) · 创建金额 3.1415
+
+```c
+	xvalue* pAmount = xrtValueCurrency(31415);
+```
+
+### `xrtValueGetCurrency`
+
+精确读取金额的原始整数。
+
+```c
 bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pValue` | 输入 | 非空，类型为 `XVALUE_CURRENCY` | 借用的金额值。 |
+| `pResult` | 输出 | 非空，与值外壳不重叠 | 接收原始整数。 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 已读取金额。 | — |
+| `false` | 读取失败。 | 保留输出，通过 `xrtGetError` 读取错误。 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 空指针或无效输出区间。
+- `XERR_STATE` — 值当前不可读。
+- `XERR_TYPE` — 值的类型与 Getter 不匹配。
+
+#### 范例
+
+[标量速览](../../examples/value/basic/main.c) · 读取原始单位
+
+```c
+	bool bMatches = pAmount && xrtValueGetCurrency(pAmount, &Amount) &&
+		(Amount == 31415);
 ```
 
 ## 字符与拥有图补充合同

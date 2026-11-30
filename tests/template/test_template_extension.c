@@ -633,9 +633,46 @@ static void testExtensionRenderBoundaries(void)
 
 
 /* 运行模板扩展层的功能、所有权、错误和预算测试。 */
+static bool testExtensionCurrencyArgument(xtemplatecall* pCall)
+{
+	xtemplateargview Argument;
+	xtemplatevalue Value;
+
+	return xrtTemplateCallArgument(pCall, 0, &Argument) &&
+		xrtTemplateCallEval(pCall, &Argument, &Value) &&
+		(Value.Type == XVALUE_CURRENCY) && (Value.Integer == -31415) &&
+		xrtTemplateCallWrite(pCall, XRT_STR_LITERAL("verified"));
+}
+
+
+
+static void testExtensionCurrency(void)
+{
+	const xtemplateextension Extension = {
+		XRT_STR_LITERAL("amount"), XTEMPLATE_EXTENSION_FUNCTION,
+		1u, 1u, testExtensionCurrencyArgument, NULL, NULL
+	};
+	xtemplateregistry* pRegistry = xrtTemplateRegistryCreate(&Extension, 1);
+	xvalue* pRoot = xrtValueObject();
+	testRequire(pRegistry && pRoot && xrtValueObjectSetNew(pRoot,
+		XRT_STR_LITERAL("price"), xrtValueCurrency(-31415)), "currency extension fixture");
+	xtemplate* pTemplate = testExtensionCompile(pRegistry, XRT_STR_LITERAL("{@amount:price}"));
+	testRequire(pTemplate != NULL, "currency extension compiles");
+	str sResult = xrtTemplateRender(pTemplate, pRoot, NULL);
+	testRequire(sResult && strcmp(sResult, "verified") == 0,
+		"template extension receives currency with exact raw payload");
+	xrtFree(sResult);
+	xrtTemplateRelease(pTemplate);
+	xrtValueRelease(pRoot);
+	xrtTemplateRegistryRelease(pRegistry);
+}
+
+
+
 int main(void)
 {
 	testExtensionModes();
+	testExtensionCurrency();
 	testExtensionRegistry();
 	testExtensionCompileBoundaries();
 	testExtensionRenderBoundaries();

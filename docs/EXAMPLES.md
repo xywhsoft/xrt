@@ -3,7 +3,7 @@
 此文件由 `tools/generate_example_index.py` 从 `config/modules.json` 生成，
 不要手工维护第二份示例清单。构建器会按所属模块的真实依赖闭包编译并运行示例。
 
-当前共登记 `423` 个可运行示例。
+当前共登记 `425` 个可运行示例。
 
 ## asn1 (5)
 
@@ -363,8 +363,9 @@
 - [network/udp_send_tour](../examples/network/udp_send_tour/main.c) - `net_udp`
 - [network/udp_sync](../examples/network/udp_sync/main.c) - `net_udp_sync`
 
-## number (4)
+## number (5)
 
+- [number/currency](../examples/number/currency/main.c) - `currency`
 - [number/float](../examples/number/float/main.c) - `number_float`
 - [number/format](../examples/number/format/main.c) - `number_format`
 - [number/integer](../examples/number/integer/main.c) - `number_integer`
@@ -377,12 +378,13 @@
 - [path/system](../examples/path/system/main.c) - `path`, `path_system`
 - [path/tour](../examples/path/tour/main.c) - `path`
 
-## process (10)
+## process (11)
 
 - [process/capture](../examples/process/capture/main.c) - `process_run`
 - [process/file](../examples/process/file/main.c) - `process_file`
 - [process/future](../examples/process/future/main.c) - `process_future`
 - [process/open](../examples/process/open/main.c) - `process_open`
+- [process/pipe](../examples/process/pipe/main.c) - `process_pipe`
 - [process/pipeline](../examples/process/pipeline/main.c) - `process_pipeline`
 - [process/signal](../examples/process/signal/main.c) - `signal`
 - [process/signal_tour](../examples/process/signal_tour/main.c) - `signal`

@@ -232,7 +232,7 @@ typedef struct xtemplatevalue {
 | `Type` | `xvaluetype` | 类型 |
 | `Value` | `const xvalue*` | 值 |
 | `Bool` | `bool` | Bool |
-| `Integer` | `int64` | Integer |
+| `Integer` | `int64` | 整数值或 `XVALUE_CURRENCY` 的原始金额。 |
 | `Unsigned` | `uint64` | Unsigned |
 | `Float` | `double` | Float |
 | `Text` | `xstrview` | 文本视图 |
@@ -929,7 +929,7 @@ void xrtTemplateRegistryRelease(const xtemplateregistry* pRegistry)
 
 | 写法 | 含义 |
 | --- | --- |
-| `{$path}` | 输出字符串或可直接表示为文本的标量 |
+| `{$path}` | 输出字符串或可直接表示为文本的标量，金额固定显示四位小数。 |
 | `{%path}` | 输出数字 |
 | `{%path:04d}` | 使用 XRT 数字格式输出数字 |
 | `{&path:%F}` | 使用 XRT 时间格式输出时间 |

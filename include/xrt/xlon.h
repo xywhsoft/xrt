@@ -14,6 +14,11 @@
 	#error "XLON read and write features require XRT_FEATURE_XLON_CORE"
 #endif
 
+#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+	!defined(XRT_FEATURE_CURRENCY)
+	#error "XLON read and write features require XRT_FEATURE_CURRENCY"
+#endif
+
 #if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_VALUE_CONTAINER)
 	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_VALUE_CONTAINER"
 #endif
@@ -214,7 +219,8 @@ typedef enum xxloneventtype {
 	XXLON_EVENT_OBJECT_END,
 	XXLON_EVENT_UINT,
 	/* Appended to preserve the numeric identity of published event kinds. */
-	XXLON_EVENT_CHAR
+	XXLON_EVENT_CHAR,
+	XXLON_EVENT_CURRENCY
 } xxloneventtype;
 
 
@@ -261,6 +267,7 @@ typedef struct xxlonevent {
 		xstrview String;
 		xbytesview Bytes;
 		xtime Time;
+		xcurrency Currency;
 		xxlontag Tag;
 	} Value;
 } xxlonevent;
@@ -502,6 +509,11 @@ XRT_API bool xrtXlonWriterBytes(xxlonwriter* pWriter, xbytesview Data);
 
 /* 写入 UTC RFC 3339 时间标签。 */
 XRT_API bool xrtXlonWriterTime(xxlonwriter* pWriter, xtime Time);
+
+
+
+/* 写入带四位十进制小数的金额标签。 */
+XRT_API bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value);
 
 
 

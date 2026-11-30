@@ -126,7 +126,7 @@ int main(void)
 		(ptr)&Sink);
 	pSub = xrtXlonParse(XRT_STR_LITERAL("[true]"));
 	if ( (pWriter == NULL) || (pSub == NULL) ||
-		/* 顶层数组：混排七种值域 + 子树 + 标签。 */
+		/* 顶层数组混排标量、子树和标签。 */
 		!xrtXlonWriterArray(pWriter) ||
 		!xrtXlonWriterNull(pWriter) ||
 		!xrtXlonWriterBool(pWriter, true) ||
@@ -135,6 +135,7 @@ int main(void)
 		!xrtXlonWriterBytes(pWriter,
 			(xbytesview) { (const uint8*)"xy", 2u }) ||
 		!xrtXlonWriterTime(pWriter, (xtime)1000000) ||
+		!xrtXlonWriterCurrency(pWriter, 31415) ||
 		!xrtXlonWriterTag(pWriter, XRT_STR_LITERAL("base64"),
 			XRT_STR_LITERAL("eHl6")) ||
 		!xrtXlonWriterValue(pWriter, pSub) ||

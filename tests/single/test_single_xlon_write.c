@@ -7,6 +7,7 @@
 /* 单头文件只选择 XLON 写出根时必须支持专用容器和直接 writer。 */
 int main(void)
 {
+	static const char sExpected[] = "intmap{7:set[currency(\"3.1415\")]}";
 	xxlonwriteconfig Config;
 	xxlonwriter* pWriter;
 	str sText;
@@ -17,6 +18,7 @@ int main(void)
 		!defined(XRT_FEATURE_VALUE_CONTAINER) || \
 		!defined(XRT_FEATURE_CODEC_BASE64) || \
 		!defined(XRT_FEATURE_TIME_TEXT) || \
+		!defined(XRT_FEATURE_CURRENCY) || \
 		!defined(XRT_FEATURE_UNICODE) || \
 		!defined(XRT_FEATURE_BUFFER)
 		#error "XRT_MODULE_XLON_WRITE did not enable its dependency closure"
@@ -29,15 +31,15 @@ int main(void)
 		xrtXlonWriterIntMap(pWriter) &&
 		xrtXlonWriterKey(pWriter, 7) &&
 		xrtXlonWriterSet(pWriter) &&
-		xrtXlonWriterBool(pWriter, true) &&
+		xrtXlonWriterCurrency(pWriter, 31415) &&
 		xrtXlonWriterEnd(pWriter) &&
 		xrtXlonWriterEnd(pWriter) &&
 		xrtXlonWriterFinish(pWriter)
 	) {
 		sText = xrtXlonWriterTake(pWriter, &iSize);
 		if (
-			(sText != NULL) && (iSize == 19u) &&
-			(memcmp(sText, "intmap{7:set[true]}", 20u) == 0)
+			(sText != NULL) && (iSize == sizeof(sExpected) - 1u) &&
+			(strcmp(sText, sExpected) == 0)
 		) {
 			iResult = 0;
 		}

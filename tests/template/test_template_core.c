@@ -227,6 +227,23 @@ static void testTemplateCompileAndRender(void)
 
 
 
+static void testTemplateCurrency(void)
+{
+	xvalue* pData = xrtValueObject();
+	testRequire(pData && xrtValueObjectSetNew(pData, XRT_STR_LITERAL("amount"),
+		xrtValueCurrency(INT64_MIN)), "template currency fixture");
+	xtemplate* pTemplate = xrtTemplateCompile(XRT_STR_LITERAL("{$amount}"));
+	testRequire(pTemplate != NULL, "template currency compile");
+	str sResult = xrtTemplateRender(pTemplate, pData, NULL);
+	testRequire(sResult && strcmp(sResult, "-922337203685477.5808") == 0,
+		"template currency renders four decimals without losing precision");
+	xrtFree(sResult);
+	xrtTemplateRelease(pTemplate);
+	xrtValueRelease(pData);
+}
+
+
+
 /* HTML 安全模式只转义动态插值，保留模板文本本身。 */
 static void testTemplateHtmlEscape(void)
 {
@@ -527,6 +544,7 @@ int main(void)
 {
 	testTemplatePublicLayout();
 	testTemplateCompileAndRender();
+	testTemplateCurrency();
 	testTemplateHtmlEscape();
 	testTemplateBinaryAndMarkers();
 	testTemplateSyntax();

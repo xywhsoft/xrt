@@ -1,7 +1,7 @@
 # XLON
 
 `xlon` 是 XLang Object Notation（xlang 对象表示），也是 XRT `xvalue` 的可移植扩展文本格式。所有严格 JSON 都是语义不变的
-XLON；XLON 只通过显式语法补充 bytes、time、int-map、set、非有限浮点和自定义
+XLON；XLON 只通过显式语法补充 bytes、time、currency、int-map、set、非有限浮点和自定义
 标签。公共协议优先使用 JSON，需要保留完整 `xvalue` 类型的内部快照、缓存和调试
 文件使用 XLON。
 
@@ -176,7 +176,8 @@ typedef enum xxloneventtype {
 	XXLON_EVENT_OBJECT_BEGIN,
 	XXLON_EVENT_OBJECT_END,
 	XXLON_EVENT_UINT,
-	XXLON_EVENT_CHAR
+	XXLON_EVENT_CHAR,
+	XXLON_EVENT_CURRENCY
 } xxloneventtype;
 ```
 
@@ -200,6 +201,7 @@ typedef enum xxloneventtype {
 | `XXLON_EVENT_OBJECT_END` | 对象形态END |
 | `XXLON_EVENT_UINT` | 无符号整数事件 |
 | `XXLON_EVENT_CHAR` | Unicode 标量字符事件 |
+| `XXLON_EVENT_CURRENCY` | 四位定点金额事件 |
 
 
 ### `xxlonvisitaction`
@@ -452,6 +454,7 @@ true
 ```xlon
 bytes("AAEC/w==")
 time("2026-07-31T08:00:00+08:00")
+currency("3.1415")
 float("nan")
 float("inf")
 float("-inf")
@@ -462,12 +465,14 @@ app.id("42")
 
 - `bytes` 使用标准、带规范填充的 Base64。
 - `time` 使用严格 RFC 3339；写出时统一规范化为 UTC，并使用 `Z`。
+- `currency` 使用[货币文本规则](currency.md)，写出时固定四位小数。
 - 有限浮点继续使用 JSON 数字；只有 `nan`、`inf`、`-inf` 使用 `float` 标签。
 - `intmap` 键必须是 `int64` 整数字面量。
 - `set` 元素必须满足 `xvalue` 集合的可哈希标量约束。
 - 自定义标签名最长 128 字节，首字节是 ASCII 字母或下划线，后续还可使用数字、
   `.` 和 `-`；载荷始终是完成 JSON 反转义的 UTF-8 字符串。
-- `bytes`、`time`、`float`、`intmap` 和 `set` 是保留名称。
+- `bytes`、`char`、`time`、`currency`、`float`、`intmap` 和 `set` 是保留名称。
+  使用同名自定义标签的应用需要迁移该标签，旧版读取器需要升级才能读取内建金额值。
 
 格式不支持根据第一个元素猜测容器类型，也不支持旧版 `class(Base64)` 原始 ABI
 内存快照。空数组、空对象、空集合和空整数映射分别固定写作 `[]`、`{}`、
@@ -684,6 +689,7 @@ bool xrtXlonValid(xstrview Text);
 | `null`, `bool`, signed integer, unsigned integer, finite/nonfinite float, string | 对应 `XVALUE_NULL`、`XVALUE_BOOL`、`XVALUE_INT`、`XVALUE_UINT`、`XVALUE_FLOAT`、`XVALUE_STRING` |
 | `bytes(...)` | `XVALUE_BYTES` |
 | `time(...)` | `XVALUE_TIME` |
+| `currency(...)` | `XVALUE_CURRENCY` |
 | `[...]` | `XVALUE_ARRAY` |
 | `intmap{...}` | `XVALUE_INT_MAP` |
 | `set[...]` | `XVALUE_SET` |
@@ -830,6 +836,7 @@ typedef enum xxlonvisitresult {
 | `XXLON_EVENT_STRING` | UTF-8 字符串，读取 `Value.String` |
 | `XXLON_EVENT_BYTES` | 已解码字节串，读取 `Value.Bytes` |
 | `XXLON_EVENT_TIME` | 已解析时间，读取 `Value.Time` |
+| `XXLON_EVENT_CURRENCY` | 已解析金额，读取 `Value.Currency` |
 | `XXLON_EVENT_CUSTOM` | 自定义标签，读取 `Value.Tag` |
 | `XXLON_EVENT_ARRAY_BEGIN` / `XXLON_EVENT_ARRAY_END` | 数组开始与结束 |
 | `XXLON_EVENT_INT_MAP_BEGIN` / `XXLON_EVENT_INT_MAP_END` | 整数键映射开始与结束 |
@@ -858,6 +865,7 @@ typedef struct xxlonevent {
 		xstrview String;
 		xbytesview Bytes;
 		xtime Time;
+		xcurrency Currency;
 		xxlontag Tag;
 	} Value;
 } xxlonevent;
@@ -1230,6 +1238,7 @@ bool xrtXlonWriterFloat(xxlonwriter* pWriter, double fValue);
 bool xrtXlonWriterString(xxlonwriter* pWriter, xstrview Text);
 bool xrtXlonWriterBytes(xxlonwriter* pWriter, xbytesview Data);
 bool xrtXlonWriterTime(xxlonwriter* pWriter, xtime Time);
+bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value);
 bool xrtXlonWriterTag(
 	xxlonwriter* pWriter,
 	xstrview Tag,
@@ -1920,6 +1929,42 @@ bool xrtXlonWriterTime(xxlonwriter* pWriter, xtime Time)
 		!xrtXlonWriterTime(pWriter, (xtime)1000000) ||
 ```
 
+
+### `xrtXlonWriterCurrency`
+
+写入固定四位小数的金额标签，保留金额的动态类型。
+
+```c
+bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `pWriter` | 输入 | 非空 | 借用的 XLON 写入器。 |
+| `Value` | 输入 | 值 | 四位定点金额，例如 31415 表示 3.1415。 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 当前位置已写入金额标签。 | — |
+| `false` | 写入失败。 | 使用 `xrtGetError` 读取错误，已提交给 sink 的字节保留。 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 写入器为空。
+- `xrt.xlon` 域错误 — 与其他直接写入接口相同的状态和输出限额错误。
+- sink 回调的错误 — 回调报告输出失败。
+
+#### 范例
+
+[XLON 写入器](../../examples/data/xlon_tour/main.c) · 在数组中写入金额
+
+```c
+		!xrtXlonWriterCurrency(pWriter, 31415) ||
+```
 
 ### `xrtXlonWriterTag`
 

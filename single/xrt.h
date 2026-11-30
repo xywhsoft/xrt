@@ -716,6 +716,9 @@
 #ifndef XRT_MODULE_VALUE_CONTAINER
 #define XRT_MODULE_VALUE_CONTAINER
 #endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
+#endif
 #ifndef XRT_MODULE_NUMBER_FORMAT
 #define XRT_MODULE_NUMBER_FORMAT
 #endif
@@ -888,6 +891,9 @@
 #ifndef XRT_MODULE_TIME_TEXT
 #define XRT_MODULE_TIME_TEXT
 #endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
+#endif
 #ifndef XRT_MODULE_NUMBER_INTEGER
 #define XRT_MODULE_NUMBER_INTEGER
 #endif
@@ -918,6 +924,9 @@
 #endif
 #ifndef XRT_MODULE_TIME_TEXT
 #define XRT_MODULE_TIME_TEXT
+#endif
+#ifndef XRT_MODULE_CURRENCY
+#define XRT_MODULE_CURRENCY
 #endif
 #ifndef XRT_MODULE_NUMBER_INTEGER
 #define XRT_MODULE_NUMBER_INTEGER
@@ -20579,6 +20588,12 @@ XRT_EXTERN_C_END
 
 
 
+#if defined(XRT_FEATURE_CURRENCY) && !defined(XRT_FEATURE_NUMBER_INTEGER)
+	#error "XRT_FEATURE_CURRENCY requires XRT_FEATURE_NUMBER_INTEGER"
+#endif
+
+
+
 #define XRT_CURRENCY_SCALE INT64_C(10000)
 #define XRT_CURRENCY_TEXT_CAPACITY 22u
 
@@ -40043,6 +40058,11 @@ XRT_EXTERN_C_END
 	#error "XLON read and write features require XRT_FEATURE_XLON_CORE"
 #endif
 
+#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+	!defined(XRT_FEATURE_CURRENCY)
+	#error "XLON read and write features require XRT_FEATURE_CURRENCY"
+#endif
+
 #if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_VALUE_CONTAINER)
 	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_VALUE_CONTAINER"
 #endif
@@ -40243,7 +40263,8 @@ typedef enum xxloneventtype {
 	XXLON_EVENT_OBJECT_END,
 	XXLON_EVENT_UINT,
 	/* Appended to preserve the numeric identity of published event kinds. */
-	XXLON_EVENT_CHAR
+	XXLON_EVENT_CHAR,
+	XXLON_EVENT_CURRENCY
 } xxloneventtype;
 
 
@@ -40290,6 +40311,7 @@ typedef struct xxlonevent {
 		xstrview String;
 		xbytesview Bytes;
 		xtime Time;
+		xcurrency Currency;
 		xxlontag Tag;
 	} Value;
 } xxlonevent;
@@ -40531,6 +40553,11 @@ XRT_API bool xrtXlonWriterBytes(xxlonwriter* pWriter, xbytesview Data);
 
 /* 写入 UTC RFC 3339 时间标签。 */
 XRT_API bool xrtXlonWriterTime(xxlonwriter* pWriter, xtime Time);
+
+
+
+/* 写入带四位十进制小数的金额标签。 */
+XRT_API bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value);
 
 
 
@@ -41001,9 +41028,10 @@ XRT_EXTERN_C_END
 	(!defined(XRT_FEATURE_STRING) || \
 	 !defined(XRT_FEATURE_ARRAY) || \
 	 !defined(XRT_FEATURE_VALUE_CONTAINER) || \
+	 !defined(XRT_FEATURE_CURRENCY) || \
 	 !defined(XRT_FEATURE_NUMBER_FORMAT) || \
 	 !defined(XRT_FEATURE_TIME_TEXT))
-	#error "XRT_FEATURE_TEMPLATE_CORE requires string, array, value_container, number_format and time_text"
+	#error "XRT_FEATURE_TEMPLATE_CORE requires string, array, value_container, currency, number_format and time_text"
 #endif
 
 #if defined(XRT_FEATURE_TEMPLATE_CONTROL) && \
@@ -41171,7 +41199,7 @@ typedef struct xtemplatevalue {
 	xvaluetype Type;
 	const xvalue* Value;
 	bool Bool;
-	int64 Integer;
+	int64 Integer; /* XVALUE_INT 或 XVALUE_CURRENCY 的原始值。 */
 	uint64 Unsigned;
 	double Float;
 	xstrview Text;
@@ -306537,6 +306565,18 @@ static bool __xrtXlonMakeEvent(
 			);
 			return false;
 		}
+	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "currency", 8u) ) {
+		pEvent->Type = XXLON_EVENT_CURRENCY;
+		if ( !xrtCurrencyParse(pSource->Value.Tag.Payload, &pEvent->Value.Currency) ) {
+			xerrkind Kind = xrtErrorKind(xrtGetError());
+
+			if ( Kind != XERR_MEMORY ) {
+				__xrtXlonEventError(pSource,
+					Kind == XERR_RANGE ? XERR_RANGE : XERR_VALUE,
+					XXLON_ERROR_TAG, "currency tag requires a valid fixed-point amount");
+			}
+			return false;
+		}
 	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "float", 5u) ) {
 		pEvent->Type = XXLON_EVENT_FLOAT;
 		if ( __xrtXlonTagEqual(pSource->Value.Tag.Payload, "nan", 3u) ) {
@@ -306827,6 +306867,8 @@ static xvalue* __xrtXlonDomScalar(
 			return xrtValueBytes(pEvent->Value.Bytes);
 		case XXLON_EVENT_TIME:
 			return xrtValueTime(pEvent->Value.Time);
+		case XXLON_EVENT_CURRENCY:
+			return xrtValueCurrency(pEvent->Value.Currency);
 		case XXLON_EVENT_CUSTOM:
 			return __xrtXlonDecodeCustom(pBuilder, pEvent);
 		default:
@@ -307311,7 +307353,7 @@ static bool __xrtXlonWriterSkipValue(
 static bool __xrtXlonReservedTag(xstrview Tag)
 {
 	static const cstr arrNames[] = {
-		"bytes", "char", "time", "float", "set", "intmap"
+		"bytes", "char", "time", "currency", "float", "set", "intmap"
 	};
 
 	for ( size_t i = 0; i < (sizeof(arrNames) / sizeof(arrNames[0])); i++ ) {
@@ -307732,6 +307774,15 @@ static bool __xrtXlonWriterTree(
 		}
 		return __xrtXlonWriterTimeValue(pWriter, Time);
 	}
+	if ( Type == XVALUE_CURRENCY ) {
+		xcurrency Value;
+
+		if ( !xrtValueGetCurrency(pValue, &Value) ) {
+			__xrtTextValueWriterPoison(pWriter->Core);
+			return false;
+		}
+		return xrtXlonWriterCurrency(pWriter, Value);
+	}
 	if ( (Type == XVALUE_POINTER) || (Type == XVALUE_HANDLE) ) {
 		return __xrtXlonWriterCustomValue(pWriter, pValue);
 	}
@@ -308040,6 +308091,26 @@ XRT_API bool xrtXlonWriterTime(xxlonwriter* pWriter, xtime Time)
 		return false;
 	}
 	return __xrtXlonWriterTimeValue(pWriter, Time);
+}
+
+
+
+/* 写入规范金额标签。 */
+XRT_API bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value)
+{
+	char sText[XRT_CURRENCY_TEXT_CAPACITY];
+	size_t iSize;
+
+	if ( pWriter == NULL ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( !xrtCurrencyWrite(Value, sText, sizeof(sText), &iSize) ) {
+		__xrtTextValueWriterPoison(pWriter->Core);
+		return false;
+	}
+	return __xrtTextValueWriterTag(pWriter->Core,
+		XRT_STR_LITERAL("currency"), (xstrview){ sText, iSize });
 }
 
 
@@ -312345,6 +312416,7 @@ bool __xrtTemplateParse(
 
 
 
+
 #if defined(XRT_FEATURE_TEMPLATE_CORE)
 
 
@@ -313149,6 +313221,18 @@ static bool __xrtTemplateWriteText(
 				);
 			}
 			break;
+		case XVALUE_CURRENCY:
+		{
+			char sText[XRT_CURRENCY_TEXT_CAPACITY];
+			size_t iSize;
+			xcurrency Amount;
+
+			if ( xrtValueGetCurrency(pValue->Value, &Amount) &&
+				 xrtCurrencyWrite(Amount, sText, sizeof(sText), &iSize) ) {
+				return __xrtTemplateEmit(pRender, pNode, (xstrview){ sText, iSize });
+			}
+			break;
+		}
 		case XVALUE_TIME:
 			return __xrtTemplateWriteTime(
 				pRender,
@@ -315758,6 +315842,8 @@ static bool __xrtTemplateCallValue(
 			return xrtValueGetBool(pSource->Value, &pValue->Bool);
 		case XVALUE_INT:
 			return xrtValueGetInt(pSource->Value, &pValue->Integer);
+		case XVALUE_CURRENCY:
+			return xrtValueGetCurrency(pSource->Value, &pValue->Integer);
 		case XVALUE_UINT:
 			return xrtValueGetUInt(pSource->Value, &pValue->Unsigned);
 		case XVALUE_CHAR:

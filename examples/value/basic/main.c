@@ -29,6 +29,19 @@
 
 
 
+static bool exampleValueCurrency(void)
+{
+	xvalue* pAmount = xrtValueCurrency(31415);
+	xcurrency Amount;
+	bool bMatches = pAmount && xrtValueGetCurrency(pAmount, &Amount) &&
+		(Amount == 31415);
+
+	xrtValueRelease(pAmount);
+	return bMatches;
+}
+
+
+
 /* 演示全部基础标量、精确 Getter、类型查询、哈希和数值相等。 */
 int main(void)
 {
@@ -54,6 +67,10 @@ int main(void)
 	uint64 iFloatHash;
 	int iResult = 0;
 
+	if ( !exampleValueCurrency() ) {
+		iResult = 1;
+		goto cleanup;
+	}
 	for ( size_t i = 0; i < (sizeof(arrValues) / sizeof(arrValues[0])); i++ ) {
 		if ( arrValues[i] == NULL ) {
 			iResult = 1;

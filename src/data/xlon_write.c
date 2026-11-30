@@ -1,5 +1,6 @@
 #include "../internal/xrt_xlon.h"
 
+#include <xrt/currency.h>
 #include <math.h>
 
 
@@ -182,7 +183,7 @@ static bool __xrtXlonWriterSkipValue(
 static bool __xrtXlonReservedTag(xstrview Tag)
 {
 	static const cstr arrNames[] = {
-		"bytes", "char", "time", "float", "set", "intmap"
+		"bytes", "char", "time", "currency", "float", "set", "intmap"
 	};
 
 	for ( size_t i = 0; i < (sizeof(arrNames) / sizeof(arrNames[0])); i++ ) {
@@ -603,6 +604,15 @@ static bool __xrtXlonWriterTree(
 		}
 		return __xrtXlonWriterTimeValue(pWriter, Time);
 	}
+	if ( Type == XVALUE_CURRENCY ) {
+		xcurrency Value;
+
+		if ( !xrtValueGetCurrency(pValue, &Value) ) {
+			__xrtTextValueWriterPoison(pWriter->Core);
+			return false;
+		}
+		return xrtXlonWriterCurrency(pWriter, Value);
+	}
 	if ( (Type == XVALUE_POINTER) || (Type == XVALUE_HANDLE) ) {
 		return __xrtXlonWriterCustomValue(pWriter, pValue);
 	}
@@ -911,6 +921,26 @@ XRT_API bool xrtXlonWriterTime(xxlonwriter* pWriter, xtime Time)
 		return false;
 	}
 	return __xrtXlonWriterTimeValue(pWriter, Time);
+}
+
+
+
+/* 写入规范金额标签。 */
+XRT_API bool xrtXlonWriterCurrency(xxlonwriter* pWriter, xcurrency Value)
+{
+	char sText[XRT_CURRENCY_TEXT_CAPACITY];
+	size_t iSize;
+
+	if ( pWriter == NULL ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( !xrtCurrencyWrite(Value, sText, sizeof(sText), &iSize) ) {
+		__xrtTextValueWriterPoison(pWriter->Core);
+		return false;
+	}
+	return __xrtTextValueWriterTag(pWriter->Core,
+		XRT_STR_LITERAL("currency"), (xstrview){ sText, iSize });
 }
 
 

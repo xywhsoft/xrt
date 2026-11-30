@@ -1,5 +1,7 @@
 #include "../internal/xrt_template.h"
 
+#include <xrt/currency.h>
+
 
 
 #if defined(XRT_FEATURE_TEMPLATE_CORE)
@@ -806,6 +808,18 @@ static bool __xrtTemplateWriteText(
 				);
 			}
 			break;
+		case XVALUE_CURRENCY:
+		{
+			char sText[XRT_CURRENCY_TEXT_CAPACITY];
+			size_t iSize;
+			xcurrency Amount;
+
+			if ( xrtValueGetCurrency(pValue->Value, &Amount) &&
+				 xrtCurrencyWrite(Amount, sText, sizeof(sText), &iSize) ) {
+				return __xrtTemplateEmit(pRender, pNode, (xstrview){ sText, iSize });
+			}
+			break;
+		}
 		case XVALUE_TIME:
 			return __xrtTemplateWriteTime(
 				pRender,

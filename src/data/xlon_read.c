@@ -1,5 +1,6 @@
 #include "../internal/xrt_xlon.h"
 
+#include <xrt/currency.h>
 #include <math.h>
 
 
@@ -279,6 +280,18 @@ static bool __xrtXlonMakeEvent(
 				XXLON_ERROR_TAG,
 				"time tag requires strict RFC 3339 text"
 			);
+			return false;
+		}
+	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "currency", 8u) ) {
+		pEvent->Type = XXLON_EVENT_CURRENCY;
+		if ( !xrtCurrencyParse(pSource->Value.Tag.Payload, &pEvent->Value.Currency) ) {
+			xerrkind Kind = xrtErrorKind(xrtGetError());
+
+			if ( Kind != XERR_MEMORY ) {
+				__xrtXlonEventError(pSource,
+					Kind == XERR_RANGE ? XERR_RANGE : XERR_VALUE,
+					XXLON_ERROR_TAG, "currency tag requires a valid fixed-point amount");
+			}
 			return false;
 		}
 	} else if ( __xrtXlonTagEqual(pSource->Value.Tag.Name, "float", 5u) ) {
@@ -571,6 +584,8 @@ static xvalue* __xrtXlonDomScalar(
 			return xrtValueBytes(pEvent->Value.Bytes);
 		case XXLON_EVENT_TIME:
 			return xrtValueTime(pEvent->Value.Time);
+		case XXLON_EVENT_CURRENCY:
+			return xrtValueCurrency(pEvent->Value.Currency);
 		case XXLON_EVENT_CUSTOM:
 			return __xrtXlonDecodeCustom(pBuilder, pEvent);
 		default:

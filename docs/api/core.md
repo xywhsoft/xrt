@@ -220,6 +220,17 @@ typedef int64 xtime;
 不透明句柄或别名；生命周期与所有权见各使用方 API 节。
 
 
+### `xcurrency`
+
+有符号四位定点金额。每单位金额包含 10000 个原始单位。
+
+```c
+typedef int64 xcurrency;
+```
+
+文本转换、舍入和算术接口见[货币金额](currency.md)。
+
+
 ### `xrtprogressproc`
 
 返回 false 请求取消。实现不得在回调返回后继续保存 pProgress 或 pUserData。
