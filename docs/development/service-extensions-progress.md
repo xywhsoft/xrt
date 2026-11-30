@@ -40927,3 +40927,40 @@ acceptance remain open.
 The reference reports, exact executable comparisons and native
 test logs are under C:/XRT-results/service-extensions/
 xredis-endurance-identity-06dad238/.
+
+## 2026-12-01 Redis TCP starts endurance with absolute deadlines
+
+Windows x64 and Ubuntu x64 QEMU/WHPX rebuilt the TCP mixed probe
+from a checksum-verified c9b8c9e0 archive. Both outputs matched the
+previous canonical rebuild and include the absolute request and
+initialization timers. The workload uses four clients, two workers,
+a pipeline depth of eight and 3 ms pacing.
+
+Each observer used its own loopback Redis 8.0.5 fixture, with the
+same pinned server executable. The Windows client reached its
+dedicated guest fixture through a loopback SSH forward. The Ubuntu
+observer owned its separate guest-local Redis instance.
+
+| Client | Verified rounds in 20 s preflight | Verified rounds before deliberate loss |
+| --- | ---: | ---: |
+| Windows | 1,236 | 309 |
+| Ubuntu | 4,995 | 1,266 |
+
+Both smoke runs reconciled the exact command deltas and server
+identity and returned to the connected-client baseline. The
+Windows fault probe stopped its private SSH relay. The Ubuntu
+fault probe stopped its owned Redis process. In both cases the
+observer reported a failed run and the terminal verifier rejected it.
+
+Both 259,200-second runs are active. The first independent replay
+verified 4,447 rounds and 70.12 awake seconds on Windows, and 19,185
+rounds and 75.03 awake seconds on Ubuntu. The startup proof checked
+the process ownership, CPU placement, peer identity and build hashes.
+The new runs have their own journals and start times. The two Redis
+TLS observers and all four MQTT observers were also confirmed live.
+Terminal TCP acceptance and the matched Hiredis performance gate
+remain open.
+
+Build identities, preflight evidence, process receipts and initial
+journal replay are under C:/XRT-results/service-extensions/
+xredis-tcp-endurance-c9b8c9e0/.
