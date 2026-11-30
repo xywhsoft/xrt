@@ -12,7 +12,7 @@ The dated entries below retain the earlier implementation and test evidence.
 | --- | --- | --- |
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
-| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Current TCP and TLS probes are running toward 72 continuous awake hours on both platforms. The earlier 5b886da6 TCP reports passed at their own source revision. The current Ubuntu TCP run has a new start time after the clock observer recovery. |
+| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Current TCP and TLS probes are running toward 72 continuous awake hours on both platforms. The earlier 5b886da6 TCP reports passed at their own source revision. The current Ubuntu TCP run starts after the clock observer recovery. The current Windows TCP run starts after a request timeout and uses the direct guest route. |
 | xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including reproducible tails under QoS 2 saturation. Current TCP/TLS mixed workloads continue toward 72 continuous awake hours on both platforms. |
 
 Work and verification use D:/GIT/xrt on master.
@@ -42575,3 +42575,47 @@ ordinary maturity checks passed. All four strict checks remain open.
 The source inputs, control builds, validation logs and independent
 replay are under C:/XRT-results/service-extensions/
 xrpc-json-ascii-e18451b7/ and xrpc-json-ascii-tcp-e18451b7/.
+
+
+## 2026-12-01 Windows Redis TCP restarts through a direct guest port
+
+The c9b8c9e0 Windows TCP client ended with request status TIMEOUT
+and delivery state MAY_HAVE_EXECUTED. The two-second request
+deadline was unchanged. The supervisor and observer exited, and the
+terminal verifier rejected the run. Replay retained 4,514 windows,
+1,424,651 complete rounds and 22,617.39 continuous awake seconds.
+The report does not locate the delay within the client, peer or
+SSH-forwarded path.
+
+A dedicated Ubuntu QEMU/WHPX guest mapped two distinct Redis ports
+at Windows loopback. The client connects through the guest TCP port
+mapping. SSH is used for administration and process verification.
+The Windows workload executable, four clients, two workers, eight
+pipeline slots, pacing and request timeout match the interrupted run.
+The observer uses the tested 01e2af50 clock retry. The independent
+receipts check the observer overlay and the original build inputs.
+All 12 observer evidence tests passed.
+
+The same Redis 8.0.5 executable served both preflight ports.
+The 20-second smoke verified 1,271 rounds, including exact GET, SET,
+and PUBLISH command deltas. The failure preflight stopped its separate
+Redis unit after 320 verified rounds. The verifier rejected that
+terminal report. The smoke peer passed independent process and
+binary checks and continues serving the replacement Windows run.
+
+The new run requests 259,200 seconds. Its first independent replay
+verified 14 journal windows, 4,247 rounds and 70.14 awake seconds.
+The three Windows process identities, their affinity, and the new
+Redis guest process and run ID matched the startup receipts. This
+run has a separate qualification interval.
+
+The other seven prefixes passed replay at the checkpoint. Redis
+TLS reached 57.76 and 57.77 awake hours on Windows and Ubuntu.
+The replacement Ubuntu TCP run reached 2,713.00 seconds. MQTT TCP
+and TLS reached about 6.88–6.92 awake hours per host. Strict release
+still depends on the terminal and matched-performance evidence.
+
+The interrupted report, direct-route startup, preflight, and
+initial prefix are under C:/XRT-results/service-extensions/
+xredis-windows-tcp-direct-258152dd/. The other seven prefix
+captures are under xrpc-tail-258152dd/checkpoint/ there.
