@@ -41054,3 +41054,39 @@ matched untouched inputs after line-ending normalization.
 
 The source, timings, test logs and independent receipts are under
 C:/XRT-results/service-extensions/xcron-first-callback-cf2d8fa4/.
+
+## 2026-12-01 xcron measures three native waiters at the same deadline
+
+Scheduler Wait and two copies of the direct precise XRT waiter
+each ran 1,024 callbacks at the same UTC second. The roles rotated
+across three CPUs in three 52-wave groups on each host. Windows
+used logical CPUs 3, 5 and 7 on distinct physical cores. Ubuntu
+x64 QEMU/WHPX used vCPUs 1, 2 and 4. The hosts ran successively.
+All arms used the high-resolution Windows or monotonic POSIX
+backend for their host. Replay matched every deadline, phase row,
+CPU rotation and binary receipt and verified 958,464 callbacks.
+
+| Native timing metric | Windows | Ubuntu |
+| --- | ---: | ---: |
+| Direct controls, median absolute wait-return difference at the same deadline | 3.000 us | 6.382 us |
+| Direct controls, median absolute difference paired with the previous deadline | 372.600 us | 8.854 us |
+| Direct controls, P99 absolute difference at the same deadline | 4.9566 ms | 1.1413 ms |
+| Last-callback P99, Scheduler Wait | 6.1139 ms | 0.2380 ms |
+| Last-callback P99, direct A / B | 5.6440 / 4.2873 ms | 0.2894 / 1.2213 ms |
+| Scheduler Wait, P99 from waiter return to first callback | 4.400 us | 4.839 us |
+
+Same-deadline pairing reduced the typical control difference,
+especially on Windows. The two copies of the direct control still
+showed millisecond differences in the tail. Only ten of the 16 slowest
+returns overlapped on Windows and eleven on Ubuntu. This short dense
+profile leaves the native P99/P99.9 release acceptance open. The first
+Ubuntu launch failed before measurement because the copied executable
+lost its executable bit. The retry ran the same verified binary.
+
+All eight endurance prefixes replayed against their current process
+and build identities. Redis TLS reached 52.049/52.060 awake hours on
+Windows/Ubuntu and current Redis TCP reached 0.723/0.724 hours.
+The four current MQTT runs reached 1.166 to 1.212 hours.
+
+Source, timestamps, topology and replay receipts are under
+C:/XRT-results/service-extensions/xcron-shared-deadline-7f82e29d/.
