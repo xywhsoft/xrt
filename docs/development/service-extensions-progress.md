@@ -39022,4 +39022,4 @@ breakdown are under
 D:/XRT-results/service-extensions/xmqtt-current-long-pressure-19f902e7/.
 The Windows SDK rerun for the revised wire probe started from the
 3ee2fa73 archive. Its input digest comparison identified only
-the peer test change among 463 SDK inputs.
+the peer test change among 3,097 hashed archive inputs.
