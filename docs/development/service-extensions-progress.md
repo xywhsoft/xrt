@@ -41501,3 +41501,70 @@ All eight current long-run jobs were checked live.
 The exact launch receipts, counters, raw traces and independent
 replay are under C:/XRT-results/service-extensions/
 xmqtt-workers-92bd8975/.
+
+## 2026-12-01 Current MQTT 5 QoS 2 TLS routing comparison
+
+Windows x64 and Ubuntu x64 QEMU/WHPX built the TLS Broker APP
+and observer from 085cf3b4 and ran the same workload in
+sequence. The MQTT code and generated extension header match
+4f14aca8. Both hosts bound the Mosquitto 2.1.2 executable and
+dependencies to the existing pinned reference hashes. The
+broker and observer had separate two-CPU masks per host.
+The xmqtt broker and TLS observer each used two workers.
+
+Both brokers on each host used the same RSA leaf certificate
+signed by a temporary local CA. The observer used TLS 1.3
+AES-128-GCM and X25519, with certificate verification for
+localhost. Volatile sessions used four publishers, eight
+subscribers, 128-byte payloads and windows of 16. The exact,
+wildcard and shared subscription profiles each offered 6,000
+measured publications at 3,000/s after 512 warmups. Five
+alternating pairs ran in each profile per host.
+
+Independent replay checked the build and peer receipts, all
+60 raw timing traces, 360,000 confirmed publications, zero
+quota refusals and 2,160,000 verified deliveries. Shared
+subscriptions used two groups, with one delivery per group.
+All twelve TLS connections per trial were reported, and
+replay checked the subscriber acknowledgement packet totals
+and the bounds on both observer TLS write counts.
+
+| Host and filter | Delivery P99 xmqtt / Mosquitto, ms | Delivery P99.9 xmqtt / Mosquitto, ms |
+| --- | ---: | ---: |
+| Windows, exact | 6.134 / 6.150 | 8.219 / 7.722 |
+| Windows, wildcard | 5.363 / 6.378 | 6.836 / 9.010 |
+| Windows, shared | 1.256 / 1.326 | 2.514 / 2.502 |
+| Ubuntu, exact | 3.701 / 4.579 | 4.903 / 6.380 |
+| Ubuntu, wildcard | 3.855 / 4.153 | 5.120 / 5.677 |
+| Ubuntu, shared | 1.707 / 2.042 | 2.277 / 2.874 |
+
+The table gives medians of individual trial quantiles.
+Paired throughput ratios met repeatability near 1.000 in
+all six groups. The Ubuntu shared P99 ratio of 0.836 and
+Windows exact P99.9 ratio of 0.993 met repeatability.
+The other paired tail ratios exceeded the variation limits.
+The Ubuntu paired broker CPU ratios for exact, wildcard
+and shared were 1.386, 1.364 and 1.528 and met repeatability.
+On Windows only the wildcard CPU ratio of 1.026 repeated.
+Paired broker peak RSS ratios stayed within repeatability
+at 0.442–0.453 on Windows and 0.384–0.391 on Ubuntu.
+They describe this TLS process workload with twelve peers.
+
+The first Ubuntu compiler job reached its memory limit.
+Explicit GCC collection parameters and reduced macro tracking
+allowed the same source and optimization level to compile
+within the guest budget. The first Windows fixture reused a
+self-signed leaf as its CA. All observers rejected that chain
+before publishing. The successful comparison used a separate
+CA and signed leaf. The private fixtures retired with each
+measurement. Ordinary xmqtt maturity passed and strict
+performance acceptance remains open.
+
+All eight current endurance journals passed prefix replay.
+Redis TLS reached 53.629/53.638 awake hours on Windows/Ubuntu.
+Redis TCP reached about 2.30 hours per host. The four MQTT
+runs reached 2.74 to 2.79 awake hours.
+
+Compiler and reference receipts, failures, raw TLS traces
+and independent replay are under C:/XRT-results/
+service-extensions/xmqtt-current-tls-085cf3b4/.
