@@ -42717,3 +42717,79 @@ Strict timing and 72-hour acceptance remain open.
 The source archive and overlay, 115-file native capture, wire and
 retirement reports, and independent replay are under
 C:/XRT-results/service-extensions/xredis-deadline-4f7f3db9/.
+
+
+## 2026-12-01 MQTT measures bounded broker fan-out posting
+
+The isolated 5371134c broker candidate groups already reserved,
+nonpersistent reliable deliveries by their destination worker.
+It flushes a wave after at most eight deliveries and does not wait
+for another publication. Each delivery retains its original peer,
+session and byte credits. Persistent or other ineligible deliveries
+use the existing route, with pending groups flushed before them.
+The owner processes the original ordered delivery callbacks.
+
+Both hosts passed the independent MQTT 5 and 3.1.1 wire peer,
+64-connection pressure and 66-connection persistent quota
+retirement with the stock and candidate binaries. A separate
+link-time audit measured successful route posts. The eight-recipient
+profile used eight posts per publication on stock and two on the
+candidate. The 17-recipient profile used 17 and five, respectively.
+Both audits verified all warmup and measured deliveries. A forced
+post rejection returned all eight delivery, peer and session
+reservations. Ubuntu passed that check with ASan, UBSan and leak
+detection on the candidate-side test translation unit.
+
+Windows x64 IOCP and Ubuntu x64 QEMU/WHPX epoll ran in sequence.
+Two matching stock controls, the candidate and Mosquitto 2.1.2
+rotated at fixed rates of 4,000 and 8,000 MQTT 5 QoS 2
+publications/s. Two broker workers served four publishers and
+eight exact subscribers with 128-byte payloads and windows of
+16. Replay verified 128 trials, 768,000 confirmed publications
+and 6,144,000 byte-exact deliveries with no quota refusals.
+
+| Host and offer rate | Broker CPU, candidate / stock A and B | Delivery P99, candidate / stock A and B |
+| --- | ---: | ---: |
+| Windows 4,000/s | 0.954 / 0.860 | 0.911 / 1.124 |
+| Windows 8,000/s | 1.023 / 1.066 | 0.941 / 1.054 |
+| Ubuntu 4,000/s | 1.000 / 1.000 | 1.032 / 0.990 |
+| Ubuntu 8,000/s | 1.004 / 1.000 | 0.991 / 0.927 |
+
+These pair individual trial ratios before taking medians. Measured
+ingress throughput met repeatability near 1.000. The Ubuntu CPU
+ratios met repeatability and the Windows CPU ratios exceeded the
+variation limits. The candidate's Ubuntu CPU ratios to Mosquitto
+also met repeatability at 1.472 and 1.531. All paired candidate-to-
+stock P99 and P99.9 series exceeded the variation limits.
+
+A separate six-pair Ubuntu counter run at 4,000/s verified 72,000
+publications and 576,000 deliveries. The independent replay matched
+eventfd identities to their epoll owners before and after each
+trial. Counts are medians over the observer interval, including
+warmup. Stock and candidate sent the same number of packets.
+
+| Counter | Stock | Candidate |
+| --- | ---: | ---: |
+| Cross-worker eventfd writes | 6,286 | 6,217 |
+| All eventfd writes | 12,653 | 12,595 |
+| Context switches | 36,121 | 36,691 |
+| epoll waits | 75,184 | 75,909 |
+| Socket sends | 117,248 | 117,248 |
+
+The reduction in logical posts had little effect on eventfd
+writes or process CPU in this workload. The candidate remains
+in the experiment and strict broker performance remains open.
+The initial standalone generation lacked Core source inputs.
+The first guest transfer treated the reference directory as a file
+during verification. The successful runs regenerated from the
+frozen source and verified the individual reference files.
+
+All eight mixed-load prefixes passed replay. Redis TLS reached
+58.35–58.36 awake hours. The restarted Windows and Ubuntu Redis TCP
+runs reached 1,667.70 and 4,843.86 seconds. MQTT reached 7.47–7.51
+awake hours. All four ordinary maturity checks passed, and all four
+strict release gates remain open.
+
+The source patch, build and native capture receipts, exact wire
+replay and kernel counters are under C:/XRT-results/service-extensions/
+xmqtt-qos2-5371134c/.
