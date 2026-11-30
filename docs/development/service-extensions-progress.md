@@ -40245,3 +40245,57 @@ pinned runtime evidence have separate build identities.
 Verified source mirrors, removal ledger, exact journal prefixes, and
 the independent scheduler and storage calculations are under
 C:/XRT-results/service-extensions/service-endurance-capacity-20261130-1619/.
+
+## 2026-11-30 xcron closes the extended cohorts and preserves failed trials
+
+The b126360b Windows scheduler report completed all 30 scheduled
+trials. The Ubuntu continuation closed all 30 slots across the
+original journal and the continuation. Its first direct waiter
+attempt, which woke 1,318 ms late, remains part of the record.
+Independent replay checked 16,711,680 callbacks on each host,
+all trial and rotation identities, six series per host, and both
+terminal records.
+
+For 1,024 active jobs each arm has 5,120 waves across five measured
+processes. The pooled last-callback lateness was as follows.
+
+| Drive | Windows P99 / P99.9, ms | Ubuntu P99 / P99.9, ms |
+| --- | ---: | ---: |
+| Scheduler Wait | 45.597 / 110.381 | 45.358 / 109.436 |
+| Direct precise waiter | 64.284 / 130.913 | 24.044 / 53.801 |
+| Host-paced Scheduler Poll | 31.129 / 97.950 | 22.155 / 64.464 |
+
+The P99 and P99.9 per-process repeatability flags failed in every
+arm of both cohorts. Every scheduler-to-direct paired tail ratio
+also failed the existing repeatability limits. For the dense
+mix, P99 callback span was at most 61.6 us. Among the slowest one
+percent of waves per arm, the median share of last-callback lateness
+already present at the first callback was at least 99.97%.
+The campaign is complete and strict timing acceptance remains open.
+
+The cohort CLI now accepts --continue-on-failure. It records each
+failed trial's job mix, drive and repeat, runs the remaining slots,
+and returns a failed terminal result. Series are emitted for complete
+arms. Fatal launch errors and interrupts stop the campaign. The
+opt-in GitHub job uses the flag for both cohort invocations and
+runs the new focused tests before starting the ordinary campaign.
+
+Four focused runner tests passed on Windows and Ubuntu QEMU/WHPX,
+including invalid data, timeout, launch failure, interruption and
+partial arm handling. The same runner and pinned native benchmark
+binaries each completed a three-arm smoke with 384 verified callbacks.
+An unavailable CPU caused three real subprocess failures per host.
+Each terminal record carried three failed trials and the CLI exited
+with status 1. The 17 shared measurement tooling tests and ordinary
+xcron maturity also passed on Windows.
+
+All six mixed-load prefixes passed replay during this checkpoint.
+Redis TLS was at 44.746 awake hours on Windows and 44.757 on Ubuntu.
+MQTT TCP/TLS were at about 10.367 awake hours on Windows and
+2.866/3.429 on Ubuntu. Host D: free space remained below 0.5 GB
+after NTFS compression of 207 retired inputs and traces reclaimed
+123,091,135 allocated bytes. All file digests matched.
+
+Terminal journals, proof binaries' identities, CLI test logs and
+storage receipts are under C:/XRT-results/service-extensions/
+xcron-cohort-failure-1c00f28d/.
