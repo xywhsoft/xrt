@@ -42240,3 +42240,56 @@ All eight mixed-load prefixes passed replay. Redis TLS reached 56.30–56.31
 awake hours, Redis TCP about 4.97 hours and MQTT about 5.41–5.46 hours.
 Sources, the three stock reproductions, native builds and replay are under
 C:/XRT-results/service-extensions/xrpc-close-info-a20d3eff/ and its -r2 sibling.
+
+
+## 2026-12-01 xredis measures bounded submission queue detachment
+
+An isolated be2a69f6 candidate takes up to WorkRequests submitted entries
+under the same worker gate acquisition that takes cancellation work.
+The worker ingests the detached FIFO after processing cancellation.
+Physical request ownership and per-request close, expiry and cancellation
+checks follow the ordinary paths.
+
+Windows x64 IOCP used a private Redis 8.0.5 peer over a loopback SSH
+forward. Ubuntu x64 QEMU/WHPX epoll used a guest-local peer from the
+same Redis binary and shared one observer vCPU with an endurance
+workload. Each host compared two identical stock arms, the candidate
+and Hiredis 1.3.0 in eight balanced rotations. Each trial scheduled
+16,000 mixed GET/SET offers at 12,000/s over eight RESP3 connections
+with 256 observer credits and 1 KiB values. The two schedules offered
+one or 128 operations at each deadline.
+
+Replay verified 128 trials, 2,048,000 scheduled offers, 2,047,983
+byte-exact replies and all four Redis command ledgers. The 17 remaining
+offers were observer-credit refusals in one Windows single-offer
+candidate trial. There were no corrupt replies, client overloads or
+missed deadlines. Four independent 4,096-offer probes accounted for every
+submitted request, including eight readiness PINGs and one seed SET in
+each trial.
+
+| Host and offers per burst | Requests in multi-request prefixes (of 4,096 offers) | Candidate/stock A and B process CPU | Candidate/stock A and B scheduled P99 |
+| --- | ---: | ---: | ---: |
+| Windows, 1 | 92 | 1.043 / 1.010 | 1.275 / 1.589 |
+| Windows, 128 | 3,377 | 1.088 / 1.023 | 0.924 / 1.012 |
+| Ubuntu, 1 | 323 | 1.001 / 1.003 | 0.957 / 0.984 |
+| Ubuntu, 128 | 4,032 | 1.003 / 1.003 | 1.086 / 1.076 |
+
+The ratios are paired medians of fully successful trials. Throughput
+met repeatability near 1.000 in both schedules on both hosts. Ubuntu
+process CPU met repeatability with both controls. Windows process CPU
+and all P99 and P99.9 series exceeded the variation limits. The measured
+results leave the candidate in the experiment.
+
+Both native backends passed the candidate's bounded FIFO, cancellation,
+timeout and physical close tests. A separate test appends work from a
+cancellation completion callback after the first prefix is detached.
+The callback can also close the connection and verify that the still
+unsent requests all retire with known delivery status. The first form
+of that fixture had a duplicate main definition. The corrected fixture
+compiled and passed on both backends.
+
+All eight live mixed-load prefixes passed the follow-up replay. Redis
+TLS reached 56.60–56.61 awake hours, Redis TCP about 5.27 hours and
+MQTT about 5.71–5.76 hours. Strict release acceptance remains open.
+The source, compiler receipts, raw comparison and test archives are
+under C:/XRT-results/service-extensions/xredis-submit-batch-be2a69f6/.
