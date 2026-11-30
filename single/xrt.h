@@ -51799,7 +51799,7 @@ static inline bool __xrtNumberWriteResult(
 
 #endif
 
-#if defined(XRT_FEATURE_NUMBER_INTEGER)
+#if defined(XRT_FEATURE_INT128)
 bool __xrtNumberDigit(uint8 iByte, uint32* pValue);
 bool __xrtNumberTrim(xstrview Text, uint32 iFlags, xstrview* pTrimmed, cstr sOperation);
 bool __xrtNumberBasePrefix(xstrview Text, size_t* pPosition, uint32* pBase,
@@ -142803,6 +142803,12 @@ XRT_API void xrtMemStatsGet(xmemstats* pStats)
 
 #if defined(XRT_FEATURE_NUMBER_INTEGER)
 
+#if defined(XRT_FEATURE_INT128)
+#define XRT_NUMBER_HELPER
+#else
+#define XRT_NUMBER_HELPER static
+#endif
+
 #define XRT_NUMBER_WRITE_FLAGS \
 	((uint32)XNUMBER_UPPER | (uint32)XNUMBER_PREFIX | (uint32)XNUMBER_PLUS)
 #define XRT_NUMBER_PARSE_FLAGS \
@@ -142841,7 +142847,7 @@ static const char __xrtNumberDigits100[200] = {
 
 
 /* 校验输出基数和标志，并计算可选前缀长度。 */
-bool __xrtNumberWriteConfig(
+XRT_NUMBER_HELPER bool __xrtNumberWriteConfig(
 	uint32 iBase,
 	uint32 iFlags,
 	size_t* pPrefixSize,
@@ -143079,7 +143085,7 @@ XRT_API str xrtIntString(int64 iValue, uint32 iBase, uint32 iFlags)
 
 
 /* 把 ASCII 数字转换为 0 到 35 的值。 */
-bool __xrtNumberDigit(uint8 iByte, uint32* pValue)
+XRT_NUMBER_HELPER bool __xrtNumberDigit(uint8 iByte, uint32* pValue)
 {
 	if ( (iByte >= (uint8)'0') && (iByte <= (uint8)'9') ) {
 		*pValue = (uint32)(iByte - (uint8)'0');
@@ -143099,7 +143105,7 @@ bool __xrtNumberDigit(uint8 iByte, uint32* pValue)
 
 
 /* 根据解析标志裁剪两端 ASCII 空白。 */
-bool __xrtNumberTrim(
+XRT_NUMBER_HELPER bool __xrtNumberTrim(
 	xstrview Text,
 	uint32 iFlags,
 	xstrview* pTrimmed,
@@ -143137,7 +143143,7 @@ bool __xrtNumberTrim(
 
 
 /* 识别可选进制前缀，并完成自动基数选择。 */
-bool __xrtNumberBasePrefix(
+XRT_NUMBER_HELPER bool __xrtNumberBasePrefix(
 	xstrview Text,
 	size_t* pPosition,
 	uint32* pBase,
@@ -143331,6 +143337,7 @@ XRT_API bool xrtIntParse(xstrview Text, uint32 iBase,
 
 #undef XRT_NUMBER_WRITE_FLAGS
 #undef XRT_NUMBER_PARSE_FLAGS
+#undef XRT_NUMBER_HELPER
 
 #endif
 #endif

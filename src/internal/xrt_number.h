@@ -70,7 +70,7 @@ static inline bool __xrtNumberWriteResult(
 
 #endif
 
-#if defined(XRT_FEATURE_NUMBER_INTEGER)
+#if defined(XRT_FEATURE_INT128)
 bool __xrtNumberDigit(uint8 iByte, uint32* pValue);
 bool __xrtNumberTrim(xstrview Text, uint32 iFlags, xstrview* pTrimmed, cstr sOperation);
 bool __xrtNumberBasePrefix(xstrview Text, size_t* pPosition, uint32* pBase,

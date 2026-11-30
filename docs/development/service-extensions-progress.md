@@ -40893,3 +40893,37 @@ the new terminal reports and matched performance acceptance.
 
 Builds, preflight reports, superseded journals and initial proofs are
 under C:/XRT-results/service-extensions/xmqtt-endurance-4f14aca8/.
+
+## 2026-12-01 Redis TLS endurance matches the current integer-only build
+
+Windows and Ubuntu first rebuilt the TCP and TLS mixed probes from
+the 06dad238 archive. All four outputs differed from their respective
+old evidence. The change at 042b8325 gave four integer helpers
+external linkage for the optional int128 reader and writer. The
+Redis mixed profiles select number_integer with int128 disabled.
+
+The numeric implementation now keeps these four helpers local in
+integer-only builds. Int128 builds retain the private cross-file
+declarations and definitions. A private linkage-only diagnostic and
+a rebuild from the canonical sources each reproduced the existing
+Redis TLS executable byte for byte on Windows and Ubuntu. The
+generated Core header and both modular and single-header integer
+and int128 suites passed on each host. The integer OOM suite passed.
+
+Windows and Ubuntu Redis TLS journals replayed on the same live
+process identities at 50.968 and 50.991 awake hours. The historical
+TCP reports separately passed fresh strict 72-hour replay. Those
+TCP binaries predate the absolute request and initialization timers
+added at f0b0d889. The current TCP executables still differ after
+the integer linkage change. The historical TCP reports retain
+their original build identity.
+
+Both canonical MQTT mixed builds on each host matched the four
+running 4f14aca8 TCP and TLS executables byte for byte. The existing
+campaigns keep their start times. Ubuntu builds use QEMU/WHPX.
+Redis TLS terminal reports and matched Hiredis performance
+acceptance remain open.
+
+The reference reports, exact executable comparisons and native
+test logs are under C:/XRT-results/service-extensions/
+xredis-endurance-identity-06dad238/.
