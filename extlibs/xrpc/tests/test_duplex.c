@@ -414,6 +414,55 @@ static xrpcduplexinfo duplexTestQuiet(xrpcduplex* D)
     }
     return I;
 }
+static void testDuplexInterruptedScan(bool Closing)
+{
+    enum { Window = 4 };
+    duplexTestContext Context;
+    duplexTestInit(&Context);
+    xrpcduplexconfig Config;
+    xrpcDuplexConfigInit(&Config);
+    Config.MaxWork = 1;
+    xrpcduplex* Duplex = duplexTestCreate(&Context, &Config);
+    xfuture* Calls[Window] = {0};
+    for (size_t Index = 0; Index < Window; ++Index) {
+        testRequire(xrpcDuplexCall(Duplex, XRT_STR_LITERAL("held"), (xstrview){0},
+            XRT_WAIT_FOREVER, Calls + Index) == XRPC_DUPLEX_ACCEPTED, "admit scan cohort");
+    }
+    duplexTestQuiet(Duplex);
+    for (size_t Index = 0; Index < Window; ++Index) {
+        xrpcduplexoutput* Output = NULL;
+        uint64 Token = 0;
+        testRequire(xrpcDuplexNext(Duplex, &Output, &Token) == 1 &&
+            xrpcDuplexStarted(Duplex, Token) && xrpcDuplexSent(Duplex, Token),
+            "send cohort without adding owner steps");
+        xrpcDuplexOutputRelease(Output);
+    }
+    testRequire(xrpcDuplexStep(Duplex) && duplexTestInfo(Duplex).More &&
+        !xrtFutureDone(Calls[0]), "scan only the first live call");
+    uint32 Wakes = xrtAtomic32Load(&Context.Wakes, XMEMORY_RELAXED);
+    if (Closing) {
+        testRequire(xrpcDuplexClose(Duplex, XRPC_CALL_TRANSPORT), "seal during an active scan");
+    } else {
+        testRequire(xrtFutureCancel(Calls[0]), "cancel an already scanned call");
+    }
+    testRequire(xrtAtomic32Load(&Context.Wakes, XMEMORY_RELAXED) == Wakes + 1,
+        "stop produces one wake before driving to quiescence");
+
+    xrpcduplexinfo Info = duplexTestQuiet(Duplex);
+    if (Closing) {
+        testRequire(Info.Drained && Info.Completed == Window, "close still has work after the current scan");
+        for (size_t Index = 0; Index < Window; ++Index)
+            duplexTestResult(Calls[Index], XRPC_CALL_TRANSPORT, XRPC_MAY_HAVE_EXECUTED);
+    } else {
+        testRequire(xrtFutureDone(Calls[0]), "cancel still has work after the current scan");
+        duplexTestResult(Calls[0], XRPC_CALL_CANCELLED, XRPC_MAY_HAVE_EXECUTED);
+        testRequire(!Info.Closing && Info.Operations == Window - 1 && isinf(Info.NextDeadline),
+            "cancel preserves other live calls and returns to idle");
+    }
+    duplexTestClose(Duplex);
+    for (size_t Index = 0; Index < Window; ++Index) xrtFutureDestroy(Calls[Index]);
+}
+
 static void testDuplexIndexedDeadlines(void)
 {
     enum {Window=128};
@@ -645,6 +694,8 @@ int main(void)
     testDuplexFailureAndReentry();
     testDuplexCompactCorrelation();
     testDuplexSetupTimeout();
+    testDuplexInterruptedScan(false);
+    testDuplexInterruptedScan(true);
     testDuplexIndexedDeadlines();
     puts("[PASS] xrpc duplex: APP reply tokens, wire/backpressure, exact IDs, typed stops, OOM, producers, lifetime and deadlines");
     return 0;

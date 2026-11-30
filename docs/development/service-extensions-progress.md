@@ -40741,3 +40741,42 @@ reached 12.22 hours on Windows and 4.72 and 5.28 on Ubuntu.
 Sources, native arm traces, retained first attempts and independent
 replay are under C:/XRT-results/service-extensions/
 xcron-win-arm-budget-7e830914/.
+
+## 2026-11-30 xrpc keeps interrupted owner scans scheduled
+
+A public API regression sends four calls with infinite deadlines and
+sets MaxWork to one. The host starts a scan, then cancels the first
+call or closes the endpoint after the owner has visited that call.
+The old owner reported idle after finishing the current scan. The
+cancellation Future stayed unresolved, or the closing endpoint
+retained an already-sent request. Both cases reproduced on Windows
+and Ubuntu against a58cd7cb.
+
+Cancellation now marks a fresh scan before waking the owner. The
+marker is consumed when a new scan starts. A closing endpoint keeps
+work scheduled while an attached request remains. The regression
+drives the host through More and verifies one wake, typed terminal
+results and delivery uncertainty. It also verifies that unrelated
+calls stay live after cancellation, and that close drains the
+endpoint. MaxWork still caps each Step.
+
+Windows x64 and Ubuntu x64 in QEMU/WHPX passed both fixed cases,
+the modular suite, the single-header suite and the static and
+shared Duplex package consumers. The independent TCP probe passed
+14 cases per APP mode, with the additional Duplex-only checks.
+Ubuntu also passed the Duplex suite under ASan with leak detection
+and UBSan, and in a separate TSan run. Ordinary maturity passed and
+the xrpc and xrpc_duplex strict release rows remain open. The guest
+capture verified 220 file hashes. Independent replay matched the
+source overlays, focused results, TCP receipts and package logs.
+
+A fresh check of the four manifests passed ordinary maturity for
+each library. Strict release still has 2 developing rows for xcron,
+2 for xrpc, 29 for xredis and 39 for xmqtt. All six live mixed-load
+prefixes passed replay. Redis TLS reached 46.82 and 46.83 awake
+hours on Windows and Ubuntu. MQTT TCP and TLS reached 12.44 hours
+on Windows and 4.94 and 5.50 hours on Ubuntu. Each journal still
+awaits a 72-hour terminal report.
+
+The frozen archive, source overlay, native evidence and replay are
+under C:/XRT-results/service-extensions/xrpc-interrupted-scan-a58cd7cb/.

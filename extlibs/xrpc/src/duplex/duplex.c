@@ -74,6 +74,7 @@ struct xrpcduplex {
     uint64 Serial,SelectionSerial,SelectedToken;
     uint64 Accepted,Rejected,Completed,Received,UnknownResponses,ProtocolFailures;
     xatomic32 CloseReason; /* XRPC_CALL_OK while open; set once with Gate held. */
+    xatomic32 ScanAgain; /* Cancellation can arrive after its call was already scanned. */
     bool Busy,More,PreferScan;
     unsigned Turn;
     xrpcmessage* Scratch;
@@ -107,7 +108,12 @@ static void xrpcDuplexDrop(ptr Data)
 {xrpcduplexrequest* R=Data;if(xrtAtomic32FetchSub(&R->References,1,XMEMORY_ACQ_REL)!=1)return;
  xrpcduplex* D=R->Duplex;xrpcResultQuotaFree(R);xrtAtomic32FetchSub(&D->References,1,XMEMORY_RELEASE);}
 static void xrpcDuplexCallWake(ptr Data)
-{xrpcduplexrequest* R=Data;xrpcDuplexWake(R->Duplex);}
+{
+    xrpcduplexrequest* R=Data;
+    xrpcduplex* D=R->Duplex;
+    xrtAtomic32Store(&D->ScanAgain,1,XMEMORY_RELEASE);
+    xrpcDuplexWake(D);
+}
 static size_t* xrpcDuplexMap(xrpcduplexrequest* R)
 {return (size_t*)(R->Entries+R->Count);}
 static xstrview xrpcDuplexId(uint64 Id,char* Buffer)
@@ -161,6 +167,7 @@ XRPC_API bool xrpcDuplexCreate(const xrpcduplexconfig* Config,xrpcduplex** Resul
     if(!xrtMutexInit(&D->Gate)){xrtFree(D);return false;}
     xrtAtomic32Init(&D->References,1);
     xrtAtomic32Init(&D->CloseReason,XRPC_CALL_OK);
+    xrtAtomic32Init(&D->ScanAgain,0);
     xrpcpendingconfig P;xrpcPendingConfigInit(&P);P.MaxCalls=C.MaxPendingCalls;
     /* Only our canonical nonzero uint64 decimal string IDs enter this table.
      * Peer IDs are fully validated by the response codec, then filtered below.
@@ -723,7 +730,12 @@ XRPC_API bool xrpcDuplexStep(xrpcduplex* D)
 {
     if(!xrpcDuplexEnter(D))return false;
     bool OK=true;D->More=false;
-    if(!D->Scan){D->Scan=D->Head;D->ScanEnd=D->Tail;}
+    if(!D->Scan){
+        /* Only consume the request to rescan when beginning a fresh cohort. */
+        if(xrtAtomic32Load(&D->ScanAgain,XMEMORY_RELAXED))
+            xrtAtomic32Exchange(&D->ScanAgain,0,XMEMORY_ACQUIRE);
+        D->Scan=D->Head;D->ScanEnd=D->Tail;
+    }
     double Now=D->DeadlineCount?xrtTimer():-INFINITY;
     /* Rotate between admission, deadlines and close, even with MaxWork=1. */
     for(size_t Work=0;Work<D->Config.MaxWork && OK;++Work){bool Worked=false;
@@ -736,7 +748,7 @@ XRPC_API bool xrpcDuplexStep(xrpcduplex* D)
     }
     D->More|=D->Scan!=NULL || (D->DeadlineCount && D->Deadlines[0]->Deadline<=Now);
     xrtMutexLock(&D->Gate);
-    D->More|=D->SubmitHead!=NULL || (xrpcDuplexIsClosing(D) && (D->OutputHead || D->HostHead));
+    D->More|=D->SubmitHead!=NULL || (xrpcDuplexIsClosing(D) && (D->Head || D->OutputHead || D->HostHead));
     xrtMutexUnlock(&D->Gate);
     D->Busy=false;return OK;
 }
@@ -803,7 +815,7 @@ XRPC_API bool xrpcDuplexInfo(xrpcduplex* D,xrpcduplexinfo* I)
     xrpcResultQuotaInfo(D->Wire,&V.Outputs,&V.OutputBytes,&V.OutputRefusals);xrpcResultQuotaInfo(D->Results,&V.Results,&V.ResultBytes,&V.ResultRefusals);
     V.Selected=D->Selection!=NULL;V.Started=D->Selection && D->Selection->Started;
     V.Drained=V.Closing && !V.Operations && !D->OutputHead && !D->Selection && xrtAtomic32Load(&D->References,XMEMORY_ACQUIRE)==1;
-    V.More=D->More || Submit;
+    V.More=D->More || Submit || xrtAtomic32Load(&D->ScanAgain,XMEMORY_ACQUIRE);
     if(D->DeadlineCount)V.NextDeadline=D->Deadlines[0]->Deadline;
     if(V.More || D->Finishing)V.NextDeadline=xrtTimer();
     else if(V.Closing && !V.Drained && !V.Operations){
