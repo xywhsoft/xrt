@@ -39372,3 +39372,34 @@ late wake stays part of deployment evidence.
 Both continuation attempts, the original journal and the startup
 record are under D:/XRT-results/service-extensions/
 xcron-release-cohorts-b126360b/ubuntu-continuation-20261130/.
+
+## 2026-11-30 Current xcron and xrpc SDKs pass relocated native consumers
+
+Windows x64 and Ubuntu x64 QEMU/WHPX extracted the same checksum-verified
+cb2ff9f7 Git archive. Each host built and ran ten package configurations
+covering five profiles as static and shared libraries. The package
+consumers ran again in relocated directories with spaces. Independent
+replay bound the compiled sources and copied public headers to the
+archive. Replay confirmed 69 compiled paths and 122 relocated public
+headers per host. The Linux consumers ran as an unprivileged user, and
+the guest capture matched all 307 file digests.
+
+Each host ran all three APPs as static, shared and single-header consumers.
+The xcron restart catch-up peer verified bounded replay, rollback,
+corrupt checkpoint rejection, write refusal and replay after process
+interruption. The scheduler APP verified both Poll and Wait callbacks.
+The xrpc TCP peer verified 14 cases per mode, nine Duplex-only cases,
+and 7,936 verified replies per mode in the 32-peer backpressure test.
+TCP reports matched across the three linkage forms on each host.
+
+PE export and ELF symbol checks found zero scheduler or XRT waiter
+symbols in the calendar-only kits. The scheduler kits exported all
+seven scheduler functions and used the waiter from their separate
+XRT library. The xrpc base package retained the protocol-only closure.
+The examples profile brought in the XRT socket and executor.
+Ordinary xcron and xrpc maturity passed. The scheduler and TCP tail
+gates still require repeatable measurements for strict publication.
+
+Build identities, static and shared artifacts, relocated APPs, wire
+peers and independent replay are under
+D:/XRT-results/service-extensions/xcron-xrpc-current-sdk-cb2ff9f7/.
