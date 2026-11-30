@@ -73,6 +73,20 @@ Release 若释放最后一份代码租约，Release 本身须常驻；XRT 不会
 
 `xrtValueTruthy` 使用稳定的动态值真值口径：null、false、数值零、空字符串、空字节和空容器为 false；其他值为 true。Time、Pointer 和 Handle 表示已经存在的值对象，因此即使其内部数值或地址为零也为 true。
 
+## 货币标量
+
+`XVALUE_CURRENCY` 保存一个不可变的四位定点金额。用 `xrtValueCurrency` 创建
+拥有的值引用，用 `xrtValueGetCurrency` 精确读取载荷。构造失败返回 NULL，Getter
+类型不匹配时报告 `XERR_TYPE` 并保留输出。原始值 31415 表示 3.1415。
+零金额为 false，非零金额为 true。金额只与同类金额比较内容，使用自身的哈希类型；
+Set 可同时保存金额 1.0000 和整数 1。用 `xrtValueIs` 查询类型。
+完整的金额转换与算术见[货币金额](currency.md)。
+
+```c
+xvalue* xrtValueCurrency(xcurrency Value);
+bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult);
+```
+
 ## 字符与拥有图补充合同
 
 以下是现有原生 Value API 的合同，不表示语言标准库公开拥有图或回调接口。
@@ -305,6 +319,7 @@ void xrtValueCursorRelease(xvaluecursor* pCursor);
 | `XVALUE_OBJECT` | 保持首次插入顺序的字符串键对象。 |
 | `XVALUE_UINT` | 无符号 64 位整数。 |
 | `XVALUE_CHAR` | 不可变 Unicode scalar，排除代理项。 |
+| `XVALUE_CURRENCY` | 不可变四位定点金额。 |
 
 ### `xvaluetype`
 
@@ -327,7 +342,8 @@ typedef enum xvaluetype {
 	XVALUE_SET,
 	XVALUE_OBJECT,
 	XVALUE_UINT,
-	XVALUE_CHAR
+	XVALUE_CHAR,
+	XVALUE_CURRENCY
 } xvaluetype;
 ```
 
@@ -349,6 +365,7 @@ typedef enum xvaluetype {
 | `XVALUE_OBJECT` | 对象形态 |
 | `XVALUE_UINT` | 无符号整数 |
 | `XVALUE_CHAR` | Unicode scalar |
+| `XVALUE_CURRENCY` | 四位定点金额 |
 
 
 ### `xvaluehandleops`

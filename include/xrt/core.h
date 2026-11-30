@@ -83,6 +83,11 @@ typedef int64 xtime;
 
 
 
+/* 货币金额的底层有符号整数，每单位包含 10000 个最小单位。 */
+typedef int64 xcurrency;
+
+
+
 /* 解析器、压缩器与归档器共用的资源边界。零值表示不限制对应项目。 */
 #define XRT_RESOURCE_LIMITS_VERSION 1u
 #define XRT_RESOURCE_ALLOW_SYMLINKS 0x00000001u

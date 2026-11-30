@@ -4189,6 +4189,16 @@
 #endif
 #endif
 
+/* currency 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_CURRENCY)
+#ifndef XRT_FEATURE_CURRENCY
+#define XRT_FEATURE_CURRENCY
+#endif
+#ifndef XRT_MODULE_NUMBER_INTEGER
+#define XRT_MODULE_NUMBER_INTEGER
+#endif
+#endif
+
 /* number_integer 及其直接依赖。 */
 #if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_INTEGER)
 #ifndef XRT_FEATURE_NUMBER_INTEGER

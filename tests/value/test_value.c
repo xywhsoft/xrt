@@ -422,6 +422,46 @@ static void testValueHashing(void)
 
 
 
+static void testValueCurrency(void)
+{
+	xvalue* pCurrency = xrtValueCurrency(INT64_MIN);
+	xvalue* pEqual = xrtValueCurrency(INT64_MIN);
+	xvalue* pInt = xrtValueInt(INT64_MIN);
+	xvalue* pZero = xrtValueCurrency(0);
+	xcurrency Value;
+	uint64 iHash, iEqualHash;
+
+	xrtClearError();
+	testRequire(pCurrency && pEqual && pInt && pZero &&
+		xrtValueIs(pCurrency, XVALUE_CURRENCY) && !xrtValueIsNumber(pCurrency) &&
+		strcmp(xrtValueTypeName(XVALUE_CURRENCY), "currency") == 0,
+		"currency is an independent value type");
+	testRequire(xrtValueGetCurrency(pCurrency, &Value) && Value == INT64_MIN &&
+		xrtValueTruthy(pCurrency) && !xrtValueTruthy(pZero), "currency payload and truth");
+	testRequire(xrtValueScalarEqual(pCurrency, pEqual) &&
+		!xrtValueScalarEqual(pCurrency, pInt) &&
+		xrtValueHash(pCurrency, &iHash) && xrtValueHash(pEqual, &iEqualHash) &&
+		iHash == iEqualHash, "currency equality and hash");
+	xvalue* pClone = xrtValueClone(pCurrency);
+	testRequire(pClone == pCurrency, "currency clone shares the immutable scalar");
+	xrtValueRelease(pClone);
+
+	int64 iInt = 42;
+	Value = 42;
+	testRequire(!xrtValueGetInt(pCurrency, &iInt) && iInt == 42 &&
+		xrtErrorKind(xrtGetError()) == XERR_TYPE, "integer getter refuses currency");
+	xrtClearError();
+	testRequire(!xrtValueGetCurrency(pInt, &Value) && Value == 42 &&
+		xrtErrorKind(xrtGetError()) == XERR_TYPE, "currency getter refuses integer");
+	xrtClearError();
+	xrtValueRelease(pZero);
+	xrtValueRelease(pInt);
+	xrtValueRelease(pEqual);
+	xrtValueRelease(pCurrency);
+}
+
+
+
 /* 运行动态值核心回归。 */
 int main(void)
 {
@@ -432,6 +472,7 @@ int main(void)
 	testValueOutputAliases();
 	testValueTakeAliases();
 	testValueHashing();
+	testValueCurrency();
 	printf("[PASS] value\n");
 	return 0;
 }

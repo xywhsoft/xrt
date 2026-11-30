@@ -63,7 +63,8 @@ typedef enum xvaluetype {
 	XVALUE_OBJECT,
 	XVALUE_UINT,
 	/* Unicode scalar value. Appended to preserve all published type ids. */
-	XVALUE_CHAR
+	XVALUE_CHAR,
+	XVALUE_CURRENCY
 } xvaluetype;
 
 
@@ -305,6 +306,11 @@ XRT_API xvalue* xrtValueInt(int64 iValue);
 
 
 
+/* 创建不可变的金额值。每单位金额对应 10000 个原始整数单位。 */
+XRT_API xvalue* xrtValueCurrency(xcurrency Value);
+
+
+
 /* 创建不可变的 64 位无符号整数值。 */
 XRT_API xvalue* xrtValueUInt(uint64 iValue);
 
@@ -459,7 +465,7 @@ XRT_API bool xrtValueIs(const xvalue* pValue, xvaluetype Type);
 
 
 
-/* 判断值是否为整数或浮点数。 */
+/* 判断值是否为具有通用数值等价关系的整数、字符或浮点数。 */
 XRT_API bool xrtValueIsNumber(const xvalue* pValue);
 
 
@@ -481,6 +487,11 @@ XRT_API bool xrtValueGetBool(const xvalue* pValue, bool* pResult);
 
 /* 精确读取整数值，类型不匹配时失败。 */
 XRT_API bool xrtValueGetInt(const xvalue* pValue, int64* pResult);
+
+
+
+/* 精确读取金额值，类型不匹配时保持输出不变。 */
+XRT_API bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult);
 
 
 

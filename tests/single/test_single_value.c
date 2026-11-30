@@ -9,7 +9,9 @@ int main(void)
 	xvalue* pValue = xrtValueString(XRT_STR_LITERAL("single"));
 	xvalue* pEqual = xrtValueString(XRT_STR_LITERAL("single"));
 	xvalue* pUnsigned = xrtValueUInt(UINT64_MAX);
+	xvalue* pCurrency = xrtValueCurrency(INT64_MIN);
 	xstrview Text;
+	xcurrency Amount;
 	uint64 iUnsigned;
 	uint64 iHash;
 	int iResult = 0;
@@ -17,11 +19,13 @@ int main(void)
 	if ( (pValue == NULL) || (pEqual == NULL) || (pUnsigned == NULL) ||
 		!xrtValueGetString(pValue, &Text) ||
 		!xrtValueGetUInt(pUnsigned, &iUnsigned) || (iUnsigned != UINT64_MAX) ||
+		!xrtValueGetCurrency(pCurrency, &Amount) || (Amount != INT64_MIN) ||
 		(Text.Size != 6) ||
 		!xrtValueHash(pValue, &iHash) ||
 		!xrtValueScalarEqual(pValue, pEqual) ) {
 		iResult = 1;
 	}
+	xrtValueRelease(pCurrency);
 	xrtValueRelease(pUnsigned);
 	xrtValueRelease(pEqual);
 	xrtValueRelease(pValue);

@@ -281,6 +281,9 @@
 #if !defined(XRT_FEATURE_CRYPTO_X448_KEYPAIR)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_CRYPTO_X448_KEYPAIR 1
 #endif
+#if !defined(XRT_FEATURE_CURRENCY)
+#define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_CURRENCY 1
+#endif
 #if !defined(XRT_FEATURE_DEFLATE)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_DEFLATE 1
 #endif
@@ -1495,6 +1498,9 @@
 #endif
 #if !defined(XRT_MODULE_CRYPTO_X448_KEYPAIR)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_CRYPTO_X448_KEYPAIR 1
+#endif
+#if !defined(XRT_MODULE_CURRENCY)
+#define XRT_DECLARATIONS_RESTORE_XRT_MODULE_CURRENCY 1
 #endif
 #if !defined(XRT_MODULE_DEFLATE)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_DEFLATE 1
@@ -6658,6 +6664,16 @@
 #endif
 #endif
 
+/* currency 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_CURRENCY)
+#ifndef XRT_FEATURE_CURRENCY
+#define XRT_FEATURE_CURRENCY
+#endif
+#ifndef XRT_MODULE_NUMBER_INTEGER
+#define XRT_MODULE_NUMBER_INTEGER
+#endif
+#endif
+
 /* number_integer 及其直接依赖。 */
 #if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_INTEGER)
 #ifndef XRT_FEATURE_NUMBER_INTEGER
@@ -7570,6 +7586,11 @@ typedef enum xseek {
 
 /* 绝对时间使用公元 1 年起算的 UTC 毫秒；该标量也是 xlang time 类型的底层表示。 */
 typedef int64 xtime;
+
+
+
+/* 货币金额的底层有符号整数，每单位包含 10000 个最小单位。 */
+typedef int64 xcurrency;
 
 
 
@@ -16039,7 +16060,8 @@ typedef enum xvaluetype {
 	XVALUE_OBJECT,
 	XVALUE_UINT,
 	/* Unicode scalar value. Appended to preserve all published type ids. */
-	XVALUE_CHAR
+	XVALUE_CHAR,
+	XVALUE_CURRENCY
 } xvaluetype;
 
 
@@ -16281,6 +16303,11 @@ XRT_API xvalue* xrtValueInt(int64 iValue);
 
 
 
+/* 创建不可变的金额值。每单位金额对应 10000 个原始整数单位。 */
+XRT_API xvalue* xrtValueCurrency(xcurrency Value);
+
+
+
 /* 创建不可变的 64 位无符号整数值。 */
 XRT_API xvalue* xrtValueUInt(uint64 iValue);
 
@@ -16435,7 +16462,7 @@ XRT_API bool xrtValueIs(const xvalue* pValue, xvaluetype Type);
 
 
 
-/* 判断值是否为整数或浮点数。 */
+/* 判断值是否为具有通用数值等价关系的整数、字符或浮点数。 */
 XRT_API bool xrtValueIsNumber(const xvalue* pValue);
 
 
@@ -16457,6 +16484,11 @@ XRT_API bool xrtValueGetBool(const xvalue* pValue, bool* pResult);
 
 /* 精确读取整数值，类型不匹配时失败。 */
 XRT_API bool xrtValueGetInt(const xvalue* pValue, int64* pResult);
+
+
+
+/* 精确读取金额值，类型不匹配时保持输出不变。 */
+XRT_API bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult);
 
 
 
@@ -22951,6 +22983,76 @@ XRT_API str xrtNumFormatSized(double fValue, xstrview Format, size_t* pOutputSiz
 
 #if defined(XRT_FEATURE_NUMBER_INTEGER) || \
 	defined(XRT_FEATURE_NUMBER_FLOAT) || defined(XRT_FEATURE_NUMBER_FORMAT)
+
+XRT_EXTERN_C_END
+
+#endif
+
+#endif
+
+
+/* ========================================================================== */
+/* public: include/xrt/currency.h */
+/* ========================================================================== */
+
+#ifndef XRT_CURRENCY_H
+#define XRT_CURRENCY_H
+
+
+
+
+#define XRT_CURRENCY_SCALE INT64_C(10000)
+#define XRT_CURRENCY_TEXT_CAPACITY 22u
+
+
+
+#if defined(XRT_FEATURE_CURRENCY)
+
+typedef enum xcurrencyround {
+	XCURRENCY_ROUND_TOWARD_ZERO = 0,
+	XCURRENCY_ROUND_HALF_EVEN,
+	XCURRENCY_ROUND_HALF_AWAY_FROM_ZERO
+} xcurrencyround;
+
+
+
+XRT_EXTERN_C_BEGIN
+
+/* 严格解析有可选符号的十进制金额，允许最多四位小数。 */
+XRT_API bool xrtCurrencyParse(xstrview Text, xcurrency* pValue);
+
+/*
+	固定写出四位小数。NULL 缓冲区与零容量组合只查询文本长度。
+	文本长度不含末尾零字节。容量不足时只返回所需长度，不改缓冲区。
+*/
+XRT_API bool xrtCurrencyWrite(xcurrency Value,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize);
+
+/* 返回由 xrtFree 释放的末尾补零文本。 */
+XRT_API str xrtCurrencyString(xcurrency Value);
+
+/* 按完整金额单位转换整数。 */
+XRT_API bool xrtCurrencyFromInt(int64 iWhole, xcurrency* pValue);
+XRT_API bool xrtCurrencyToInt(xcurrency Value,
+	xcurrencyround Mode, int64* pWhole);
+
+/* 返回 -1、0 或 1。 */
+XRT_API int32 xrtCurrencyCompare(xcurrency Left, xcurrency Right);
+
+/* 算术失败时保持结果参数不变。 */
+XRT_API bool xrtCurrencyAdd(xcurrency Left, xcurrency Right, xcurrency* pResult);
+XRT_API bool xrtCurrencySub(xcurrency Left, xcurrency Right, xcurrency* pResult);
+XRT_API bool xrtCurrencyNeg(xcurrency Value, xcurrency* pResult);
+XRT_API bool xrtCurrencyAbs(xcurrency Value, xcurrency* pResult);
+XRT_API bool xrtCurrencyMulInt(xcurrency Value, int64 iFactor, xcurrency* pResult);
+
+/* 计算 Value * Numerator / Denominator，并对最终金额只舍入一次。 */
+XRT_API bool xrtCurrencyMulRatio(xcurrency Value, int64 iNumerator,
+	int64 iDenominator, xcurrencyround Mode, xcurrency* pResult);
+
+/* 舍入到零至四位小数，结果仍以四位定点表示。 */
+XRT_API bool xrtCurrencyRound(xcurrency Value, uint32 iDigits,
+	xcurrencyround Mode, xcurrency* pResult);
 
 XRT_EXTERN_C_END
 
@@ -48199,6 +48301,10 @@ XRT_EXTERN_C_END
 #undef XRT_FEATURE_CRYPTO_X448_KEYPAIR
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_CRYPTO_X448_KEYPAIR
 #endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_CURRENCY)
+#undef XRT_FEATURE_CURRENCY
+#undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_CURRENCY
+#endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_DEFLATE)
 #undef XRT_FEATURE_DEFLATE
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_DEFLATE
@@ -49818,6 +49924,10 @@ XRT_EXTERN_C_END
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_CRYPTO_X448_KEYPAIR)
 #undef XRT_MODULE_CRYPTO_X448_KEYPAIR
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_CRYPTO_X448_KEYPAIR
+#endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_CURRENCY)
+#undef XRT_MODULE_CURRENCY
+#undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_CURRENCY
 #endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_DEFLATE)
 #undef XRT_MODULE_DEFLATE
@@ -55298,6 +55408,16 @@ XRT_EXTERN_C_END
 #if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_FLOAT)
 #ifndef XRT_FEATURE_NUMBER_FLOAT
 #define XRT_FEATURE_NUMBER_FLOAT
+#endif
+#endif
+
+/* currency 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_CURRENCY)
+#ifndef XRT_FEATURE_CURRENCY
+#define XRT_FEATURE_CURRENCY
+#endif
+#ifndef XRT_MODULE_NUMBER_INTEGER
+#define XRT_MODULE_NUMBER_INTEGER
 #endif
 #endif
 

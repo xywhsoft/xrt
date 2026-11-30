@@ -53,6 +53,7 @@ struct xvalue {
 	union {
 		bool Bool;
 		int64 Int;
+		xcurrency Currency;
 		uint64 UInt;
 		double Float;
 		xtime Time;

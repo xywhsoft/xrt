@@ -306,6 +306,33 @@ static void testValueGraphLifoClone(void)
 
 
 
+static void testValueGraphCurrency(void)
+{
+	xvalue* pSet = xrtValueSet();
+	xvalue* pAmount = xrtValueCurrency(10000);
+	xvalue* pSame = xrtValueCurrency(10000);
+	xvalue* pInt = xrtValueInt(1);
+	xvalue* pRaw = xrtValueInt(10000);
+
+	testRequire(pSet && pAmount && pSame && pInt && pRaw,
+		"currency set fixtures");
+	testRequire(xrtValueSetAdd(pSet, pAmount) && xrtValueSetAdd(pSet, pSame) &&
+		xrtValueSetAdd(pSet, pInt) && xrtValueSetAdd(pSet, pRaw) &&
+		xrtValueCount(pSet) == 3, "currency set deduplication preserves its type");
+	xvalue* pCopy = xrtValueDeepClone(pSet);
+	testRequire(pCopy && xrtValueEqual(pSet, pCopy) &&
+		xrtValueSetHas(pCopy, pSame) && xrtValueSetHas(pCopy, pInt) &&
+		xrtValueSetHas(pCopy, pRaw), "deep clone preserves currency keys");
+	xrtValueRelease(pCopy);
+	xrtValueRelease(pRaw);
+	xrtValueRelease(pInt);
+	xrtValueRelease(pSame);
+	xrtValueRelease(pAmount);
+	xrtValueRelease(pSet);
+}
+
+
+
 /* 运行 Value 图回归。 */
 int main(void)
 {
@@ -315,6 +342,7 @@ int main(void)
 	testValueGraphHandleErrors();
 	testValueGraphStaleError();
 	testValueGraphLifoClone();
+	testValueGraphCurrency();
 	printf("[PASS] value graph\n");
 	return 0;
 }

@@ -1356,6 +1356,33 @@
 			]
 		},
 		{
+			"name": "currency",
+			"state": "implemented",
+			"feature": "XRT_FEATURE_CURRENCY",
+			"depends": [
+				"number_integer"
+			],
+			"public_headers": [
+				"include/xrt/currency.h"
+			],
+			"internal_headers": [
+				"src/internal/xrt_number.h"
+			],
+			"sources": [
+				"src/text/currency.c"
+			],
+			"tests": [
+				"tests/number/test_currency.c"
+			],
+			"single_tests": [
+				"tests/single/test_single_currency.c"
+			],
+			"examples": [],
+			"docs": [
+				"docs/api/currency.md"
+			]
+		},
+		{
 			"name": "number_float",
 			"state": "implemented",
 			"feature": "XRT_FEATURE_NUMBER_FLOAT",

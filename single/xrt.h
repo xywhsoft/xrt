@@ -4242,6 +4242,16 @@
 #endif
 #endif
 
+/* currency 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_CURRENCY)
+#ifndef XRT_FEATURE_CURRENCY
+#define XRT_FEATURE_CURRENCY
+#endif
+#ifndef XRT_MODULE_NUMBER_INTEGER
+#define XRT_MODULE_NUMBER_INTEGER
+#endif
+#endif
+
 /* number_integer 及其直接依赖。 */
 #if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_INTEGER)
 #ifndef XRT_FEATURE_NUMBER_INTEGER
@@ -5154,6 +5164,11 @@ typedef enum xseek {
 
 /* 绝对时间使用公元 1 年起算的 UTC 毫秒；该标量也是 xlang time 类型的底层表示。 */
 typedef int64 xtime;
+
+
+
+/* 货币金额的底层有符号整数，每单位包含 10000 个最小单位。 */
+typedef int64 xcurrency;
 
 
 
@@ -13623,7 +13638,8 @@ typedef enum xvaluetype {
 	XVALUE_OBJECT,
 	XVALUE_UINT,
 	/* Unicode scalar value. Appended to preserve all published type ids. */
-	XVALUE_CHAR
+	XVALUE_CHAR,
+	XVALUE_CURRENCY
 } xvaluetype;
 
 
@@ -13865,6 +13881,11 @@ XRT_API xvalue* xrtValueInt(int64 iValue);
 
 
 
+/* 创建不可变的金额值。每单位金额对应 10000 个原始整数单位。 */
+XRT_API xvalue* xrtValueCurrency(xcurrency Value);
+
+
+
 /* 创建不可变的 64 位无符号整数值。 */
 XRT_API xvalue* xrtValueUInt(uint64 iValue);
 
@@ -14019,7 +14040,7 @@ XRT_API bool xrtValueIs(const xvalue* pValue, xvaluetype Type);
 
 
 
-/* 判断值是否为整数或浮点数。 */
+/* 判断值是否为具有通用数值等价关系的整数、字符或浮点数。 */
 XRT_API bool xrtValueIsNumber(const xvalue* pValue);
 
 
@@ -14041,6 +14062,11 @@ XRT_API bool xrtValueGetBool(const xvalue* pValue, bool* pResult);
 
 /* 精确读取整数值，类型不匹配时失败。 */
 XRT_API bool xrtValueGetInt(const xvalue* pValue, int64* pResult);
+
+
+
+/* 精确读取金额值，类型不匹配时保持输出不变。 */
+XRT_API bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult);
 
 
 
@@ -20535,6 +20561,76 @@ XRT_API str xrtNumFormatSized(double fValue, xstrview Format, size_t* pOutputSiz
 
 #if defined(XRT_FEATURE_NUMBER_INTEGER) || \
 	defined(XRT_FEATURE_NUMBER_FLOAT) || defined(XRT_FEATURE_NUMBER_FORMAT)
+
+XRT_EXTERN_C_END
+
+#endif
+
+#endif
+
+
+/* ========================================================================== */
+/* public: include/xrt/currency.h */
+/* ========================================================================== */
+
+#ifndef XRT_CURRENCY_H
+#define XRT_CURRENCY_H
+
+
+
+
+#define XRT_CURRENCY_SCALE INT64_C(10000)
+#define XRT_CURRENCY_TEXT_CAPACITY 22u
+
+
+
+#if defined(XRT_FEATURE_CURRENCY)
+
+typedef enum xcurrencyround {
+	XCURRENCY_ROUND_TOWARD_ZERO = 0,
+	XCURRENCY_ROUND_HALF_EVEN,
+	XCURRENCY_ROUND_HALF_AWAY_FROM_ZERO
+} xcurrencyround;
+
+
+
+XRT_EXTERN_C_BEGIN
+
+/* 严格解析有可选符号的十进制金额，允许最多四位小数。 */
+XRT_API bool xrtCurrencyParse(xstrview Text, xcurrency* pValue);
+
+/*
+	固定写出四位小数。NULL 缓冲区与零容量组合只查询文本长度。
+	文本长度不含末尾零字节。容量不足时只返回所需长度，不改缓冲区。
+*/
+XRT_API bool xrtCurrencyWrite(xcurrency Value,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize);
+
+/* 返回由 xrtFree 释放的末尾补零文本。 */
+XRT_API str xrtCurrencyString(xcurrency Value);
+
+/* 按完整金额单位转换整数。 */
+XRT_API bool xrtCurrencyFromInt(int64 iWhole, xcurrency* pValue);
+XRT_API bool xrtCurrencyToInt(xcurrency Value,
+	xcurrencyround Mode, int64* pWhole);
+
+/* 返回 -1、0 或 1。 */
+XRT_API int32 xrtCurrencyCompare(xcurrency Left, xcurrency Right);
+
+/* 算术失败时保持结果参数不变。 */
+XRT_API bool xrtCurrencyAdd(xcurrency Left, xcurrency Right, xcurrency* pResult);
+XRT_API bool xrtCurrencySub(xcurrency Left, xcurrency Right, xcurrency* pResult);
+XRT_API bool xrtCurrencyNeg(xcurrency Value, xcurrency* pResult);
+XRT_API bool xrtCurrencyAbs(xcurrency Value, xcurrency* pResult);
+XRT_API bool xrtCurrencyMulInt(xcurrency Value, int64 iFactor, xcurrency* pResult);
+
+/* 计算 Value * Numerator / Denominator，并对最终金额只舍入一次。 */
+XRT_API bool xrtCurrencyMulRatio(xcurrency Value, int64 iNumerator,
+	int64 iDenominator, xcurrencyround Mode, xcurrency* pResult);
+
+/* 舍入到零至四位小数，结果仍以四位定点表示。 */
+XRT_API bool xrtCurrencyRound(xcurrency Value, uint32 iDigits,
+	xcurrencyround Mode, xcurrency* pResult);
 
 XRT_EXTERN_C_END
 
@@ -49433,6 +49529,7 @@ struct xvalue {
 	union {
 		bool Bool;
 		int64 Int;
+		xcurrency Currency;
 		uint64 UInt;
 		double Float;
 		xtime Time;
@@ -51383,6 +51480,7 @@ bool __xrtCoSchedWake(xcoro* pCo);
 /* ========================================================================== */
 
 #if defined(XRT_FEATURE_NUMBER_INTEGER) || \
+	defined(XRT_FEATURE_CURRENCY) || \
 	defined(XRT_FEATURE_NUMBER_FLOAT) || \
 	defined(XRT_FEATURE_NUMBER_FORMAT)
 #ifndef XRT_INTERNAL_NUMBER_H
@@ -100947,7 +101045,7 @@ xvalue* __xrtValueCreate(xvaluetype Type)
 {
 	xvalue* pValue;
 
-	if ( (Type <= XVALUE_INVALID) || (Type > XVALUE_CHAR) ) {
+	if ( (Type <= XVALUE_INVALID) || (Type > XVALUE_CURRENCY) ) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
@@ -100995,6 +101093,19 @@ XRT_API xvalue* xrtValueInt(int64 iValue)
 
 	if ( pValue != NULL ) {
 		pValue->Data.Int = iValue;
+	}
+	return pValue;
+}
+
+
+
+/* 创建不可变的金额值。 */
+XRT_API xvalue* xrtValueCurrency(xcurrency Value)
+{
+	xvalue* pValue = __xrtValueCreate(XVALUE_CURRENCY);
+
+	if ( pValue != NULL ) {
+		pValue->Data.Currency = Value;
 	}
 	return pValue;
 }
@@ -101811,6 +101922,7 @@ XRT_API cstr xrtValueTypeName(xvaluetype Type)
 		case XVALUE_OBJECT: return "object";
 		case XVALUE_UINT: return "uint";
 		case XVALUE_CHAR: return "char";
+		case XVALUE_CURRENCY: return "currency";
 		case XVALUE_INVALID:
 		default:
 			return "invalid";
@@ -101834,7 +101946,7 @@ XRT_API bool xrtValueIs(const xvalue* pValue, xvaluetype Type)
 
 
 
-/* 判断值是否为整数或浮点数。 */
+/* 判断值是否具有通用数值等价关系。 */
 XRT_API bool xrtValueIsNumber(const xvalue* pValue)
 {
 	if ( pValue == NULL ) {
@@ -101881,6 +101993,8 @@ XRT_API bool xrtValueTruthy(const xvalue* pValue)
 			return pValue->Data.Bool;
 		case XVALUE_INT:
 			return pValue->Data.Int != 0;
+		case XVALUE_CURRENCY:
+			return pValue->Data.Currency != 0;
 		case XVALUE_UINT:
 		case XVALUE_CHAR:
 			return pValue->Data.UInt != 0;
@@ -101940,6 +102054,23 @@ XRT_API bool xrtValueGetInt(const xvalue* pValue, int64* pResult)
 		return false;
 	}
 	*pResult = pValue->Data.Int;
+	return true;
+}
+
+
+
+/* 精确读取金额值。 */
+XRT_API bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult)
+{
+	if ( !__xrtValueGetValid(
+		pValue,
+		XVALUE_CURRENCY,
+		pResult,
+		sizeof(*pResult)
+	) ) {
+		return false;
+	}
+	*pResult = pValue->Data.Currency;
 	return true;
 }
 
@@ -102208,6 +102339,8 @@ uint64 __xrtValueHashKnown(const xvalue* pValue)
 			);
 		case XVALUE_TIME:
 			return __xrtValueTaggedHash(XVALUE_TIME, (uint64)pValue->Data.Time);
+		case XVALUE_CURRENCY:
+			return __xrtValueTaggedHash(XVALUE_CURRENCY, (uint64)pValue->Data.Currency);
 		case XVALUE_POINTER:
 			return __xrtValueTaggedHash(
 				XVALUE_POINTER,
@@ -102320,6 +102453,8 @@ bool __xrtValueEqualKnown(const xvalue* pLeft, const xvalue* pRight)
 				 ) == 0));
 		case XVALUE_TIME:
 			return pLeft->Data.Time == pRight->Data.Time;
+		case XVALUE_CURRENCY:
+			return pLeft->Data.Currency == pRight->Data.Currency;
 		case XVALUE_POINTER:
 			return pLeft->Data.Pointer == pRight->Data.Pointer;
 		case XVALUE_HANDLE:
@@ -112731,7 +112866,8 @@ static bool __xrtValueSetItemValid(const xvalue* pItem)
 		return false;
 	}
 	if ( (pItem->Type > XVALUE_HANDLE) &&
-		 (pItem->Type != XVALUE_UINT) && (pItem->Type != XVALUE_CHAR) ) {
+		 (pItem->Type != XVALUE_UINT) && (pItem->Type != XVALUE_CHAR) &&
+		 (pItem->Type != XVALUE_CURRENCY) ) {
 		__xrtErrorSetType();
 		return false;
 	}
@@ -142520,6 +142656,349 @@ XRT_API bool xrtIntParse(xstrview Text, uint32 iBase,
 
 #undef XRT_NUMBER_WRITE_FLAGS
 #undef XRT_NUMBER_PARSE_FLAGS
+
+#endif
+#endif
+
+
+/* ========================================================================== */
+/* source: src/text/currency.c */
+/* ========================================================================== */
+
+#if defined(XRT_FEATURE_CURRENCY)
+
+
+
+
+#if defined(XRT_FEATURE_CURRENCY)
+
+static const uint32 __xrtCurrencyPowers[] = { 1u, 10u, 100u, 1000u, 10000u };
+
+
+
+static uint64 __xrtCurrencyMagnitude(int64 iValue)
+{
+	return iValue < 0 ? UINT64_C(0) - (uint64)iValue : (uint64)iValue;
+}
+
+
+
+static uint64 __xrtCurrencyLimit(bool bNegative)
+{
+	return (uint64)INT64_MAX + (uint64)bNegative;
+}
+
+
+
+/* 幅值已按对应符号检查。 */
+static int64 __xrtCurrencySigned(uint64 iMagnitude, bool bNegative)
+{
+	if ( bNegative && (iMagnitude == __xrtCurrencyLimit(true)) ) {
+		return INT64_MIN;
+	}
+	return bNegative ? -(int64)iMagnitude : (int64)iMagnitude;
+}
+
+
+
+XRT_API bool xrtCurrencyParse(xstrview Text, xcurrency* pValue)
+{
+	uint64 iMagnitude = 0;
+	uint32 iDecimals = 0;
+	size_t i = 0;
+	bool bNegative = false;
+	bool bFraction = false;
+
+	if ( (pValue == NULL) || ((Text.Data == NULL) && (Text.Size != 0)) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( (Text.Size != 0) && ((Text.Data[0] == '-') || (Text.Data[0] == '+')) ) {
+		bNegative = Text.Data[0] == '-';
+		++i;
+	}
+	if ( (i == Text.Size) || (Text.Data[i] < '0') || (Text.Data[i] > '9') ) {
+		goto InvalidText;
+	}
+	uint64 iLimit = __xrtCurrencyLimit(bNegative);
+	for ( ; i < Text.Size; ++i ) {
+		char ch = Text.Data[i];
+
+		if ( (ch == '.') && !bFraction ) {
+			bFraction = true;
+			continue;
+		}
+		if ( (ch < '0') || (ch > '9') || (bFraction && (++iDecimals > 4u)) ) {
+			goto InvalidText;
+		}
+		uint64 iDigit = (uint64)(ch - '0');
+		if ( iMagnitude > (iLimit - iDigit) / UINT64_C(10) ) {
+			goto OutOfRange;
+		}
+		iMagnitude = iMagnitude * UINT64_C(10) + iDigit;
+	}
+	if ( bFraction && (iDecimals == 0) ) {
+		goto InvalidText;
+	}
+	uint64 iScale = __xrtCurrencyPowers[4u - iDecimals];
+	if ( iMagnitude > iLimit / iScale ) {
+		goto OutOfRange;
+	}
+	*pValue = __xrtCurrencySigned(iMagnitude * iScale, bNegative);
+	return true;
+
+InvalidText:
+	__xrtNumberError(XERR_PROTOCOL, XNUMBER_ERROR_FORMAT,
+		"currency-parse", "expected a decimal amount with at most four fractional digits");
+	return false;
+
+OutOfRange:
+	__xrtNumberError(XERR_RANGE, XNUMBER_ERROR_RANGE,
+		"currency-parse", "currency amount is out of range");
+	return false;
+}
+
+
+
+static size_t __xrtCurrencyFormat(xcurrency Value, char* sText)
+{
+	uint64 iMagnitude = __xrtCurrencyMagnitude(Value);
+	size_t iSign = (Value < 0) ? 1u : 0u;
+	size_t iSize = 0;
+	uint32 iFraction = (uint32)(iMagnitude % XRT_CURRENCY_SCALE);
+
+	if ( iSign != 0 ) {
+		sText[0] = '-';
+	}
+	/* The maximum whole part is 15 digits, so this buffer always fits. */
+	(void)xrtUIntWrite(iMagnitude / XRT_CURRENCY_SCALE, 10u,
+		sText + iSign, XRT_CURRENCY_TEXT_CAPACITY - iSign, &iSize, 0);
+	iSize += iSign;
+	sText[iSize++] = '.';
+	for ( uint32 i = 4; i != 0; --i ) {
+		sText[iSize + i - 1u] = (char)('0' + iFraction % 10u);
+		iFraction /= 10u;
+	}
+	return iSize + 4u;
+}
+
+
+
+XRT_API bool xrtCurrencyWrite(xcurrency Value,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize)
+{
+	char sText[XRT_CURRENCY_TEXT_CAPACITY];
+
+	if ( (pOutputSize == NULL) || ((sOutput == NULL) && (iCapacity != 0)) ||
+		 ((sOutput != NULL) && __xrtRangesOverlap(
+			 pOutputSize, sizeof(*pOutputSize), sOutput, iCapacity)) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	size_t iSize = __xrtCurrencyFormat(Value, sText);
+	return __xrtNumberWriteResult(sText, iSize, sOutput, iCapacity, pOutputSize);
+}
+
+
+
+XRT_API str xrtCurrencyString(xcurrency Value)
+{
+	char sText[XRT_CURRENCY_TEXT_CAPACITY];
+	size_t iSize = __xrtCurrencyFormat(Value, sText);
+	str sResult = (str)xrtMalloc(iSize + 1u);
+
+	if ( sResult != NULL ) {
+		memcpy(sResult, sText, iSize);
+		sResult[iSize] = '\0';
+	}
+	return sResult;
+}
+
+
+
+XRT_API int32 xrtCurrencyCompare(xcurrency Left, xcurrency Right)
+{
+	return (Left > Right) - (Left < Right);
+}
+
+
+
+XRT_API bool xrtCurrencyAdd(xcurrency Left, xcurrency Right, xcurrency* pResult)
+{
+	if ( pResult == NULL ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( ((Right > 0) && (Left > INT64_MAX - Right)) ||
+		 ((Right < 0) && (Left < INT64_MIN - Right)) ) {
+		__xrtErrorSetRange();
+		return false;
+	}
+	*pResult = Left + Right;
+	return true;
+}
+
+
+
+XRT_API bool xrtCurrencySub(xcurrency Left, xcurrency Right, xcurrency* pResult)
+{
+	if ( pResult == NULL ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( ((Right > 0) && (Left < INT64_MIN + Right)) ||
+		 ((Right < 0) && (Left > INT64_MAX + Right)) ) {
+		__xrtErrorSetRange();
+		return false;
+	}
+	*pResult = Left - Right;
+	return true;
+}
+
+
+
+XRT_API bool xrtCurrencyNeg(xcurrency Value, xcurrency* pResult)
+{
+	return xrtCurrencySub(0, Value, pResult);
+}
+
+
+
+XRT_API bool xrtCurrencyAbs(xcurrency Value, xcurrency* pResult)
+{
+	if ( pResult == NULL ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( Value < 0 ) {
+		return xrtCurrencyNeg(Value, pResult);
+	}
+	*pResult = Value;
+	return true;
+}
+
+
+
+/* Divide the exact 128-bit product by a nonzero magnitude of an int64. */
+static bool __xrtCurrencyDivideProduct(uint64 iLeft, uint64 iRight,
+	uint64 iDivisor, uint64* pQuotient, uint64* pRemainder)
+{
+	uint64 iHigh, iLow;
+	#if defined(__SIZEOF_INT128__)
+		__uint128_t iProduct = (__uint128_t)iLeft * iRight;
+
+		iHigh = (uint64)(iProduct >> 64u);
+		iLow = (uint64)iProduct;
+	#else
+		uint64 iLeftLow = (uint32)iLeft, iLeftHigh = iLeft >> 32u;
+		uint64 iRightLow = (uint32)iRight, iRightHigh = iRight >> 32u;
+		uint64 iLowProduct = iLeftLow * iRightLow;
+		uint64 iMiddle = iLeftHigh * iRightLow + (iLowProduct >> 32u);
+		uint64 iCross = iLeftLow * iRightHigh + (uint32)iMiddle;
+
+		iHigh = iLeftHigh * iRightHigh + (iMiddle >> 32u) + (iCross >> 32u);
+		iLow = (iCross << 32u) | (uint32)iLowProduct;
+	#endif
+	if ( iHigh >= iDivisor ) {
+		return false;
+	}
+	if ( iHigh == 0 ) {
+		*pQuotient = iLow / iDivisor;
+		*pRemainder = iLow % iDivisor;
+		return true;
+	}
+	#if defined(__SIZEOF_INT128__)
+		*pQuotient = (uint64)(iProduct / iDivisor);
+		*pRemainder = (uint64)(iProduct % iDivisor);
+	#else
+		uint64 iQuotient = 0;
+		uint64 iRemainder = iHigh;
+
+		for ( uint32 iBits = 64; iBits != 0; --iBits ) {
+			/* iRemainder < iDivisor <= 2^63, so shifting fits. */
+			iRemainder = (iRemainder << 1u) | ((iLow >> (iBits - 1u)) & 1u);
+			iQuotient <<= 1u;
+			if ( iRemainder >= iDivisor ) {
+				iRemainder -= iDivisor;
+				iQuotient |= 1u;
+			}
+		}
+		*pQuotient = iQuotient;
+		*pRemainder = iRemainder;
+	#endif
+	return true;
+}
+
+
+
+XRT_API bool xrtCurrencyMulRatio(xcurrency Value, int64 iNumerator,
+	int64 iDenominator, xcurrencyround Mode, xcurrency* pResult)
+{
+	uint64 iQuotient, iRemainder;
+	uint64 iDivisor = __xrtCurrencyMagnitude(iDenominator);
+	bool bNegative = ((Value < 0) != (iNumerator < 0)) != (iDenominator < 0);
+
+	if ( (pResult == NULL) || ((uint32)Mode > XCURRENCY_ROUND_HALF_AWAY_FROM_ZERO) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( iDivisor == 0 ) {
+		__xrtErrorSetValue();
+		return false;
+	}
+	if ( !__xrtCurrencyDivideProduct(__xrtCurrencyMagnitude(Value),
+		__xrtCurrencyMagnitude(iNumerator), iDivisor, &iQuotient, &iRemainder) ) {
+		__xrtErrorSetRange();
+		return false;
+	}
+	uint64 iOtherHalf = iDivisor - iRemainder;
+	bool bIncrement = (Mode != XCURRENCY_ROUND_TOWARD_ZERO) &&
+		((iRemainder > iOtherHalf) || ((iRemainder == iOtherHalf) &&
+		 ((Mode == XCURRENCY_ROUND_HALF_AWAY_FROM_ZERO) || ((iQuotient & 1u) != 0))));
+	if ( iQuotient > __xrtCurrencyLimit(bNegative) - (uint64)bIncrement ) {
+		__xrtErrorSetRange();
+		return false;
+	}
+	*pResult = __xrtCurrencySigned(iQuotient + (uint64)bIncrement, bNegative);
+	return true;
+}
+
+
+
+XRT_API bool xrtCurrencyMulInt(xcurrency Value, int64 iFactor, xcurrency* pResult)
+{
+	return xrtCurrencyMulRatio(Value, iFactor, 1, XCURRENCY_ROUND_TOWARD_ZERO, pResult);
+}
+
+
+
+XRT_API bool xrtCurrencyFromInt(int64 iWhole, xcurrency* pValue)
+{
+	return xrtCurrencyMulInt(iWhole, XRT_CURRENCY_SCALE, pValue);
+}
+
+
+
+XRT_API bool xrtCurrencyToInt(xcurrency Value, xcurrencyround Mode, int64* pWhole)
+{
+	return xrtCurrencyMulRatio(Value, 1, XRT_CURRENCY_SCALE, Mode, pWhole);
+}
+
+
+
+XRT_API bool xrtCurrencyRound(xcurrency Value, uint32 iDigits,
+	xcurrencyround Mode, xcurrency* pResult)
+{
+	xcurrency Rounded;
+
+	if ( (iDigits > 4u) || (pResult == NULL) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	int64 iStep = __xrtCurrencyPowers[4u - iDigits];
+	return xrtCurrencyMulRatio(Value, 1, iStep, Mode, &Rounded) &&
+		xrtCurrencyMulInt(Rounded, iStep, pResult);
+}
 
 #endif
 #endif

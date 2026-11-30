@@ -428,7 +428,7 @@ xvalue* __xrtValueCreate(xvaluetype Type)
 {
 	xvalue* pValue;
 
-	if ( (Type <= XVALUE_INVALID) || (Type > XVALUE_CHAR) ) {
+	if ( (Type <= XVALUE_INVALID) || (Type > XVALUE_CURRENCY) ) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
@@ -476,6 +476,19 @@ XRT_API xvalue* xrtValueInt(int64 iValue)
 
 	if ( pValue != NULL ) {
 		pValue->Data.Int = iValue;
+	}
+	return pValue;
+}
+
+
+
+/* 创建不可变的金额值。 */
+XRT_API xvalue* xrtValueCurrency(xcurrency Value)
+{
+	xvalue* pValue = __xrtValueCreate(XVALUE_CURRENCY);
+
+	if ( pValue != NULL ) {
+		pValue->Data.Currency = Value;
 	}
 	return pValue;
 }
@@ -1292,6 +1305,7 @@ XRT_API cstr xrtValueTypeName(xvaluetype Type)
 		case XVALUE_OBJECT: return "object";
 		case XVALUE_UINT: return "uint";
 		case XVALUE_CHAR: return "char";
+		case XVALUE_CURRENCY: return "currency";
 		case XVALUE_INVALID:
 		default:
 			return "invalid";
@@ -1315,7 +1329,7 @@ XRT_API bool xrtValueIs(const xvalue* pValue, xvaluetype Type)
 
 
 
-/* 判断值是否为整数或浮点数。 */
+/* 判断值是否具有通用数值等价关系。 */
 XRT_API bool xrtValueIsNumber(const xvalue* pValue)
 {
 	if ( pValue == NULL ) {
@@ -1362,6 +1376,8 @@ XRT_API bool xrtValueTruthy(const xvalue* pValue)
 			return pValue->Data.Bool;
 		case XVALUE_INT:
 			return pValue->Data.Int != 0;
+		case XVALUE_CURRENCY:
+			return pValue->Data.Currency != 0;
 		case XVALUE_UINT:
 		case XVALUE_CHAR:
 			return pValue->Data.UInt != 0;
@@ -1421,6 +1437,23 @@ XRT_API bool xrtValueGetInt(const xvalue* pValue, int64* pResult)
 		return false;
 	}
 	*pResult = pValue->Data.Int;
+	return true;
+}
+
+
+
+/* 精确读取金额值。 */
+XRT_API bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult)
+{
+	if ( !__xrtValueGetValid(
+		pValue,
+		XVALUE_CURRENCY,
+		pResult,
+		sizeof(*pResult)
+	) ) {
+		return false;
+	}
+	*pResult = pValue->Data.Currency;
 	return true;
 }
 
@@ -1689,6 +1722,8 @@ uint64 __xrtValueHashKnown(const xvalue* pValue)
 			);
 		case XVALUE_TIME:
 			return __xrtValueTaggedHash(XVALUE_TIME, (uint64)pValue->Data.Time);
+		case XVALUE_CURRENCY:
+			return __xrtValueTaggedHash(XVALUE_CURRENCY, (uint64)pValue->Data.Currency);
 		case XVALUE_POINTER:
 			return __xrtValueTaggedHash(
 				XVALUE_POINTER,
@@ -1801,6 +1836,8 @@ bool __xrtValueEqualKnown(const xvalue* pLeft, const xvalue* pRight)
 				 ) == 0));
 		case XVALUE_TIME:
 			return pLeft->Data.Time == pRight->Data.Time;
+		case XVALUE_CURRENCY:
+			return pLeft->Data.Currency == pRight->Data.Currency;
 		case XVALUE_POINTER:
 			return pLeft->Data.Pointer == pRight->Data.Pointer;
 		case XVALUE_HANDLE:
