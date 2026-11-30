@@ -23,7 +23,7 @@ static bool __xrtProcessPipeCloseOnExec(int iFd)
 
 
 /* 创建带 close-on-exec 的 POSIX 匿名管道。 */
-bool __xrtProcessPipeCreate(xprocesspipe* pPipe)
+bool __xrtProcessPipeCreate(xprocesspipelinelink* pPipe)
 {
 	int pFds[2] = { -1, -1 };
 	int iError;
@@ -57,7 +57,7 @@ bool __xrtProcessPipeCreate(xprocesspipe* pPipe)
 
 
 /* 关闭 POSIX 管道两端并恢复无效槽值。 */
-void __xrtProcessPipeClose(xprocesspipe* pPipe)
+void __xrtProcessPipeClose(xprocesspipelinelink* pPipe)
 {
 	if ( pPipe->Read != -1 ) {
 		(void)close((int)pPipe->Read);

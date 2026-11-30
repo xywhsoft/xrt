@@ -6,7 +6,7 @@
 	(defined(_WIN32) || defined(_WIN64))
 
 /* 创建只由父进程持有、交给 Spawn 精确复制的匿名管道。 */
-bool __xrtProcessPipeCreate(xprocesspipe* pPipe)
+bool __xrtProcessPipeCreate(xprocesspipelinelink* pPipe)
 {
 	HANDLE hRead = INVALID_HANDLE_VALUE;
 	HANDLE hWrite = INVALID_HANDLE_VALUE;
@@ -33,7 +33,7 @@ bool __xrtProcessPipeCreate(xprocesspipe* pPipe)
 
 
 /* 关闭 Windows 管道两端并恢复无效槽值。 */
-void __xrtProcessPipeClose(xprocesspipe* pPipe)
+void __xrtProcessPipeClose(xprocesspipelinelink* pPipe)
 {
 	if ( pPipe->Read != -1 ) {
 		(void)CloseHandle((HANDLE)pPipe->Read);

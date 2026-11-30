@@ -411,7 +411,7 @@ XRT_API bool xrtProcessPipeline(
 	xprocesspipelinepump* pPumps = NULL;
 	xprocessstageresult* pStageResults = NULL;
 	xprocess** pProcesses = NULL;
-	xprocesspipe* pPipes = NULL;
+	xprocesspipelinelink* pPipes = NULL;
 	xwaitresult Wait = XWAIT_OK;
 	double iStart = 0, Limit;
 	size_t iPumpCount = 0;
@@ -492,9 +492,9 @@ XRT_API bool xrtProcessPipeline(
 	pProcesses = (xprocess**)xrtCalloc(iStageCount, sizeof(xprocess*));
 	if ( pProcesses == NULL ) goto cleanup;
 	if ( iStageCount > 1u ) {
-		pPipes = (xprocesspipe*)xrtCalloc(
+		pPipes = (xprocesspipelinelink*)xrtCalloc(
 			iStageCount - 1u,
-			sizeof(xprocesspipe)
+			sizeof(xprocesspipelinelink)
 		);
 		if ( pPipes == NULL ) goto cleanup;
 		/* calloc's zero is a live POSIX descriptor, not an empty slot. Make
