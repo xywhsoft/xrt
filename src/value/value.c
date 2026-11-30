@@ -286,6 +286,26 @@ void __xrtValueCallbackUnprotect(
 
 
 
+static bool __xrtValueWideType(xvaluetype Type)
+{
+	return (Type >= XVALUE_INT128) && (Type <= XVALUE_LONG_CURRENCY);
+}
+
+static size_t __xrtValueWideTailSize(xvaluetype Type)
+{
+	return (sizeof(((xvalue*)0)->Data) < sizeof(xuint128)) && __xrtValueWideType(Type)
+		? sizeof(xuint128) : 0;
+}
+
+static xuint128 __xrtValueReadWide(const xvalue* pValue)
+{
+	xuint128 Words;
+	const void* pPayload = sizeof(pValue->Data) >= sizeof(Words) ?
+		(const void*)&pValue->Data : (const void*)(pValue + 1);
+	memcpy(&Words, pPayload, sizeof(Words));
+	return Words;
+}
+
 /* 判断输出区间是否会覆盖值外壳或值拥有的可见字节。 */
 static bool __xrtValueOutputValid(
 	const xvalue* pValue,
@@ -303,7 +323,7 @@ static bool __xrtValueOutputValid(
 		pOutput,
 		iOutputSize,
 		pValue,
-		sizeof(xvalue)
+		sizeof(xvalue) + __xrtValueWideTailSize((xvaluetype)pValue->Type)
 	) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
@@ -428,11 +448,11 @@ xvalue* __xrtValueCreate(xvaluetype Type)
 {
 	xvalue* pValue;
 
-	if ( (Type <= XVALUE_INVALID) || (Type > XVALUE_CURRENCY) ) {
+	if ( (Type <= XVALUE_INVALID) || (Type > XVALUE_LONG_CURRENCY) ) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pValue = (xvalue*)xrtCalloc(1, sizeof(xvalue));
+	pValue = (xvalue*)xrtCalloc(1, sizeof(xvalue) + __xrtValueWideTailSize(Type));
 	if ( pValue == NULL ) {
 		return NULL;
 	}
@@ -493,6 +513,35 @@ XRT_API xvalue* xrtValueCurrency(xcurrency Value)
 	return pValue;
 }
 
+static xvalue* __xrtValueCreateWide(xvaluetype Type, const void* pWords)
+{
+	if ( !pWords ) {
+		__xrtErrorSetInvalidArgument();
+		return NULL;
+	}
+	xvalue* pValue = __xrtValueCreate(Type);
+	if ( pValue ) {
+		void* pPayload = sizeof(pValue->Data) >= sizeof(xuint128) ?
+			(void*)&pValue->Data : (void*)(pValue + 1);
+		memcpy(pPayload, pWords, sizeof(xuint128));
+	}
+	return pValue;
+}
+
+XRT_API xvalue* xrtValueInt128(const xint128* pValue)
+{
+	return __xrtValueCreateWide(XVALUE_INT128, pValue);
+}
+
+XRT_API xvalue* xrtValueUInt128(const xuint128* pValue)
+{
+	return __xrtValueCreateWide(XVALUE_UINT128, pValue);
+}
+
+XRT_API xvalue* xrtValueLongCurrency(const xlongcurrency* pValue)
+{
+	return __xrtValueCreateWide(XVALUE_LONG_CURRENCY, pValue ? &pValue->Raw : NULL);
+}
 
 
 /* 创建不可变的 64 位无符号整数值。 */
@@ -1306,6 +1355,9 @@ XRT_API cstr xrtValueTypeName(xvaluetype Type)
 		case XVALUE_UINT: return "uint";
 		case XVALUE_CHAR: return "char";
 		case XVALUE_CURRENCY: return "currency";
+		case XVALUE_INT128: return "int128";
+		case XVALUE_UINT128: return "uint128";
+		case XVALUE_LONG_CURRENCY: return "longcurrency";
 		case XVALUE_INVALID:
 		default:
 			return "invalid";
@@ -1341,7 +1393,8 @@ XRT_API bool xrtValueIsNumber(const xvalue* pValue)
 	}
 	return (pValue->Type == XVALUE_INT) || (pValue->Type == XVALUE_UINT) ||
 		(pValue->Type == XVALUE_CHAR) ||
-		(pValue->Type == XVALUE_FLOAT);
+		(pValue->Type == XVALUE_FLOAT) ||
+		(pValue->Type == XVALUE_INT128) || (pValue->Type == XVALUE_UINT128);
 }
 
 
@@ -1378,6 +1431,13 @@ XRT_API bool xrtValueTruthy(const xvalue* pValue)
 			return pValue->Data.Int != 0;
 		case XVALUE_CURRENCY:
 			return pValue->Data.Currency != 0;
+		case XVALUE_INT128:
+		case XVALUE_UINT128:
+		case XVALUE_LONG_CURRENCY:
+		{
+			xuint128 Words = __xrtValueReadWide(pValue);
+			return (Words.Low | Words.High) != 0;
+		}
 		case XVALUE_UINT:
 		case XVALUE_CHAR:
 			return pValue->Data.UInt != 0;
@@ -1457,6 +1517,28 @@ XRT_API bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult)
 	return true;
 }
 
+static bool __xrtValueGetWide(const xvalue* pValue, xvaluetype Type, void* pResult)
+{
+	if ( !__xrtValueGetValid(pValue, Type, pResult, sizeof(xuint128)) ) return false;
+	xuint128 Words = __xrtValueReadWide(pValue);
+	memcpy(pResult, &Words, sizeof(Words));
+	return true;
+}
+
+XRT_API bool xrtValueGetInt128(const xvalue* pValue, xint128* pResult)
+{
+	return __xrtValueGetWide(pValue, XVALUE_INT128, pResult);
+}
+
+XRT_API bool xrtValueGetUInt128(const xvalue* pValue, xuint128* pResult)
+{
+	return __xrtValueGetWide(pValue, XVALUE_UINT128, pResult);
+}
+
+XRT_API bool xrtValueGetLongCurrency(const xvalue* pValue, xlongcurrency* pResult)
+{
+	return __xrtValueGetWide(pValue, XVALUE_LONG_CURRENCY, pResult ? &pResult->Raw : NULL);
+}
 
 
 /* 精确读取无符号整数值。 */
@@ -1667,6 +1749,133 @@ XRT_API bool xrtValueTakeHandle(xvalue* pValue, ptr* pHandle)
 
 
 
+static xuint128 __xrtValueSignExtend(int64 iValue)
+{
+	return (xuint128){ (uint64)iValue, iValue < 0 ? UINT64_MAX : 0 };
+}
+
+static bool __xrtValueWideWordsEqual(xuint128 Left, xuint128 Right)
+{
+	return (Left.Low == Right.Low) && (Left.High == Right.High);
+}
+
+/* Decode binary64 into its exact integer magnitude, without conversion rounding. */
+static bool __xrtValueFloatMagnitude(double Value, xuint128* pMagnitude, bool* pNegative)
+{
+	const uint64 FractionMask = UINT64_C(0x000FFFFFFFFFFFFF);
+	uint64 Bits;
+	memcpy(&Bits, &Value, sizeof(Bits));
+	uint32 iExponent = (uint32)((Bits >> 52u) & 2047u);
+	uint64 iFraction = Bits & FractionMask;
+
+	if ( (iExponent == 0) && (iFraction == 0) ) {
+		*pMagnitude = (xuint128){ 0, 0 };
+		*pNegative = false;
+		return true;
+	}
+	if ( (iExponent < 1023u) || (iExponent >= 1023u + 128u) ) return false;
+	*pNegative = (Bits >> 63u) != 0;
+	uint64 iSignificand = iFraction | (UINT64_C(1) << 52u);
+	if ( iExponent <= 1075u ) {
+		uint32 iShift = 1075u - iExponent;
+		if ( iSignificand & ((UINT64_C(1) << iShift) - 1u) ) return false;
+		*pMagnitude = (xuint128){ iSignificand >> iShift, 0 };
+	} else {
+		uint32 iShift = iExponent - 1075u;
+		*pMagnitude = iShift >= 64u ? (xuint128){ 0, iSignificand << (iShift - 64u) } :
+			(xuint128){ iSignificand << iShift, iSignificand >> (64u - iShift) };
+	}
+	return true;
+}
+
+static bool __xrtValueIntegerMagnitude(const xvalue* pValue, xuint128* pMagnitude, bool* pNegative)
+{
+	xuint128 Bits;
+	switch ( (xvaluetype)pValue->Type ) {
+		case XVALUE_FLOAT:
+			return __xrtValueFloatMagnitude(pValue->Data.Float, pMagnitude, pNegative);
+		case XVALUE_UINT:
+		case XVALUE_CHAR:
+			*pMagnitude = (xuint128){ pValue->Data.UInt, 0 };
+			*pNegative = false;
+			return true;
+		case XVALUE_UINT128:
+			*pMagnitude = __xrtValueReadWide(pValue);
+			*pNegative = false;
+			return true;
+		case XVALUE_INT:
+			Bits = __xrtValueSignExtend(pValue->Data.Int);
+			break;
+		case XVALUE_INT128:
+			Bits = __xrtValueReadWide(pValue);
+			break;
+		default:
+			return false;
+	}
+	*pNegative = (Bits.High >> 63u) != 0;
+	if ( *pNegative ) {
+		Bits.Low = UINT64_C(0) - Bits.Low;
+		Bits.High = ~Bits.High + (Bits.Low == 0);
+	}
+	*pMagnitude = Bits;
+	return true;
+}
+
+/* A wide integer may equal an existing FLOAT. Reuse that value's hash only
+   when encoding every bit of the integer in binary64 is possible. */
+static bool __xrtValueWideFloatBits(xuint128 Magnitude, bool bNegative, uint64* pBits)
+{
+	uint64 iTop = Magnitude.High ? Magnitude.High : Magnitude.Low;
+	uint32 iExponent = Magnitude.High ? 64u : 0;
+	while ( (iTop >>= 1u) != 0 ) ++iExponent;
+
+	/* Called only outside the legacy 64-bit hash domain. */
+	uint32 iShift = iExponent - 52u;
+	uint64 iSignificand;
+	if ( iShift >= 64u ) {
+		uint32 iHighShift = iShift - 64u;
+		if ( Magnitude.Low || (Magnitude.High & ((UINT64_C(1) << iHighShift) - 1u)) ) return false;
+		iSignificand = Magnitude.High >> iHighShift;
+	} else {
+		if ( Magnitude.Low & ((UINT64_C(1) << iShift) - 1u) ) return false;
+		iSignificand = (Magnitude.High << (64u - iShift)) | (Magnitude.Low >> iShift);
+	}
+	*pBits = ((uint64)bNegative << 63u) | ((uint64)(1023u + iExponent) << 52u) |
+		(iSignificand & UINT64_C(0x000FFFFFFFFFFFFF));
+	return true;
+}
+
+static uint64 __xrtValueWideIntegerHash(const xvalue* pValue)
+{
+	xuint128 Magnitude = { 0, 0 };
+	bool bNegative = false;
+	uint64 Bits;
+	(void)__xrtValueIntegerMagnitude(pValue, &Magnitude, &bNegative);
+	if ( Magnitude.High == 0 ) {
+		if ( !bNegative ) {
+			return __xrtValueTaggedHash(Magnitude.Low <= (uint64)INT64_MAX ?
+				XVALUE_INT : XVALUE_UINT, Magnitude.Low);
+		}
+		if ( Magnitude.Low <= (UINT64_C(1) << 63u) ) {
+			return __xrtValueTaggedHash(XVALUE_INT, UINT64_C(0) - Magnitude.Low);
+		}
+	}
+	if ( __xrtValueWideFloatBits(Magnitude, bNegative, &Bits) ) {
+		return __xrtValueTaggedHash(XVALUE_FLOAT, Bits);
+	}
+	return __xrtValueTaggedHash(bNegative ? XVALUE_INT128 : XVALUE_UINT128,
+		Magnitude.Low ^ __xrtValueMix(Magnitude.High));
+}
+
+static bool __xrtValueWideIntegerEqual(const xvalue* pLeft, const xvalue* pRight)
+{
+	xuint128 Left, Right;
+	bool bLeftNegative, bRightNegative;
+	return __xrtValueIntegerMagnitude(pLeft, &Left, &bLeftNegative) &&
+		__xrtValueIntegerMagnitude(pRight, &Right, &bRightNegative) &&
+		(bLeftNegative == bRightNegative) && __xrtValueWideWordsEqual(Left, Right);
+}
+
 /* 不报告错误地计算已验证可哈希值。 */
 uint64 __xrtValueHashKnown(const xvalue* pValue)
 {
@@ -1724,6 +1933,16 @@ uint64 __xrtValueHashKnown(const xvalue* pValue)
 			return __xrtValueTaggedHash(XVALUE_TIME, (uint64)pValue->Data.Time);
 		case XVALUE_CURRENCY:
 			return __xrtValueTaggedHash(XVALUE_CURRENCY, (uint64)pValue->Data.Currency);
+		case XVALUE_INT128:
+		case XVALUE_UINT128:
+			return __xrtValueWideIntegerHash(pValue);
+		case XVALUE_LONG_CURRENCY:
+		{
+			xuint128 Words = __xrtValueReadWide(pValue);
+			uint64 iExtension = (Words.Low >> 63u) ? UINT64_MAX : 0;
+			return Words.High == iExtension ? __xrtValueTaggedHash(XVALUE_CURRENCY, Words.Low) :
+				__xrtValueTaggedHash(XVALUE_LONG_CURRENCY, Words.Low ^ __xrtValueMix(Words.High));
+		}
 		case XVALUE_POINTER:
 			return __xrtValueTaggedHash(
 				XVALUE_POINTER,
@@ -1809,6 +2028,16 @@ bool __xrtValueEqualKnown(const xvalue* pLeft, const xvalue* pRight)
 				pLeft->IdentityUserData
 			);
 	}
+	if ( (pLeft->Type == XVALUE_INT128) || (pLeft->Type == XVALUE_UINT128) ||
+		 (pRight->Type == XVALUE_INT128) || (pRight->Type == XVALUE_UINT128) ) {
+		return __xrtValueWideIntegerEqual(pLeft, pRight);
+	}
+	if ( (pLeft->Type == XVALUE_LONG_CURRENCY) && (pRight->Type == XVALUE_CURRENCY) ) {
+		return __xrtValueWideWordsEqual(__xrtValueReadWide(pLeft), __xrtValueSignExtend(pRight->Data.Currency));
+	}
+	if ( (pRight->Type == XVALUE_LONG_CURRENCY) && (pLeft->Type == XVALUE_CURRENCY) ) {
+		return __xrtValueWideWordsEqual(__xrtValueReadWide(pRight), __xrtValueSignExtend(pLeft->Data.Currency));
+	}
 	if ( ((pLeft->Type == XVALUE_INT) || (pLeft->Type == XVALUE_UINT) ||
 		  (pLeft->Type == XVALUE_CHAR) ||
 		  (pLeft->Type == XVALUE_FLOAT)) &&
@@ -1838,6 +2067,8 @@ bool __xrtValueEqualKnown(const xvalue* pLeft, const xvalue* pRight)
 			return pLeft->Data.Time == pRight->Data.Time;
 		case XVALUE_CURRENCY:
 			return pLeft->Data.Currency == pRight->Data.Currency;
+		case XVALUE_LONG_CURRENCY:
+			return __xrtValueWideWordsEqual(__xrtValueReadWide(pLeft), __xrtValueReadWide(pRight));
 		case XVALUE_POINTER:
 			return pLeft->Data.Pointer == pRight->Data.Pointer;
 		case XVALUE_HANDLE:

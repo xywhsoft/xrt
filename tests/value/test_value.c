@@ -462,6 +462,60 @@ static void testValueCurrency(void)
 
 
 
+static void testWideValueEquivalent(xvalue* pLeft, xvalue* pRight)
+{
+	uint64 LeftHash, RightHash;
+	testRequire(pLeft && pRight && xrtValueScalarEqual(pLeft, pRight) &&
+		xrtValueScalarEqual(pRight, pLeft) && xrtValueHash(pLeft, &LeftHash) &&
+		xrtValueHash(pRight, &RightHash) && LeftHash == RightHash, "wide scalar equivalence and hash");
+	xrtValueRelease(pLeft);
+	xrtValueRelease(pRight);
+}
+
+static void testValueWide(void)
+{
+	xint128 Input = { 3, 1 };
+	xint128 Output = { 0, 0 };
+	xuint128 Unsigned = { 42, 0 };
+	xvalue* pValue = xrtValueInt128(&Input);
+	xvalue* pNear = xrtValueFloat(18446744073709551616.0);
+	testRequire(pValue && pNear && xrtValueIsNumber(pValue) && xrtValueTruthy(pValue) &&
+		xrtValueType(pValue) == XVALUE_INT128, "signed wide kind");
+	Input.Low = 0;
+	testRequire(xrtValueGetInt128(pValue, &Output) && Output.Low == 3 && Output.High == 1 &&
+		!xrtValueScalarEqual(pValue, pNear), "wide scalar copies input and cannot compare via rounding");
+	testRequire(!xrtValueGetUInt128(pValue, &Unsigned) && Unsigned.Low == 42 &&
+		xrtErrorKind(xrtGetError()) == XERR_TYPE, "wide getter exact type");
+	xrtClearError();
+	xrtValueRelease(pNear);
+	xrtValueRelease(pValue);
+
+	testWideValueEquivalent(xrtValueInt128(&(xint128){ 42, 0 }), xrtValueInt(42));
+	testWideValueEquivalent(xrtValueInt128(&(xint128){ 1, 1 }),
+		xrtValueUInt128(&(xuint128){ 1, 1 }));
+	testWideValueEquivalent(xrtValueUInt128(&(xuint128){ UINT64_MAX, 0 }), xrtValueUInt(UINT64_MAX));
+	testWideValueEquivalent(xrtValueInt128(&(xint128){ 0, 1 }), xrtValueFloat(18446744073709551616.0));
+	testWideValueEquivalent(xrtValueInt128(&(xint128){ 0, UINT64_MAX }), xrtValueFloat(-18446744073709551616.0));
+	testWideValueEquivalent(xrtValueInt128(&(xint128){ 0, UINT64_C(1) << 63u }),
+		xrtValueFloat(-170141183460469231731687303715884105728.0));
+	testWideValueEquivalent(xrtValueUInt128(&(xuint128){ 0, UINT64_C(1) << 63u }),
+		xrtValueFloat(170141183460469231731687303715884105728.0));
+	testWideValueEquivalent(xrtValueUInt128(&(xuint128){ 0, 0 }), xrtValueFloat(-0.0));
+	testWideValueEquivalent(xrtValueLongCurrency(&(xlongcurrency){ { UINT64_MAX, UINT64_MAX } }),
+		xrtValueCurrency(-1));
+	pValue = xrtValueLongCurrency(&(xlongcurrency){ { 0, 0 } });
+	testRequire(pValue && !xrtValueTruthy(pValue) && !xrtValueIsNumber(pValue), "zero amount kind");
+	xlongcurrency Amount = { { 19, 23 } };
+	testRequire(xrtValueGetLongCurrency(pValue, &Amount) && Amount.Raw.Low == 0 && Amount.Raw.High == 0,
+		"wide amount getter");
+	xrtValueRelease(pValue);
+
+	pValue = xrtValueUInt128(&(xuint128){ 4, 7 });
+	testRequire(pValue && xrtValueGetUInt128(pValue, &Unsigned) && Unsigned.Low == 4 &&
+		Unsigned.High == 7, "unsigned wide getter");
+	xrtValueRelease(pValue);
+}
+
 /* 运行动态值核心回归。 */
 int main(void)
 {
@@ -473,6 +527,7 @@ int main(void)
 	testValueTakeAliases();
 	testValueHashing();
 	testValueCurrency();
+	testValueWide();
 	printf("[PASS] value\n");
 	return 0;
 }

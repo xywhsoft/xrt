@@ -40,6 +40,24 @@ static bool exampleValueCurrency(void)
 	return bMatches;
 }
 
+static bool exampleValueWide(void)
+{
+	xint128 Signed;
+	xuint128 Unsigned;
+	xlongcurrency Amount;
+	xvalue* pSigned = xrtValueInt128(&(xint128){ 3, 1 });
+	xvalue* pUnsigned = xrtValueUInt128(&(xuint128){ 5, 1 });
+	xvalue* pAmount = xrtValueLongCurrency(&(xlongcurrency){ { 7, 1 } });
+	bool bRead = xrtValueGetInt128(pSigned, &Signed) &&
+		xrtValueGetUInt128(pUnsigned, &Unsigned) &&
+		xrtValueGetLongCurrency(pAmount, &Amount);
+	xrtValueRelease(pAmount);
+	xrtValueRelease(pUnsigned);
+	xrtValueRelease(pSigned);
+	return bRead && Signed.High == 1 && Signed.Low == 3 && Unsigned.High == 1 &&
+		Unsigned.Low == 5 && Amount.Raw.High == 1 && Amount.Raw.Low == 7;
+}
+
 
 
 /* 演示全部基础标量、精确 Getter、类型查询、哈希和数值相等。 */
@@ -67,7 +85,7 @@ int main(void)
 	uint64 iFloatHash;
 	int iResult = 0;
 
-	if ( !exampleValueCurrency() ) {
+	if ( !exampleValueCurrency() || !exampleValueWide() ) {
 		iResult = 1;
 		goto cleanup;
 	}

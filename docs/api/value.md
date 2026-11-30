@@ -152,6 +152,223 @@ bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult);
 		(Amount == 31415);
 ```
 
+## 128 位标量
+
+`XVALUE_INT128`、`XVALUE_UINT128` 和 `XVALUE_LONG_CURRENCY` 的宽载荷使用两个
+64 位字。类型编号追加在现有枚举之后。宽整数与其他整数及能精确表示同一整数的
+浮点值共享相等与哈希语义。长金额与 64 位金额按相同原始单位比较，两种金额共同
+使用金额的等价规则。Getter 保留精确类型要求，Set 保留首次插入的类型。
+
+### `xrtValueInt128`
+
+创建有符号宽整数。
+
+```c
+xvalue* xrtValueInt128(const xint128* pValue);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pValue` | 输入 | 非空 | 调用期间借用的有符号宽整数，成功时复制 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| 非空 | 拥有的新值引用，使用 `xrtValueRelease` 释放 | — |
+| `NULL` | 创建失败 | 使用 `xrtGetError` 取得错误 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 输入为空。
+- `XERR_MEMORY` — 值分配失败。
+
+#### 范例
+
+[宽标量](../../examples/value/basic/main.c)
+
+```c
+xvalue* pSigned = xrtValueInt128(&(xint128){ 3, 1 });
+```
+
+### `xrtValueGetInt128`
+
+精确读取有符号宽整数。
+
+```c
+bool xrtValueGetInt128(const xvalue* pValue, xint128* pResult);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pValue` | 输入 | 非空且类型为 `XVALUE_INT128` | 借用的动态值 |
+| `pResult` | 输出 | 非空且与值存储不重叠 | 接收 有符号宽整数 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 读取成功 | — |
+| `false` | 读取失败 | 保留输出，使用 `xrtGetError` 取得错误 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 空指针或无效输出区间。
+- `XERR_TYPE` — 动态类型不匹配。
+- `XERR_STATE` — 值当前不可读。
+
+#### 范例
+
+[宽标量](../../examples/value/basic/main.c)
+
+```c
+xrtValueGetInt128(pSigned, &Signed)
+```
+
+### `xrtValueUInt128`
+
+创建无符号宽整数。
+
+```c
+xvalue* xrtValueUInt128(const xuint128* pValue);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pValue` | 输入 | 非空 | 调用期间借用的无符号宽整数，成功时复制 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| 非空 | 拥有的新值引用，使用 `xrtValueRelease` 释放 | — |
+| `NULL` | 创建失败 | 使用 `xrtGetError` 取得错误 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 输入为空。
+- `XERR_MEMORY` — 值分配失败。
+
+#### 范例
+
+[宽标量](../../examples/value/basic/main.c)
+
+```c
+xvalue* pUnsigned = xrtValueUInt128(&(xuint128){ 5, 1 });
+```
+
+### `xrtValueGetUInt128`
+
+精确读取无符号宽整数。
+
+```c
+bool xrtValueGetUInt128(const xvalue* pValue, xuint128* pResult);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pValue` | 输入 | 非空且类型为 `XVALUE_UINT128` | 借用的动态值 |
+| `pResult` | 输出 | 非空且与值存储不重叠 | 接收 无符号宽整数 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 读取成功 | — |
+| `false` | 读取失败 | 保留输出，使用 `xrtGetError` 取得错误 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 空指针或无效输出区间。
+- `XERR_TYPE` — 动态类型不匹配。
+- `XERR_STATE` — 值当前不可读。
+
+#### 范例
+
+[宽标量](../../examples/value/basic/main.c)
+
+```c
+xrtValueGetUInt128(pUnsigned, &Unsigned)
+```
+
+### `xrtValueLongCurrency`
+
+创建四位定点长金额。
+
+```c
+xvalue* xrtValueLongCurrency(const xlongcurrency* pValue);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pValue` | 输入 | 非空 | 调用期间借用的四位定点长金额，成功时复制 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| 非空 | 拥有的新值引用，使用 `xrtValueRelease` 释放 | — |
+| `NULL` | 创建失败 | 使用 `xrtGetError` 取得错误 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 输入为空。
+- `XERR_MEMORY` — 值分配失败。
+
+#### 范例
+
+[宽标量](../../examples/value/basic/main.c)
+
+```c
+xvalue* pAmount = xrtValueLongCurrency(&(xlongcurrency){ { 7, 1 } });
+```
+
+### `xrtValueGetLongCurrency`
+
+精确读取四位定点长金额。
+
+```c
+bool xrtValueGetLongCurrency(const xvalue* pValue, xlongcurrency* pResult);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pValue` | 输入 | 非空且类型为 `XVALUE_LONG_CURRENCY` | 借用的动态值 |
+| `pResult` | 输出 | 非空且与值存储不重叠 | 接收 四位定点长金额 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 读取成功 | — |
+| `false` | 读取失败 | 保留输出，使用 `xrtGetError` 取得错误 |
+
+#### 错误
+
+- `XERR_ARGUMENT` — 空指针或无效输出区间。
+- `XERR_TYPE` — 动态类型不匹配。
+- `XERR_STATE` — 值当前不可读。
+
+#### 范例
+
+[宽标量](../../examples/value/basic/main.c)
+
+```c
+xrtValueGetLongCurrency(pAmount, &Amount)
+```
+
 ## 字符与拥有图补充合同
 
 以下是现有原生 Value API 的合同，不表示语言标准库公开拥有图或回调接口。
@@ -385,6 +602,9 @@ void xrtValueCursorRelease(xvaluecursor* pCursor);
 | `XVALUE_UINT` | 无符号 64 位整数。 |
 | `XVALUE_CHAR` | 不可变 Unicode scalar，排除代理项。 |
 | `XVALUE_CURRENCY` | 不可变四位定点金额。 |
+| `XVALUE_INT128` | 不可变有符号 128 位整数。 |
+| `XVALUE_UINT128` | 不可变无符号 128 位整数。 |
+| `XVALUE_LONG_CURRENCY` | 不可变 128 位四位定点金额。 |
 
 ### `xvaluetype`
 
@@ -408,7 +628,10 @@ typedef enum xvaluetype {
 	XVALUE_OBJECT,
 	XVALUE_UINT,
 	XVALUE_CHAR,
-	XVALUE_CURRENCY
+	XVALUE_CURRENCY,
+	XVALUE_INT128,
+	XVALUE_UINT128,
+	XVALUE_LONG_CURRENCY
 } xvaluetype;
 ```
 
@@ -431,6 +654,9 @@ typedef enum xvaluetype {
 | `XVALUE_UINT` | 无符号整数 |
 | `XVALUE_CHAR` | Unicode scalar |
 | `XVALUE_CURRENCY` | 四位定点金额 |
+| `XVALUE_INT128` | 有符号 128 位整数 |
+| `XVALUE_UINT128` | 无符号 128 位整数 |
+| `XVALUE_LONG_CURRENCY` | 128 位四位定点金额 |
 
 
 ### `xvaluehandleops`

@@ -1414,8 +1414,7 @@ static bool __xrtValueSetItemValid(const xvalue* pItem)
 		return false;
 	}
 	if ( (pItem->Type > XVALUE_HANDLE) &&
-		 (pItem->Type != XVALUE_UINT) && (pItem->Type != XVALUE_CHAR) &&
-		 (pItem->Type != XVALUE_CURRENCY) ) {
+		 ((pItem->Type < XVALUE_UINT) || (pItem->Type > XVALUE_LONG_CURRENCY)) ) {
 		__xrtErrorSetType();
 		return false;
 	}

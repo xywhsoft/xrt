@@ -64,7 +64,10 @@ typedef enum xvaluetype {
 	XVALUE_UINT,
 	/* Unicode scalar value. Appended to preserve all published type ids. */
 	XVALUE_CHAR,
-	XVALUE_CURRENCY
+	XVALUE_CURRENCY,
+	XVALUE_INT128,
+	XVALUE_UINT128,
+	XVALUE_LONG_CURRENCY
 } xvaluetype;
 
 
@@ -309,6 +312,11 @@ XRT_API xvalue* xrtValueInt(int64 iValue);
 /* 创建不可变的金额值。每单位金额对应 10000 个原始整数单位。 */
 XRT_API xvalue* xrtValueCurrency(xcurrency Value);
 
+/* 复制宽标量并返回拥有的不可变值引用。 */
+XRT_API xvalue* xrtValueInt128(const xint128* pValue);
+XRT_API xvalue* xrtValueUInt128(const xuint128* pValue);
+XRT_API xvalue* xrtValueLongCurrency(const xlongcurrency* pValue);
+
 
 
 /* 创建不可变的 64 位无符号整数值。 */
@@ -492,6 +500,11 @@ XRT_API bool xrtValueGetInt(const xvalue* pValue, int64* pResult);
 
 /* 精确读取金额值，类型不匹配时保持输出不变。 */
 XRT_API bool xrtValueGetCurrency(const xvalue* pValue, xcurrency* pResult);
+
+/* 精确读取宽标量，失败时保留输出。 */
+XRT_API bool xrtValueGetInt128(const xvalue* pValue, xint128* pResult);
+XRT_API bool xrtValueGetUInt128(const xvalue* pValue, xuint128* pResult);
+XRT_API bool xrtValueGetLongCurrency(const xvalue* pValue, xlongcurrency* pResult);
 
 
 

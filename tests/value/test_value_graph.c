@@ -333,6 +333,32 @@ static void testValueGraphCurrency(void)
 
 
 
+static void testValueGraphWide(void)
+{
+	xvalue* pSet = xrtValueSet();
+	xvalue* pWide = xrtValueUInt128(&(xuint128){ 0, 1 });
+	xvalue* pSigned = xrtValueInt128(&(xint128){ 0, 1 });
+	xvalue* pNear = xrtValueFloat(18446744073709551616.0);
+	xvalue* pLong = xrtValueLongCurrency(&(xlongcurrency){ {10000, 0} });
+	xvalue* pShort = xrtValueCurrency(10000);
+	testRequire(pSet && pWide && pSigned && pNear && pLong && pShort, "wide graph fixtures");
+	testRequire(xrtValueSetAdd(pSet, pWide) && xrtValueSetAdd(pSet, pSigned) &&
+		xrtValueSetAdd(pSet, pNear) && xrtValueSetAdd(pSet, pLong) &&
+		xrtValueSetAdd(pSet, pShort) && xrtValueCount(pSet) == 2u,
+		"wide set preserves equivalence and separate currency domain");
+	xvalue* pCopy = xrtValueDeepClone(pSet);
+	testRequire(pCopy && xrtValueEqual(pCopy, pSet) && xrtValueEqual(pWide, pNear) &&
+		xrtValueEqual(pLong, pShort) && xrtValueSetHas(pCopy, pSigned),
+		"wide deep clone and structural comparison");
+	xrtValueRelease(pCopy);
+	xrtValueRelease(pShort);
+	xrtValueRelease(pLong);
+	xrtValueRelease(pNear);
+	xrtValueRelease(pSigned);
+	xrtValueRelease(pWide);
+	xrtValueRelease(pSet);
+}
+
 /* 运行 Value 图回归。 */
 int main(void)
 {
@@ -343,6 +369,7 @@ int main(void)
 	testValueGraphStaleError();
 	testValueGraphLifoClone();
 	testValueGraphCurrency();
+	testValueGraphWide();
 	printf("[PASS] value graph\n");
 	return 0;
 }
