@@ -12,7 +12,7 @@ The dated entries below retain the earlier implementation and test evidence.
 | --- | --- | --- |
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
-| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The 5b886da6 TCP probes passed 72 continuous awake hours on both native platforms. The current TLS candidates have passed targeted TCP/TLS recovery replay. Their 72-hour mixed load remains in progress. |
+| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Current TCP and TLS probes are running toward 72 continuous awake hours on both platforms. The earlier 5b886da6 TCP reports passed at their own source revision. The current Ubuntu TCP run has a new start time after the clock observer recovery. |
 | xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including reproducible tails under QoS 2 saturation. Current TCP/TLS mixed workloads continue toward 72 continuous awake hours on both platforms. |
 
 Work and verification use D:/GIT/xrt on master.
@@ -42512,3 +42512,66 @@ All eight live mixed-load prefixes passed replay. Redis TLS reached
 Ubuntu Redis TCP 1,310.50 seconds and MQTT 6.49–6.54 hours.
 The evidence and replay are under
 C:/XRT-results/service-extensions/xrpc-tcp-cpu-samples-4a6a51e2/.
+
+
+## 2026-12-01 XRT checks ASCII string segments in one pass
+
+The shared JSON and XLON reader now detects ASCII while scanning each
+raw string segment for its end. It passes segments with high bytes
+through the existing UTF-8 validator. The scan advances the parser once
+per segment. Escapes, decoded byte limits, borrowed spans, and syntax
+error offsets and precedence retain their existing behavior. A focused
+JSON test covers all of these paths in a mixed string.
+
+Six balanced rotations on Windows x64 and Ubuntu x64 in QEMU/WHPX
+verified 49,911,552 microbenchmark cycles. The old implementation was
+run twice as independent controls. Both platforms used GCC with -O2.
+The throughput ratios below are paired medians of the candidate
+against the two controls.
+
+| Workload | Windows ratios | Ubuntu ratios |
+| --- | ---: | ---: |
+| RPC host request and reply | 1.074 / 1.077 | 1.070 / 1.058 |
+| RPC decode only | 1.064 / 1.063 | 1.054 / 1.058 |
+| 1 KiB ASCII raw string scan | 1.485 / 1.494 | 1.609 / 1.634 |
+| 1 KiB mixed Unicode raw scan | 1.013 / 1.032 | 1.129 / 1.121 |
+
+Host request and reply and mixed Unicode throughput met repeatability
+on both hosts. The Windows ASCII scan and Ubuntu decode ratios
+exceeded the variation limits.
+
+A fixed-arrival TCP comparison used 32 peers, a 64,000 calls/s
+target, eight records per write, and two XRT executor workers. The
+36 trials produced 9,219,456 byte-exact replies with zero observer
+credit stalls. Throughput stayed within 0.03% of both controls.
+Ubuntu APP CPU ratios of 0.986 and 0.979 met repeatability. Windows
+APP CPU ratios of 0.930 and 0.940 exceeded the variation limits.
+P99 met repeatability in one Windows comparison. P99.9 exceeded the
+limits in every comparison. Strict TCP tail acceptance remains open.
+
+The TCP builds passed the 37-case wire suite and all 14 native
+observer tests on each platform. The actual master sources passed
+Windows Core JSON and XLON modular and single-header tests, modular
+xrpc tests, modular and single-header Duplex tests, and static and
+shared Duplex SDK consumers. The explicit Windows target used the
+normal platform-specific build paths after the default suite path
+encountered a stale junction. The first Ubuntu functional attempt
+timed out building the readers in the shared guest. The dedicated
+Ubuntu guest rerun passed the same generated-header and Core reader
+checks, modular xrpc tests, both Duplex package consumers, and
+modular ASan and UBSan reader tests with leak detection. The
+captured validation hashes match the three changed source artifacts.
+
+On both platforms the four Redis and MQTT TCP/TLS mixed-load
+profiles produced byte-identical preprocessed sources before and
+after this Core change. None selects the JSON or XLON reader.
+Independent journal replay checked all eight live workload prefixes
+across the two checkpoints. Redis TLS reached about 57.6 awake
+hours on both hosts, Windows Redis TCP reached 6.1 hours, and the
+restarted Ubuntu Redis TCP run reached 38 minutes. MQTT reached
+6.71–6.75 hours across the two hosts and transports. All four
+ordinary maturity checks passed. All four strict checks remain open.
+
+The source inputs, control builds, validation logs and independent
+replay are under C:/XRT-results/service-extensions/
+xrpc-json-ascii-e18451b7/ and xrpc-json-ascii-tcp-e18451b7/.

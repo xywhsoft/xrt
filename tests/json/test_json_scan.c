@@ -135,6 +135,38 @@ static void testScanInvalidAndLimits(void)
 	xrtClearError();
 }
 
+
+static void testScanStringSegments(void)
+{
+	char Text[] = "\r\n\"abcdefghijklmnopqrstuvwxyz\\u0061" "\xe4\xb8\xad" "\x7f\"";
+	const xstrview Input = {Text, sizeof(Text) - 1u};
+	const size_t Utf8Offset = sizeof("\r\n\"abcdefghijklmnopqrstuvwxyz\\u0061") - 1u;
+	xjsonreadconfig Config;
+	testScanContext Context;
+	xjsonlocation Location;
+	xrtJsonReadConfigInit(&Config);
+	Config.MaxStringBytes = 31;
+	testRequire(testScanRun(Input, &Config, &Context) == XJSON_VISIT_DONE && Context.Seen == 1 &&
+		Context.Saved.Data == Text + 2 && Context.Saved.Size == Input.Size - 2,
+		"Scan mixed string preserves its exact raw span");
+
+	Config.MaxStringBytes = 30;
+	testRequire(testScanRun(Input, &Config, &Context) == XJSON_VISIT_ERROR && Context.Seen == 0 &&
+		xrtErrorCode(xrtGetError()) == XJSON_ERROR_LIMIT &&
+		xrtJsonErrorLocation(xrtGetError(), &Location) && Location.Offset == Input.Size - 1 &&
+		Location.Line == 2 && Location.Column == Input.Size - 2,
+		"Scan decoded limit keeps the original string coordinate");
+
+	Text[Utf8Offset + 1] = ' ';
+	testRequire(testScanRun(Input, &Config, &Context) == XJSON_VISIT_ERROR && Context.Seen == 0 &&
+		xrtErrorCode(xrtGetError()) == XJSON_ERROR_SYNTAX &&
+		xrtJsonErrorLocation(xrtGetError(), &Location) && Location.Offset == Utf8Offset &&
+		Location.Line == 2 && Location.Column == Utf8Offset - 1,
+		"Scan invalid UTF-8 precedes the decoded limit within the segment");
+	xrtClearError();
+}
+
+
 static void testScanControl(void)
 {
 	xjsonreadconfig Config; xrtJsonReadConfigInit(&Config);
@@ -183,7 +215,7 @@ static void testScanAllocation(void)
 
 int main(void)
 {
-	testScanKnown(); testScanInvalidAndLimits(); testScanControl(); testScanAllocation();
+	testScanKnown(); testScanInvalidAndLimits(); testScanStringSegments(); testScanControl(); testScanAllocation();
 	printf("[PASS] JSON Scan: raw spans/parent identity/numeric text/Unicode/limits/control/zero-heap/OOM\n");
 	return 0;
 }

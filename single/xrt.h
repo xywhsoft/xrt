@@ -303724,24 +303724,29 @@ static bool __xrtTextValueParserString(
 
 	for ( ;; ) {
 		size_t iSegment = pParser->Offset;
+		size_t iEnd = iSegment;
 		size_t iError = 0;
+		uint8 iSeenBits = 0;
 
-		while ( !__xrtTextValueParserEnd(pParser) ) {
-			uint8 iByte = __xrtTextValueParserPeek(pParser);
+		while ( iEnd < pParser->Text.Size ) {
+			uint8 iByte = (uint8)pParser->Text.Data[iEnd];
 
 			if ( (iByte == (uint8)'\"') || (iByte == (uint8)'\\') ||
 				 (iByte < UINT8_C(0x20)) ) {
 				break;
 			}
-			__xrtTextValueParserAdvanceText(pParser, 1u);
+			iSeenBits |= iByte;
+			++iEnd;
 		}
-		if ( pParser->Offset > iSegment ) {
+		if ( iEnd > iSegment ) {
 			xstrview Segment = {
 				pParser->Text.Data + iSegment,
-				pParser->Offset - iSegment
+				iEnd - iSegment
 			};
+			__xrtTextValueParserAdvanceText(pParser, Segment.Size);
 
-			if ( !xrtUtf8Valid(Segment, &iError) ) {
+			/* ASCII was validated while looking for the segment end. */
+			if ( (iSeenBits & UINT8_C(0x80)) && !xrtUtf8Valid(Segment, &iError) ) {
 				xtextvaluelocation Location = __xrtTextValueParserLocation(pParser);
 
 				Location.Offset = iSegment + iError;
