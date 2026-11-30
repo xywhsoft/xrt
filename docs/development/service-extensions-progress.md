@@ -39347,3 +39347,28 @@ gates remain pending.
 The Ubuntu capture matched all 37 file digests. Build receipts,
 per-trial schedules and replay are under
 D:/XRT-results/service-extensions/xrpc-rate-controls-8a97f83e/.
+
+## 2026-11-30 Ubuntu xcron extended comparison resumes after a late host wake
+
+The original b126360b Ubuntu campaign ended with service exit code 1.
+The journal preserves 16 verified processes and 2,031,616 callbacks.
+The direct precise XRT waiter returned ready 1,318 ms after its UTC
+deadline at measured wave 706 of the 1,024-active first repeat.
+The cohort fixture requires each wake before the next second and
+aborted that process. The interrupted process has no full latency
+series. Its failure remains in the original journal. The corresponding
+Windows supervisors remained live with 16 verified processes.
+
+The first continuation preflight rejected our prefix count. The
+corrected check counts parsed run events and verifies the original
+journal, source runner and native binary. It reuses the 16 valid
+processes, records the failed original trial, and attempts the 14
+unfinished slots once each in the original rotation. Any new failed
+slot stays in the continuation ledger. The first resumed child was
+confirmed live with the same 1,024-wave direct waiter workload and
+the same guest CPU. Strict tail acceptance remains pending, and the
+late wake stays part of deployment evidence.
+
+Both continuation attempts, the original journal and the startup
+record are under D:/XRT-results/service-extensions/
+xcron-release-cohorts-b126360b/ubuntu-continuation-20261130/.
