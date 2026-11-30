@@ -40090,3 +40090,53 @@ Source receipts, the candidate patch, test fixture, peer logs and raw
 trace replays are under D:/XRT-results/service-extensions/
 xredis-tls-ready-flush-118966d5/. The mirrored Linux capture matched
 all 60 file digests.
+
+## 2026-11-30 xredis verifies TLS batch send counts and Windows loopback
+
+An independent probe used the 118966d5 archive and the private
+queued-send candidate on Windows x64 IOCP and Ubuntu x64 epoll.
+It counted the application TLS send calls and the WSASend or
+sendmsg calls for the owning client socket. Each arm and profile
+verified 256 binary replies and matching peer command counts in
+three repetitions. All counts and byte totals repeated exactly.
+The stock and candidate completed identical plaintext and ciphertext
+byte totals, including 22 bytes of TLS 1.3 framing per command.
+
+| Ready requests and payload | Windows native calls, stock / candidate | Ubuntu native calls, stock / candidate |
+| --- | ---: | ---: |
+| 1, 32 B | 256 / 256 | 256 / 256 |
+| 8, 32 B | 64 / 32 | 256 / 32 |
+| 8, 1 KiB | 64 / 32 | 256 / 32 |
+| 32, 1 KiB | 16 / 16 | 256 / 32 |
+
+The batched profiles reduced application TLS send calls from 256
+to 32 on both hosts. Windows already groups pending native writes
+at depth 32, leaving the WSASend count equal. A single ready request
+takes the original number of calls on both hosts. These counts
+describe a fixture that guarantees requests are already queued.
+
+The uninstrumented Windows loopback rerun used one connection,
+256 harness credits and one IOCP worker for the client and ECHO
+fixture. Two stock arms reused the same executable. Replay of all
+36 scheduled trials checked 1,456,036 exact replies, 269,855 harness
+credit refusals and 2,109 client admission overloads. All eight trials
+with client admission overload ran at 36,000 offers/s. No trace
+record missed its deadline and no verified reply was corrupt.
+The initial driver tried to read a fixture counter the observer
+does not print. The independent replay checked the actual stdout and
+raw traces and retained the original driver reports.
+
+At 12,000 offers/s the three medians were within 0.4% of one another.
+The candidate-to-stock-B paired throughput and CPU ratios met
+repeatability at 1.003 and 1.017. The stock A/B and both candidate
+pairings exceeded the P99 and P99.9 repeatability limits. Excluding
+the trials with client overload left two and three paired candidate
+comparisons at 36,000 offers/s, short of the five planned repeats.
+This confirms fewer socket submissions in controlled backlog
+profiles and leaves the release performance decision open.
+The mixed-load endurance and scheduler campaign processes remained live.
+
+The native probe and verified receipts are under
+D:/XRT-results/service-extensions/xredis-tls-ready-flush-118966d5/
+native-send-count/. The loopback traces and replay are in win-local/
+under the same evidence directory.
