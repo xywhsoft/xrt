@@ -41354,3 +41354,75 @@ reached about 1.82 hours per host. The four MQTT runs reached
 Build and reference receipts, all raw traces and independent
 replay are under C:/XRT-results/service-extensions/
 xmqtt-current-qos2-db9ce27d/.
+
+## 2026-12-01 Ubuntu MQTT 5 QoS 2 broker CPU and system calls
+
+Both series reused the exact TCP broker, observer and Mosquitto
+2.1.2 binaries from db9ce27d on Ubuntu x64 QEMU/WHPX.
+The current sources match that build. The exact-subscription
+profile used 4,000 scheduled publications/s, four publishers,
+eight subscribers, 128-byte payloads, windows of 16, 512
+warmup publications and 6,000 measured publications per trial.
+Both brokers were allowed vCPUs 1 and 2. xmqtt used two workers,
+the observer used CPUs 4 and 5, and perf used CPU 5.
+
+Each series alternated five pairs of broker comparisons with
+and without profiling. Independent replay verified all 40
+measured traces, 240,000 confirmed publications, zero quota
+refusals and 1,920,000 deliveries. Paired throughput stayed
+near 4,000/s in all arms. The xmqtt/Mosquitto unprofiled
+broker CPU ratios met repeatability at 1.487 and 1.509 in the
+sampling and counter series respectively. Paired delivery P99
+and P99.9 failed repeatability in both series.
+
+The first series captured 20,833 CPU-clock leaf samples during
+observer runs. The 1,999 Hz sample count represented 59–66% of
+profiled process CPU on xmqtt and 81–89% on Mosquitto when
+divided by the nominal rate. These coverage differences and
+the lack of caller stacks limit comparisons of the sample
+counts. 8,340 of 10,933 xmqtt samples and 8,690 of 9,900 Mosquitto
+samples were in the kernel. Common kernel leaves included IRQ
+unlock routines. In xmqtt, the busiest named XRT leaves were
+the ownership mutation and scope-end functions. The profiled
+process CPU ratios relative to unprofiled trials were 1.072
+for xmqtt and 1.046 for Mosquitto. Both met repeatability.
+
+The second series counted selected system calls and scheduling
+events per broker thread across the observer run, including
+setup, warmup and observer teardown. The xmqtt control thread
+had zero scheduled CPU in that interval. Each registered
+worker was independently checked against its schedstat CPU,
+and task-clock totals covered 97–100% of measured process CPU.
+These are medians across the five counted trials.
+
+| Counter per trial | xmqtt | Mosquitto |
+| --- | ---: | ---: |
+| Socket send calls | 117,248 | 117,248 |
+| Context switches | 35,875 | 15,090 |
+| epoll waits | 75,785 | 41,533 |
+| epoll control calls | 98,374 | 234,520 |
+| write calls | 12,929 | 36 |
+
+xmqtt used sendmsg and Mosquitto used sendto for the observed
+socket sends. The write count includes all descriptors. The
+measured context-switch and epoll-wait differences make
+worker-count and wakeup controls the next comparison. These
+counts alone do not partition the CPU cost by operation.
+The counter setup added CPU, with paired profiled/unprofiled
+ratios of 1.139 for xmqtt and 1.116 for Mosquitto. The
+Mosquitto overhead ratio exceeded the repeatability limits.
+
+The first sampling pilots exposed the perf FIFO acknowledgement
+format and root-only capture permissions. Both were corrected
+within the private measurement harness. Counter replay first
+reported a greater-than-15-ms difference from schedstat and
+retained the per-thread values. The final replay checked that
+difference on a relative scale and checked all send counts
+against the paired broker controls. No product files changed.
+Ordinary maturity passed for all four extensions, with all
+four strict gates still open. The eight current mixed-load
+runs were checked live.
+
+Build identities, all raw traces and counters, perf recordings,
+pilot failures and independent replay are under
+C:/XRT-results/service-extensions/xmqtt-qos2-cpu-4dede629/.
