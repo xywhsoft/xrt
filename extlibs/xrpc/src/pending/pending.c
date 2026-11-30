@@ -57,14 +57,26 @@ static uint32 xrpcPendingBalance(xrpcpending* P,uint32 Root)
 	}
 	return Root;
 }
-static uint32 xrpcPendingTreeInsert(xrpcpending* P,uint32 Root,uint32 Slot)
+/* A duplicate leaves the path and the free slot untouched. Publish the slot
+ * at the missing child, then rebalance only the path that changed. */
+static bool xrpcPendingTreeInsert(xrpcpending* P,uint32* Link,const xrpcpendingentry* Entry)
 {
-	if(!Root)return Slot;
+	uint32 Root=*Link;
+	if(!Root){
+		uint32 Slot=P->Free;
+		xrpcpendingentry* E=xrpcPendingEntry(P,Slot);
+		P->Free=E->NextFree;
+		*E=*Entry;
+		memcpy(xrpcPendingKey(P,Slot),xrpcPendingScratch(P),Entry->KeyBytes);
+		*Link=Slot;
+		return true;
+	}
+	int Order=xrpcPendingCompare(P,xrpcPendingScratch(P),Entry->KeyBytes,Root);
+	if(!Order)return false;
 	xrpcpendingentry* E=xrpcPendingEntry(P,Root);
-	if(xrpcPendingCompare(P,xrpcPendingKey(P,Slot),xrpcPendingEntry(P,Slot)->KeyBytes,Root)<0)
-		E->Left=xrpcPendingTreeInsert(P,E->Left,Slot);
-	else E->Right=xrpcPendingTreeInsert(P,E->Right,Slot);
-	return xrpcPendingBalance(P,Root);
+	if(!xrpcPendingTreeInsert(P,Order<0?&E->Left:&E->Right,Entry))return false;
+	*Link=xrpcPendingBalance(P,Root);
+	return true;
 }
 static uint32 xrpcPendingExtractMin(xrpcpending* P,uint32 Root,uint32* Min)
 {
@@ -177,14 +189,17 @@ XRPC_API bool xrpcPendingInfo(const xrpcpending* Pending,xrpcpendinginfo* Info)
 XRPC_API xrpcpendingstatus xrpcPendingInsert(xrpcpending* P,xstrview Id,uint64 Deadline,ptr User,xrpcpendingtoken* Token)
 {
 	size_t Bytes=0;if(!xrpcPendingInput(P,Id,Token,sizeof(*Token),&Bytes))return XRPC_PENDING_ERROR;
-	if(xrpcPendingFind(P,Bytes))return XRPC_PENDING_DUPLICATE;
-	if(!P->Free)return XRPC_PENDING_FULL;
-	if(P->Serial==UINT64_MAX)return xrpcPendingReport(XERR_RANGE,XRPC_PENDING_LIMIT,"RPC pending serial exhausted");
-	uint32 Slot=P->Free;xrpcpendingentry* E=xrpcPendingEntry(P,Slot);P->Free=E->NextFree;
-	*E=(xrpcpendingentry){Bytes,++P->Serial,Deadline,User,0,0,1,0,0};
-	memcpy(xrpcPendingKey(P,Slot),xrpcPendingScratch(P),Bytes);
-	P->Root=xrpcPendingTreeInsert(P,P->Root,Slot);++P->Count;xrpcPendingHeapUp(P,P->Count-1u,Slot);
-	*Token=(xrpcpendingtoken){E->Serial,(size_t)Slot-1u};return XRPC_PENDING_OK;
+	uint32 Slot=P->Free;
+	if(!Slot || P->Serial==UINT64_MAX){
+		if(xrpcPendingFind(P,Bytes))return XRPC_PENDING_DUPLICATE;
+		if(!Slot)return XRPC_PENDING_FULL;
+		return xrpcPendingReport(XERR_RANGE,XRPC_PENDING_LIMIT,"RPC pending serial exhausted");
+	}
+	xrpcpendingentry Entry={Bytes,P->Serial+1u,Deadline,User,0,0,1,0,0};
+	if(!xrpcPendingTreeInsert(P,&P->Root,&Entry))return XRPC_PENDING_DUPLICATE;
+	P->Serial=Entry.Serial;
+	++P->Count;xrpcPendingHeapUp(P,P->Count-1u,Slot);
+	*Token=(xrpcpendingtoken){Entry.Serial,(size_t)Slot-1u};return XRPC_PENDING_OK;
 }
 static xrpcpendingstatus xrpcPendingTake(xrpcpending* P,uint32 Slot,xrpcpendingcall* Call)
 {

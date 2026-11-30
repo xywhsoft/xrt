@@ -41666,3 +41666,54 @@ MQTT reached about 3.14–3.18 hours.
 The source, startup and process receipts, control runs,
 first checkpoint and ongoing supervisor log are under
 C:/XRT-results/service-extensions/xcron-native-wake-78a0b05e/.
+
+## 2026-12-01 xrpc inserts pending IDs in one tree walk
+
+Pending inserts now check the canonical key while descending
+the AVL tree. The free slot is filled only on reaching a missing
+child. Its key, registration serial and deadline are published
+before the changed path is balanced and the deadline heap is
+updated. A duplicate preserves the free slot, the next serial
+and the caller's token. Full and serial-exhausted tables retain
+the same duplicate, full and range error precedence.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX compared the implementation
+with two identical 85575698 controls. Each used six rotated trials
+per profile on the platform's pinned CPUs. Replay matched source
+and executable receipts, 75.6 million measured pending cycles
+and 8.208 million measured in-memory Duplex calls. All pending
+serial checksums and the allocation footprint by capacity agreed.
+The values below are per-process throughput medians in millions
+of remove-and-reinsert cycles per second.
+
+| Pending profile | Windows controls / new | Ubuntu controls / new |
+| --- | ---: | ---: |
+| Response, depth 64 | 3.282 / 3.260 / 3.741 | 3.253 / 3.468 / 3.645 |
+| Response, depth 1,024 | 2.259 / 2.338 / 2.774 | 2.541 / 2.496 / 2.767 |
+| Response, depth 4,096 | 2.022 / 2.083 / 2.497 | 2.256 / 2.328 / 2.540 |
+| Cancel, depth 1,024 | 2.618 / 2.672 / 3.378 | 2.934 / 2.927 / 3.229 |
+
+The Ubuntu depth-1,024 response ratios of 1.085 and 1.102
+met repeatability against both controls. Windows paired
+ratios of 1.187 and 1.256 met repeatability against one
+control. The Ubuntu depth-4,096 response and depth-1,024
+cancel ratios also met repeatability against both controls.
+The one-entry profile varied around the same range. In-memory
+serialized Duplex throughput was within 2% of the controls.
+Four-producer medians were lower on Windows and higher on Ubuntu.
+The concurrent tail results leave strict TCP timing open.
+
+Both platforms passed the full modular xrpc tests, pending and
+Duplex single-header tests, static and shared Duplex consumers,
+37 TCP interop cases and 10 stdio cases per host. The focused
+fixture passed on both the stock and candidate, including serial
+exhaustion, duplicate precedence and equal-deadline FIFO.
+Ubuntu first exceeded the compiler budget in a whole-header ASan
+build. The modular pending run passed ASan with leak detection
+and UBSan. Three current Duplex TSan runs passed with the
+process-scoped ASLR wrapper. Ordinary maturity passed. All eight
+mixed-load supervisors and the xcron native campaign were live.
+
+The source, build and wire receipts, timing samples, sanitizer
+logs and independent replay are under
+C:/XRT-results/service-extensions/xrpc-pending-insert-85575698/.

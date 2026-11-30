@@ -17,14 +17,15 @@ static void testRpcPendingLifecycle(void)
 	xrpcpending* P=rpcPendingNew(2);xrpcpendingtoken A,B,Old,Before={54321,12345};xrpcpendingcall Call;
 	testRequire(xrpcPendingInsert(P,XRT_STR_LITERAL("1.00e0"),10,P,&A)==XRPC_PENDING_OK,"pending first insert");Old=A;
 	testRequire(xrpcPendingInsert(P,XRT_STR_LITERAL("1"),0,NULL,&Before)==XRPC_PENDING_DUPLICATE && Before.Serial==54321,"pending equivalent duplicate");
-	testRequire(xrpcPendingInsert(P,XRT_STR_LITERAL("\"1\""),UINT64_MAX,NULL,&B)==XRPC_PENDING_OK,"pending string numeric distinction");
+	testRequire(xrpcPendingInsert(P,XRT_STR_LITERAL("\"1\""),UINT64_MAX,NULL,&B)==XRPC_PENDING_OK &&
+		B.Serial==A.Serial+1,"duplicate preserves the next serial and string/numeric distinction");
 	testRequire(xrpcPendingInsert(P,XRT_STR_LITERAL("1e0"),0,NULL,&Before)==XRPC_PENDING_DUPLICATE,"duplicate wins when full");
 	testRequire(xrpcPendingInsert(P,XRT_STR_LITERAL("2"),0,NULL,&Before)==XRPC_PENDING_FULL && Before.Serial==54321,"pending full atomicity");
 	memset(&Call,0xa5,sizeof(Call));xrpcpendingcall Saved=Call;
 	testRequire(xrpcPendingExpire(P,9,&Call)==XRPC_PENDING_MISSING && !memcmp(&Call,&Saved,sizeof(Call)),"pending not yet due atomicity");
 	testRequire(xrpcPendingExpire(P,10,&Call)==XRPC_PENDING_OK && Call.Token.Serial==A.Serial && Call.User==P && Call.Deadline==10,"pending exact deadline");
 	testRequire(xrpcPendingTakeToken(P,A,&Call)==XRPC_PENDING_MISSING,"expired token missing");
-	testRequire(xrpcPendingInsert(P,XRT_STR_LITERAL("1"),20,NULL,&A)==XRPC_PENDING_OK && A.Serial>Old.Serial && A.Slot==Old.Slot,"slot reuse serial");
+	testRequire(xrpcPendingInsert(P,XRT_STR_LITERAL("1"),20,NULL,&A)==XRPC_PENDING_OK && A.Serial==B.Serial+1 && A.Slot==Old.Slot,"slot reuse without consuming serials on rejected inserts");
 	testRequire(xrpcPendingTakeToken(P,Old,&Call)==XRPC_PENDING_MISSING,"stale cancel cannot remove reused slot");
 	testRequire(xrpcPendingTakeId(P,XRT_STR_LITERAL("10e-1"),&Call)==XRPC_PENDING_OK && Call.Token.Serial==A.Serial,"exact numeric response match");
 	testRequire(xrpcPendingTakeId(P,XRT_STR_LITERAL("1"),&Call)==XRPC_PENDING_MISSING,"duplicate response missing");
