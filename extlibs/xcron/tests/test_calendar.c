@@ -161,6 +161,24 @@ static void testCalendarSearchOracle(void)
 	}
 }
 
+static void testCalendarWithinUtcDay(void)
+{
+	xcronexpression Rule=calendarCompile("30 * * * * *",XCRON_SECONDS6);
+	xcroncalendarissue Issue;
+	xtime Next=777;
+	testRequire(xcronCalendarNext(&Rule,-59501,-30000,0,&Next,&Issue)==XCRON_CALENDAR_FOUND &&
+		Next==-30000 && Issue.MonthsExamined==1,"same-day UTC offset at inclusive negative upper bound");
+	Next=777;
+	testRequire(xcronCalendarNext(&Rule,-59501,-30001,0,&Next,&Issue)==XCRON_CALENDAR_NONE &&
+		Next==777 && Issue.MonthsExamined==1,"same-day UTC match outside upper bound preserves output");
+	const xtime Last=INT64_MAX-INT64_MAX%XRT_TIME_SECOND;
+	xdatetime Parts;
+	testRequire(xrtTimeSplit(Last,&Parts) && Parts.Second<59,"partial final UTC minute");
+	Rule.Fields[XCRON_FIELD_SECOND]=(uint64)1u<<(Parts.Second+1);
+	testRequire(xcronCalendarNext(&Rule,Last,INT64_MAX,0,&Next,&Issue)==XCRON_CALENDAR_NONE &&
+		Next==777 && Issue.MonthsExamined==1,"same-day offset past int64 UTC range preserves output");
+}
+
 static void testCalendarEdgesAndCivil(void)
 {
 	xcronexpression Every=calendarCompile("* * * * * *",XCRON_SECONDS6); xtime Next=777; xcroncalendarissue Issue; bool Match=false;
@@ -355,6 +373,6 @@ static void testCalendarCursor(void)
 
 int main(void)
 {
-	testCalendarKnown(); testCalendarGregorianCycle(); testCalendarSearchOracle(); testCalendarEdgesAndCivil(); testCalendarFailures(); testCalendarAllocation(); testCalendarPruneAndCycle(); testCalendarCursor();
+	testCalendarKnown(); testCalendarGregorianCycle(); testCalendarSearchOracle(); testCalendarWithinUtcDay(); testCalendarEdgesAndCivil(); testCalendarFailures(); testCalendarAllocation(); testCalendarPruneAndCycle(); testCalendarCursor();
 	printf("[PASS] xcron calendar: 400-year/146097 days/DOM-DOW/1500 brute oracles/UTC-civil/full-int64/bounds/atomicity/zero-heap/OOM\n"); return 0;
 }

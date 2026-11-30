@@ -749,14 +749,25 @@ static bool xcronCalendarCivil(const xdatetime* Date, xdatetime* Value, xcroncal
 	return true;
 }
 
-bool xcronCalendarPartsMatch(const xcronexpression* Expression, const xdatetime* Date)
+static bool xcronCalendarClockMatch(const xcronexpression* Expression, const xdatetime* Date)
 {
-	if (Date->Millisecond || !(Expression->Fields[XCRON_FIELD_MONTH]&((uint64)1u<<Date->Month)) ||
-		!(Expression->Fields[XCRON_FIELD_HOUR]&((uint64)1u<<Date->Hour)) || !(Expression->Fields[XCRON_FIELD_MINUTE]&((uint64)1u<<Date->Minute)) ||
-		!(Expression->Fields[XCRON_FIELD_SECOND]&((uint64)1u<<Date->Second))) return false;
+	return !Date->Millisecond &&
+		(Expression->Fields[XCRON_FIELD_HOUR]&((uint64)1u<<Date->Hour)) &&
+		(Expression->Fields[XCRON_FIELD_MINUTE]&((uint64)1u<<Date->Minute)) &&
+		(Expression->Fields[XCRON_FIELD_SECOND]&((uint64)1u<<Date->Second));
+}
+
+static bool xcronCalendarDayMatch(const xcronexpression* Expression, const xdatetime* Date)
+{
+	if (!(Expression->Fields[XCRON_FIELD_MONTH]&((uint64)1u<<Date->Month))) return false;
 	bool MonthDay=(Expression->Fields[XCRON_FIELD_DAY]&((uint64)1u<<Date->Day))!=0;
 	bool WeekDay=(Expression->Fields[XCRON_FIELD_WEEKDAY]&((uint64)1u<<Date->Weekday))!=0;
 	return Expression->Flags&(XCRON_DAY_MONTH_STAR|XCRON_DAY_WEEK_STAR) ? MonthDay && WeekDay : MonthDay || WeekDay;
+}
+
+bool xcronCalendarPartsMatch(const xcronexpression* Expression, const xdatetime* Date)
+{
+	return xcronCalendarClockMatch(Expression,Date) && xcronCalendarDayMatch(Expression,Date);
 }
 
 /* Nonzero bitmap, portable bounded binary scan (no private XRT intrinsics). */
@@ -883,7 +894,7 @@ xcroncalendarstatus xcronCalendarValueStep(const xcronexpression* E,xcroncalenda
 /* Keep the synchronous scan specialized. Cursor searches also track a resumable
  * month budget and persist their working date between calls. */
 static xcroncalendarstatus xcronCalendarScanMonths(const xcronexpression* Expression,
-	const xdatetime* First, const xdatetime* End, xdatetime* Next, xcroncalendarissue* Issue)
+	const xdatetime* First, const xdatetime* End, int StartDay, xdatetime* Next, xcroncalendarissue* Issue)
 {
 	xdatetime Date=*First;
 	int FirstWeekday=(First->Weekday+7-((First->Day-1)%7))%7;
@@ -893,7 +904,7 @@ static xcroncalendarstatus xcronCalendarScanMonths(const xcronexpression* Expres
 		int Days=xrtDaysInMonth(Date.Year,Date.Month);
 		if (Expression->Fields[XCRON_FIELD_MONTH]&((uint64)1u<<Date.Month)) {
 			uint64 Mask=xcronCalendarDays(Expression,Days,FirstWeekday);
-			for (int Day=xcronCalendarFind(Mask,Month==0 ? First->Day : 1); Day>=0; Day=xcronCalendarFind(Mask,Day+1)) {
+			for (int Day=xcronCalendarFind(Mask,Month==0 ? StartDay : 1); Day>=0; Day=xcronCalendarFind(Mask,Day+1)) {
 				Date.Day=Day; bool Same=Month==0 && Day==First->Day;
 				if (!xcronCalendarTime(Expression,Same ? First->Hour : 0,Same ? First->Minute : 0,Same ? First->Second : 0,&Date)) continue;
 				if (xcronCalendarCompare(&Date,End)>0) return XCRON_CALENDAR_NONE;
@@ -913,7 +924,7 @@ xcroncalendarstatus xcronCalendarSearch(const xcronexpression* Expression, const
 	xcroncalendarstatus Status=xcronCalendarSearchStart(Expression,Begin,End,Flags,&First,Issue);
 	if (Status==XCRON_CALENDAR_FOUND) *Next=First;
 	if (Status!=XCRON_CALENDAR_PENDING) return Status;
-	return xcronCalendarScanMonths(Expression,&First,End,Next,Issue);
+	return xcronCalendarScanMonths(Expression,&First,End,First.Day,Next,Issue);
 }
 
 XCRON_API bool xcronCalendarMatch(const xcronexpression* Expression, xtime When, bool* Matches, xcroncalendarissue* Issue)
@@ -932,26 +943,41 @@ XCRON_API xcroncalendarstatus xcronCalendarNext(const xcronexpression* Expressio
 		return XCRON_CALENDAR_ERROR;
 	}
 	if (Issue) *Issue=(xcroncalendarissue){XCRON_CALENDAR_OK,XCRON_FIELD_NONE,0};
+	if (!xcronCalendarMayExist(Expression)) return XCRON_CALENDAR_NONE;
 
-	/* Round in UTC milliseconds so a first-second match needs one civil split. */
+	/* Round in UTC milliseconds. Any match on that day needs only one civil split. */
 	xtime Fraction=Begin%XRT_TIME_SECOND;
 	if (Fraction<0) Fraction+=XRT_TIME_SECOND;
 	xtime Advance=Fraction || (Flags&XCRON_SEARCH_EXCLUSIVE) ? XRT_TIME_SECOND-Fraction : 0;
 	if (Begin>INT64_MAX-Advance || Begin+Advance>End) return XCRON_CALENDAR_NONE;
 	xtime Candidate=Begin+Advance;
 
-	xdatetime First;
+	xdatetime First, Last, Date;
 	(void)xrtTimeSplit(Candidate,&First);
-	if (xcronCalendarPartsMatch(Expression,&First)) {
-		*Next=Candidate;
+	int StartDay=First.Day;
+	if (xcronCalendarDayMatch(Expression,&First)) {
+		if (!xcronCalendarClockMatch(Expression,&First)) {
+			xdatetime Time;
+			if (!xcronCalendarTime(Expression,First.Hour,First.Minute,First.Second,&Time)) {
+				++StartDay;
+				goto ScanMonths;
+			}
+			xtime Offset=(((Time.Hour-First.Hour)*60+(Time.Minute-First.Minute))*60+
+				(Time.Second-First.Second))*XRT_TIME_SECOND;
+			/* The window can be wider than INT64_MAX. */
+			if ((uint64)Offset>(uint64)End-(uint64)Candidate) {
+				if (Issue) Issue->MonthsExamined=1;
+				return XCRON_CALENDAR_NONE;
+			}
+			Candidate+=Offset;
+		}
 		if (Issue) Issue->MonthsExamined=1;
+		*Next=Candidate;
 		return XCRON_CALENDAR_FOUND;
 	}
-	if (!xcronCalendarMayExist(Expression)) return XCRON_CALENDAR_NONE;
-
-	xdatetime Last, Date;
+ScanMonths:
 	(void)xrtTimeSplit(End,&Last);
-	xcroncalendarstatus Status=xcronCalendarScanMonths(Expression,&First,&Last,&Date,Issue);
+	xcroncalendarstatus Status=xcronCalendarScanMonths(Expression,&First,&Last,StartDay,&Date,Issue);
 	if (Status==XCRON_CALENDAR_FOUND) {
 		/* Ordered bounds guarantee a representable candidate, including partial
 		 * endpoint days; never attempt an unrepresentable midnight. */

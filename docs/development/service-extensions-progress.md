@@ -41568,3 +41568,58 @@ runs reached 2.74 to 2.79 awake hours.
 Compiler and reference receipts, failures, raw TLS traces
 and independent replay are under C:/XRT-results/
 service-extensions/xmqtt-current-tls-085cf3b4/.
+
+## 2026-12-01 xcron advances to a matching time on the same UTC day
+
+The synchronous UTC search can add the within-day offset to
+the rounded timestamp. It checks the unsigned distance to
+the inclusive upper bound before the addition. An offset past
+the bound leaves the caller's output intact and records one
+month examined. The next-day fallback skips a day already
+searched. The mathematical no-match check now runs before
+splitting the UTC date. Civil and resumable searches retain
+their existing behavior.
+
+The added tests exercise a negative timestamp, an exact upper
+bound, a match one millisecond past that bound and a matching
+clock time outside the int64 timestamp range. Windows x64 and
+Ubuntu x64 QEMU/WHPX passed the modular and single-header
+suites and linked and ran both static and shared scheduler
+package consumers. Linux calendar ASan, leak detection and
+UBSan passed. Generated-header and ordinary maturity checks
+passed. Strict native scheduler wake acceptance remains open.
+
+Windows CPU 8 and Ubuntu vCPU 2 ran six rotations of two
+identical 48bc1aa9 controls and the final implementation.
+An independent replay matched program hashes, expected UTC
+timestamps and the month-count checksum in 360 million
+measured searches. The table gives per-process mean time
+medians in ns. Control entries show the two medians.
+
+| Rule and path | Windows controls / final | Ubuntu controls / final |
+| --- | ---: | ---: |
+| First whole second | 45.1–45.2 / 47.2 | 49.1–49.3 / 49.9 |
+| Weekday quarter hour, same UTC day | 110.4–110.7 / 59.4 | 119.7–120.9 / 60.3 |
+| Daily appointment, next day | 118.1–118.3 / 117.9 | 129.5–130.8 / 126.0 |
+| Leap day, future year | 262.5–264.8 / 259.2 | 285.4–286.6 / 286.3 |
+| Impossible February date | 43.9–44.0 / 20.4 | 47.9–48.6 / 19.0 |
+
+Quarter-hour and next-day ratios met repeatability on both
+hosts. A Windows follow-up replayed 720 million searches in
+the first-second and impossible-date profiles. The longer
+first-second elapsed ratios were 1.023 and 1.002 against
+the two controls. Impossible-date ratios were 0.439 and 0.440.
+All four met repeatability. These are calendar API measurements.
+
+The first variant repeated the time search on an exhausted day
+and added about 5–7% elapsed cost in the next-day profile.
+A second variant removed that scan and still showed a small
+repeatable cost in the Ubuntu impossible-date profile. The
+final implementation prunes that expression before splitting.
+The verifier uses the exact archive bytes for clean generated
+inputs alongside normalized working-copy comparisons.
+
+The final source, timings and build receipts are under
+C:/XRT-results/service-extensions/xcron-next-utc-48bc1aa9/.
+The two earlier runs are retained alongside it under
+xcron-within-day-48bc1aa9 and xcron-day-scan-48bc1aa9.
