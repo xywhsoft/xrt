@@ -9,47 +9,38 @@
 #include "../test_client.c"
 #undef main
 
-enum { TEST_DRAIN_BYTES = 256u * 1024u };
+enum { TEST_DRAIN_BYTES = 64 };
 
 typedef struct testdrain {
-	redispeer* Peer;
 	xredisclient* Client;
-	xatomic32 Step;
+	xatomic32 Held;
 } testdrain;
 
-static void testDrainLimitSend(xnetworker* Worker, ptr Data)
+static void testDrainHoldWrite(xnetworker* Worker, ptr Data)
 {
 	(void)Worker;
 	testdrain* Test = Data;
-	testRequire(xrtNetSocketSet(xrtNetStreamSocket(Test->Client->Stream), XNET_OPTION_SEND_BUFFER, 8192),
-		"set small client socket send buffer");
-	xrtAtomic32Store(&Test->Step, 1, XMEMORY_RELEASE);
+	xnetstream* Stream = Test->Client->Stream;
+	testRequire(!Stream->WriteConsuming && !Stream->WritePending && xrtNetStreamPending(Stream) == 0,
+		"test starts with an idle transport");
+	/* Hold the owner's write drive until both requests reach the transport
+	 * budget. Native socket buffers can accept the first write immediately. */
+	Stream->WriteConsuming = true;
+	xrtAtomic32Store(&Test->Held, 1, XMEMORY_RELEASE);
 }
 
-static void testDrainPausePeer(xnetworker* Worker, ptr Data)
+static void testDrainReleaseWrite(xnetworker* Worker, ptr Data)
 {
 	(void)Worker;
-	testdrain* Test = Data;
-	xnetstream* Stream = Test->Peer->Stream;
-	testRequire(xrtNetSocketSet(xrtNetStreamSocket(Stream), XNET_OPTION_RECEIVE_BUFFER, 65536),
-		"set bounded peer socket receive buffer");
-	xrtNetStreamPause(Stream);
-	xrtAtomic32Store(&Test->Step, 2, XMEMORY_RELEASE);
-}
-
-static void testDrainCheckPending(xnetworker* Worker, ptr Data)
-{
-	(void)Worker;
-	testdrain* Test = Data;
-	xredisclient* Client = Test->Client;
-	testRequire(Client->SentCount == 1 && Client->PendingHead != NULL &&
-		xrtNetStreamWritable(Client->Stream) < Client->PendingHead->WireBytes,
+	xredisclient* Client = Data;
+	xnetstream* Stream = Client->Stream;
+	testRequire(Stream->WriteConsuming && Client->SentCount == 1 && Client->PendingHead != NULL &&
+		xrtNetStreamPending(Stream) == Client->SentHead->WireBytes &&
+		xrtNetStreamWritable(Stream) < Client->PendingHead->WireBytes,
 		"second request must wait for transport credit");
-	xrtAtomic32Store(&Test->Step, 3, XMEMORY_RELEASE);
+	Stream->WriteConsuming = false;
+	__xrtNetStreamDriveWrite(Stream);
 }
-
-static void testDrainResumePeer(xnetworker* Worker, ptr Data)
-{ (void)Worker; testRequire(xrtNetStreamResume(((redispeer*)Data)->Stream), "resume pressured peer"); }
 
 static bool testDrainCommand(redispeer* Peer, xredisreply* Reply, ptr Data)
 {
@@ -84,13 +75,10 @@ static void testClientDrainReturnsCredit(void)
 	testRequire(Outcome && Outcome->Status == XREDIS_READY_OK, "pressured client open");
 	xrtFutureDestroy(Ready); redisPeerWait(&Peer.Accepted, 1);
 
-	testdrain Test = {.Peer = &Peer, .Client = Client};
-	xrtAtomic32Init(&Test.Step, 0);
-	testRequire(xrtNetEnginePost(Peer.Engine, 0, testDrainLimitSend, &Test), "post send limit");
-	redisPeerWait(&Test.Step, 1);
-	uint32 PeerWorker = xrtNetWorkerIndex(xrtNetStreamWorker(Peer.Stream));
-	testRequire(xrtNetEnginePost(Peer.Engine, PeerWorker, testDrainPausePeer, &Test), "post peer pause");
-	redisPeerWait(&Test.Step, 2);
+	testdrain Test = {.Client = Client};
+	xrtAtomic32Init(&Test.Held, 0);
+	testRequire(xrtNetEnginePost(Peer.Engine, 0, testDrainHoldWrite, &Test), "hold transport write drive");
+	redisPeerWait(&Test.Held, 1);
 
 	static const unsigned char Payload[TEST_DRAIN_BYTES] = {0};
 	xbytesview Args[] = {XRT_BYTES_LITERAL("FIRST"), {Payload, sizeof(Payload)}};
@@ -101,10 +89,8 @@ static void testClientDrainReturnsCredit(void)
 	testRequire(xredisClientCallAsync(Client, Args, 2, XRT_WAIT_FOREVER, &Second) == XREDIS_ADMISSION_ACCEPTED,
 		"second pressured admission");
 	xnetpost Barrier;
-	testRequire(xrtNetPostInit(&Barrier) && xrtNetPost(xrtNetEngineWorker(Peer.Engine, 0), &Barrier,
-		testDrainCheckPending, &Test), "post transport credit barrier");
-	redisPeerWait(&Test.Step, 3);
-	testRequire(xrtNetEnginePost(Peer.Engine, PeerWorker, testDrainResumePeer, &Peer), "post peer resume");
+	testRequire(xrtNetPostInit(&Barrier) && xrtNetPost(Client->Worker, &Barrier, testDrainReleaseWrite, Client),
+		"release on the same worker queue after client submission");
 
 	/* The peer withholds both replies until the second command arrives, so
 	 * reply credit cannot be the event that releases the pending write. */

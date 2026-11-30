@@ -42293,3 +42293,33 @@ TLS reached 56.60–56.61 awake hours, Redis TCP about 5.27 hours and
 MQTT about 5.71–5.76 hours. Strict release acceptance remains open.
 The source, compiler receipts, raw comparison and test archives are
 under C:/XRT-results/service-extensions/xredis-submit-batch-be2a69f6/.
+
+
+## 2026-12-01 xredis makes the TCP write-credit regression deterministic
+
+The original single-header fixture narrowed socket buffers and paused the
+peer while submitting two 256 KiB commands. An IOCP reproduction reached
+the barrier with both requests already in the sent list, 262,171 queued
+bytes and no command observed by the peer. The OS had accepted enough
+of the first write to make room for the whole second command before the
+test inspected the XRT budget.
+
+The fixture now holds the owner write drive until the first command
+reserves the transport budget and the second remains pending. The
+release post goes through the same embedded worker queue as the client
+work. An intermediate fixture used a separate engine command queue and
+could overtake the client work on either platform. The final fixture
+releases the hold through the normal TCP drive. The real peer withholds
+both replies until it reads both commands, so replies cannot supply the
+wake that sends the second request.
+
+Windows IOCP and Ubuntu epoll each passed 200 focused trials. Both
+negative controls disabled the transport's writable callbacks inside the
+fixture and reproduced a wait timeout. Windows also passed the mainline
+xredis_client modular and single-header suites and runnable examples.
+Generated headers and ordinary maturity passed. The strict checks still
+report developing modules in all four extensions.
+
+The original reproduction, intermediate runs, final fixture hashes and
+negative control results are under
+C:/XRT-results/service-extensions/xredis-submit-batch-be2a69f6/.
