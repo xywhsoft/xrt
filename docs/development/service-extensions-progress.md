@@ -38901,3 +38901,37 @@ about 38.0 and 3.6 awake hours per host. Matched pressure repeatability
 and strict release remain open. Terminal Windows data, the first
 Ubuntu checkpoint, raw traces and the timing decomposition are under
 D:/XRT-results/service-extensions/xmqtt-current-long-pressure-19f902e7/.
+
+## 2026-11-30 Current MQTT combined SDK passes relocated Ubuntu consumers
+
+Ubuntu x64 QEMU/WHPX built the same 1d14dd11 archive used by the
+Windows verification. It passed the static and shared base and
+xmqtt_examples SDKs. Four relocated package consumers, twelve linked
+applications and six single-header programs executed. Runtime module
+mapping verified that relocated shared Broker applications loaded
+their own sibling xmqtt and XRT libraries.
+
+The independent peers verified 155 client wire cases, 66 broker
+checks, 12 enhanced authentication modes and 30 recovery cases.
+The recovery tests span TCP, TLS, WebSocket and secure WebSocket,
+including QoS 2 state, session and message expiry, retained delivery,
+offline order, Wills and clean-start replacement. The TLS grouping
+peer received the same eight MQTT frames in one 1,136-byte record
+from both packaged Ubuntu Broker variants.
+
+Replay verified 463 archive inputs against the pinned Git blobs,
+including all 144 relocated declaration headers. The Ubuntu ELF
+exports match the b9e9c525 SDKs for all four libraries. The base
+and combined MQTT libraries exported 195 and 228 symbols, and the
+corresponding XRT libraries exported 1,409 and 1,559. The comparison
+checks defined dynamic symbol names, types, binding, visibility and
+exported object sizes. The mirrored native capture matched all 650
+file digests.
+
+The SDK run uses a separate Ubuntu guest and temporary storage.
+Windows passed the base static and shared package steps and was
+still working through the combined kits at the checkpoint. Current
+ordinary maturity passed for all four extensions. All four strict
+checks still report developing modules. Inputs, relocated binaries,
+protocol reports, export checks and replay are under
+D:/XRT-results/service-extensions/xmqtt-release-sdk-1d14dd11/.
