@@ -724,6 +724,11 @@ static bool xrpcDuplexWorkCall(xrpcduplex* D,bool* OK,double Now)
     if(R->Finishing)*OK=xrpcDuplexFinish(D,R);
     return true;
 }
+static bool xrpcDuplexHasCloseWork(const xrpcduplex* D)
+{
+    return D->Head || D->OutputHead || D->HostHead;
+}
+
 static bool xrpcDuplexWorkClose(xrpcduplex* D)
 {
     if(!xrpcDuplexIsClosing(D))return false;
@@ -757,7 +762,7 @@ XRPC_API bool xrpcDuplexStep(xrpcduplex* D)
     }
     D->More|=D->Scan!=NULL || (D->DeadlineCount && D->Deadlines[0]->Deadline<=Now);
     xrtMutexLock(&D->Gate);
-    D->More|=D->SubmitHead!=NULL || (xrpcDuplexIsClosing(D) && (D->Head || D->OutputHead || D->HostHead));
+    D->More|=D->SubmitHead!=NULL || (xrpcDuplexIsClosing(D) && xrpcDuplexHasCloseWork(D));
     xrtMutexUnlock(&D->Gate);
     D->Busy=false;return OK;
 }
@@ -823,8 +828,12 @@ XRPC_API bool xrpcDuplexInfo(xrpcduplex* D,xrpcduplexinfo* I)
     xrpcResultQuotaInfo(D->Control,&V.ControlBlocks,&V.ControlBytes,&V.ControlRefusals);
     xrpcResultQuotaInfo(D->Wire,&V.Outputs,&V.OutputBytes,&V.OutputRefusals);xrpcResultQuotaInfo(D->Results,&V.Results,&V.ResultBytes,&V.ResultRefusals);
     V.Selected=D->Selection!=NULL;V.Started=D->Selection && D->Selection->Started;
-    V.Drained=V.Closing && !V.Operations && !D->OutputHead && !D->Selection && xrtAtomic32Load(&D->References,XMEMORY_ACQUIRE)==1;
     V.More=D->More || Submit || xrtAtomic32Load(&D->ScanAgain,XMEMORY_ACQUIRE);
+    if(V.Closing){
+        bool OwnerWork=xrpcDuplexHasCloseWork(D);
+        V.Drained=!OwnerWork && !V.Operations && !V.Selected && xrtAtomic32Load(&D->References,XMEMORY_ACQUIRE)==1;
+        V.More|=OwnerWork;
+    }
     if(D->DeadlineCount)V.NextDeadline=D->Deadlines[0]->Deadline;
     if(V.More || D->Finishing)V.NextDeadline=xrtTimer();
     else if(V.Closing && !V.Drained && !V.Operations){

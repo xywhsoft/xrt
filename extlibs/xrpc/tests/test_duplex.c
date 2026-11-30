@@ -414,6 +414,37 @@ static xrpcduplexinfo duplexTestQuiet(xrpcduplex* D)
     }
     return I;
 }
+static void duplexTestDrainReadyClose(xrpcduplex* Duplex, xrpccallstatus Reason)
+{
+    double Before = xrtTimer();
+    testRequire(xrpcDuplexClose(Duplex, Reason), "close endpoint with owner work");
+    xrpcduplexinfo Info = duplexTestInfo(Duplex);
+    testRequire(Info.Closing && Info.Reason == Reason && !Info.Drained && Info.More &&
+        Info.NextDeadline >= Before && Info.NextDeadline <= xrtTimer(),
+        "closing snapshot reports ready work before first Step");
+    Info = duplexTestQuiet(Duplex);
+    testRequire(Info.Drained && !Info.More && isinf(Info.NextDeadline) &&
+        Info.Accepted == Info.Completed, "snapshot-driven close drains owner work");
+}
+
+static void testDuplexCloseHint(void)
+{
+    xrpcduplex* Duplex = NULL;
+    testRequire(xrpcDuplexCreate(NULL, &Duplex), "create polling endpoint without Wake");
+    xfuture* Call = NULL;
+    testRequire(xrpcDuplexCall(Duplex, XRT_STR_LITERAL("held"), (xstrview){0},
+        XRT_WAIT_FOREVER, &Call) == XRPC_DUPLEX_ACCEPTED, "admit infinite call for close");
+    uint64 Token;
+    xrpcDuplexOutputRelease(duplexTestSend(Duplex, &Token));
+    xrpcduplexinfo Info = duplexTestQuiet(Duplex);
+    testRequire(Info.Operations == 1 && !Info.More && !Info.Outputs && isinf(Info.NextDeadline),
+        "sent call is idle before close");
+    duplexTestDrainReadyClose(Duplex, XRPC_CALL_TRANSPORT);
+    duplexTestResult(Call, XRPC_CALL_TRANSPORT, XRPC_MAY_HAVE_EXECUTED);
+    testRequire(xrpcDuplexDestroy(Duplex), "destroy snapshot-driven endpoint");
+    xrtFutureDestroy(Call);
+}
+
 static void testDuplexInterruptedScan(bool Closing)
 {
     enum { Window = 4 };
@@ -610,11 +641,13 @@ static void testDuplexHost(void)
         "{\"jsonrpc\":\"2.0\",\"id\":null,\"error\":{\"code\":-32700,\"message\":\"Parse error\"}}");
     testRequire(xrpcDuplexReply(Server, Host.Token, ParseReply) == XRPC_DUPLEX_ACCEPTED,
         "parse error accepts null ID");
-    Wire = duplexTestSend(Server, &Selection);
+    Wire = NULL;
+    testRequire(xrpcDuplexNext(Server, &Wire, &Selection) == 1 && !duplexTestInfo(Server).Operations,
+        "selected APP reply is the only owner work");
+    duplexTestDrainReadyClose(Server, XRPC_CALL_CLOSED);
+    testRequire(xrpcDuplexDestroy(Server) && xrpcDuplexOutputWire(Wire).Size == ParseReply.Size,
+        "close drops the selection and retains the APP's independent wire reference");
     xrpcDuplexOutputRelease(Wire);
-    testRequire(xrpcDuplexReceive(Server, Batch, Context) == XRPC_DUPLEX_ACCEPTED,
-        "last host job remains open for close test");
-    duplexTestClose(Server);
     duplexTestClose(Client);
 }
 
@@ -670,6 +703,9 @@ static void testDuplexHostTokenReuse(size_t Limit)
     testRequire(xrpcDuplexClose(Server, XRPC_CALL_CLOSED) &&
         xrpcDuplexReply(Server, Host.Token, Empty) == XRPC_DUPLEX_CLOSED,
         "closed endpoint refuses APP replies");
+    xrpcduplexinfo Closing = duplexTestInfo(Server);
+    testRequire(Closing.More && Closing.NextDeadline <= xrtTimer(),
+        "closing snapshot reports unanswered APP tokens before first Step");
     for (size_t Remaining = Limit - 1; Remaining; --Remaining) {
         testRequire(xrpcDuplexStep(Server) &&
             duplexTestInfo(Server).Incoming == Remaining - 1, "bounded host slot retirement");
@@ -680,6 +716,7 @@ static void testDuplexHostTokenReuse(size_t Limit)
 
 int main(void)
 {
+    testDuplexCloseHint();
     testDuplexHost();
     testDuplexHostTokenReuse(16);
     testDuplexHostTokenReuse(65536);

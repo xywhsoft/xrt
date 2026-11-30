@@ -54,6 +54,9 @@ first send and terminal completion still check the current time.
 A whole sent request can still execute remotely after local cancellation.
 A result distinguishes local refusal, not sent, possibly executed, and
 received reply. The APP drives at the next monotonic deadline and on Wake.
+After Close, Info reports More and a current deadline when the owner can
+retire attached calls, queued output or unfinished APP reply tokens. This
+also applies before the first Step after Close.
 
 A valid remote response batch can arrive in any order. The pending table
 matches the complete document before allocating a result snapshot. Valid

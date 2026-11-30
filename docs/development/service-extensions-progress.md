@@ -42194,3 +42194,49 @@ awake hours, Redis TCP about 4.78 hours and MQTT 5.22–5.26 hours.
 
 The frozen source, receipts, first fixture and replay are under
 C:/XRT-results/service-extensions/xrpc-step-clock-b0b162d2/ and its -r2 sibling.
+
+## 2026-12-01 xrpc exposes immediately runnable close work in Info
+
+Against a20d3eff, three public API cases returned a closing snapshot
+without an immediate drive hint before the first Step. They isolated a
+sent infinite call, a selected APP reply, and unanswered APP reply tokens.
+The sent-call example had no Wake callback. An APP waiting on the
+snapshot could leave its already-runnable cleanup pending indefinitely.
+
+Info now recognizes the same owner work as the end of Step. A closing
+snapshot with attached calls, queued output or APP reply tokens sets More
+and returns the current monotonic deadline. Call completion preserves
+uncertain delivery. The selection is retired while a separately retained
+wire reference remains valid. A closing endpoint still uses the existing
+retry deadline when only final physical pins remain.
+
+The first source shape moved the extra condition into the common More
+expression. Windows depth 8,192 Info time increased by 8.2–10.1% against
+both identical controls with repeatable ratios. The final shape evaluates
+the predicate in the existing closing branch. Each shape ran six balanced
+rotations per host against two identical controls at depths 64 and 8,192.
+Replay verified 18,874,368 measured queries per shape, fixed storage and
+source receipts. The Ubuntu measurements use x64 QEMU/WHPX.
+
+| Final shape | Paired mean Info time against stock A and B | Both meet repeatability |
+| --- | --- | --- |
+| Windows, depth 64 | 0.997 / 1.002 | No |
+| Windows, depth 8,192 | 0.976 / 0.968 | Yes |
+| Ubuntu, depth 64 | 1.001 / 1.048 | No |
+| Ubuntu, depth 8,192 | 0.917 / 0.918 | No |
+
+Each value is the median of paired ratios. The final shape showed no
+repeatable slowdown. Block P99 ratios exceeded the repeatability limits.
+These are open-endpoint snapshot measurements. Strict concurrent TCP
+tail acceptance stays open.
+
+The final sources passed the modular and single-header suites, static
+and shared SDK consumers, runnable examples, 37 TCP peer cases and 10
+stdio cases on each host. Ubuntu passed the focused ASan and UBSan suite
+with leak detection. Ordinary maturity passed. Strict release still
+reports xrpc and xrpc_duplex as developing.
+
+All eight mixed-load prefixes passed replay. Redis TLS reached 56.30–56.31
+awake hours, Redis TCP about 4.97 hours and MQTT about 5.41–5.46 hours.
+Sources, the three stock reproductions, native builds and replay are under
+C:/XRT-results/service-extensions/xrpc-close-info-a20d3eff/ and its -r2 sibling.
