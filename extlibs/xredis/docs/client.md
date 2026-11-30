@@ -84,6 +84,11 @@ construction and command-buffer/timer/cancel release tails. An abandoned request
 still consumes capacity until physically retired. Resource counters are coherent
 under the client gate; cumulative uint64 counters use ordinary unsigned wrapping.
 
+A Future can become ready before its request releases the physical slot.
+A completion-driven caller may receive OVERLOADED while replenishing its
+window if MaxRequests equals the window size. MaxInFlight still caps the
+wire pipeline.
+
 Command-byte bounds exclude request/result/Future/watch/timer metadata, native
 TCP buffers and allocator headers/caches. Their counts are bounded by outstanding
 requests and engine limits. The one partial response has its own peak owned-byte

@@ -40140,3 +40140,52 @@ The native probe and verified receipts are under
 D:/XRT-results/service-extensions/xredis-tls-ready-flush-118966d5/
 native-send-count/. The loopback traces and replay are in win-local/
 under the same evidence directory.
+
+## 2026-11-30 xredis separates physical admission from the offer window
+
+A Windows IOCP fixture registered a release callback before sending
+the first TLS PING. Inside that callback the result was ready,
+Completed was one, and Requests was still one. Both the stock and
+queued-send candidate rejected a replacement when MaxRequests was one
+and admitted it when MaxRequests was two. MaxInFlight remained one.
+At the lower limit the same replacement succeeded after retirement.
+Both variants verified HELLO and exactly two PINGs.
+
+The Windows fixed-arrival test then kept 256 harness and wire credits,
+one TLS connection, 1 KiB binary ECHOs, and 36,000 offers/s. Only the
+physical request limit varied between 256 and 320 for each executable.
+The added 64 slots are a diagnostic setting. The first source overlay
+matched LF in a CRLF archive and failed before compilation. The
+corrected overlay normalizes line endings before its exact replacements.
+
+| Arm | Client overloads across six trials | Median exact replies/s over five measured trials |
+| --- | ---: | ---: |
+| Stock, 256 | 67 | 21,690 |
+| Candidate, 256 | 7 | 19,938 |
+| Stock A, 320 | 0 | 16,567 |
+| Candidate, 320 | 0 | 18,839 |
+| Stock B, 320 | 0 | 20,372 |
+
+Replay verified all 30 trials and 2,160,000 scheduled offers.
+They yielded 1,215,572 exact replies, 944,354 harness credit refusals,
+and 74 client overloads. The peer and closed client counters matched
+each trace, and no deadline was missed. Both stock 320 arms ran one
+binary. Their paired throughput median ratio was 1.123 and failed
+repeatability. Candidate-to-stock throughput ratios were 1.016 and
+0.868. All paired throughput, CPU, P99 and P99.9 comparisons failed
+repeatability. Physical admission explains why a completed Future
+can coexist with a local quota refusal. The Windows loopback data
+leave the queued-send release performance decision open.
+
+A Windows shell startup reported an allocation failure during the
+stage. All six endurance prefixes subsequently passed replay against
+their original receipts. Redis TLS reached 42.76 awake hours on
+Windows and 42.77 on Ubuntu. MQTT TCP/TLS reached 8.39 hours on Windows
+and 0.88/1.45 hours in the replacement Ubuntu runs. The scheduler
+supervisors were still live. New diagnostics were staged on C:.
+NTFS compression of 87 retired trace files reclaimed 185,790,723
+allocated bytes on D:. Every compressed file retained its SHA-256.
+
+The private overlays, raw traces, build receipts, replay and storage
+ledger are under C:/XRT-results/service-extensions/
+xredis-tls-ready-quota-e0f048b9/.
