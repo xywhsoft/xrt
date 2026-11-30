@@ -147,6 +147,14 @@ to verify that the executable and runner work together. Use
 `--active-tasks 64` or `--active-tasks 1024` to measure one job mix in
 its own journal. Use an independent native Linux run for acceptance.
 
+Add `--continue-on-failure` to collect the full campaign after an
+individual trial exits unsuccessfully, times out, or produces invalid
+samples. The journal records each failure with its job mix, drive and
+repeat number. An arm receives a series summary only after every
+scheduled repetition for that arm has verified samples. A campaign
+with any failed trial ends with a failed record and a nonzero exit.
+Launch errors and interruptions end the campaign immediately.
+
 The Service extensions workflow exposes the same full campaign through its
 `xcron_cohorts` workflow-dispatch input. It preserves the native Ubuntu
 benchmark, build report, CPU description and raw latency journal. A second

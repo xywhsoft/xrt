@@ -144,6 +144,8 @@ def main():
                         help="reject runs without at least one measured wait call")
     parser.add_argument("--include-poll", action="store_true",
                         help="also drive scheduler polling from the precise host waiter")
+    parser.add_argument("--continue-on-failure", action="store_true",
+                        help="record failed trials and measure the remaining slots before returning failure")
     args = parser.parse_args()
     if not 0 <= args.cpu < 1024 or not 1 <= args.waves <= MAX_WAVES or args.repeats < 1:
         parser.error(f"expected CPU in 0..1023, 1..{MAX_WAVES} waves and at least one repeat")
@@ -157,8 +159,9 @@ def main():
     with args.report.open("x", encoding="utf-8") as report:
         append(report, "start", platform=platform.platform(), program=str(program), binary_sha256=identity,
                runner_sha256=runner, cpu=args.cpu, waves=args.waves, repeats=args.repeats,
-               cohorts=cohorts, **({"drives": drives} if args.include_poll else {}))
-        total = 0
+               cohorts=cohorts, **({"drives": drives} if args.include_poll else {}),
+               **({"continue_on_failure": True} if args.continue_on_failure else {}))
+        total = failed = 0
         try:
             for active, dormant in cohorts:
                 rows = {drive: [] for drive in drives}
@@ -167,12 +170,23 @@ def main():
                     order = drives[offset:] + drives[:offset]
                     for drive in order:
                         key = {"active": active, "dormant": dormant, "drive": drive, "repeat": repeat + 1}
-                        run = observe(program, args.cpu, args.waves, active, dormant, drive,
-                                      require_wait_phases=args.require_wait_phases)
+                        try:
+                            run = observe(program, args.cpu, args.waves, active, dormant, drive,
+                                          require_wait_phases=args.require_wait_phases)
+                        except (KeyError, subprocess.TimeoutExpired, ValueError) as error:
+                            if not args.continue_on_failure:
+                                raise
+                            append(report, "failed_trial", **key, error=str(error))
+                            print(f"{active}/{dormant} {drive} repeat {repeat + 1} failed\n{error}",
+                                  file=sys.stderr)
+                            failed += 1
+                            continue
                         append(report, "run", **key, **run)
                         rows[drive].append(run)
                         total += run["verified_callbacks"]
                 for drive in drives:
+                    if len(rows[drive]) != args.repeats:
+                        continue
                     phases = summarize_wait_phases(rows[drive])
                     append(report, "series", active=active, dormant=dormant, drive=drive,
                            metrics=summarize(rows[drive]), **({"wait_metrics": phases} if phases else {}))
@@ -185,6 +199,10 @@ def main():
         except KeyboardInterrupt:
             append(report, "cancelled", verified_callbacks=total)
             return 130
+        if failed:
+            append(report, "failed", error="one or more scheduled trials failed",
+                   failed_trials=failed, verified_callbacks=total)
+            return 1
         append(report, "complete", verified_callbacks=total)
     return 0
 
