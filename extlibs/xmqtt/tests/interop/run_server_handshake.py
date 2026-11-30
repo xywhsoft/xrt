@@ -288,10 +288,12 @@ def check_same_qos_wire(endpoint, publisher):
     key = topic(b"flow/wire")
     with ExitStack() as peers:
         subscribers = []
+        # Retain Handling 2 isolates live forwarding from retained replay
+        # when another connection publishes as the subscription is finishing.
         for options in (2, 10):
             subscriber, _ = connect(endpoint, 5, f"wire-{options}".encode("ascii"))
             subscribers.append(peers.enter_context(subscriber))
-            subscriber.sendall(small_frame(0x82, b"\0\1\0" + key + bytes((options,))))
+            subscriber.sendall(small_frame(0x82, b"\0\1\0" + key + bytes((options | 0x20,))))
             assert read(subscriber, 6) == b"\x90\4\0\1\0\2"
         # The server example accepts a maximum complete packet of 16 KiB.
         widths = ((126, b"\x7e"), (127, b"\x7f"), (128, b"\x80\x01"), (16381, b"\xfd\x7f"))

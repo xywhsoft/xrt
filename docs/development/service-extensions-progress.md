@@ -38957,3 +38957,35 @@ separate diagnosis before the Windows combined SDK can be accepted.
 The original failure log, unchanged executable, diagnostic wrapper and
 raw recheck are under
 D:/XRT-results/service-extensions/xmqtt-release-sdk-1d14dd11/.
+
+## 2026-11-30 MQTT QoS 2 wire probe isolates retained replay
+
+The stock standalone Broker and separate peer reproduced the unexpected
+PUBLISH in three of 75 focused two-worker runs and one of 15 full runs.
+All 75 focused single-worker runs passed. In the diagnostic binaries, the
+extra PUBLISH already appeared in the MQTT delivery queue. The stream's
+IOCP submission used the same socket and remote port as the MQTT post.
+In the three failures in 250 runs with the retained hook enabled, the
+Broker's retained replay function recorded the receiving subscription's
+port. The other subscriber also received its expected live delivery.
+
+The original probe used Retain Handling 0 and could send the retained
+PUBLISH from another worker after the SUBACK and before retained lookup
+finished. The byte-exact live QoS 2 test now requests Retain Handling 2
+while retaining both Retain As Published options. The duplicate inbound
+PUBLISH, the expected live wire on each subscriber, all four Remaining
+Length boundaries, the PUBREC/PUBREL/PUBCOMP exchange and the final
+PING barriers still have the original assertions. Existing retained
+replay and parallel retained lookup tests still execute in the full run.
+The Retain Handling and Retain As Published rules are in OASIS MQTT 5.0
+sections 3.3.1.3 and 3.8.3.1.
+
+Using the same combined static Windows Broker, the revised peer passed
+500 focused two-worker runs, 75 focused single-worker runs and 20 full
+runs. The static and shared relocated Ubuntu Brokers both passed the full
+revised peer. Runtime binaries were unchanged for these checks. Windows
+combined SDK qualification follows the full package and consumer rerun.
+
+The original negative evidence, trace builds, paired probes and Ubuntu
+reports are under
+D:/XRT-results/service-extensions/xmqtt-release-sdk-1d14dd11/.
