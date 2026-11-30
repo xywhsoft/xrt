@@ -42464,3 +42464,51 @@ Ubuntu TCP run 550.22 seconds. MQTT TCP and TLS reached
 The frozen source, experiment, raw timing, fixtures and independent
 replay are under
 C:/XRT-results/service-extensions/xrpc-control-ledger-4a6a51e2/.
+
+
+## 2026-12-01 Ubuntu samples CPU in the xrpc TCP APP
+
+The sampler reused the unchanged 7f1e6f05 APP and native observer on
+Ubuntu x64 QEMU/WHPX. Each mode used two executor workers, 32
+staggered peers, eight records per scheduled write and 2,000
+calls/s per peer. The APP and observer used separate CPU masks.
+The guest continued its existing long-run work.
+
+Four alternating pairs used the same APP binary with Duplex and
+Dispatch modes. The observer verified 1,024,768 measured replies
+and 256,192 unprofiled warmup replies. Replay matched the source
+and binaries, all arrival and group-write timings, all
+percentiles, and 58 captured files. Linux perf sampled the
+private APP process and its threads at 499 Hz of CPU time.
+Each profiled run kept 128,096 replies and had no lost samples
+in the trace.
+
+| Current frame | Duplex samples | Dispatch samples |
+| --- | ---: | ---: |
+| JSON scan and decode symbols | 513 | 232 |
+| RPC encode symbols | 68 | 58 |
+| Explicit allocator and quota symbols | 27 | 2 |
+| Other APP executable symbols | 339 | 171 |
+| Other user space | 199 | 127 |
+| Kernel | 2,483 | 2,140 |
+
+The same workload had more JSON scan and decode samples in every
+Duplex arm. The median of the four paired differences attributes
+31.6% of the additional samples to those recognized symbols.
+This is a leaf profile. Inlined work may appear under other
+symbols, and these samples do not distinguish the host request
+scan from the APP reply validation scan. The measured difference
+makes repeated JSON processing the next area to isolate.
+The strict TCP tail result remains open.
+
+The initial launch completed a profiled trial but could not read
+its root-owned perf data for hashing. The retry hashed that file
+through the sampler's user boundary. A second export added
+instruction addresses and symbols from the retained data. The
+initial logs and both exports are preserved.
+
+All eight live mixed-load prefixes passed replay. Redis TLS reached
+57.37–57.38 awake hours, Windows Redis TCP 6.04 hours, the replacement
+Ubuntu Redis TCP 1,310.50 seconds and MQTT 6.49–6.54 hours.
+The evidence and replay are under
+C:/XRT-results/service-extensions/xrpc-tcp-cpu-samples-4a6a51e2/.
