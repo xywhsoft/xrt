@@ -1,6 +1,7 @@
 """Compare MQTT 5 receivers against a paced wire peer or pinned standalone broker."""
 import argparse
 from contextlib import ExitStack, contextmanager, nullcontext
+import csv
 import hashlib
 import json
 import math
@@ -345,7 +346,7 @@ def trace_subscriber(trace, process, qos, window, total, timeout):
                     return
 
 
-def tls_transfer(publisher, trace, process, qos, window, rate, count):
+def tls_transfer(publisher, trace, process, qos, window, rate, count, *, offers=None):
     negotiated = b"Client " + IDENTITY + b" negotiated TLSv1.3 cipher " + TLS_CIPHER.encode("ascii")
     secure = False
     for line in trace_lines(trace, process, "SUBACK"):
@@ -361,7 +362,9 @@ def tls_transfer(publisher, trace, process, qos, window, rate, count):
     begin = start_ns + WARMUP * SECOND // rate
     end = start_ns + total * SECOND // rate + DEADLINE
     pending, buffer = {}, bytearray()
-    acks, offers = [], []
+    acks = []
+    if offers is None:
+        offers = []
     sent = confirmed = completed = peak = credit_checks = 0
     ack = 0x40 if qos == 1 else 0x50
     progress = trace_subscriber(trace, process, qos, window, total, total / rate + DEADLINE / SECOND)
@@ -411,9 +414,45 @@ def tls_transfer(publisher, trace, process, qos, window, rate, count):
             **percentiles(acks, "publisher"), **percentiles(offers, "offer_lag")}
 
 
-def sample(executable, name, args, *, xmqtt_default_tcp=False, broker=None, tls_ca=None):
+def join_receiver_trace(path, application, rate, begin, offers, metrics):
+    header = ["sequence", "due_ns", "delivery_ns"]
+    rows = []
+    start_ns = begin - WARMUP * SECOND // rate
+    with application.open(encoding="ascii", newline="") as raw:
+        reader = csv.reader(raw, strict=True)
+        require(next(reader, None) == header, "receiver trace header")
+        for index, fields in enumerate(reader):
+            require(index < len(offers) and len(fields) == len(header), "receiver trace length or row")
+            sequence, due, delivered = map(int, fields)
+            sent = due + offers[index]
+            require(sequence == WARMUP + index and due == start_ns + sequence * SECOND // rate and
+                    0 < due <= sent <= delivered, "receiver trace sequence or timing")
+            rows.append((sequence, due, sent, delivered))
+    require(len(rows) == len(offers) == metrics["measured"] and rows and
+            rows[-1][-1] == metrics["last_reliable_ns"], "receiver trace completeness")
+    latency = [delivered - due for _, due, _, delivered in rows]
+    require(all(metrics[key] == value for key, value in percentiles(latency, "application").items()),
+            "receiver trace percentile mismatch")
+    with path.open("x", encoding="ascii", newline="") as raw:
+        writer = csv.writer(raw)
+        writer.writerow(["sequence", "due_ns", "send_ns", "delivery_ns"])
+        writer.writerows(rows)
+    slowest = sorted(rows, key=lambda row: row[-1] - row[1], reverse=True)
+    tails = {}
+    for label, divisor in (("slowest_1_percent", 100), ("slowest_0_1_percent", 1000)):
+        count = (len(rows) + divisor - 1) // divisor
+        same = slowest[:count]
+        tails[label] = {"deliveries": count,
+                        "before_send_ns": sum(sent - due for _, due, sent, _ in same),
+                        "after_send_ns": sum(delivered - sent for _, _, sent, delivered in same)}
+    return {"joined": fingerprint(path), "application": fingerprint(application), "tails": tails}
+
+
+def sample(executable, name, args, *, xmqtt_default_tcp=False, broker=None, tls_ca=None,
+           trace_path=None):
     row = {"client": name, "verified": False}
     process = None
+    offers = [] if trace_path is not None else None
     try:
         with ExitStack() as stack:
             if tls_ca is None:
@@ -423,19 +462,24 @@ def sample(executable, name, args, *, xmqtt_default_tcp=False, broker=None, tls_
                 listener.settimeout(5)
                 port = listener.getsockname()[1]
             else:
-                publisher_port, broker_pid, port, trace_path = broker
-                trace = stack.enter_context(trace_path.open("rb"))
+                publisher_port, broker_pid, port, broker_trace_path = broker
+                trace = stack.enter_context(broker_trace_path.open("rb"))
                 trace.seek(0, os.SEEK_END)
             command = [str(executable), *map(str, (port, args.count, args.window, args.qos))]
             if tls_ca is not None:
                 command.extend(("--tls", str(tls_ca)))
             if name == "xmqtt" and xmqtt_default_tcp:
                 command.append("--default-tcp")
+            if trace_path is not None:
+                require(tls_ca is not None, "receiver trace requires a direct TLS comparison")
+                application = trace_path.with_suffix(".application.csv")
+                command.extend(("--trace", str(application)))
             process = start(command, args.client_cpus, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             if tls_ca is not None:
                 cpu, _, _ = usage(broker_pid)
                 with broker_socket(publisher_port) as publisher:
-                    wire = tls_transfer(publisher, trace, process, args.qos, args.window, args.rate, args.count)
+                    wire = tls_transfer(publisher, trace, process, args.qos, args.window, args.rate,
+                                        args.count, offers=offers)
                 after, rss, peak = usage(broker_pid)
                 wire.update(broker_cpu_seconds=after - cpu, broker_rss_bytes=rss, broker_peak_rss_bytes=peak)
             else:
@@ -469,8 +513,12 @@ def sample(executable, name, args, *, xmqtt_default_tcp=False, broker=None, tls_
             require(metrics["tls"] is True and 0 < elapsed < args.count * SECOND // args.rate + DEADLINE,
                     "TLS application measurement interval")
             wire["application_verified_per_sec"] = args.count * SECOND / elapsed
+        if trace_path is not None:
+            row["raw_trace"] = join_receiver_trace(trace_path, application, args.rate,
+                                                  wire["measurement_begin_ns"], offers, metrics)
         row.update(verified=True, metrics=metrics | wire)
-    except (OSError, EOFError, ValueError, AssertionError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+    except (OSError, EOFError, ValueError, csv.Error, AssertionError, KeyError, RuntimeError,
+            subprocess.SubprocessError) as error:
         row["error"] = str(error)
     finally:
         if process is not None:
@@ -552,6 +600,7 @@ def main():
     parser.add_argument("--rate", type=int, required=True)
     parser.add_argument("--count", type=int, required=True)
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--raw-dir", type=Path, help="new directory for per-publication TLS receiver traces")
     parser.add_argument("--xmqtt-default-tcp", action="store_true",
                         help="preserve xmqtt's default TCP settings for a deployment comparison")
     args = parser.parse_args()
@@ -579,6 +628,14 @@ def main():
         require(MOSQUITTO in version.stdout.splitlines(), "pinned broker version")
     args.report = args.report.resolve()
     args.report.parent.mkdir(parents=True, exist_ok=True)
+    if args.raw_dir is not None:
+        if tls is None:
+            parser.error("--raw-dir requires a direct TLS comparison")
+        args.raw_dir = args.raw_dir.resolve()
+        try:
+            args.raw_dir.mkdir(parents=True)
+        except OSError:
+            parser.error("--raw-dir must name a new directory")
     pin(os.getpid(), {args.peer_cpu})
     require(affinity(os.getpid()) == {args.peer_cpu}, "peer affinity")
     report = {"platform": platform.platform(), "mqtt": 5, "peer_cpu": args.peer_cpu,
@@ -610,8 +667,10 @@ def main():
         with fixture as running_broker:
             for repeat in range(args.repeats + 1):
                 for name in clients if repeat % 2 == 0 else reversed(clients):
+                    trace = args.raw_dir / f"{repeat:03}-{name}.csv" if args.raw_dir is not None else None
                     run = sample(clients[name], name, args, xmqtt_default_tcp=args.xmqtt_default_tcp,
-                                 broker=running_broker, tls_ca=tls / "ca.pem" if tls is not None else None)
+                                 broker=running_broker, tls_ca=tls / "ca.pem" if tls is not None else None,
+                                 trace_path=trace)
                     report["runs"].append(run | {"repeat": repeat, "warmup": repeat == 0})
                     print(f"{name} repeat={repeat} verified={run['verified']} {run.get('error', '')}", flush=True)
                 args.report.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")

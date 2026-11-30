@@ -267,6 +267,14 @@ application and publisher rates, application latency percentiles, publisher
 ACK latency and a hash of the broker trace saved alongside the JSON. The
 measured workload includes broker tracing and excludes TLS handshake timing.
 
+Add `--raw-dir out/mqtt-receiver-traces` to keep sequence, original deadline,
+publisher send attempt and application delivery time for each measured message.
+Build both receiver executables with the current driver so they accept the
+trace option. The observer writes its trace after CPU sampling and disconnect.
+The comparison verifies the original sequence, clock order, completed count
+and application percentiles before combining the two traces. It reports time
+before and after the send attempt for the same slowest 1% and 0.1% of deliveries.
+
 The manual service-extensions comparison runs direct TLS receivers at QoS 1
 and 2 with windows 1 and 16. It requires four logical CPUs on at least three
 cores and records the affinity of the broker, publisher and receivers. With

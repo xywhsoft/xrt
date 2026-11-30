@@ -2,6 +2,11 @@
 #include "../../../dev/bench/bench_common.h"
 #include <xrt/sync.h>
 #include <xmqtt.h>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#include <sys/stat.h>
+#endif
 #if defined(XMQTT_BENCH_PAHO)
 #include <MQTTAsync.h>
 #elif defined(XMQTT_BENCH_RECEIVER_TLS)
@@ -14,7 +19,7 @@ static const char Identity[] = "bench-client-receive-reference";
 
 typedef struct receiver {
     unsigned Qos, Count, Received;
-    uint64* Latencies;
+    uint64 *Latencies, *DeliveryTimes;
     uint64 LastReliable;
     xevent* Done;
     bool DefaultTcp;
@@ -71,6 +76,7 @@ static bool observe(receiver* State, const char* Name, size_t NameSize,
         require(Data[I] == (unsigned char)(Index * 17u + I * 131u), "binary payload");
     if (Index >= WARMUP && Index < Total) {
         State->Latencies[Index - WARMUP] = Observed - Due;
+        if (State->DeliveryTimes) State->DeliveryTimes[Index - WARMUP] = Observed;
         if (Index + 1 == Total) State->LastReliable = Observed;
     }
     ++State->Received;
@@ -309,6 +315,26 @@ static void closeReceiver(connection Client)
 }
 #endif
 
+static void writeTrace(const receiver* State, const char* Path)
+{
+#if defined(_WIN32)
+    int Descriptor = _open(Path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+    require(Descriptor >= 0, "create receiver trace");
+    FILE* Trace = _fdopen(Descriptor, "wb");
+    if (!Trace) _close(Descriptor);
+#else
+    FILE* Trace = fopen(Path, "wbx");
+#endif
+    require(Trace && fputs("sequence,due_ns,delivery_ns\n", Trace) >= 0, "create receiver trace");
+    for (unsigned I = 0; I < State->Count; ++I) {
+        uint64 Observed = State->DeliveryTimes[I];
+        require(fprintf(Trace, "%u,%llu,%llu\n", WARMUP + I,
+            (unsigned long long)(Observed - State->Latencies[I]), (unsigned long long)Observed) > 0,
+            "write receiver trace");
+    }
+    require(fclose(Trace) == 0, "close receiver trace");
+}
+
 static int byTime(const void* A, const void* B)
 {
     uint64 Left = *(const uint64*)A, Right = *(const uint64*)B;
@@ -325,7 +351,7 @@ int main(int Argc, char** Argv)
     unsigned Port = xbenchArgU32(Argc, Argv, 1, 0), Count = xbenchArgU32(Argc, Argv, 2, 0);
     unsigned Window = xbenchArgU32(Argc, Argv, 3, 0), Qos = xbenchArgU32(Argc, Argv, 4, 0);
     receiver State = {.Qos = Qos, .Count = Count};
-    int Next = 5;
+    int Next = 5; const char* TracePath = NULL;
 #if defined(XMQTT_BENCH_RECEIVER_TLS)
     if (Argc > Next + 1 && !strcmp(Argv[Next], "--tls")) {
         State.CaFile = Argv[Next + 1];
@@ -338,18 +364,25 @@ int main(int Argc, char** Argv)
         ++Next;
     }
 #endif
+    if (Argc > Next + 1 && !strcmp(Argv[Next], "--trace") && Argv[Next + 1][0]) {
+        TracePath = Argv[Next + 1];
+        Next += 2;
+    }
     if (Argc != Next || !Port || Port > 65535 || !Count || Count > 60000 || !Window || Window > 64 ||
         (Qos != 1 && Qos != 2)) return 2;
     (void)xbenchNowNs();
     State.Latencies = malloc(Count * sizeof(*State.Latencies));
+    if (TracePath) State.DeliveryTimes = malloc(Count * sizeof(*State.DeliveryTimes));
     State.Done = xrtEventCreate(false, false);
-    require(State.Latencies && State.Done, "observer storage");
+    require(State.Latencies && State.Done && (!TracePath || State.DeliveryTimes), "observer storage");
     connection Client = openReceiver(Port, Window, &State);
     double Cpu = cpuSeconds();
     require(xrtEventWaitFor(State.Done, 22000) == XWAIT_OK, "verified delivery deadline");
     Cpu = cpuSeconds() - Cpu;
     closeReceiver(Client);
     require(State.Received == WARMUP + Count + 1 && xrtEventDestroy(State.Done), "retired application ledger");
+    if (TracePath) writeTrace(&State, TracePath);
+    free(State.DeliveryTimes);
     qsort(State.Latencies, Count, sizeof(*State.Latencies), byTime);
     printf("{\"client\":\"%s\",\"qos\":%u,\"window\":%u,\"measured\":%u,\"warmup\":%u,"
         "\"application_p50_us\":%.3f,\"application_p95_us\":%.3f,"

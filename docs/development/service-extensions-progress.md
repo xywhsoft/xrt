@@ -39550,3 +39550,61 @@ and broker production inputs match the running endurance candidate.
 
 Build receipts, rotated trials, compressed broker traces and replay
 are under D:/XRT-results/service-extensions/xmqtt-client-tls-controls-8fac1d58/.
+
+## 2026-11-30 MQTT receiver joins the scheduled offer and APP delivery
+
+The TLS receiver comparison accepts a new raw trace directory.
+The publisher retains its existing send-attempt timestamps. The
+optional receiver trace records the original deadline and observed
+arrival for each validated sequence. It writes the file after CPU
+sampling and disconnect. The join verifies the sequence, exact
+deadline, clock order, completed count and all four application
+percentiles. It publishes time before and after the send attempt
+for the same slowest 1% and 0.1% of deliveries.
+
+Both hosts rebuilt xmqtt and Paho C 1.3.15 against the same traced
+receiver source for their platform. Each used its checksum-verified
+Mosquitto 2.1.2 broker. The four arms rotated trace on and off for
+both clients. QoS 2 used verified TLS 1.3, 6,000 measured messages
+per trial, 3,000/s and a receive window of 16. The Windows and
+Ubuntu workloads partly overlapped on the Windows host and its
+QEMU/WHPX guest. They ran as a timing diagnostic.
+
+Windows completed 24 trials and Ubuntu completed 22 of 24.
+All 40 measured repeats completed. Replay verified 276,000
+byte-exact application deliveries and 281,888 complete protocol
+exchanges including per-process warmup. The joined timelines
+cover 138,000 deliveries. Two Ubuntu warmup trials failed the
+publisher send deadline. Their trace prefix verified 1,574 of
+1,574 and 3,196 of 3,197 forwarded acknowledgement sequences.
+Those failures remain separate from the completed workloads.
+
+| Host and receiver | Time before send in slowest 1% | Time before send in slowest 0.1% |
+| --- | ---: | ---: |
+| Windows xmqtt | 72.64% | 0.49% |
+| Windows Paho | 40.00% | 0.68% |
+| Ubuntu xmqtt | 99.94% | 99.95% |
+| Ubuntu Paho | 99.88% | 99.73% |
+
+The entries are medians of five per-trial time shares. Windows
+trace-on/off goodput ratios met the repeatability limits for
+both clients. Ubuntu goodput ratios and all paired P99 and P99.9
+ratios exceeded variation limits. The phase after the send
+attempt still includes publisher socket I/O, the broker and the
+receiver. The shares locate delay within the observed fixture.
+Strict tail acceptance remains pending.
+
+The first Windows trace attempt used the broker log path in
+place of the optional receiver path. The corrected runner keeps
+those paths separate and opens the Windows trace exclusively
+through the native file descriptor. The first Ubuntu compiler
+used its full default temporary filesystem. The retry used
+the dedicated fixture mount and captured 35 matching file digests.
+The real Windows CLI also verified four QoS 1 TLS runs with
+raw traces and rejected both plaintext tracing and output reuse.
+The join regression tests passed. The xmqtt production inputs
+still match the running 72-hour candidate.
+
+Source identities, failed attempts, protocol captures and
+terminal replay are under
+D:/XRT-results/service-extensions/xmqtt-client-timeline-88f6b061/.
