@@ -501,7 +501,7 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 	xredisclientinfo Info = {0}; Info.Size = sizeof(Info); uint64 Timeout = (uint64)Config->Timeout * 1000000u;
 	redisopencpu CpuStart = redisOpenCpu(false), GeneratorStart = redisOpenCpu(true);
 	uint64 Start = redisOpenNow(), Horizon = 0;
-	redisPeerRequire(redisOpenDue(Start, Config->Count - 1u, Config->Rate, &Horizon), "arrival horizon");
+	redisPeerRequire(redisOpenScheduledDue(Config, Start, Config->Count - 1u, &Horizon), "arrival horizon");
 	redisPeerRequire(Horizon <= UINT64_MAX - Timeout - 10u * REDIS_OPEN_NS, "bounded horizon arithmetic");
 	uint64 Limit = Horizon + Timeout + 10u * REDIS_OPEN_NS;
 	if (Config->Mode == 1) xrtSleep(Config->Stall);
@@ -520,7 +520,7 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 			--Active;
 		}
 		for (size_t Work = 0; Next < Config->Count && Work < 128; ++Work) {
-			uint64 Due = 0; redisPeerRequire(redisOpenDue(Start, Next, Config->Rate, &Due), "fixed arrival timestamp"); Now = redisOpenNow();
+			uint64 Due = 0; redisPeerRequire(redisOpenScheduledDue(Config, Start, Next, &Due), "fixed arrival timestamp"); Now = redisOpenNow();
 			if (Now < Due) break;
 			redisopenrecord* Record = &Records[Next]; Record->Due = Due; Record->Submitted = Now;
 			redisopenoutcome Outcome = REDIS_OPEN_PENDING;

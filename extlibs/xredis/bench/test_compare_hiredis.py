@@ -9,13 +9,20 @@ from compare_hiredis import analyze_trace, fixture_expected_commands
 
 
 class RedisTraceTest(unittest.TestCase):
-    def trace(self, rows, count, rate=100_000_000):
+    def trace(self, rows, count, rate=100_000_000, *, burst=1):
         with TemporaryDirectory() as directory:
             trace = Path(directory) / "offers.csv"
             data = "due_ns,submitted_ns,finished_ns,outcome,status,valid\n"
             data += "".join(",".join(map(str, row)) + "\n" for row in rows)
             trace.write_text(data, encoding="ascii")
-            return analyze_trace(trace, count, rate)
+            return analyze_trace(trace, count, rate, burst=burst)
+
+    def test_checks_shared_deadlines_and_accepts_a_short_final_burst(self):
+        rows = [(due, due + 1, due + 2, 1, 0, 1) for due in (100, 100, 120, 120, 140)]
+        self.assertEqual(self.trace(rows, 5, burst=2)["trace_counts"]["successful"], 5)
+        for wrong_burst in (0, 1, 3, 4097):
+            with self.subTest(burst=wrong_burst), self.assertRaises(ValueError):
+                self.trace(rows, 5, burst=wrong_burst)
 
     def analyze(self, stamps, count, rate=100_000_000):
         rows = [(due, sent, sent + 100, 1, 0, 1) for due, sent in stamps]

@@ -172,7 +172,7 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 
 		for (size_t Work = 0; Next < Config->Count && Work < 128; ++Work, ++Next) {
 			redisopenrecord* Record = &Records[Next];
-			redisOpenRequire(redisOpenDue(Start, Next, Config->Rate, &Record->Due), "Hiredis fixed arrival timestamp");
+			redisOpenRequire(redisOpenScheduledDue(Config, Start, Next, &Record->Due), "Hiredis fixed arrival timestamp");
 			uint64 Now = redisOpenNow();
 			if (Now < Record->Due) break;
 			Record->Submitted = Now;

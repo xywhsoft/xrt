@@ -213,6 +213,12 @@ retain Redis INFO commandstats and INFO cpu before and after the run.
 The offered rate is fixed. Successful throughput measures how much of that
 rate the pair delivered at this CPU and connection budget.
 
+Use `--burst 128` to schedule groups of up to 128 offers at the same absolute
+deadline while keeping the same long-run offered rate. A short final group
+uses that group's deadline. Rebuild both observers for this option. The raw
+trace keeps every offer, so time spent waiting to submit a burst counts
+toward latency and exhausted credits remain visible in the results.
+
 For a dedicated external TLS peer, add `--tls-address` with its numeric
 address to the command that supplies `--port` and `--tls-ca`. Both observers
 report the selected address. TLS still verifies `--tls-server-name` against

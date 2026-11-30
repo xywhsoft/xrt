@@ -41959,3 +41959,57 @@ The Ubuntu xcron cohorts were live. Strict release acceptance stays open.
 
 The candidate patch, compiler receipts, raw ledgers and replay are under
 C:/XRT-results/service-extensions/xredis-close-publication-50a919e9/.
+
+## 2026-12-01 xredis compares queued TCP sends with scheduled bursts
+
+The TCP comparison offers an optional burst size. The benchmark assigns
+all offers in a burst the same monotonic deadline, keeps every offer in
+the trace and verifies the schedule independently. The longer-run offered
+rate remains fixed across burst sizes. The normal single-offer schedule
+remains the default. The Windows CLI checked a 129-offer run with a
+one-offer final burst. Ten Python tests and the native C schedule suites
+passed. The first Python pass found a name shared by the new input and
+the existing observed-burst counter. Renaming the latter restored both
+trace modes.
+
+The isolated scatter/gather candidate derives from the earlier queued
+TCP prototype and the 5c378604 source. It calls the batch helper only
+when another request is already pending. It can send up to eight
+ordinary requests through one XRT vector offer. Windows x64 IOCP used
+an SSH loopback forward and Ubuntu x64 QEMU/WHPX epoll used guest-local
+loopback. Both used the same pinned Redis 8.0.5 peer. Each host compared
+two identical controls, the candidate and Hiredis 1.3.0. The eight
+balanced rotations used one xredis worker, eight RESP3 connections,
+256 credits, mixed 1 KiB GET/SET values and 12,000 scheduled offers/s.
+
+Replay verified 128 measured trials, 2,048,000 offers, 2,047,915 exact
+replies and the four independent Redis command ledgers. One Ubuntu
+candidate trial with bursts of eight recorded 85 observer-credit
+refusals. Every accepted command had a verified reply. Separate
+instrumented trials each measured 4,096 offers and verified their
+own Redis command ledgers.
+
+| Host | Offers per burst | Requests sent through accepted batches out of 4,096 | Paired process CPU ratio, candidate / stock A and B |
+| --- | ---: | ---: | ---: |
+| Windows | 8 | 210 | 0.973 / 0.990 |
+| Windows | 128 | 3,554 | 0.962 / 0.953 |
+| Ubuntu | 8 | 429 | 0.997 / 0.998 |
+| Ubuntu | 128 | 4,047 | 0.959 / 0.961 |
+
+The Ubuntu process CPU series met repeatability against both controls.
+The Windows CPU series and all paired P99 and P99.9 series exceeded the
+variation limits. The candidate stays in the experiment while release
+tail evidence is open.
+
+Both hosts passed three deterministic batch cases covering queue order,
+budget limits, unsent expiry and cancellation, and scalar fallback after
+injected AGAIN and OOM. They also passed the ordinary client tests.
+Windows passed the mainline modular and single-header client suites.
+The generated-header and ordinary maturity checks passed. All eight
+mixed-load prefixes passed replay. Redis TLS reached about 55.45 awake
+hours per platform, Redis TCP about 4.12 hours and MQTT 4.56–4.61 hours.
+The Ubuntu xcron cohorts were still running.
+
+The canonical input, candidate patch, raw traces, functional fixtures and
+independent replays are under
+C:/XRT-results/service-extensions/xredis-tcp-bursts-5c378604/.

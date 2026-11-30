@@ -25,6 +25,7 @@ typedef struct redisopenconfig {
 	unsigned Connections;
 	bool Mixed;
 	cstr CaFile, ServerName, Address;
+	size_t Burst;
 } redisopenconfig;
 typedef struct redisopenrecord {
 	uint64 Due, Submitted, Finished;
@@ -39,7 +40,7 @@ typedef struct redisopencounts {
 } redisopencounts;
 
 static inline redisopenconfig redisOpenDefaults(void)
-{ return (redisopenconfig){100000, 256, 32, 100000, 1000, 0, 0, 0, false, 1, false, NULL, NULL, NULL}; }
+{ return (redisopenconfig){100000, 256, 32, 100000, 1000, 0, 0, 0, false, 1, false, NULL, NULL, NULL, 1}; }
 
 static inline unsigned redisOpenConnections(const redisopenconfig* Config)
 { return Config->Connections ? Config->Connections : 1u; }
@@ -53,7 +54,7 @@ static inline bool redisOpenConfigValid(const redisopenconfig* Config)
 		Config->Rate != 0 && Config->Rate <= REDIS_OPEN_NS && Config->Slots != 0 && Config->Slots <= REDIS_OPEN_MAX_SLOTS &&
 		Config->Payload >= 8 && Config->Payload <= REDIS_OPEN_MAX_PAYLOAD && Config->Payload <= (64u * 1024u * 1024u) / Config->Slots &&
 		Config->Timeout > 0 && Config->Timeout <= 10000 && Config->Mode <= 2 && Config->Stall <= 5000 && Config->Port <= UINT16_MAX &&
-		Config->Connections <= REDIS_OPEN_MAX_CONNECTIONS &&
+		Config->Connections <= REDIS_OPEN_MAX_CONNECTIONS && Config->Burst <= REDIS_OPEN_MAX_SLOTS &&
 		((redisOpenConnections(Config) == 1 && !Config->Mixed) || Config->Port != 0) &&
 		(Config->Mode == 1 || Config->Stall == 0) && (Config->Mode != 2 || (Config->Port == 0 &&
 		 Config->Payload + 64u <= 65536u / Config->Slots)) &&
@@ -67,6 +68,14 @@ static inline bool redisOpenDue(uint64 Start, size_t Index, uint64 Rate, uint64*
 	uint64 Delta = ((uint64)Index / Rate) * REDIS_OPEN_NS + (((uint64)Index % Rate) * REDIS_OPEN_NS) / Rate;
 	if (Start > UINT64_MAX - Delta) return false;
 	*Due = Start + Delta; return true;
+}
+
+static inline bool redisOpenScheduledDue(const redisopenconfig* Config, uint64 Start, size_t Index, uint64* Due)
+{
+	/* A burst shares its first offer's deadline. Later bursts keep the original average rate. */
+	if (Index >= REDIS_OPEN_MAX_COUNT) return false;
+	size_t First = Config->Burst > 1 ? Index - Index % Config->Burst : Index;
+	return redisOpenDue(Start, First, Config->Rate, Due);
 }
 
 static inline size_t redisOpenQuantile(size_t Count, unsigned Thousandths)

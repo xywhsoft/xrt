@@ -22,7 +22,10 @@ int main(int argc, char** argv)
 	if (Args[0] > SIZE_MAX || Args[2] > SIZE_MAX || Args[3] > SIZE_MAX || Args[4] > INT64_MAX ||
 		Args[5] > 2 || Args[6] > 5000 || Args[7] > UINT16_MAX || Args[8] > 1 || !Args[9] ||
 		Args[9] > REDIS_OPEN_MAX_CONNECTIONS || Args[10] > 1) return 2;
-	Config = (redisopenconfig){(size_t)Args[0], (size_t)Args[2], (size_t)Args[3], Args[1], (int64)Args[4], (unsigned)Args[5], (uint32)Args[6], (uint32)Args[7], Args[8] != 0, (unsigned)Args[9], Args[10] != 0, NULL, NULL, NULL};
+	uint64 Burst = 1;
+	cstr ScheduledBurst = getenv("XREDIS_OPENLOOP_BURST");
+	if (ScheduledBurst != NULL && (!redisOpenArgument(ScheduledBurst, &Burst) || Burst == 0 || Burst > REDIS_OPEN_MAX_SLOTS)) return 2;
+	Config = (redisopenconfig){(size_t)Args[0], (size_t)Args[2], (size_t)Args[3], Args[1], (int64)Args[4], (unsigned)Args[5], (uint32)Args[6], (uint32)Args[7], Args[8] != 0, (unsigned)Args[9], Args[10] != 0, NULL, NULL, NULL, (size_t)Burst};
 	redisopenresult Result; if (!redisOpenConfigValid(&Config)) return 2;
 #if defined(REDIS_OPENLOOP_TLS)
 	if (Config.Port != 0) return 2;
@@ -42,6 +45,7 @@ int main(int argc, char** argv)
 #endif
 	bool Valid = redisOpenRun(&Config, &Result); redisopencounts* C = &Result.Counts;
 	printf("arrival_model=fixed_absolute\ntarget=%s\nnetwork_backend=%s\n", Config.Port == 0 ? "local_fixture" : Config.Address ? "external_direct" : "external_loopback", Result.Backend);
+	printf("arrival_burst=%zu\n", Config.Burst);
 	if (Config.Address) printf("target_address=%s\n", Config.Address);
 #if !defined(REDIS_OPENLOOP_HIREDIS)
 	printf("stream_read_mode=%s\n", Result.ReadMode);

@@ -17,6 +17,14 @@ static void testOpenSchedule(void)
 	}
 	Due = 91;
 	testRequire(!redisOpenDue(UINT64_MAX, 1, 1, &Due) && Due == 91 && !redisOpenDue(0, 1, 0, &Due) && Due == 91, "arrival failure output/overflow");
+	redisopenconfig Burst = redisOpenDefaults(); Burst.Rate = 7000; Burst.Burst = 3;
+	for (size_t Index = 0; Index < 10000; ++Index) {
+		testRequire(redisOpenScheduledDue(&Burst, 17, Index, &Due) && Due == 17 +
+			(uint64)(Index / 3 * 3) * REDIS_OPEN_NS / 7000, "shared burst deadline oracle");
+	}
+	Due = 91;
+	testRequire(!redisOpenScheduledDue(&Burst, 17, REDIS_OPEN_MAX_COUNT, &Due) && Due == 91,
+		"out-of-range offer inside a burst");
 	testRequire(redisOpenQuantile(16, 999) == 15 && redisOpenQuantile(2, 500) == 0 && redisOpenQuantile(1, 500) == 0 &&
 		redisOpenQuantile(1000, 999) == 998 && redisOpenQuantile(SIZE_MAX, 1000) == SIZE_MAX - 1u &&
 		redisOpenQuantile(0, 500) == SIZE_MAX, "nearest-rank percentiles and tiny-sample maximum");

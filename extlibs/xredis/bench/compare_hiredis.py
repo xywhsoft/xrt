@@ -44,13 +44,15 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def analyze_trace(path: Path, count: int, rate: int) -> dict:
+def analyze_trace(path: Path, count: int, rate: int, *, burst: int = 1) -> dict:
     """Verify the offer ledger and attribute the same successful tails."""
+    if not 1 <= burst <= 4096:
+        raise ValueError("invalid scheduled burst size")
     nanoseconds = 1_000_000_000
     late = short_gaps = seen = 0
     origin = previous = None
     bursts = []
-    burst = 0
+    current_burst = 0
     counts = dict.fromkeys(("accepted", "successful", "corrupt", *TRACE_REJECTIONS), 0)
     slowest = []
     tail_limit = (count + 99) // 100
@@ -65,7 +67,8 @@ def analyze_trace(path: Path, count: int, rate: int) -> dict:
             due, submitted, finished, outcome, status, valid = map(int, row)
             if origin is None:
                 origin = due
-            if due != origin + index * nanoseconds // rate or not 0 <= due <= submitted <= finished:
+            first_in_burst = index - index % burst
+            if due != origin + first_in_burst * nanoseconds // rate or not 0 <= due <= submitted <= finished:
                 raise ValueError(f"invalid scheduled or submission timestamp at offer {index + 1}")
             lag = submitted - due
             late += lag * rate >= nanoseconds
@@ -90,17 +93,17 @@ def analyze_trace(path: Path, count: int, rate: int) -> dict:
                     raise ValueError(f"submission clock moved backwards at offer {index + 1}")
                 if 2 * gap * rate < nanoseconds:
                     short_gaps += 1
-                    burst += 1
+                    current_burst += 1
                 else:
-                    bursts.append(burst)
-                    burst = 1
+                    bursts.append(current_burst)
+                    current_burst = 1
             else:
-                burst = 1
+                current_burst = 1
             previous = submitted
             seen += 1
     if seen != count or not seen:
         raise ValueError(f"trace contains {seen} offers, expected {count}")
-    bursts.append(burst)
+    bursts.append(current_burst)
     bursts.sort()
     rank = (95 * len(bursts) + 99) // 100 - 1
     shape = {"offers_late_one_period": late, "gaps_under_half_period": short_gaps,
@@ -124,6 +127,10 @@ def sample(args, client: Path, name: str, command: list[str], raw_path: Path | N
     env.pop("XREDIS_OPENLOOP_TRACE", None)
     env.pop("XREDIS_OPENLOOP_WORKERS", None)
     env.pop("XREDIS_OPENLOOP_READ_MODE", None)
+    env.pop("XREDIS_OPENLOOP_BURST", None)
+    burst = getattr(args, "burst", 1)
+    if burst != 1:
+        env["XREDIS_OPENLOOP_BURST"] = str(burst)
     if name == "xredis" and workers != 1:
         env["XREDIS_OPENLOOP_WORKERS"] = str(workers)
     if name == "xredis" and read_mode is not None:
@@ -145,7 +152,7 @@ def sample(args, client: Path, name: str, command: list[str], raw_path: Path | N
             return sample | {"verified": False, "error": "missing requested open-loop trace"}
         try:
             sample["raw_samples"] = {"name": raw_path.name, "sha256": digest(raw_path)}
-            sample.update(analyze_trace(raw_path, args.count, args.rate))
+            sample.update(analyze_trace(raw_path, args.count, args.rate, burst=burst))
         except (OSError, ValueError, csv.Error) as error:
             return sample | {"verified": False, "error": f"invalid open-loop trace: {error}"}
     transport = "tls13_aes128gcm_x25519" if getattr(args, "tls_ca", None) else "tcp"
@@ -162,6 +169,8 @@ def sample(args, client: Path, name: str, command: list[str], raw_path: Path | N
     }
     if address:
         expected["target_address"] = str(address)
+    if burst != 1:
+        expected["arrival_burst"] = str(burst)
     if name == "xredis" and read_mode is not None:
         expected["stream_read_mode"] = read_mode
     try:
@@ -286,6 +295,7 @@ def main() -> int:
     parser.add_argument("--fixture-cpus", help="three distinct logical CPUs: Redis, then two for both clients")
     parser.add_argument("--fixture-tls", action="store_true", help="give the fixture freshly generated TLS credentials")
     parser.add_argument("--rate", type=int, default=5000)
+    parser.add_argument("--burst", type=int, default=1, help="offers sharing each scheduled deadline (1..4096)")
     parser.add_argument("--count", type=int, default=20000)
     parser.add_argument("--window", type=int, default=16, help="total measurement credits (1..4096)")
     parser.add_argument("--payload", type=int, default=32)
@@ -302,7 +312,7 @@ def main() -> int:
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--raw-dir", type=Path, help="new directory for per-offer CSV traces")
     args = parser.parse_args()
-    if not ((args.port is None or 1 <= args.port <= 65535) and 1 <= args.window <= 4096 and
+    if not ((args.port is None or 1 <= args.port <= 65535) and 1 <= args.window <= 4096 and 1 <= args.burst <= 4096 and
             1 <= args.connections <= 8 and 1 <= args.repeats <= 100 and args.rate > 0 and args.count > 1):
         parser.error("invalid workload or repeat count")
     if not 1 <= args.xredis_workers <= args.connections:
@@ -346,6 +356,7 @@ def compare(args, clients, parser, fixture) -> int:
         parser.error("--tls-server-name requires --tls-ca")
     report = {
         "platform": platform.platform(), "arguments": command, "xredis_workers": args.xredis_workers,
+        "arrival_burst": args.burst,
         "runs": [], "summary": {},
         "executables": {name: {"path": str(path), "sha256": digest(path)} for name, path in clients.items()},
         "inputs": {str(path.relative_to(ROOT)): digest(path) for path in (
