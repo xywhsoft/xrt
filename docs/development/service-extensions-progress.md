@@ -40189,3 +40189,59 @@ allocated bytes on D:. Every compressed file retained its SHA-256.
 The private overlays, raw traces, build receipts, replay and storage
 ledger are under C:/XRT-results/service-extensions/
 xredis-tls-ready-quota-e0f048b9/.
+
+## 2026-11-30 Ubuntu endurance storage and dense scheduler replay
+
+The Ubuntu MQTT guest journal mount had 46,436,352 bytes available
+with the replacement TCP and TLS runs still growing. Recent maximum
+record sizes, the five-second cadence, and a 25% reserve plus 2 MiB
+per journal put the remaining budget at 98,848,107 bytes. The Redis
+guest had about 42 MB available against an estimated 21 MB remaining
+for its journal.
+
+The completed MQTT absolute-timer and xrpc inline-admission source
+archives were mirrored to C: with matching digests. A preflight
+checked guest process references and compared each regular file
+under the three old source trees to the nested archived input.
+The apply step rechecked the files and retired 8,488 matching copies.
+Five differing input files stayed in their original locations.
+Free space rose to 194,371,584 bytes on the active MQTT journal mount.
+The running observers and their files remained in place.
+
+On the Windows host, NTFS compression of eight finished source
+archives on D: reclaimed another 127,909,888 allocated bytes.
+All eight SHA-256 digests matched. Host disk space remained near
+1 GB, so the new replay and retirement evidence are on C:.
+
+All six endurance prefixes passed replay. Redis TLS was at 42.874
+awake hours on Windows and 42.884 on Ubuntu. MQTT TCP and TLS were
+approximately 8.495 hours on Windows and 0.993 and 1.555 hours on
+Ubuntu. The pinned source identities remain attached to the logs
+and all six prefixes are awaiting their terminal reports.
+
+The b126360b scheduler campaign had 28 of 30 valid trials on Windows
+and 27 of 30 on Ubuntu. Independent replay checked the raw samples
+and the original Ubuntu failure before adding the four complete
+rotations for 1,024 active jobs. Each drive had 4,096 waves.
+
+| Last callback lateness, active mix | Windows P99 / P99.9, ms | Ubuntu P99 / P99.9, ms |
+| --- | ---: | ---: |
+| Scheduler Wait | 49.394 / 111.393 | 50.909 / 114.034 |
+| Direct precise XRT waiter | 69.747 / 131.717 | 18.627 / 50.248 |
+| Host-paced Scheduler Poll | 21.774 / 70.679 | 24.489 / 82.009 |
+
+Across the six arms, callback span P99 was at most 58.42 us.
+For each arm's slowest one percent of last callbacks, at least
+99.98% of the lateness was already present at the first callback,
+using the median per-wave share. The four matched dense rotations
+show substantial dispersion in paired tail ratios. The fifth
+rotation and strict scheduler performance acceptance remain open.
+
+At master 8209265d, generated headers and ordinary maturity passed
+for all four products. The four strict maturity checks still
+reported developing modules. These current source checks and the
+pinned runtime evidence have separate build identities.
+
+Verified source mirrors, removal ledger, exact journal prefixes, and
+the independent scheduler and storage calculations are under
+C:/XRT-results/service-extensions/service-endurance-capacity-20261130-1619/.
