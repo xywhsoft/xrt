@@ -38935,3 +38935,25 @@ ordinary maturity passed for all four extensions. All four strict
 checks still report developing modules. Inputs, relocated binaries,
 protocol reports, export checks and replay are under
 D:/XRT-results/service-extensions/xmqtt-release-sdk-1d14dd11/.
+
+## 2026-11-30 Windows relocated MQTT SDK QoS 2 failure reproduces
+
+The same 1d14dd11 Windows build passed the base static and shared
+packages and the combined static build and consumer. Its independent
+TCP probe failed at the byte-exact PUBREL assertion for the combined
+static Broker. The combined shared and subsequent SDK stages remain
+unverified by this run.
+
+A five-run recheck pinned the Python peer and Broker to logical CPU 2
+and used the same Broker executable and independent assertions. The
+first recheck reproduced the failure. On the subscriber that had just
+read a 128-byte PUBLISH starting with 34 7e and sent PUBREC 50 02 00 01,
+the next four bytes read were 35 7e 00 09 instead of the expected PUBREL
+62 02 00 01. The bytes match the start of the retained-form PUBLISH
+expected by the other subscriber in this fixture. The remaining four
+full protocol probes passed. The source of the unexpected bytes needs
+separate diagnosis before the Windows combined SDK can be accepted.
+
+The original failure log, unchanged executable, diagnostic wrapper and
+raw recheck are under
+D:/XRT-results/service-extensions/xmqtt-release-sdk-1d14dd11/.
