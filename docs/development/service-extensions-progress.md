@@ -42619,3 +42619,51 @@ The interrupted report, direct-route startup, preflight, and
 initial prefix are under C:/XRT-results/service-extensions/
 xredis-windows-tcp-direct-258152dd/. The other seven prefix
 captures are under xrpc-tail-258152dd/checkpoint/ there.
+
+
+## 2026-12-01 xrpc tests a two-slot TCP read-ahead queue in the APP
+
+A 258152dd TCP APP prototype lets a separate reader fill two fixed
+slots, including the slot the owner is processing. The owner still
+runs the same XRT executor jobs, Duplex validation and ordered
+sends. The reader copies each group from one bounded framing
+buffer. Each slot has ready and vacant events. A failed owner
+shuts down the read side and wakes the reader before joining it.
+The same Core and xrpc revisions supplied both executables.
+
+Windows x64 and Ubuntu x64 in QEMU/WHPX passed all 37 independent
+wire cases for both APPs and all 14 native observer tests per host.
+A separate fixture held both slots occupied, verified that the
+reader left their bytes intact, and exercised ordered EOF and
+retirement while the next read or a slot was blocked. Each platform
+passed 36 focused scenarios. Ubuntu ran the fixture with ASan,
+UBSan, and leak detection. The initial generator used an invalid
+newline argument. The corrected generator compiled the variant
+from the same APP source and queue implementation.
+
+The six balanced rotations retained two identical stock arms.
+Each trial used 32 staggered peers, 64,000 scheduled calls/s,
+eight records per write, two executor workers and two independent
+observer shards. Replay verified 36 trials, 9,219,456 byte-exact
+replies and their offer, write and receive timings. The ratios
+below pair the prototype with each stock arm in the same rotation.
+
+| Host | Throughput | APP process CPU | Scheduled P99 | Scheduled P99.9 |
+| --- | ---: | ---: | ---: | ---: |
+| Windows | 1.000 / 1.000 | 0.942 / 0.971 | 1.179 / 1.123 | 2.085 / 2.751 |
+| Ubuntu | 1.000 / 1.000 | 1.070 / 1.080 | 1.091 / 1.184 | 1.015 / 0.994 |
+
+Both throughput series met repeatability. The Ubuntu process CPU
+increase met repeatability against both stock arms. Windows CPU
+and every paired tail series exceeded the variation limits. One
+Ubuntu prototype trial observed 1,798 group credit stalls. It
+retired each offered call within the existing deadline. Both stock
+arms completed with zero stalls. The experiment covers the cost
+of the extra reader, synchronization and copies along with the
+overlap. The results keep the prototype in the experiment and
+strict TCP tail acceptance open.
+
+The comparison replay and sanitizer artifacts are under
+C:/XRT-results/service-extensions/xrpc-tail-258152dd/. The
+replacement Windows Redis TCP prefix reverified 11,188 rounds
+at 180.32 awake seconds during this stage.
