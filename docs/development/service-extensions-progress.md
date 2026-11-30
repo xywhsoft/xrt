@@ -39751,3 +39751,48 @@ Strict product tail acceptance is pending.
 Inputs, PE builds, the complete and partial wire captures, and
 independent replay are under
 D:/XRT-results/service-extensions/xmqtt-windows-broker-log-write-a9d50fd8/.
+
+## 2026-11-30 Windows MQTT broker timing at the matched QoS 2 rate
+
+The single-write private broker ran with the timing markers on and
+off. The same xmqtt and Paho C receivers used TLS 1.3, QoS 2 and a
+receive window of 16. Each arm rotated one warmup and five measured
+trials of 6,000 publications scheduled at 3,000/s. Replay checked
+all 24 attempts, 144,000 byte-exact measured deliveries, 147,072
+complete QoS 2 exchanges including in-process warmup, and 72,000
+measured deliveries matched to all five broker marker phases.
+
+The median timing-on to timing-off goodput ratios were 1.000 to
+three decimal places, and both series met the repeatability
+limits. The P99 and P99.9 scheduled-delay ratios exceeded those
+limits on both receivers. The phase observations describe the
+instrumented fixture.
+
+| Receiver | Send-attempt to APP P99, ms | Send-attempt to APP P99.9, ms | PUBREL-to-queue share of slowest 0.1% | Write-return-to-APP share of slowest 0.1% |
+| --- | ---: | ---: | ---: | ---: |
+| xmqtt | 0.794 | 3.133 | 0.12% | 55.06% |
+| Paho C | 0.727 | 3.804 | 0.15% | 83.41% |
+
+The entries are medians of five measured marker trials. The
+conditional shares use the same slow deliveries within each
+trial, ranked from the publisher send attempt. The post-write
+interval includes the remaining transport and receiver progress.
+For 502 xmqtt and 372 Paho measured records across the five trials
+the APP received the message before the broker's last write call
+returned. Replay bounds the write phase at APP delivery in those
+records.
+
+Independent credit replay checked 30,000 marked measured
+exchanges per receiver. At publisher PUBREL, 249 xmqtt and 151
+Paho deliveries had 16 unmatched subscriber PUBLISH packets.
+Among the 30 slowest post-send deliveries per receiver across
+the five trials, zero began at full credit. The median of the
+per-trial median intervals from PUBREL to the broker's logged
+outgoing PUBLISH for those deliveries was 5.70 us for xmqtt and
+6.25 us for Paho. This replaces the saturated diagnostic fixture
+as the matched-rate phase evidence. Strict receiver tail acceptance
+remains open.
+
+Binary identities, raw receipts, full timestamp replay and
+credit reconstruction are under
+D:/XRT-results/service-extensions/xmqtt-windows-broker-log-write-a9d50fd8/.
