@@ -453,12 +453,6 @@ typedef struct xcroncalendarvalue {
     xcroncalendarstatus Status;
 } xcroncalendarvalue;
 void xcronCalendarValueInit(xcroncalendarvalue* Value,const xdatetime* First,const xdatetime* End,xcroncalendarstatus Status);
-/* Valid canonical ordered civil bounds; constant impossibility proof only. */
-void xcronCalendarValueBegin(const xcronexpression* Expression,const xdatetime* First,const xdatetime* End,xcroncalendarvalue* Value);
-#if defined(XCRON_FEATURE_XCRON_OCCURRENCE)
-/* Resume strictly after a canonical civil label, including outside xtime. */
-void xcronCalendarValueAfter(const xcronexpression* Expression,const xdatetime* First,const xdatetime* End,xcroncalendarvalue* Value);
-#endif
 xcroncalendarstatus xcronCalendarValueStep(const xcronexpression* Expression,xcroncalendarvalue* Value,uint32 MonthBudget);
 /* Product-private validated calendar operations; no XRT-private API dependency. */
 bool xcronCalendarValidateExpression(const xcronexpression* Expression,xcronfield* Field);
@@ -885,16 +879,6 @@ xcroncalendarstatus xcronCalendarValueStep(const xcronexpression* E,xcroncalenda
     if(V->Status!=XCRON_CALENDAR_PENDING || !Budget)return V->Status;
     V->Status=xcronCalendarMonths(E,&V->First,&V->End,&V->Date,&V->Months,&V->FirstWeekday,Budget);return V->Status;
 }
-void xcronCalendarValueBegin(const xcronexpression* E,const xdatetime* First,const xdatetime* End,xcroncalendarvalue* V)
-{xcronCalendarValueInit(V,First,End,xcronCalendarMayExist(E)?XCRON_CALENDAR_PENDING:XCRON_CALENDAR_NONE);}
-#if defined(XCRON_FEATURE_XCRON_OCCURRENCE)
-void xcronCalendarValueAfter(const xcronexpression* E,const xdatetime* First,const xdatetime* End,xcroncalendarvalue* V)
-{
-    xdatetime Next=*First;
-    if(!xcronCalendarTick(&Next)){xcronCalendarValueInit(V,&Next,End,XCRON_CALENDAR_NONE);return;}
-    xcronCalendarValueBegin(E,&Next,End,V);
-}
-#endif
 /* Keep the synchronous scan specialized. Cursor searches also track a resumable
  * month budget and persist their working date between calls. */
 static xcroncalendarstatus xcronCalendarScanMonths(const xcronexpression* Expression,

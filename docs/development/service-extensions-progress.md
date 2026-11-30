@@ -39866,3 +39866,40 @@ CPU set. Its 72-hour time starts with this run.
 Archived failure, unit result, restored source, preflight and
 startup receipt are under
 D:/XRT-results/service-extensions/xmqtt-linux-tls-clock-restart-bc6f01d2/.
+
+## 2026-11-30 xcron removes leftover occurrence helpers
+
+The calendar removes two private helpers left by the earlier
+occurrence module. The cursor and synchronous UTC and civil
+searches use their existing entry points. The regenerated single
+header reflects the reduced implementation. The calendar guide
+links the host time-zone example and describes APP-owned local
+time mapping and catch-up.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX verified the same source
+snapshot and overlay. Each passed the modular and single-header
+tests, the runnable APP suite, and static and shared consumers
+for both the base and scheduler packages. Replay compared the
+shared exports to the previous SDKs. The base exports nine
+public symbols and the scheduler package exports sixteen.
+Windows export ordinals also matched. Both removed helpers are
+absent from the new static archives.
+
+The first Ubuntu APP pass reached the service checkpoint example
+with no user-available space on the filesystem backing /tmp.
+The same source snapshot passed the full run with a writable
+/tmp in a private mount namespace. With a checkpoint gate the
+independent restart peer stopped the APP after the 3,000 ms action
+and before checkpoint publication. Each host replayed that
+occurrence and committed through 4,000 ms.
+
+The concurrent Core currency commit 520bf586 required regeneration
+of the xcron declaration header for its updated feature guard.
+The implementation header reproduced byte for byte. Both hosts
+passed the regenerated-header audit, ordinary maturity and
+modular and single-header tests against that Core snapshot.
+
+Native builds, source receipts and replay are under
+D:/XRT-results/service-extensions/xcron-calendar-boundary-7114514b/
+and D:/XRT-results/service-extensions/xcron-calendar-boundary-520bf586-current/.
+The extended scheduler timing and strict release checks remain open.

@@ -85,7 +85,7 @@ Match/Next calls repeat validation. Cold diagnostics can allocate and fall back
 to XERR_MEMORY. Zero successful allocations do not imply zero CPU/bridge overhead
 or scheduler throughput/tail-latency acceptance.
 
-## Running and later timezone work
+## Calendar examples and APP time-zone policy
 
 From the repository root:
 
@@ -102,14 +102,12 @@ without visiting any months. It needs no service, clock or cleanup. Tests use a 
 int64/BCE endpoints, atomicity and allocation/OOM checks. The workload measures
 only dense/sparse/impossible local calendar search over precompiled expressions.
 
-The separate [zoned leaf](zoned.md) searches ordered UTC transition
-segments with fixed offsets and maps civil results with documented actual-time
-gap/fold semantics.
-Simply searching forward from the current local label misses a later fold whose
-label has moved backwards. This leaf does not choose a DST policy or treat civil
-labels as monotonic elapsed time. Misfires, overlap, execution, clock jumps and
-durable recovery remain separate scheduler responsibilities. Current evidence is
-in the [progress ledger](../../../docs/development/service-extensions-progress.md).
+The [time-zone APP example](../examples/timezone/main.c) resolves a civil
+result through XRT using the host zone and an explicit fold policy.
+When an APP enumerates instants through a backward clock change, its
+time-zone policy must account for repeated civil labels. The APP also
+owns overlap, retries and restart catch-up. The optional
+[scheduler](scheduler.md) drives UTC callbacks through Poll and Wait.
 
 ## Resumable single-result searches
 
@@ -163,7 +161,5 @@ The example demonstrates a 16-month budget while finding the next leap-day
 Sunday. Obvious impossible month/day conjunctions (such as February30 with
 weekday-star/AND semantics) are proven without visiting any month; disjunctive
 weekday semantics are preserved. Other absence proofs retain the complete-cycle
-upper bound. This UTC/civil primitive does not yet bound
-transition lookup/traversal, synchronous job admission or scheduler advancement.
-Those layers still require incremental integration and fairness tests before the
-live service can claim a bounded recurrence-work turn.
+upper bound. The month budget governs this calendar cursor. The APP
+sets its own budget for time-zone conversion and callback work.

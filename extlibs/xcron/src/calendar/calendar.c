@@ -192,16 +192,6 @@ xcroncalendarstatus xcronCalendarValueStep(const xcronexpression* E,xcroncalenda
     if(V->Status!=XCRON_CALENDAR_PENDING || !Budget)return V->Status;
     V->Status=xcronCalendarMonths(E,&V->First,&V->End,&V->Date,&V->Months,&V->FirstWeekday,Budget);return V->Status;
 }
-void xcronCalendarValueBegin(const xcronexpression* E,const xdatetime* First,const xdatetime* End,xcroncalendarvalue* V)
-{xcronCalendarValueInit(V,First,End,xcronCalendarMayExist(E)?XCRON_CALENDAR_PENDING:XCRON_CALENDAR_NONE);}
-#if defined(XCRON_FEATURE_XCRON_OCCURRENCE)
-void xcronCalendarValueAfter(const xcronexpression* E,const xdatetime* First,const xdatetime* End,xcroncalendarvalue* V)
-{
-    xdatetime Next=*First;
-    if(!xcronCalendarTick(&Next)){xcronCalendarValueInit(V,&Next,End,XCRON_CALENDAR_NONE);return;}
-    xcronCalendarValueBegin(E,&Next,End,V);
-}
-#endif
 /* Keep the synchronous scan specialized. Cursor searches also track a resumable
  * month budget and persist their working date between calls. */
 static xcroncalendarstatus xcronCalendarScanMonths(const xcronexpression* Expression,
