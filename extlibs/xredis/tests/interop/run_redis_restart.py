@@ -16,7 +16,7 @@ import threading
 import time
 import traceback
 
-from run_redis_role import frame, sha
+from run_redis_role import frame, send, sha
 from run_redis_tls import (TLS_CIPHER, certificates, issue_server_certificate,
                            listener_connection, listener_exchange, tls_listener)
 
@@ -37,9 +37,39 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def info_fields(value):
+    return dict(row.split(":", 1) for row in value.decode().splitlines() if ":" in row)
+
+
 def info(port, section, tls=None):
     value, _ = listener_exchange(port, ["INFO", section], tls=tls)
-    return dict(row.split(":", 1) for row in value.decode().splitlines() if ":" in row)
+    return info_fields(value)
+
+
+def retired_info(port, tls, process, identity, report):
+    # A relay or Redis can process peer closure after the probe has exited.
+    # Keep one observer connected so the census does not count our own reconnects.
+    limit = 2.0
+    began = time.monotonic()
+    samples = report["retirement"] = []
+    with listener_connection(port, tls=tls, timeout=limit) as peer, peer.makefile("rb") as stream:
+        while True:
+            remaining = limit - (time.monotonic() - began)
+            require(remaining > 0, f"only the observer connection may remain: {samples[-1:]}")
+            peer.settimeout(remaining)
+            send(peer, ["INFO", "all"])
+            value, _ = frame(stream)
+            fields = info_fields(value)
+            require(process.poll() is None and int(fields["process_id"]) == identity["pid"] and
+                    fields["run_id"] == identity["run_id"], "Redis identity changed during retirement")
+            connected = int(fields["connected_clients"])
+            blocked = int(fields["blocked_clients"])
+            samples.append({"elapsed_ms": (time.monotonic() - began) * 1000,
+                            "connected_clients": connected, "blocked_clients": blocked})
+            require(blocked == 0, "blocked application clients survived probe exit")
+            if connected == 1:
+                return fields
+            time.sleep(min(.01, remaining))
 
 
 def command_calls(fields):
@@ -247,9 +277,7 @@ def run_lost_reply(args, report, stack):
             "unexpected retained result ledger")
     wait_client(probe, lines, reader, report)
     stored, _ = listener_exchange(port, ["GET", key], tls=upstream_tls)
-    fields = info(port, "all", upstream_tls)
-    require(server.poll() is None and fields["run_id"] == identity["run_id"] and
-            int(fields["process_id"]) == identity["pid"], "Redis identity changed during reply loss")
+    fields = retired_info(port, upstream_tls, server, identity, report)
     require(stored == b"1" and int(fields["connected_clients"]) == 1, "duplicate mutation or surviving application connection")
     calls = command_calls(fields)
     expected_calls["get"] = 3
@@ -369,9 +397,7 @@ def run(args, report, stack):
             complete["recovery_ms"] > 0, f"unexpected recovery result {complete}")
     wait_client(probe, lines, reader, report)
 
-    fields = info(port, "all", after_tls)
-    require(second.poll() is None and int(fields["process_id"]) == after["pid"] and fields["run_id"] == after["run_id"],
-            "replacement Redis identity changed")
+    fields = retired_info(port, after_tls, second, after, report)
     calls = command_calls(fields)
     after.update(commands=calls, blocked_clients=int(fields["blocked_clients"]), connected_clients=int(fields["connected_clients"]))
     check_commands(calls, expected, "replacement")

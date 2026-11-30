@@ -41717,3 +41717,53 @@ mixed-load supervisors and the xcron native campaign were live.
 The source, build and wire receipts, timing samples, sanitizer
 logs and independent replay are under
 C:/XRT-results/service-extensions/xrpc-pending-insert-85575698/.
+
+## 2026-12-01 xredis replays current process loss and partial replies
+
+Both Windows x64 and Ubuntu x64 QEMU/WHPX clients were built
+at da85907e as separate TCP and TLS probes. Their product
+sources match the c9b8c9e0 absolute-deadline build. Ubuntu used
+a guest-local Redis. Windows ran the native probe against a
+private WSL2 Redis and reply relay. Both used the same
+pinned Redis 8.0.5 executable.
+
+The final independent replay matched 28 cases, including eight
+Redis replacements and 20 relay cutoffs from zero through four
+bytes of the real INCR reply. The reply-loss cases kept the
+first verified binary result and the original delivery state.
+Partial integers gave PROTOCOL. Whole-reply cutoffs gave
+DISCONNECTED for the outstanding work. The independent Redis
+ledger saw exactly one INCR and value 1 before and after recovery.
+
+Each killed-server case observed an unexecuted mutation queued
+behind BLPOP. The replacement reported zero BLPOP and INCR
+executions. All verified the new pool and subscription generations,
+Tracking invalidation and 16 binary replies. The four edited
+cases recovered the final requested binary channel. All four TLS
+replacements rejected the unrelated certificate before recovery
+with a renewed trusted leaf.
+
+An initial Windows TCP replacement found two connections on the
+first post-exit census. The fixture now polls from one persistent
+observer, verifies the process and run ID at each observation and
+requires zero blocked clients and exactly that observer within
+two seconds. A controlled delayed close progressed from two
+connections to one. The surviving-connection control failed the
+retirement check even after 190 observations. The original
+Windows failure is archived. All 28 final cases and eight
+extra Windows TCP replacements reached the required baseline.
+
+The initial Windows command had a shell quoting error before
+starting a test. The successful run passed the executable and path
+directly to WSL. The fixtures and their temporary TLS identities
+retired. Ordinary xredis maturity passed. Strict timing and
+72-hour acceptance remain open.
+
+The eight endurance journals passed prefix replay. Redis TLS
+reached about 54.5 awake hours per platform. The current Redis
+TCP runs reached about 3.15 hours, and MQTT reached 3.59–3.64 hours.
+The xcron native campaign also remained live.
+
+Source receipts, fault reports, controlled retirement checks
+and raw replay evidence are under C:/XRT-results/
+service-extensions/xredis-current-recovery-da85907e/.
