@@ -6,6 +6,7 @@ import unittest
 
 from unittest.mock import patch
 
+import service_mixed_clock
 from check_service_mixed import check_build, check_report, check_running, check_windows, digest
 from service_mixed_clock import CLOCK_BASIS, WorkloadClock, validate_clock
 
@@ -190,6 +191,52 @@ class MixedEvidenceTest(unittest.TestCase):
             suspended += 0.5
             with self.assertRaisesRegex(ValueError, "host suspend detected"):
                 clock.sample()
+
+    def test_repeated_wide_clock_reads_preserve_the_observation_gap(self):
+        instant = 100.0
+        stalls = iter(())
+
+        def awake():
+            nonlocal instant
+            instant += next(stalls, 0.0)
+            return instant
+
+        def read():
+            return instant
+
+        def reference():
+            return service_mixed_clock._read_reference(read, awake)
+        with (
+            patch("service_mixed_clock.reference_clock", return_value=reference),
+            patch("service_mixed_clock.time.perf_counter", side_effect=read),
+            patch("service_mixed_clock.time.time", side_effect=read),
+        ):
+            clock = WorkloadClock()
+            instant += 5
+            clock.sample()
+
+            instant += 5
+            stalls = iter([0.08] * 6)
+            observed = clock.sample()
+            for field in ("monotonic_elapsed_seconds", "active_elapsed_seconds", "boot_elapsed_seconds"):
+                self.assertAlmostEqual(observed[field], 10.48)
+
+            instant += 14.75
+            stalls = iter([0.08] * 6)
+            with self.assertRaisesRegex(ValueError, "journal observation gap"):
+                clock.sample()
+
+    def test_clock_recovery_has_a_fixed_time_budget(self):
+        instant = 100.0
+
+        def awake():
+            nonlocal instant
+            instant += 1.1
+            return instant
+
+        with self.assertRaisesRegex(ValueError, "cannot sample uptime and awake clocks together"):
+            service_mixed_clock._read_reference(lambda: instant, awake)
+        self.assertAlmostEqual(instant, 105.5)
 
     def test_clock_requires_awake_duration_and_coverage(self):
         previous = dict(monotonic_elapsed_seconds=5, wall_elapsed_seconds=5, offset_seconds=0,

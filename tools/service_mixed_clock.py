@@ -15,14 +15,17 @@ MAX_SUSPEND_SECONDS = 0.25
 
 
 def _read_reference(boot, active):
-    # Bound clock skew from a scheduler pause between the two sources.
-    for _ in range(4):
-        before = boot()
+    # Retry after a scheduler pause without widening the accepted bracket.
+    started = before = boot()
+    while True:
         awake = active()
         after = boot()
         span = after - before
-        if 0 <= span <= MAX_SUSPEND_SECONDS / 8:
+        if not (0 <= span and after - started < MAX_CLOCK_DELTA_SECONDS):
+            break
+        if span <= MAX_SUSPEND_SECONDS / 8:
             return before + span / 2, awake
+        before = after
     raise ValueError("cannot sample uptime and awake clocks together")
 
 
@@ -79,17 +82,17 @@ def validate_clock(current, previous, duration=None):
 class WorkloadClock:
     def __init__(self):
         self.reference = reference_clock()
+        self.boot, self.active = self.reference()
         self.started = time.perf_counter()
         self.wall = time.time()
-        self.boot, self.active = self.reference()
         self.previous = None
         self.failure = None
         self.largest_gap = 0
 
     def sample(self, duration=None):
+        boot, active = self.reference()
         elapsed = time.perf_counter() - self.started
         wall = time.time() - self.wall
-        boot, active = self.reference()
         current = dict(monotonic_elapsed_seconds=elapsed, wall_elapsed_seconds=wall,
                        offset_seconds=wall - elapsed, boot_elapsed_seconds=boot - self.boot,
                        active_elapsed_seconds=active - self.active)
