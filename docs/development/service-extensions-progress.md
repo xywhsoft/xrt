@@ -39446,3 +39446,61 @@ and SDK build inputs match the already verified 4314ecb6 SDKs.
 Build logs, public fixture identity, raw schedules, exact terminal
 replay and rejection outcomes are under
 D:/XRT-results/service-extensions/xredis-direct-tls-db4928b9/.
+
+## 2026-11-30 Windows Redis TLS compares direct and forwarded routes
+
+The same pinned Redis 8.0.5 process in Ubuntu/WSL bound its private
+IPv4 address and loopback on one TLS port. Both native Windows
+observers reused their prior binaries and shared the same two-CPU
+mask. The independent client saw the same Redis process ID, run ID
+and leaf certificate using each address. Redis reported the private
+and loopback local addresses respectively, and Windows identified
+wslrelay as the loopback listener.
+
+The rerun completed 48 trials including warmups. Both routes and
+both clients rotated at 24,000 and 48,000 offers/s. Each two-second
+trial used eight RESP3 connections, TLS 1.3, 256 credits and 1 KiB
+mixed GET/SET. Replay reconciled 3,456,000 scheduled offers,
+1,935,947 exact replies and 1,520,053 observer credit refusals.
+Every accepted request completed before its deadline. Redis
+per-trial HELLO, PING, GET and SET deltas matched the offer traces.
+
+| Offers/s | Client and route | Successful requests/s | Credit refusals | Scheduled P99, ms | Scheduled P99.9, ms |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 24,000 | xredis direct | 15,000 | 37.46% | 346.549 | 442.794 |
+| 24,000 | xredis relay | 15,750 | 33.99% | 72.411 | 93.511 |
+| 24,000 | Hiredis direct | 23,479 | 1.47% | 27.786 | 62.990 |
+| 24,000 | Hiredis relay | 23,660 | 1.05% | 14.935 | 24.697 |
+| 48,000 | xredis direct | 21,853 | 50.17% | 94.941 | 396.961 |
+| 48,000 | xredis relay | 17,613 | 63.10% | 71.455 | 89.899 |
+| 48,000 | Hiredis direct | 31,557 | 34.20% | 34.217 | 54.904 |
+| 48,000 | Hiredis relay | 18,440 | 61.46% | 39.863 | 70.100 |
+
+Cells give medians of five measured trials. Successful latency
+starts at the original scheduled time. All paired route and
+client tail ratios exceeded repeatability limits. The only stable
+paired goodput ratio was xredis/Hiredis through the relay at
+24,000/s, at 0.675. At 48,000/s, the paired direct/relay goodput
+ratios were 1.237 for xredis and 2.034 for Hiredis, with both
+outside the repeatability limits. The Windows relay process
+recorded median CPU totals of 0.891 to 1.266 seconds on the
+forwarded arms and zero on the direct arms. These are process
+totals including connection setup and retirement. The observed
+saturation and variation keep strict performance acceptance open.
+
+The first campaign verified 21 complete traces with 989,610 exact
+replies and 450,390 credit refusals. One 48,000/s Hiredis relay
+observer terminated before writing its trace. The failure receipt
+preserves the Redis command delta, and the first driver discarded
+the observer's stderr before the cause could be checked. The rerun
+records exit status, stderr and command counts for each attempt.
+Both owned peers retired.
+
+The six live endurance prefixes replayed on their original Windows
+and native Ubuntu hosts. Redis TLS reached about 40 awake hours
+per host. Current MQTT TCP and TLS reached about 5.6 awake hours
+per host. The 72-hour terminal checks remain pending. Ordinary
+xredis maturity and nine comparator tests passed.
+
+Both attempts, the replay, and the endurance prefixes are under
+D:/XRT-results/service-extensions/xredis-tls-route-2d2f2cfc/.
