@@ -40299,3 +40299,52 @@ after NTFS compression of 207 retired inputs and traces reclaimed
 Terminal journals, proof binaries' identities, CLI test logs and
 storage receipts are under C:/XRT-results/service-extensions/
 xcron-cohort-failure-1c00f28d/.
+
+## 2026-11-30 xrpc joins TCP tails to guest thread scheduling
+
+A private Linux TCP APP probe kept the existing request phase markers
+and added the connection-owner and executor thread IDs. The production
+inputs came from master 4afb0774. The observer and the ordinary APP
+wire tests passed in the alternate Ubuntu QEMU/WHPX guest, with two
+executor CPUs and two observer CPUs. An initial observer launch
+imported the entry point in spawned children. Guarding that entry
+point fixed the launch, and the retry reused both verified binaries.
+
+The retry ran 24 trials at 1,000 and 4,000 offers/s per connection.
+Every trial used eight TCP peers, arrival groups of eight, and
+4,003 measured calls per peer. The same APP and observer ran with
+and without guest scheduling capture in five measured pairs per
+rate, plus warmups. Replay verified 768,576 exact replies, the
+APP trace ledger, and all 132 captured files.
+
+The traced arm recorded 682,123 scheduling switches, 419,239 wakeups,
+and 209 new-thread wakeups. The monotonic clock aligned with APP and
+observer timestamps. All 19,260 marker checks in the slowest-one-percent
+samples matched the recorded running thread. Replay rejected records
+with lost trace events. The reported running state means selected by
+the guest scheduler and can include host-side pauses.
+
+| Offers/s per peer | Earlier same-connection work overlaps tail | Owner asleep during that overlap | Owner runnable before own submit |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 90.0% | 87.9% | 2.0% |
+| 4,000 | 80.4% | 44.0% | 13.3% |
+
+Each column is the median of its per-trial share from the same
+slowest one percent of scheduled replies. Earlier work includes
+the previous socket read or executor group through reply retirement.
+The interval and state overlap describe this APP's synchronous
+handoff. The paired tracing-on/off throughput ratios were 1.0002
+and 1.0004 and met repeatability. Both paired P99 and P99.9 series
+exceeded the repeatability limits. Strict TCP timing remains open.
+
+The Windows host reported zero free bytes on D:. After a file-level
+link needed administrator privilege, the original file was restored.
+Three completed evidence trees then moved to C: through verified
+directory junctions, preserving their original paths and all 1,721
+file hashes. D: had 540 MB free at the recovery checkpoint. All six
+mixed-load prefixes passed replay. Redis TLS reached about 45.1 awake
+hours on both hosts. MQTT TCP and TLS reached 10.725 hours on Windows
+and 3.223 and 3.787 hours on Ubuntu.
+
+Trial inputs, native traces, independent replay and storage receipts
+are under C:/XRT-results/service-extensions/xrpc-cpu-study-4afb0774/.
