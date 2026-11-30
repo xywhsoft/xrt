@@ -41176,3 +41176,49 @@ hours per host and MQTT reached 1.73 to 1.78 hours across four runs.
 
 Sources, logs, binaries and replay are under C:/XRT-results/
 service-extensions/xrpc-native-singles-480a0cc1/.
+
+## 2026-12-01 xredis compares the current TCP client with Hiredis
+
+Windows x64 and Ubuntu x64 QEMU/WHPX built both fixed-arrival
+observers from the 808bcc18 harness and the pinned Hiredis 1.3.0
+inputs. The current xredis and XRT source inputs match c9b8c9e0,
+the TCP endurance build revision. The lab ran the two hosts in
+sequence against separate private instances of the same Redis
+8.0.5 executable. Windows used a loopback SSH forward. Ubuntu
+used guest-local loopback.
+
+Each profile used one xredis network worker, eight RESP3
+connections, 256 shared credits, a two-CPU allowance for each
+observer and three binary GETs per SET with 1 KiB values. One
+warmup pair preceded five alternating measured pairs. Independent
+replay checked 1,152,000 scheduled offers and 1,147,594 byte-exact
+replies, all stored percentiles, and the Redis command deltas.
+
+| Host, offered requests/s | Full measured pairs | Scheduled P99 xredis / Hiredis, us | Scheduled P99.9 xredis / Hiredis, us |
+| --- | ---: | ---: | ---: |
+| Windows, 12,000 | 5 | 2,118 / 1,703 | 11,089 / 2,326 |
+| Windows, 36,000 | 3 | 2,901 / 2,412 | 3,841 / 3,091 |
+| Ubuntu, 12,000 | 5 | 831 / 201 | 2,015 / 560 |
+| Ubuntu, 36,000 | 5 | 648 / 294 | 1,398 / 788 |
+
+The table uses medians of the complete measured pairs. The Windows
+36,000/s traces contain 3,490 xredis and 916 Hiredis harness-credit
+refusals across the warmup and measured trials. They contain no
+client-admission overload, corrupt reply or missed deadline. All
+three five-pair profiles met throughput repeatability near 1.000.
+Every tail comparison remained below the required repeatability
+or sample count. The paired Ubuntu process CPU ratios of 1.466
+and 1.735 met repeatability at 12,000 and 36,000/s.
+
+In Ubuntu's 12,000/s slowest one percent, median per-trial mean
+submission lag was about 37 us for xredis and 24 us for Hiredis.
+The corresponding intervals from submission to verified reply
+were 1,262 and 320 us. Those intervals include client dispatch,
+peer I/O and the reply path. Ordinary maturity passed. The private
+peer and relay retired, and all eight mixed-load endurance
+supervisors were confirmed live. Strict performance acceptance
+remains open.
+
+Source and reference receipts, raw schedules, peer ledgers and
+independent replay are under C:/XRT-results/service-extensions/
+xredis-current-tcp-808bcc18/.
