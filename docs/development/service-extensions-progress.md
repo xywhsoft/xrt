@@ -42667,3 +42667,53 @@ The comparison replay and sanitizer artifacts are under
 C:/XRT-results/service-extensions/xrpc-tail-258152dd/. The
 replacement Windows Redis TCP prefix reverified 11,188 rounds
 at 180.32 awake seconds during this stage.
+
+
+## 2026-12-01 xredis distinguishes mutation execution at the request deadline
+
+The interrupted Windows TCP mixed-load probe reported TIMEOUT
+and MAY_HAVE_EXECUTED. Its terminal report has no per-request
+Redis ledger. Nearby MQTT journals, aligned approximately by
+supervisor start and elapsed wall time, recorded progress on all
+four paths within 15 seconds either side of the terminal report.
+Their largest observed gaps in that interval were 5.008–5.025
+seconds. Those five-second windows leave smaller host stalls and
+the location of the original request delay unresolved.
+
+The Redis restart fixture now covers two deadline cases with the
+same two-second mutation deadline as the mixed-load probe. One
+holds the INCR request and its following ECHO before Redis sees
+them. The other forwards both commands and holds the Redis
+replies. The relay waits for the client's timeout before release.
+An independent GET and command ledger record zero executions in
+the first case and one in the second. The typed client status is
+TIMEOUT with MAY_HAVE_EXECUTED in both cases.
+
+The original connection remains open across release. It discards
+one late integer reply, returns the following binary ECHO to the
+correct Future, and gets the value 1 on the same connection.
+After physical retirement the original timed-out result is still
+uncertain, and the independent Redis ledger confirms exactly one
+INCR and zero surviving application clients.
+
+The Windows IOCP client used a WSL2 fixture host. Ubuntu epoll
+used a native Ubuntu x64 guest under QEMU/WHPX. Each client tested
+TCP and verified TLS 1.3 against a checksum-pinned Redis 8.0.5.
+The 48 cases include 20 deadline cases, the 20 existing reply
+cutoff cases, and eight process replacement and subscription-edit
+cases. All passed. The reply-delay cases forwarded zero to three
+integer bytes before timeout. The request-delay cases held the
+whole request before execution. Observed timeout notification
+was 2,000.190–2,001.419 ms on Windows and 2,002.293–2,003.375 ms
+on Ubuntu in this fixture.
+
+The ordinary xredis maturity and generated-header checks passed.
+All eight running endurance prefixes replayed separately. Redis
+TLS reached about 57.98 awake hours per host. The current Redis TCP
+runs reached 315.54 seconds on Windows and 3,488.29 on Ubuntu.
+MQTT TCP and TLS reached about 7.09–7.14 hours across both hosts.
+Strict timing and 72-hour acceptance remain open.
+
+The source archive and overlay, 115-file native capture, wire and
+retirement reports, and independent replay are under
+C:/XRT-results/service-extensions/xredis-deadline-4f7f3db9/.

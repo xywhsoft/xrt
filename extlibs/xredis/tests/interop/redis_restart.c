@@ -355,10 +355,10 @@ static xredisclient* rawClient(xnetengine* Engine, uint16 Port, const redisprobe
 	return Client;
 }
 
-static xfuture* rawCall(xredisclient* Client, const xbytesview* Args, size_t Count)
+static xfuture* rawCall(xredisclient* Client, const xbytesview* Args, size_t Count, int64 Timeout)
 {
 	xfuture* Future = NULL;
-	require(xredisClientCallAsync(Client, Args, Count, PHASE_MS, &Future) == XREDIS_ADMISSION_ACCEPTED,
+	require(xredisClientCallAsync(Client, Args, Count, Timeout, &Future) == XREDIS_ADMISSION_ACCEPTED,
 		"admit raw pipeline command");
 	return Future;
 }
@@ -369,7 +369,7 @@ static void checkBulk(xfuture* Future, xbytesview Expected)
 	require(Value.Type == XREDIS_REPLY_BULK_STRING && same(Value.Data, Expected), "retained bulk reply value");
 }
 
-enum { INCREMENT_REPLY_BYTES = sizeof(":1\r\n") - 1 };
+enum { INCREMENT_REPLY_BYTES = sizeof(":1\r\n") - 1, REPLY_DEADLINE_MS = 2000 };
 
 static void checkIncrement(xfuture* Future)
 {
@@ -377,22 +377,24 @@ static void checkIncrement(xfuture* Future)
 	require(Value.Type == XREDIS_REPLY_INTEGER && Value.Integer == 1, "retained increment reply value");
 }
 
-static int lostReply(uint16 RelayPort, uint16 RedisPort, size_t ReplyBytes, const char* CaFile)
+static int relayReply(uint16 RelayPort, uint16 RedisPort, size_t ReplyBytes, const char* CaFile, bool Late)
 {
 	bool MutationReplied = ReplyBytes == INCREMENT_REPLY_BYTES;
 	bool Truncated = ReplyBytes && !MutationReplied;
-	xredisrequeststatus Interrupted = Truncated ? XREDIS_REQUEST_PROTOCOL : XREDIS_REQUEST_DISCONNECTED;
+	xredisrequeststatus Interrupted = Late ? XREDIS_REQUEST_TIMEOUT :
+		Truncated ? XREDIS_REQUEST_PROTOCOL : XREDIS_REQUEST_DISCONNECTED;
 	redisprobetls Tls = {0};
 	redisProbeTlsInit(&Tls, CaFile);
 	xnetengine* Engine = startEngine();
 	xredisclient* Client = rawClient(Engine, RelayPort, &Tls);
 	const xbytesview Applied = XRT_BYTES_LITERAL("xrt:restart:\0applied");
 	xbytesview Echo[] = {XRT_BYTES_LITERAL("ECHO"), Prefix};
-	xfuture* Replied = rawCall(Client, Echo, 2);
+	xfuture* Replied = rawCall(Client, Echo, 2, PHASE_MS);
 	xbytesview Increment[] = {XRT_BYTES_LITERAL("INCR"), Applied};
-	xfuture* Mutation = rawCall(Client, Increment, 2);
+	double Started = xrtTimer();
+	xfuture* Mutation = rawCall(Client, Increment, 2, Late ? REPLY_DEADLINE_MS : PHASE_MS);
 	Echo[1] = (xbytesview)XRT_BYTES_LITERAL("pipeline\0tail");
-	xfuture* Tail = rawCall(Client, Echo, 2);
+	xfuture* Tail = rawCall(Client, Echo, 2, PHASE_MS);
 	checkBulk(Replied, Prefix);
 	if (MutationReplied) checkIncrement(Mutation);
 	else require(!xrtFutureDone(Mutation), "unconfirmed increment still pending before cutoff");
@@ -400,12 +402,24 @@ static int lostReply(uint16 RelayPort, uint16 RedisPort, size_t ReplyBytes, cons
 	puts("{\"phase\":\"prefix_verified\"}");
 	fflush(stdout);
 	if (!MutationReplied) checkUnconfirmed(result(Mutation, PHASE_MS), Interrupted);
-	checkUnconfirmed(result(Tail, PHASE_MS), Interrupted);
-	closedClient(Client, Interrupted);
+	if (Late) {
+		require(!xrtFutureDone(Tail), "suffix stayed pending at mutation deadline");
+		double Elapsed = (xrtTimer() - Started) * 1000.0;
+		require(Elapsed >= REPLY_DEADLINE_MS, "mutation timed out before its deadline");
+		printf("{\"phase\":\"mutation_timed_out\",\"elapsed_ms\":%.3f}\n", Elapsed);
+		fflush(stdout);
+		checkBulk(Tail, Echo[1]);
+		xredisclientinfo Info = {.Size = sizeof(Info)};
+		require(xredisClientInfo(Client, &Info) && Info.State == XREDIS_CLIENT_OPEN &&
+			Info.DiscardedReplies == 1, "retired exactly one late reply on the original connection");
+	} else {
+		checkUnconfirmed(result(Tail, PHASE_MS), Interrupted);
+		closedClient(Client, Interrupted);
+		Client = rawClient(Engine, RedisPort, &Tls);
+	}
 
-	Client = rawClient(Engine, RedisPort, &Tls);
 	xbytesview Get[] = {XRT_BYTES_LITERAL("GET"), Applied};
-	xfuture* Read = rawCall(Client, Get, 2);
+	xfuture* Read = rawCall(Client, Get, 2, PHASE_MS);
 	checkBulk(Read, (xbytesview)XRT_BYTES_LITERAL("1"));
 	xrtFutureDestroy(Read);
 	closedClient(Client, XREDIS_REQUEST_CLOSED);
@@ -414,19 +428,27 @@ static int lostReply(uint16 RelayPort, uint16 RedisPort, size_t ReplyBytes, cons
 	checkBulk(Replied, Prefix);
 	if (MutationReplied) checkIncrement(Mutation);
 	else checkUnconfirmed(result(Mutation, IO_MS), Interrupted);
-	checkUnconfirmed(result(Tail, IO_MS), Interrupted);
+	if (Late) checkBulk(Tail, Echo[1]);
+	else checkUnconfirmed(result(Tail, IO_MS), Interrupted);
 	xrtFutureDestroy(Replied);
 	xrtFutureDestroy(Mutation);
 	xrtFutureDestroy(Tail);
-	printf("{\"phase\":\"complete\",\"retained_replied\":%d,\"retained_uncertain\":%d,\"status\":\"%s\","
-		"\"delivery\":\"MAY_HAVE_EXECUTED\",\"read_after_reconnect\":1}\n",
-		1 + MutationReplied, 2 - MutationReplied, Truncated ? "PROTOCOL" : "DISCONNECTED");
+	if (Late) {
+		puts("{\"phase\":\"complete\",\"retained_replied\":2,\"retained_uncertain\":1,"
+			"\"status\":\"TIMEOUT\",\"delivery\":\"MAY_HAVE_EXECUTED\","
+			"\"discarded_replies\":1,\"read_after_drain\":1}");
+	} else {
+		printf("{\"phase\":\"complete\",\"retained_replied\":%d,\"retained_uncertain\":%d,\"status\":\"%s\","
+			"\"delivery\":\"MAY_HAVE_EXECUTED\",\"read_after_reconnect\":1}\n",
+			1 + MutationReplied, 2 - MutationReplied, Truncated ? "PROTOCOL" : "DISCONNECTED");
+	}
 	return 0;
 }
 
 int main(int Argc, char** Argv)
 {
-	if (Argc > 1 && strcmp(Argv[1], "--lost-reply") == 0) {
+	bool Late = Argc > 1 && strcmp(Argv[1], "--late-reply") == 0;
+	if (Late || (Argc > 1 && strcmp(Argv[1], "--lost-reply") == 0)) {
 		if (Argc < 4 || Argc > 6) return 2;
 #if !defined(XREDIS_FEATURE_XREDIS_TLS)
 		if (Argc == 6) return 2;
@@ -434,7 +456,8 @@ int main(int Argc, char** Argv)
 		const char* Cut = Argc >= 5 ? Argv[4] : "3";
 		if (Cut[0] < '0' || Cut[0] > '0' + INCREMENT_REPLY_BYTES || Cut[1]) return 2;
 		uint16 Relay = argumentPort(Argv[2]), Redis = argumentPort(Argv[3]);
-		return Relay && Redis && Relay != Redis ? lostReply(Relay, Redis, (size_t)(Cut[0] - '0'), Argc == 6 ? Argv[5] : NULL) : 2;
+		if (!Relay || !Redis || Relay == Redis || (Late && Cut[0] == '0' + INCREMENT_REPLY_BYTES)) return 2;
+		return relayReply(Relay, Redis, (size_t)(Cut[0] - '0'), Argc == 6 ? Argv[5] : NULL, Late);
 	}
 	bool Edit = Argc > 2 && strcmp(Argv[Argc - 1], "--edit-subscriptions") == 0;
 	if (Edit) --Argc;

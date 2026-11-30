@@ -1,4 +1,4 @@
-"""Verify xredis across Redis process replacement and deliberate loopback reply loss."""
+"""Verify xredis across Redis replacement, reply loss, and delayed relay traffic."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -23,6 +23,7 @@ from run_redis_tls import (TLS_CIPHER, certificates, issue_server_certificate,
 
 EDIT_CHANNELS = (b"xrt:restart:\0channel", b"xrt:restart:\0intermediate", b"xrt:restart:\0replacement")
 INCREMENT_REPLY = b":1\r\n"
+MUTATION_DEADLINE_MS = 2000
 
 
 def check_subscribers(port, counts, tls):
@@ -186,7 +187,7 @@ def client_ca(runtime, client):
     return ca
 
 
-def run_lost_reply(args, report, stack):
+def run_relay(args, report, stack):
     candidates = args.port_candidate or random.sample(range(12000, 45000), 64)
     port = fixture_port(candidates)
     runtime = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="xredis-reply-loss-")))
@@ -212,7 +213,8 @@ def run_lost_reply(args, report, stack):
     report.update(port=port, relay_port=relay_port)
     if args.client.suffix.lower() == ".exe" and platform.system() == "Linux":
         time.sleep(1)  # Allow WSL to publish both loopback listeners on Windows.
-    command = [str(args.client), "--lost-reply", str(relay_port), str(port), str(args.reply_bytes)]
+    mode = "--late-reply" if args.delay else "--lost-reply"
+    command = [str(args.client), mode, str(relay_port), str(port), str(args.reply_bytes)]
     if args.tls:
         command.append(client_ca(runtime, args.client))
     probe, lines, reader = launch_client(stack, command, args.report.with_suffix(".client.log"), report)
@@ -223,7 +225,9 @@ def run_lost_reply(args, report, stack):
     client, _ = relay.accept()
     client.settimeout(5)
     relay.close()
-    # Forward exactly the three requests and hold the actual Redis responses.
+    # The request-delay case stops the two suffix commands before Redis.
+    # The reply-delay case holds the actual replies after Redis executes them.
+    delay_request = args.delay == "request"
     with ExitStack() as peers:
         peers.enter_context(client)
         if relay_tls is not None:
@@ -240,26 +244,66 @@ def run_lost_reply(args, report, stack):
                 hello, wire = frame(server_wire)
                 require(hello[b"proto"] == 3, "TLS Redis did not negotiate RESP3")
                 client.sendall(wire)
+            suffix = []
             for expected in ([b"ECHO", prefix], [b"INCR", key], [b"ECHO", tail]):
                 request, wire = frame(client_wire)
                 require(request == expected, f"unexpected pipeline command {request!r}")
+                if delay_request and expected[1] != prefix:
+                    suffix.append(wire)
+                else:
+                    upstream.sendall(wire)
+            replies = [frame(server_wire) for _ in range(1 if delay_request else 3)]
+            before = [prefix] if delay_request else [prefix, 1, tail]
+            require([value for value, _ in replies] == before, "unexpected Redis pipeline replies")
+            if not delay_request:
+                require(replies[1][1] == INCREMENT_REPLY, "unexpected integer reply framing")
+            integer_prefix = INCREMENT_REPLY[:args.reply_bytes]
+            client.sendall(replies[0][1] + integer_prefix)
+            wait_phase(lines, report["phases"], "prefix_verified")
+            if args.delay:
+                expired = wait_phase(lines, report["phases"], "mutation_timed_out")
+                require(expired["elapsed_ms"] >= MUTATION_DEADLINE_MS, "client deadline fired early")
+
+            stored, _ = listener_exchange(port, ["GET", key], tls=upstream_tls)
+            expected_calls = {"echo": 1 if delay_request else 2, "get": 1}
+            if not delay_request:
+                expected_calls["incr"] = 1
+            if args.tls:
+                expected_calls["hello"] = 1
+            require(stored == (None if delay_request else b"1"), "unexpected mutation value at relay barrier")
+            calls = command_calls(info(port, "commandstats", upstream_tls))
+            check_commands(calls, expected_calls, "at relay barrier")
+
+            if args.delay:
+                report["deadline"] = {"milliseconds": MUTATION_DEADLINE_MS,
+                                      "stored_value": None if delay_request else 1, "commands": calls,
+                                      "forwarded_integer_bytes": len(integer_prefix)}
+                if delay_request:
+                    upstream.sendall(b"".join(suffix))
+                    replies.extend(frame(server_wire) for _ in suffix)
+                    require(replies[1][1] == INCREMENT_REPLY and replies[2][0] == tail,
+                            "delayed requests did not execute in order")
+                client.sendall(replies[1][1][args.reply_bytes:] + replies[2][1])
+                request, wire = frame(client_wire)
+                require(request == [b"GET", key], "client did not reuse the drained relay connection")
                 upstream.sendall(wire)
-            replies = [frame(server_wire) for _ in range(3)]
-        require([value for value, _ in replies] == [prefix, 1, tail], "unexpected Redis pipeline replies")
-        require(replies[1][1] == INCREMENT_REPLY, "unexpected integer reply framing")
-        integer_prefix = INCREMENT_REPLY[:args.reply_bytes]
-        client.sendall(replies[0][1] + integer_prefix)
-        wait_phase(lines, report["phases"], "prefix_verified")
-        stored, _ = listener_exchange(port, ["GET", key], tls=upstream_tls)
-        require(stored == b"1", "independent observer did not see the applied INCR before cutoff")
-        calls = command_calls(info(port, "commandstats", upstream_tls))
-        expected_calls = {"echo": 2, "incr": 1, "get": 1}
-        if args.tls:
-            expected_calls["hello"] = 1
-        check_commands(calls, expected_calls, "before reply cutoff")
-        report["cutoff"] = {"stored_value": 1, "commands": calls, "forwarded_integer_bytes": len(integer_prefix),
-                            "withheld_bytes": len(INCREMENT_REPLY) - len(integer_prefix) + len(replies[2][1])}
-        if relay_tls is None:
+                value, wire = frame(server_wire)
+                require(value == b"1", "mutation value changed after drain")
+                client.sendall(wire)
+                expected_calls.update(echo=2, incr=1)
+            else:
+                report["cutoff"] = {
+                    "stored_value": 1, "commands": calls, "forwarded_integer_bytes": len(integer_prefix),
+                    "withheld_bytes": len(INCREMENT_REPLY) - len(integer_prefix) + len(replies[2][1]),
+                }
+        if args.delay:
+            completed = wait_phase(lines, report["phases"], "complete")
+            require(completed == {"phase": "complete", "retained_replied": 2, "retained_uncertain": 1,
+                                  "status": "TIMEOUT", "delivery": "MAY_HAVE_EXECUTED",
+                                  "discarded_replies": 1, "read_after_drain": 1},
+                    "unexpected retained timeout result ledger")
+            wait_client(probe, lines, reader, report)
+        elif relay_tls is None:
             client.shutdown(socket.SHUT_WR)
         else:
             try:
@@ -268,22 +312,23 @@ def run_lost_reply(args, report, stack):
                 # The probe retires the transport once it classifies the RESP EOF.
                 pass
 
-    completed = wait_phase(lines, report["phases"], "complete")
-    replied = args.reply_bytes == len(INCREMENT_REPLY)
-    truncated = 0 < args.reply_bytes < len(INCREMENT_REPLY)
-    require(completed == {"phase": "complete", "retained_replied": 1 + replied, "retained_uncertain": 2 - replied,
-                          "status": "PROTOCOL" if truncated else "DISCONNECTED",
-                          "delivery": "MAY_HAVE_EXECUTED", "read_after_reconnect": 1},
-            "unexpected retained result ledger")
-    wait_client(probe, lines, reader, report)
+    if not args.delay:
+        completed = wait_phase(lines, report["phases"], "complete")
+        replied = args.reply_bytes == len(INCREMENT_REPLY)
+        truncated = 0 < args.reply_bytes < len(INCREMENT_REPLY)
+        require(completed == {"phase": "complete", "retained_replied": 1 + replied, "retained_uncertain": 2 - replied,
+                              "status": "PROTOCOL" if truncated else "DISCONNECTED",
+                              "delivery": "MAY_HAVE_EXECUTED", "read_after_reconnect": 1},
+                "unexpected retained result ledger")
+        wait_client(probe, lines, reader, report)
     stored, _ = listener_exchange(port, ["GET", key], tls=upstream_tls)
     fields = retired_info(port, upstream_tls, server, identity, report)
     require(stored == b"1" and int(fields["connected_clients"]) == 1, "duplicate mutation or surviving application connection")
     calls = command_calls(fields)
     expected_calls["get"] = 3
-    if args.tls:
+    if args.tls and not args.delay:
         expected_calls["hello"] = 2
-    check_commands(calls, expected_calls, "after reply loss recovery")
+    check_commands(calls, expected_calls, "after relay recovery")
     report["after"] = {"stored_value": 1, "commands": calls, "connected_clients": 1}
 
 
@@ -416,17 +461,25 @@ def main():
                         help="replace binary subscription intent while Redis is unavailable")
     parser.add_argument("--port-candidate", type=int, action="append", default=[],
                         help="Caller-screened candidate for cross-host WSL and Windows loopback")
-    parser.add_argument("--lost-reply", action="store_true",
-                        help="verify an executed INCR when the loopback relay cuts off its reply")
+    relay = parser.add_mutually_exclusive_group()
+    relay.add_argument("--lost-reply", action="store_true",
+                       help="verify an executed INCR when the loopback relay cuts off its reply")
+    relay.add_argument("--delay", choices=("request", "reply"),
+                       help="hold the mutation on one side of Redis until the client deadline")
     parser.add_argument("--reply-bytes", type=int, choices=range(len(INCREMENT_REPLY) + 1),
-                        help="integer reply bytes forwarded by --lost-reply (default: 3)")
+                        help="integer reply bytes forwarded before cutoff or timeout")
     args = parser.parse_args()
-    if args.reply_bytes is not None and not args.lost_reply:
-        parser.error("--reply-bytes requires --lost-reply")
+    relay_case = args.lost_reply or args.delay
+    if args.reply_bytes is not None and not relay_case:
+        parser.error("--reply-bytes requires --lost-reply or --delay")
     if args.reply_bytes is None:
-        args.reply_bytes = len(INCREMENT_REPLY) - 1
-    if args.lost_reply and args.edit_subscriptions:
-        parser.error("--lost-reply is separate from subscription recovery")
+        args.reply_bytes = 0 if args.delay == "request" else len(INCREMENT_REPLY) - 1
+    if args.delay == "request" and args.reply_bytes:
+        parser.error("--delay request requires zero forwarded reply bytes")
+    if args.delay == "reply" and args.reply_bytes == len(INCREMENT_REPLY):
+        parser.error("--delay reply must hold back at least one byte")
+    if relay_case and args.edit_subscriptions:
+        parser.error("relay cases are separate from subscription recovery")
     if args.tls and args.openssl is None:
         parser.error("--tls requires openssl to generate temporary identities")
     if args.tls:
@@ -443,11 +496,11 @@ def main():
     if args.tls:
         report["tls"] = dict(cipher=TLS_CIPHER, hostname="localhost", openssl_sha256=sha(args.openssl),
                              certificate_helper_sha256=sha(Path(__file__).with_name("run_redis_tls.py")))
-    if args.lost_reply:
-        report["scenario"] = "lost-reply"
+    if relay_case:
+        report["scenario"] = f"delayed-{args.delay}" if args.delay else "lost-reply"
     try:
         with ExitStack() as stack:
-            run_fixture = run_lost_reply if args.lost_reply else run
+            run_fixture = run_relay if relay_case else run
             run_fixture(args, report, stack)
         report["complete"] = True
         print(json.dumps(report["phases"][-1]))

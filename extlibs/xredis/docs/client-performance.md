@@ -524,6 +524,18 @@ selected RESP bytes in authenticated TLS records, then sends TLS
 close_notify. The command ledger includes one HELLO through the
 relay and one HELLO on the direct reconnect.
 
+Use `--delay request` to hold the increment and following ECHO before
+they reach Redis. Use `--delay reply` to let Redis execute them and
+hold the replies. The relay waits for the same two-second mutation
+deadline as the mixed-load probe. An independent GET and command
+ledger record whether Redis executed the increment at that point.
+With `--delay reply`, `--reply-bytes 0` through `3` selects how much of
+the integer reached the client before timeout. After release, the
+original connection discards the late integer, delivers the following
+binary reply, and reads the value `1`. The client checks the retained
+`TIMEOUT / MAY_HAVE_EXECUTED` outcome after teardown. Add `--tls` to
+run the same checks across both verified TLS 1.3 legs.
+
 Pass `--edit-subscriptions` to exercise a four-edit sequence during the
 outage. The replacement exposes the final subscription revision. Its
 new channel receives a binary message and the removed original and
