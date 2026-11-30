@@ -39980,3 +39980,58 @@ Native generation, consumer builds and active binary replay
 are under D:/XRT-results/service-extensions/
 service-declaration-currency-05743321/ and
 service-soak-core-equivalence-05743321/.
+
+## 2026-11-30 Four-library release checkpoint at 15:31 China time
+
+The master snapshot at 2fbf5853 passed ordinary maturity for all four
+libraries. The strict release checks each returned exit code 1.
+They still report 2 developing modules for xcron, 2 for xrpc, 29
+for xredis and 39 for xmqtt.
+
+All six running mixed-load prefixes passed replay against the original
+build receipts and the previously verified byte-identical workload
+images. The Ubuntu guests use a Linux kernel in QEMU/WHPX.
+
+| Workload | Windows continuous awake time | Ubuntu continuous awake time | Target per host |
+| --- | ---: | ---: | ---: |
+| xredis TLS | 42.029 h | 42.039 h | 72 h |
+| xmqtt TCP | 7.650 h | 8 min 50 s | 72 h |
+| xmqtt TLS | 7.651 h | 42 min 39 s | 72 h |
+
+None of the six prefixes has a terminal report. Ubuntu MQTT starts
+with the replacement runs and retains the original interrupted
+journals separately. The earlier qualifying Redis TCP reports have
+their own source identity.
+
+An independent replay checked the pinned b126360b scheduler archive,
+compiler inputs, both binaries, the run rotation, the Ubuntu
+interruption and continuation, and every published series summary.
+Windows had 25 of 30 valid process trials and 11,468,800 verified
+callbacks. Ubuntu had 24 of 30 and 10,420,224 callbacks. The source
+campaign's original Ubuntu direct waiter failure remains recorded.
+
+Both hosts completed the five sparse-cohort rotations with 64 active
+and 960 dormant jobs, covering 5,120 waves per arm. Pooled last-callback
+lateness was as follows.
+
+| Host and arm | P99, ms | P99.9, ms |
+| --- | ---: | ---: |
+| Windows scheduler Wait | 8.000 | 17.167 |
+| Windows direct precise waiter | 9.642 | 22.794 |
+| Windows scheduler Poll | 8.632 | 24.983 |
+| Ubuntu scheduler Wait | 7.317 | 618.721 |
+| Ubuntu direct precise waiter | 7.122 | 29.031 |
+| Ubuntu scheduler Poll | 11.195 | 31.674 |
+
+The per-process last-callback P99 and P99.9 failed the repeatability
+criteria in all six arms. In the same slowest one percent of waves,
+the median first callback time accounted for at least 99.9 percent
+of last-callback lateness in each arm. Callback-span P99 was at most
+16.6 microseconds. This quantifies the split before and after the
+first callback. Both dense cohorts and strict scheduler timing remain
+open. The paired xrpc TCP P99/P99.9 and matched Redis/MQTT
+performance checks also remain open.
+
+The frozen prefixes and receipts, source checks and independent
+scheduler replay are under D:/XRT-results/service-extensions/
+service-live-verification-20261130-1531/.
