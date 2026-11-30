@@ -24,7 +24,7 @@ typedef struct redisopenconfig {
 	bool Stats;
 	unsigned Connections;
 	bool Mixed;
-	cstr CaFile, ServerName;
+	cstr CaFile, ServerName, Address;
 } redisopenconfig;
 typedef struct redisopenrecord {
 	uint64 Due, Submitted, Finished;
@@ -39,7 +39,7 @@ typedef struct redisopencounts {
 } redisopencounts;
 
 static inline redisopenconfig redisOpenDefaults(void)
-{ return (redisopenconfig){100000, 256, 32, 100000, 1000, 0, 0, 0, false, 1, false, NULL, NULL}; }
+{ return (redisopenconfig){100000, 256, 32, 100000, 1000, 0, 0, 0, false, 1, false, NULL, NULL, NULL}; }
 
 static inline unsigned redisOpenConnections(const redisopenconfig* Config)
 { return Config->Connections ? Config->Connections : 1u; }

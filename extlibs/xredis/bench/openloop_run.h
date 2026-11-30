@@ -433,7 +433,8 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 		}
 		Endpoint.Peer.Engine = xrtNetEngineCreate(&Engine);
 		redisPeerRequire(Endpoint.Peer.Engine != NULL && xrtNetEngineStart(Endpoint.Peer.Engine) &&
-			xrtNetAddrLoopback(&Endpoint.Peer.Address, XNET_FAMILY_IPV4, (uint16)Config->Port), "external loopback engine");
+			xrtNetAddrParse(&Endpoint.Peer.Address, Config->Address ? Config->Address : "127.0.0.1",
+				(uint16)Config->Port), "external Redis address and engine");
 	}
 	xnetportbackendinfo Backend; redisPeerRequire(xrtNetEngineBackendInfo(Endpoint.Peer.Engine, 0, &Backend), "open-loop backend");
 	snprintf(Output->Backend, sizeof(Output->Backend), "%s", Backend.Name);
@@ -452,12 +453,22 @@ static bool redisOpenRun(const redisopenconfig* Config, redisopenresult* Output)
 	xredisclienttlsconfig TLS; xredisClientTlsConfigInit(&TLS);
 	TLS.Session.Context = Context; TLS.Session.Verifier = Verifier;
 	TLS.Session.ServerName = TLS.Session.VerifyName = (xstrview){Config->ServerName, strlen(Config->ServerName)};
+	xredisclientinitconfig Auth;
+	const char* Password = Config->Address ? getenv("XREDIS_OPENLOOP_PASSWORD") : NULL;
+	if (Password != NULL) {
+		redisPeerRequire(xredisClientInitConfigInit(&Auth), "open-loop initialization");
+		Auth.Flags |= XREDIS_INIT_AUTH;
+		Auth.Password = (xbytesview){(const unsigned char*)Password, strlen(Password)};
+	}
 #endif
 
 	for (unsigned Index = 0; Index < Connections; ++Index) {
 		xredisclient** Client = &Clients[Index];
 		uint64 Affinity = Config->Port == 0 ? 0 : Index;
-#if defined(REDIS_OPENLOOP_TLS) || defined(REDIS_OPENLOOP_EXTERNAL_TLS)
+#if defined(REDIS_OPENLOOP_EXTERNAL_TLS)
+		redisPeerRequire(xredisClientTlsConnect(Endpoint.Peer.Engine, &Endpoint.Peer.Address, Affinity,
+			&ClientConfig, Password != NULL ? &Auth : NULL, &TLS, Client), "open-loop TLS connect");
+#elif defined(REDIS_OPENLOOP_TLS)
 		redisPeerRequire(xredisClientTlsConnect(Endpoint.Peer.Engine, &Endpoint.Peer.Address, Affinity, &ClientConfig, NULL, &TLS, Client), "open-loop TLS connect");
 #else
 		redisPeerRequire(xredisClientConnectInit(Endpoint.Peer.Engine, &Endpoint.Peer.Address, Affinity, &ClientConfig, NULL, Client), "open-loop connect");

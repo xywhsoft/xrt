@@ -7,6 +7,7 @@ from contextlib import ExitStack
 import csv
 import hashlib
 from heapq import heappush, heapreplace
+from ipaddress import ip_address
 import json
 import math
 import os
@@ -148,8 +149,10 @@ def sample(args, client: Path, name: str, command: list[str], raw_path: Path | N
         except (OSError, ValueError, csv.Error) as error:
             return sample | {"verified": False, "error": f"invalid open-loop trace: {error}"}
     transport = "tls13_aes128gcm_x25519" if getattr(args, "tls_ca", None) else "tcp"
+    address = getattr(args, "tls_address", None)
     expected = {
-        "client": name, "target": "external_loopback", "arrival_model": "fixed_absolute",
+        "client": name, "target": "external_direct" if address else "external_loopback",
+        "arrival_model": "fixed_absolute",
         "workers": str(workers) if name == "xredis" else "0", "transport": transport,
         "memory_stats": "not_compiled", "generator_mode": "0",
         "slot_capacity": str(args.window), "max_inflight": str(args.window),
@@ -157,6 +160,8 @@ def sample(args, client: Path, name: str, command: list[str], raw_path: Path | N
         "intended_timeout_ms": "1000", "connections": str(args.connections),
         "workload": "get_set" if args.mixed else "echo",
     }
+    if address:
+        expected["target_address"] = str(address)
     if name == "xredis" and read_mode is not None:
         expected["stream_read_mode"] = read_mode
     try:
@@ -291,6 +296,8 @@ def main() -> int:
     parser.add_argument("--mixed", action="store_true", help="three binary GETs per SET on each connection")
     parser.add_argument("--tls-ca", type=Path, help="explicit PEM trust for TLS comparison binaries")
     parser.add_argument("--tls-server-name", help="expected peer name and SNI, defaults to localhost")
+    parser.add_argument("--tls-address", type=ip_address,
+                        help="numeric address of a dedicated external TLS peer (defaults to loopback)")
     parser.add_argument("--repeats", type=int, default=7)
     parser.add_argument("--report", type=Path, required=True)
     parser.add_argument("--raw-dir", type=Path, help="new directory for per-offer CSV traces")
@@ -303,6 +310,8 @@ def main() -> int:
     clients = {"xredis": args.xredis.resolve(strict=True), "hiredis-1.3.0": args.hiredis.resolve(strict=True)}
     if clients["xredis"] == clients["hiredis-1.3.0"]:
         parser.error("provide two distinct executables")
+    if args.tls_address is not None and (args.port is None or args.tls_ca is None):
+        parser.error("--tls-address requires --port and --tls-ca")
     if args.server is None:
         if args.fixture_cpus is not None or args.fixture_tls:
             parser.error("fixture options require --server")
@@ -331,6 +340,8 @@ def compare(args, clients, parser, fixture) -> int:
         if not args.tls_ca.is_file() or not 0 < args.tls_ca.stat().st_size < 65536 or args.tls_server_name == "":
             parser.error("TLS requires a nonempty peer name and a PEM CA file smaller than 64 KiB")
         command += [str(args.tls_ca), args.tls_server_name or "localhost"]
+        if args.tls_address is not None:
+            command.append(str(args.tls_address))
     elif args.tls_server_name is not None:
         parser.error("--tls-server-name requires --tls-ca")
     report = {

@@ -213,6 +213,16 @@ retain Redis INFO commandstats and INFO cpu before and after the run.
 The offered rate is fixed. Successful throughput measures how much of that
 rate the pair delivered at this CPU and connection budget.
 
+For a dedicated external TLS peer, add `--tls-address` with its numeric
+address to the command that supplies `--port` and `--tls-ca`. Both observers
+report the selected address. TLS still verifies `--tls-server-name` against
+the certificate. If the peer requires Redis authentication, pass its default
+user password through the `XREDIS_OPENLOOP_PASSWORD` environment variable.
+The observers consume it only with the explicit TLS address and send it in
+HELLO AUTH after TLS verification. Keep the variable out of command lines,
+certificates, reports and stored transcripts. The owned loopback fixture uses
+the existing unauthenticated setup.
+
 On Linux, set `XREDIS_OPENLOOP_BACKEND=epoll` or
 `XREDIS_OPENLOOP_BACKEND=uring` on the paired command to select the
 xredis observer's external TCP engine. Build the xredis observer with

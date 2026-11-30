@@ -39403,3 +39403,46 @@ gates still require repeatable measurements for strict publication.
 Build identities, static and shared artifacts, relocated APPs, wire
 peers and independent replay are under
 D:/XRT-results/service-extensions/xcron-xrpc-current-sdk-cb2ff9f7/.
+
+## 2026-11-30 xredis and Hiredis connect to the same direct TLS peer
+
+The fixed-arrival tools accept an explicit numeric TLS address.
+Both observers report that numeric address and verify the same server
+name against the trust file. Optional default-user authentication
+is taken from the process environment and sent in HELLO on the
+established TLS connection. The test fixture generated the password
+at runtime and passed its Redis configuration over stdin.
+
+The native Windows x64 observers connected to a pinned Redis 8.0.5
+server on Ubuntu/WSL's private IPv4 address. The independent probe
+verified the same address, PID, Redis run ID and certificate.
+The two observers rejected missing authentication, the wrong CA
+and the wrong server name. The fixture retired.
+
+At each rate the observer pair ran one warmup and five alternating
+measured repeats, with eight RESP3 connections, TLS 1.3 AES-128-GCM,
+256 credits and a 1 KiB mixed GET/SET workload. Replay checked all
+24 offer traces, 312,000 byte-exact replies and a command ledger of
+192 HELLOs, 192 PINGs, 233,952 GETs and 78,072 SETs including seeds.
+
+| Offers/s | Median xredis / Hiredis successful requests/s | Scheduled P99, xredis / Hiredis, ms | Scheduled P99.9, xredis / Hiredis, ms |
+| ---: | ---: | ---: | ---: |
+| 2,000 | 2,001 / 2,001 | 0.560 / 0.565 | 0.898 / 0.851 |
+| 12,000 | 11,998 / 11,997 | 2.597 / 2.826 | 4.306 / 6.216 |
+
+Paired goodput ratios met repeatability at both chosen rates.
+Paired P99 and P99.9 exceeded the variation limits. This qualifies
+the direct benchmark route and scoped workloads. Strict throughput
+and tail acceptance remain pending.
+
+The TCP single-header regression first failed to compile because
+the existing test still used the former three-argument reply checker.
+It now supplies the fourth argument for an offer-specific value.
+The TCP and TLS single-header regressions passed on Windows and
+Ubuntu/WSL. All nine Python comparator tests and the direct-address
+without CA rejection check passed. The current xredis/XRT production
+and SDK build inputs match the already verified 4314ecb6 SDKs.
+
+Build logs, public fixture identity, raw schedules, exact terminal
+replay and rejection outcomes are under
+D:/XRT-results/service-extensions/xredis-direct-tls-db4928b9/.

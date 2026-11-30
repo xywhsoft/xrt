@@ -36,7 +36,7 @@ static redisContext* redisOpenHiredisConnect(const redisopenconfig* Config, unsi
 {
 	struct timeval Timeout = {5, 0};
 	redisOptions Options = {0};
-	REDIS_OPTIONS_SET_TCP(&Options, "127.0.0.1", (int)Config->Port);
+	REDIS_OPTIONS_SET_TCP(&Options, Config->Address ? Config->Address : "127.0.0.1", (int)Config->Port);
 	Options.connect_timeout = &Timeout;
 	Options.command_timeout = &Timeout;
 	redisContext* Client = redisConnectWithOptions(&Options);
@@ -51,7 +51,9 @@ static redisContext* redisOpenHiredisConnect(const redisopenconfig* Config, unsi
 		SSL_get_negotiated_group(Session) == NID_X25519, "Hiredis verified TLS handshake");
 #endif
 
-	redisReply* Hello = redisCommand(Client, "HELLO 3");
+	const char* Password = Config->Address ? getenv("XREDIS_OPENLOOP_PASSWORD") : NULL;
+	redisReply* Hello = Password != NULL ? redisCommand(Client, "HELLO 3 AUTH default %b", Password, strlen(Password)) :
+		redisCommand(Client, "HELLO 3");
 	redisOpenRequire(Hello != NULL && Hello->type == REDIS_REPLY_MAP, "Hiredis HELLO map");
 	bool Resp3 = false;
 	for (size_t Index = 0; Index + 1 < Hello->elements; Index += 2) {
