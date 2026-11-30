@@ -10,7 +10,7 @@ The dated entries below retain the earlier implementation and test evidence.
 
 | Extension | Current library scope | Release evidence still open |
 | --- | --- | --- |
-| xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Repeatable scheduler P99/P99.9 and strict release. Native Windows and hosted Linux cohort evidence is recorded below. |
+| xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
 | xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The 5b886da6 TCP probes passed 72 continuous awake hours on both native platforms. The current TLS candidates have passed targeted TCP/TLS recovery replay. Their 72-hour mixed load remains in progress. |
 | xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including reproducible tails under QoS 2 saturation. Current TCP/TLS mixed workloads continue toward 72 continuous awake hours on both platforms. |
@@ -42057,3 +42057,40 @@ cohorts were still running after ten completed rotations.
 
 The frozen source, overlay, native reports and independent replay are under
 C:/XRT-results/service-extensions/xrpc-pending-parent-d1721c8e/.
+
+## 2026-12-01 Ubuntu completes the same-deadline xcron comparison
+
+The Ubuntu x64 QEMU/WHPX unit completed all 12 rotations on vCPUs
+1, 2 and 4. Each role ran 1,536 waves per job mix with the POSIX
+monotonic backend. The archive matched 39 guest file digests. Replay
+verified all 36 process records and 5,013,504 callbacks. The combined
+Windows and Ubuntu campaign verified 10,027,008 callbacks. The measured
+xcron and Core source paths match the current master.
+
+| Active / dormant jobs | Last-callback P99, ms, scheduler / direct A / direct B | Last-callback P99.9, ms, scheduler / direct A / direct B | Scheduler P99 after waiter return through the last callback, us |
+| --- | --- | --- | ---: |
+| 1,024 / 0 | 1.446 / 1.359 / 1.374 | 2.408 / 2.395 / 2.385 | 24.1 |
+| 64 / 960 | 1.359 / 0.653 / 1.349 | 2.409 / 2.362 / 2.509 | 24.7 |
+
+The table pools matched waves per role. For the scheduler's slowest
+one percent of waves, the median share of last-callback lateness already
+present at waiter return was 99.65% in the dense mix and 99.62% in the
+sparse mix. The median projected deadline was within 0.1 us of the
+scheduled second in both tails, and each final wait entered before the
+deadline. The two direct controls differed at P99 by 2.224 ms in dense
+wait-return samples and 2.177 ms in sparse samples even on matched waves.
+
+Every Ubuntu scheduler-to-control P99 and P99.9 series exceeded the
+repeatability limits. The direct-control series met repeatability only
+for dense P99.9. The analysis separates time before waiter return from
+callback dispatch. These data leave the hosted scheduling and timer
+contributions unresolved. The generated header and ordinary maturity
+passed. Strict maturity still reports both xcron modules as developing.
+
+All eight mixed-load prefixes passed replay. Redis TLS reached 55.70–55.71
+awake hours, Redis TCP 4.37–4.38 hours and MQTT 4.82–4.86 hours. The first
+prefix check found the earlier snapshot directory occupied. A new snapshot
+directory preserved the previous proof and verified the live runs.
+
+The terminal archive, phase attribution and live checkpoints are under
+C:/XRT-results/service-extensions/xcron-native-wake-78a0b05e/.
