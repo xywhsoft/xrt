@@ -41141,3 +41141,38 @@ Initial candidate evidence is under C:/XRT-results/service-extensions/
 xrpc-ascii-id-6d00a528/. Final candidate timings, verification and
 replay are under C:/XRT-results/service-extensions/
 xrpc-ascii-id-prefilter-6d00a528/.
+
+## 2026-12-01 xrpc closes the Ubuntu single-header regression
+
+Ubuntu x64 QEMU/WHPX built and ran all 12 registered xrpc
+single-header programs from 480a0cc1. The run used GCC -O0 with
+one compiler process and macro expansion tracking disabled. It
+completes the single-header check interrupted by memory pressure
+in the preceding -O2 run. That stage's complete Ubuntu modular
+suite and Windows modular and single-header suites passed at -O2.
+
+Windows and Ubuntu built the TCP and stdio APPs at -O2 and passed
+37 TCP cases and 10 stdio cases per host. The TCP suite includes
+both Duplex and Dispatch, reply ordering, partial framing, a
+failed peer, and backpressure isolation at the 32-peer limit.
+The hosts produced identical protocol reports. The first observer
+run omitted the native helper selection and skipped four cases.
+The continuation built the helper for each host and all 14 observer
+cases then passed on each host.
+
+Ubuntu passed three runs of the current modular Duplex suite
+under TSan. The process-scoped ASLR setting was applied only to
+those runs. GCC reported its existing atomic_thread_fence warning.
+The earlier split ASan, leak and UBSan report matches the committed
+ID sources. Replay matched the frozen archive, all 12 Ubuntu single
+binaries, both APP binaries and wire reports per host, and the
+sanitizer logs. Ordinary maturity passed. Strict xrpc maturity
+still reports two developing modules and TCP tail acceptance is open.
+
+All eight current endurance prefixes replayed against their build
+and process identities. Redis TLS reached 52.617 and 52.627 awake
+hours on Windows and Ubuntu. Current Redis TCP reached about 1.29
+hours per host and MQTT reached 1.73 to 1.78 hours across four runs.
+
+Sources, logs, binaries and replay are under C:/XRT-results/
+service-extensions/xrpc-native-singles-480a0cc1/.
