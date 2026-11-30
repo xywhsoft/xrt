@@ -40686,3 +40686,58 @@ MQTT TCP and TLS reached 12.01 hours on Windows and 4.51 and
 Raw perf events, phase ledgers, binary receipts and independent
 replays are under C:/XRT-results/service-extensions/
 xcron-native-wake-b160cb87/.
+
+## 2026-11-30 xcron isolates delayed Windows timer arming
+
+The private 7e830914 diagnostic uses the actual XRT waitable-timer
+path used by xcron. It injects a pause before the native arm or
+after the arm returns. Separate deadline-crossed and event-signal
+cases exercise retirement and wake priority. The candidate
+recalculates the remaining duration once for a high-resolution
+arm whose measured elapsed time exceeds 50 us.
+
+With the virtual clock, a 12 ms pre-arm pause shifted the stock
+40 ms timeout to 52 ms. The candidate cancelled the first arm and
+programmed the remaining 28 ms. A pause after arming left the
+original timer's due time at 40 ms. The candidate also rearmed in
+that case because the outer measurement includes both sides of
+the native arm call. Both variants preserved timeout and event
+priority and consumed the automatic-reset signal exactly once.
+The initial fixture checked for residual signals through a
+relative helper that sampled the real clock while the probe
+was using a virtual clock. The corrected check polls the
+borrowed event directly. The rerun passed all ten virtual cases
+and both Windows native waiter white-box regressions.
+
+Windows x64 ran 90 pinned process trials, with 12 real waits per
+trial and six permutations of two identical controls and the
+candidate. Replay verified 1,080 waits. The injected pauses use a
+separate high-resolution waiter with a requested delay of 12 ms.
+The table gives median lateness relative to the original
+deadline for the timed-out cases.
+
+| Native scenario | Stock A | Candidate | Stock B |
+| --- | ---: | ---: | ---: |
+| Ordinary arm | 3.628 ms | 5.796 ms | 5.237 ms |
+| Pause before arm | 20.166 ms | 2.083 ms | 19.769 ms |
+| Pause after arm | 3.171 ms | 3.688 ms | 3.934 ms |
+
+The candidate rearmed in 72 of 72 trials in each injected
+pre-arm and post-arm profile. In the ordinary profile it rearmed
+once in 72 waits. Each stock control had one ordinary wait with
+an estimated arm interval above 50 us. Median elapsed-time ratios
+in the pre-arm profile were 0.706 and 0.726 against the two stock
+controls. The latter met repeatability. Ordinary elapsed-time
+ratios were 1.053 and 1.015, with only the latter repeatable.
+The experiment reproduces a delayed-arm mechanism and shows why
+an elapsed-arm threshold also retries when the delay follows a
+successful arm. The candidate stays private and the strict xcron
+tail gate remains open. Ordinary maturity passed.
+
+All six mixed-load prefixes replayed. Redis TLS reached 46.60
+and 46.61 awake hours on Windows and Ubuntu. MQTT TCP and TLS
+reached 12.22 hours on Windows and 4.72 and 5.28 on Ubuntu.
+
+Sources, native arm traces, retained first attempts and independent
+replay are under C:/XRT-results/service-extensions/
+xcron-win-arm-budget-7e830914/.
