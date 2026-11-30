@@ -40035,3 +40035,58 @@ performance checks also remain open.
 The frozen prefixes and receipts, source checks and independent
 scheduler replay are under D:/XRT-results/service-extensions/
 service-live-verification-20261130-1531/.
+
+## 2026-11-30 xredis tests batching already queued TLS requests
+
+The 118966d5 source archive provided stock and candidate builds on
+Windows x64 and Ubuntu x64 QEMU/WHPX. The private candidate hands up
+to eight already queued ordinary requests to the existing TLS vector
+send in one call. It introduces no fill delay or application copy and
+keeps the existing per-turn byte and request limits. TLS encodes the
+spans individually and flushes the ciphertext together. Transactions,
+ASKING, tracking pairs and subscriptions keep their existing paths.
+The candidate leaves the untouched suffix pending after a short send.
+
+Both single-header builds passed the existing TLS regression. A Windows
+test forced an actual byte cut inside the second of six requests, zero
+acceptance followed by cancellation, and closure after the first span.
+It checked exact binary replies, FIFO order and the may-have-executed
+versus not-sent results. The two candidate implementation inputs
+matched byte for byte across the native builds.
+
+The Windows clients used the same private Redis 8.0.5 TLS server in
+WSL over its direct IPv4 address. Replay verified 29 trials with
+957,950 exact replies and 530,050 credit refusals. The 30th trial,
+an unchanged stock arm at 24,000 offers/s, recorded 17,641 expirations
+before admission and 17,848 total deadline misses. The controller
+stopped on the missing exact command ledger. The two stock arms also
+varied substantially in the completed prefix. The peer retired and
+the unfinished rotation remains recorded.
+
+The Ubuntu x64 guest completed five rotated measurements per arm at
+12,000 and 48,000 offers/s plus the warmups. It used loopback TLS 1.3
+AES-128-GCM, eight RESP3 connections, 256 credits, 1 KiB values and
+three GETs per SET. Both stock arms use the same executable. Replay
+checked all 36 trials, 1,529,912 exact replies, 630,088 credit refusals
+and every server command. The first Linux user-scope job stopped when
+its SSH login ended. The system unit ran as the same ordinary user on
+a dedicated scratch mount and completed the campaign.
+
+| Ubuntu arm at 48,000 offers/s | Median exact replies/s | Median process CPU per exact reply, us | Median scheduled P99, ms |
+| --- | ---: | ---: | ---: |
+| Stock A | 29,748 | 61.43 | 16.480 |
+| Candidate | 34,406 | 52.51 | 13.040 |
+| Stock B | 30,259 | 59.70 | 15.373 |
+
+At 12,000 offers/s all three arms delivered approximately 12,000 exact
+replies/s with similar CPU costs. At 48,000 offers/s the paired
+candidate/stock throughput ratios had medians of 1.070 and 1.136.
+The stock A/B throughput control and both candidate comparisons
+exceeded repeatability limits. Paired P99 and P99.9 exceeded the
+limits at both rates. The candidate stays outside the library pending
+repeatable native gains. The existing endurance processes remained live.
+
+Source receipts, the candidate patch, test fixture, peer logs and raw
+trace replays are under D:/XRT-results/service-extensions/
+xredis-tls-ready-flush-118966d5/. The mirrored Linux capture matched
+all 60 file digests.
