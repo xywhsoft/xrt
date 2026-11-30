@@ -38667,3 +38667,37 @@ repeatability and strict release open.
 
 Source receipts, raw samples, package and sanitizer evidence and replay
 are under D:/XRT-results/service-extensions/xcron-callback-layout-c5c7520b/.
+
+## 2026-11-30 Current xcron starts extended native scheduler comparison
+
+Windows x64 and Ubuntu x64 QEMU/WHPX built the b126360b scheduler
+benchmark from the same Git archive. The build receipts verify each
+compiler input against the archive and bind the benchmark and cohort
+runner to that revision. Both hosts completed the six-case preflight
+with 6,528 verified callbacks each.
+
+The current baseline compares Scheduler Wait, direct XRT EventWaiter
+at the same absolute deadline precision, and host-paced Scheduler Poll.
+Each path runs five processes of 1,024 measured waves for each mix.
+The mixes contain either 64 active jobs and 960 dormant jobs or 1,024
+active jobs. The runner rotates path order and verifies each scheduled
+wave, monotonically measured callback span and exact callback count.
+Each path and mix will contribute 5,120 waves to the pooled tail on each
+host, with 16,711,680 callbacks planned per host.
+
+The Windows and Ubuntu supervisors and their first native benchmark
+children were live and checked against the source receipts and the
+start events. Windows pins the benchmark to logical CPU 1 and Ubuntu
+pins it to logical CPU 3. The campaign has startup evidence. Native
+P99 and P99.9 repeatability and strict xcron release remain open.
+
+The six current Redis and MQTT endurance prefixes also passed replay.
+Redis TLS reached about 34.7 awake hours and current MQTT TCP/TLS
+about 17 minutes on each host. The preceding xcron stage retired
+2,551 hash-matched guest source copies after verifying the archived
+inputs and capture, raising its journal mount's free space to
+117,628,928 bytes before the extended comparison was copied.
+
+The cohort source archive, identities, preflight, native startup
+and Ubuntu mirror are under
+D:/XRT-results/service-extensions/xcron-release-cohorts-b126360b/.
