@@ -21,7 +21,7 @@
     {
       "name": "xtp_local",
       "system": "session",
-      "covers": ["codec", "reader", "transport"],
+      "covers": ["codec", "reader"],
       "description": "Synchronous in-process four-shape RPC echo; capacity test, no network or HTTP parity",
       "benchmarks": [
         {
@@ -193,6 +193,26 @@
             "peak_reserved_bytes": {
               "direction": "lower",
               "unit": "bytes"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "xtp_transport",
+      "system": "transport",
+      "description": "Native TCP loopback RPC using the XTP transport adapter, with fixed message count, body size and window",
+      "benchmarks": [
+        {
+          "name": "xtp_native_tcp_loopback",
+          "source": "extlibs/xtp/bench/bench_native.c",
+          "suite": "xtp_native,time",
+          "args": ["0", "10000", "64", "32", "0"],
+          "smoke_args": ["0", "1000", "64", "32", "0"],
+          "metrics": {
+            "cpu_seconds": {
+              "direction": "lower",
+              "unit": "s"
             }
           }
         }
