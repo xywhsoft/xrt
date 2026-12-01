@@ -84,8 +84,9 @@ the poll and wait example. For shared packages, pass `--kind shared`
 and use the shared defines and system libraries in `packages.json`.
 
 The `wake_registration` example shows an APP thread requesting registration
-while the scheduler owner is waiting. Only the owner registers and removes the
-task. The callback signals the requesting thread, which wakes the owner again
-for shutdown. The owner joins that thread before destroying the scheduler.
+while the scheduler owner has a later deadline. Only the owner registers and
+removes the earlier task. Its callback signals the requesting thread, which
+wakes the owner again for shutdown. The owner joins that thread before
+destroying the scheduler.
 Wake signals can coalesce. APPs with several pending requests keep the
 requests in their own queue and use Wake to notify the owner.

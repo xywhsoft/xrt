@@ -43226,3 +43226,35 @@ awake hours on Windows and Ubuntu. Redis TCP reached 9,194.21 and
 4,606.84 seconds, and MQTT reached 9.56 to 9.60 awake hours.
 The dedicated diagnostic guest retired. The source, hashes and
 receipts are under C:/XRT-results/service-extensions/xmqtt-version-resume-74e0bb1c/.
+
+## 2026-12-01 xcron rearms after an APP registration wake
+
+The APP example now waits with a later job already registered. A
+requester wakes the APP owner, the owner registers an earlier job,
+and the earlier callback runs with its own context. The owner removes
+that job and checks the original deadline before retiring both jobs
+and joining the requester.
+
+The scripted clock test checks that one waiter is reused for both
+deadlines. After removing the earlier job, a shorter caller timeout
+preserves the older deadline. Poll then invokes the older job once
+with its original context.
+
+The native trace waits for entry to the original finite wait before
+permitting the requester to signal. Windows x64 and the Ubuntu x64
+QEMU/WHPX guest each passed 32 fresh processes. Every trace observed
+the interrupted five-second caller limit, a shorter native timer
+return and the final explicit wake. The new deadline was at least
+four seconds earlier. Median signal-to-wait-return time was 11.1 us
+on Windows and 33.5 us in the Ubuntu guest. The largest measured
+samples were 123.0 and 57.7 us, respectively. Scheduler callback
+P99/P99.9 acceptance remains open.
+
+The scheduler suites and APP examples passed on both hosts. The
+Ubuntu clock test also passed ASan/UBSan with leak detection. Generated
+assets and ordinary maturity passed. Strict xcron maturity still
+reports two developing modules. Eight mixed-load prefixes passed
+separate replay. Redis TLS reached 60.597 and 60.608 awake hours,
+Redis TCP reached 9,754.98 and 5,167.06 seconds, and MQTT reached
+9.71 to 9.76 awake hours. Source, observations and replay are under
+C:/XRT-results/service-extensions/xcron-wake-rearm-949291ce/.

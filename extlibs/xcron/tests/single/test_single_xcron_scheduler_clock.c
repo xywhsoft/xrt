@@ -306,6 +306,38 @@ static void testBothDeadlinesElapsedBeforeArming(void)
     }
 }
 
+static void testWakeAndRegisterEarlier(void)
+{
+    begin(10500, 10.0);
+    clockjob Later = {.Marker = 1}, Earlier = {.Marker = 2};
+    add(XRT_STR_LITERAL("20 * * * * *"), &Later);
+    const clockstep Interrupted[] = {{19.5, 10750, 10.25, true}};
+    plan(Interrupted, 1);
+    xcronpoll Result;
+    testRequire(xcronSchedulerWait(Clock.Scheduler, XRT_WAIT_FOREVER, &Result) == XCRON_SCHEDULE_WOKEN &&
+        report(Result, 0, 20000) && !Clock.Called, "wake interrupts the original occurrence wait");
+
+    xcronjobid Added;
+    testRequire(xcronSchedulerAdd(Clock.Scheduler, XRT_STR_LITERAL("* * * * * *"),
+        recordCallback, &Earlier, &Added), "owner registers the earlier request");
+    const clockstep Rearmed[] = {{10.5, 11000, 10.5, false}};
+    plan(Rearmed, 1);
+    testRequire(xcronSchedulerWait(Clock.Scheduler, XRT_WAIT_FOREVER, &Result) == XCRON_SCHEDULE_DISPATCHED &&
+        report(Result, 1, 12000) && Clock.Called == 1 && Clock.Trace[0] == 2 &&
+        Clock.WaiterInitCalls == 1, "the existing waiter rearms for the earlier deadline");
+
+    testRequire(xcronSchedulerRemove(Clock.Scheduler, Added), "owner removes the earlier job");
+    const clockstep CallerTimeout[] = {{10.75, 11250, 10.75, false}};
+    plan(CallerTimeout, 1);
+    testRequire(xcronSchedulerWait(Clock.Scheduler, 250, &Result) == XCRON_SCHEDULE_TIMEOUT &&
+        report(Result, 0, 20000) && Clock.Called == 1, "the older job keeps its original deadline");
+    Clock.Wall = 20000;
+    testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_DISPATCHED &&
+        report(Result, 1, 80000) && Clock.Called == 2 && Clock.Trace[1] == 1,
+        "the original job dispatches exactly once with its own context");
+    end();
+}
+
 static void testWakeAfterCallerDeadlineBeforeArming(void)
 {
     const int64 Timeouts[] = {125, 250, 500};
@@ -706,6 +738,7 @@ int main(void)
     testWaitAfterSamplingDelay();
     testBothDeadlinesElapsedBeforeArming();
     testWakeAfterCallerDeadlineBeforeArming();
+    testWakeAndRegisterEarlier();
     testWaveSample();
     testEmptyScheduler();
     testClockFailure();
