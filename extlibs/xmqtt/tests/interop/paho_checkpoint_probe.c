@@ -27,7 +27,7 @@ static void response(MQTTResponse result, const char* operation, bool exact, int
     }
 }
 
-static void publish(MQTTClient client)
+static void publish(MQTTClient client, bool mqtt5)
 {
     for (size_t index = 0; index < sizeof(payloads) / sizeof(payloads[0]); ++index) {
         MQTTClient_message message = MQTTClient_message_initializer;
@@ -35,7 +35,11 @@ static void publish(MQTTClient client)
         message.payload = payloads[index];
         message.payloadlen = sizeof(payloads[index]);
         MQTTClient_deliveryToken token = 0;
-        response(MQTTClient_publishMessage5(client, topic, &message, &token), "publish", false, 0);
+        if (mqtt5) {
+            response(MQTTClient_publishMessage5(client, topic, &message, &token), "publish", false, 0);
+        } else {
+            require(MQTTClient_publishMessage(client, topic, &message, &token) == MQTTCLIENT_SUCCESS, "publish");
+        }
         require(MQTTClient_waitForCompletion(client, token, 5000) == MQTTCLIENT_SUCCESS, "PUBCOMP completion");
     }
 }
@@ -86,6 +90,11 @@ static void hostname_trace(enum MQTTCLIENT_TRACE_LEVELS level, char* message)
 
 int main(int argc, char** argv)
 {
+    bool mqtt5 = argc < 2 || strcmp(argv[1], "--mqtt311") != 0;
+    if (!mqtt5) {
+        --argc;
+        ++argv;
+    }
     if (argc != 3 && argc != 4) return 2;
     bool seed = !strcmp(argv[1], "seed");
     bool publishing = !strcmp(argv[1], "publish");
@@ -97,11 +106,13 @@ int main(int argc, char** argv)
     if ((!seed && !publishing && !draining && !empty && !reject) || (reject && argc != 4)) return 2;
     MQTTClient client = NULL;
     MQTTClient_createOptions create = MQTTClient_createOptions_initializer;
-    create.MQTTVersion = MQTTVERSION_5;
+    create.MQTTVersion = mqtt5 ? MQTTVERSION_5 : MQTTVERSION_3_1_1;
     require(MQTTClient_createWithOptions(&client, argv[2], publishing ? "paho-checkpoint-publisher" : subscriber,
-             MQTTCLIENT_PERSISTENCE_NONE, NULL, &create) == MQTTCLIENT_SUCCESS, "create MQTT 5 client");
-    MQTTClient_connectOptions connect = MQTTClient_connectOptions_initializer5;
-    connect.cleanstart = seed || publishing;
+             MQTTCLIENT_PERSISTENCE_NONE, NULL, &create) == MQTTCLIENT_SUCCESS, "create client");
+    MQTTClient_connectOptions connect = MQTTClient_connectOptions_initializer;
+    connect.MQTTVersion = create.MQTTVersion;
+    connect.cleanstart = mqtt5 && (seed || publishing);
+    connect.cleansession = !mqtt5 && publishing;
     connect.connectTimeout = 5;
     MQTTClient_SSLOptions ssl = MQTTClient_SSLOptions_initializer;
     atomic_bool rejected_certificate = false;
@@ -117,37 +128,51 @@ int main(int argc, char** argv)
         MQTTClient_setTraceCallback(hostname_trace);
         MQTTClient_setTraceLevel(MQTTCLIENT_TRACE_PROTOCOL);
     }
-    MQTTProperties properties = MQTTProperties_initializer;
-    if (!publishing) {
-        MQTTProperty expiry = {.identifier = MQTTPROPERTY_CODE_SESSION_EXPIRY_INTERVAL};
-        expiry.value.integer4 = 300;
-        require(MQTTProperties_add(&properties, &expiry) == 0, "session expiry");
+    int reason;
+    if (mqtt5) {
+        MQTTProperties properties = MQTTProperties_initializer;
+        if (!publishing) {
+            MQTTProperty expiry = {.identifier = MQTTPROPERTY_CODE_SESSION_EXPIRY_INTERVAL};
+            expiry.value.integer4 = 300;
+            require(MQTTProperties_add(&properties, &expiry) == 0, "session expiry");
+        }
+        MQTTResponse connected = MQTTClient_connect5(client, &connect, &properties, NULL);
+        reason = (int)connected.reasonCode;
+        MQTTResponse_free(connected);
+        MQTTProperties_free(&properties);
+    } else {
+        reason = MQTTClient_connect(client, &connect);
     }
-    MQTTResponse connected = MQTTClient_connect5(client, &connect, &properties, NULL);
-    MQTTProperties_free(&properties);
     if (reject) {
         bool evidence = reject_ca ? atomic_load(&rejected_certificate) : atomic_load(&rejected_name);
-        int reason = (int)connected.reasonCode;
         if (reason >= 0 || !evidence || MQTTClient_isConnected(client)) {
             fprintf(stderr, "TLS refusal check failed: reason=%d verification_evidence=%d\n", reason, evidence);
             exit(1);
         }
-        MQTTResponse_free(connected);
         MQTTClient_destroy(&client);
         puts(argv[1]);
         return 0;
     }
-    response(connected, "CONNECT", true, 0);
-    require(connect.returned.MQTTVersion == MQTTVERSION_5 &&
+    if (reason != MQTTCLIENT_SUCCESS) {
+        fprintf(stderr, "Paho checkpoint probe failed: CONNECT, reason %d\n", reason);
+        return 1;
+    }
+    require(connect.returned.MQTTVersion == create.MQTTVersion &&
             connect.returned.sessionPresent == (int)(draining || empty), "CONNACK session-present");
     if (seed) {
-        response(MQTTClient_subscribe5(client, topic, 2, NULL, NULL), "SUBACK QoS 2", true, 2);
+        if (mqtt5) {
+            response(MQTTClient_subscribe5(client, topic, 2, NULL, NULL), "SUBACK QoS 2", true, 2);
+        } else {
+            require(MQTTClient_subscribe(client, topic, 2) == MQTTCLIENT_SUCCESS, "SUBSCRIBE QoS 2");
+        }
     } else if (publishing) {
-        publish(client);
+        publish(client, mqtt5);
     } else {
         receive(client, draining);
     }
-    require(MQTTClient_disconnect5(client, 1000, MQTTREASONCODE_SUCCESS, NULL) == MQTTCLIENT_SUCCESS, "disconnect");
+    int disconnected = mqtt5 ? MQTTClient_disconnect5(client, 1000, MQTTREASONCODE_SUCCESS, NULL)
+                             : MQTTClient_disconnect(client, 1000);
+    require(disconnected == MQTTCLIENT_SUCCESS, "disconnect");
     MQTTClient_destroy(&client);
     printf("%s session_present=%d deliveries=%u\n", argv[1], connect.returned.sessionPresent, draining ? 2u : 0u);
     return 0;

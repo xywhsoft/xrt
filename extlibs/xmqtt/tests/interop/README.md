@@ -13,15 +13,17 @@ with TCP and WebSocket support. Run both executables on the same host.
 python3 extlibs/xmqtt/tests/interop/run_server_paho_checkpoint.py /path/to/checkpoint-broker /path/to/paho-checkpoint-probe out/broker/paho-checkpoint
 ```
 
-The three cases keep the subscriber's MQTT 5 session across TCP-to-TCP,
-TCP-to-WebSocket and WebSocket-to-TCP recovery. Paho verifies the broker's
-QoS 2 SUBACK for a persistent subscription. A separate Paho client completes two QoS 2
-publications while the subscriber is offline. The runner terminates the
-broker, checks the stored deliveries, and starts a fresh broker. A new Paho
-connection observes Session Present and receives the ordered binary payloads
-without re-subscribing. A further restart confirms the same session with no
-duplicate deliveries. The output holds the generated test checkpoint images
-and a report with binary hashes.
+The default MQTT 5 run keeps the subscriber's session across TCP-to-TCP,
+TCP-to-WebSocket and WebSocket-to-TCP recovery. Pass `--mqtt-version 3.1.1`
+with a separate output directory to run the same paths using persistent
+MQTT 3.1.1 sessions (`Clean Session` is clear). Paho verifies the negotiated
+version and Session Present, and checks the QoS 2 SUBACK in MQTT 5.
+A separate Paho client completes two QoS 2 publications while the subscriber
+is offline. The runner terminates the broker, checks the stored deliveries,
+and starts a fresh broker. A new Paho connection observes Session Present and
+receives the ordered binary payloads without re-subscribing. A further restart
+confirms the same session with no duplicate deliveries. The output holds the
+generated test checkpoint images and a report with binary hashes.
 
 For TLS and WSS, link the probe against `paho-mqtt3cs` and pass
 `--tls-directory /path/to/test-identity`. Supply `certificate.der` and

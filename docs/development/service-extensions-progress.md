@@ -42899,3 +42899,36 @@ The MQTT TCP and TLS runs on the two hosts reached 7.87 to 7.92
 awake hours. The current xcron single headers passed the generation
 check. All four ordinary maturity checks passed and all four strict
 release checks remain open.
+
+## 2026-12-01 Paho verifies checkpoint recovery in MQTT 3.1.1 and 5
+
+The independent Paho C 1.3.15 checkpoint probe now selects MQTT 3.1.1
+or MQTT 5. The MQTT 3.1.1 subscriber connects with Clean Session clear.
+Its MQTT 5 counterpart sets a 300-second Session Expiry Interval.
+Both assert the exact negotiated version and Session Present. A separate
+Paho publisher waits for PUBCOMP on two distinct binary publications
+while the subscriber is offline. After process termination the fresh
+Broker delivers both messages in order at QoS 2 without a new SUBSCRIBE.
+Another process restart verifies an empty live session. TLS refusal for
+an unrelated CA and for a mismatched hostname preserves the checkpoint.
+
+Native Windows x64 and an independently booted Ubuntu x64 kernel guest
+used the same fd9906f2 broker source and two test-file changes. Each host
+and version passed seven paths covering TCP, TLS, WebSocket and WSS.
+Independent replay verified 144 peer executions, 32 expected TLS
+refusals, 56 recovered payloads and 112 checksummed checkpoint images.
+It checked the session key, persisted protocol version, subscription
+QoS, publication bytes and absence of delivery records after replay.
+Windows also passed the three cleartext paths per version without the
+optional TLS arguments. The short duplicate check covers these cases.
+
+Windows CMake used the MinGW import library cache entries. The first
+Ubuntu optimized broker build reached its tool timeout. The successful
+isolated Ubuntu build used `-O0` for the broker and extracted OpenSSL
+headers matching the guest runtime after checking the package hash.
+The brokers and independent peers linked and completed on each system.
+The isolated guest was retired after its 82 captured files were verified.
+Ordinary maturity and generated-header checks passed. Strict release
+remains open, including matched performance and continuous endurance.
+The source archive, compiler receipts, fixture results and replay are
+under C:/XRT-results/service-extensions/xmqtt-paho311-fd9906f2/.
