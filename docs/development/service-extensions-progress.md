@@ -42793,3 +42793,61 @@ strict release gates remain open.
 The source patch, build and native capture receipts, exact wire
 replay and kernel counters are under C:/XRT-results/service-extensions/
 xmqtt-qos2-5371134c/.
+
+
+## 2026-12-01 Windows xcron observes when the native timer becomes ready
+
+The Windows x64 d7cf0c14 diagnostic uses Scheduler Wait with the
+native high-resolution timer. A private Core build records the
+relative arm request and native wait entry and return in QPC ticks.
+The observed arm changes its timer to manual reset so a separately
+pinned reader can poll the same handle without consuming its
+signal. A negative poll followed by a successful poll bounds the
+ready time. The native wait return can tighten the upper bound.
+The reader polls around the deadline for a bounded interval.
+
+Three roles use identical scheduled UTC seconds. The automatic-reset
+control and the manual-reset control leave the timer unobserved.
+The three owners and the reader rotate across logical CPUs 1, 3,
+9 and 11. The pilot and two injected controls verified 2,304
+callbacks. A six-millisecond delay before the native arm appears
+in the arm interval. The same delay injected after native return
+appears after that return. Each arm uses the normal callback order
+and the same calendar rules.
+
+The eight full cohorts independently verified 417,792 callbacks.
+Of 256 observed waves, 254 bracketed timer readiness. The first
+poll already saw the signal in the two unjoined dense waves.
+A total of 236 waves had a poll bracket of at most 25 us.
+The table uses those waves for the readiness timing columns.
+
+| Active / dormant | Tight samples | Median programmed due to ready lower bound, us | Median ready to native return lower bound, us | P99 ready to native return lower bound, us |
+| --- | ---: | ---: | ---: | ---: |
+| 64 / 960 | 119 | 420.5 | 12.1 | 2,000.0 |
+| 1,024 / 0 | 117 | 408.0 | 19.5 | 2,051.3 |
+
+Of the 13 slowest observed waves per shape, 22 out of 26 had a
+tight poll bracket. Time after readiness accounted for at least
+half of native lateness in 15 of those 22 waves. Time before
+readiness accounted for at least half in the other seven. In one
+dense wave the timer was ready 39.9–42.7 us after the programmed
+due time. The native wait returned at least 5,653.9 us later.
+The first callback followed the waiter return by 2.3 us.
+
+Pooled last-callback P99 on the sparse cohort was 12.624, 6.269
+and 2.857 ms for automatic, manual and observed. On the dense
+cohort it was 4.994, 17.366 and 2.803 ms. The large control
+differences, the manual timer and the active reader limit this
+experiment to phase attribution. Strict scheduler timing remains
+open. The mainline Windows modular and single-header scheduler
+suite, runnable examples and generated-header check passed.
+
+All eight live prefixes passed replay. Redis TLS reached
+58.55–58.56 awake hours. Windows and Ubuntu Redis TCP verified
+2,368.70 and 5,549.12 awake seconds. MQTT reached about 7.66–7.71
+awake hours. All four ordinary maturity checks passed and all
+four strict release checks remain open.
+
+Source and binary identities, raw timer rows and independent
+replay are under C:/XRT-results/service-extensions/
+xcron-wait-d7cf0c14/.
