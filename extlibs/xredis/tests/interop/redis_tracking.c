@@ -121,7 +121,18 @@ int main(int Argc,char** Argv)
     const xredistrackingresult *OldR=interopWait(Old),*NewR=interopWait(New);xredisreplyvalue V=interopValue(Old);interopRequire(V.Data.Size==3 && !memcmp(V.Data.Data,"old",3),"old GET payload retained");V=interopValue(New);
     interopRequire(V.Data.Size==3 && !memcmp(V.Data.Data,"new",3) && OldR->Sequence<Invalidation.Sequence && Invalidation.Sequence<NewR->Sequence,"real wire order distinguishes stale and fresh responses collected before invalidation");
     xbytesview Delete[]={XRT_BYTES_LITERAL("DEL"),Missing};xfuture* F=interopCall(Writer,Delete,2);xrtFutureDestroy(F);F=trackingRealGet(C,Missing);V=interopValue(F);interopRequire(V.Type==XREDIS_REPLY_NULL || (V.Flags&XREDIS_REPLY_NULL_VALUE),"negative cached reply");xrtFutureDestroy(F);trackingRealSet(Writer,Missing,"born");xredistrackingpush P=trackingRealEvent(C,XREDIS_TRACKING_KEYS,Missing);xredisReplyRelease(P.Reply);
-    trackingRealMode(C,0);F=trackingRealGet(C,Key);xrtFutureDestroy(F);xbytesview Flush=XRT_BYTES_LITERAL("FLUSHDB");F=interopCall(Writer,&Flush,1);xrtFutureDestroy(F);P=trackingRealEvent(C,XREDIS_TRACKING_FLUSH,Key);xredisReplyRelease(P.Reply);
+    trackingRealMode(C,0);
+    xfuture* BeforeFlush=trackingRealGet(C,Key);
+    V=interopValue(BeforeFlush);
+    interopRequire(V.Data.Size==3 && !memcmp(V.Data.Data,"new",3),"value present before FLUSHDB");
+    xbytesview Flush=XRT_BYTES_LITERAL("FLUSHDB");
+    F=interopCall(Writer,&Flush,1);xrtFutureDestroy(F);
+    xfuture* AfterFlush=trackingRealGet(C,Key);
+    xredistrackingpush Flushed=trackingRealEvent(C,XREDIS_TRACKING_FLUSH,Key);
+    const xredistrackingresult *Before=interopWait(BeforeFlush),*After=interopWait(AfterFlush);
+    V=interopValue(AfterFlush);
+    interopRequire(V.Type==XREDIS_REPLY_NULL && Before->Sequence<Flushed.Sequence &&
+        Flushed.Sequence<After->Sequence,"null flush separates present and absent replies");
     xredistrackingconfig K;xredisTrackingConfigInit(&K);K.Enabled=false;trackingRealConfigure(C,&K);K.Enabled=true;K.Flags=XREDIS_TRACKING_BCAST|XREDIS_TRACKING_NOLOOP;K.Prefixes=&Prefix;K.PrefixCount=1;trackingRealConfigure(C,&K);
     trackingRealSet(C,Key,"own");trackingRealNone(C);trackingRealSet(Writer,Key,"outside");P=trackingRealEvent(C,XREDIS_TRACKING_KEYS,Key);xredisReplyRelease(P.Reply);trackingRealSet(Writer,Missing,"outside-prefix");trackingRealNone(C);
     trackingRealMode(C,XREDIS_TRACKING_NOLOOP);F=trackingRealGet(C,Key);xrtFutureDestroy(F);trackingRealSet(C,Key,"self");trackingRealNone(C);trackingRealSet(Writer,Key,"untracked-after-self");trackingRealNone(C);F=trackingRealGet(C,Key);xrtFutureDestroy(F);trackingRealSet(Writer,Key,"tracked-again");P=trackingRealEvent(C,XREDIS_TRACKING_KEYS,Key);xredisReplyRelease(P.Reply);
@@ -143,14 +154,37 @@ int main(int Argc,char** Argv)
     interopRequire(xredisClientCachingCall(Legacy,true,PairArgs,2,5000,&F)==XREDIS_ADMISSION_ACCEPTED,"RESP2 redirected group");const xrediscachingresult* LegacyPair=interopWait(F);
     interopRequire(LegacyPair->Control.Request.Status==XREDIS_REQUEST_OK && LegacyPair->Query.Request.Status==XREDIS_REQUEST_OK,"RESP2 OPTIN prefix and query replies");xrtFutureDestroy(F);
     trackingRealSet(Writer,Missing,"resp2-group");P=trackingRealEvent(Receiver,XREDIS_TRACKING_KEYS,Missing);xredisReplyRelease(P.Reply);interopClose(Legacy);
-    F=trackingRealGet(C,Key);xrtFutureDestroy(F);interopClose(Receiver);
+    xfuture* BeforeBreak=trackingRealGet(C,Key);
+    interopClose(Receiver);
     char RecipientText[32];int RecipientBytes=snprintf(RecipientText,sizeof(RecipientText),"%" PRIi64,Recipient);interopRequire(RecipientBytes>0 && (size_t)RecipientBytes<sizeof(RecipientText),"recipient id encoding");
     xbytesview Kill[]={XRT_BYTES_LITERAL("CLIENT"),XRT_BYTES_LITERAL("KILL"),XRT_BYTES_LITERAL("ID"),{(cbytes)RecipientText,(size_t)RecipientBytes}};F=interopCall(Writer,Kill,4);xrtFutureDestroy(F);
-    trackingRealSet(Writer,Key,"broken-recipient");P=trackingRealEvent(C,XREDIS_TRACKING_REDIRECT_BROKEN,Key);xredistrackingevent Event;interopRequire(xredisTrackingEventRead(P.Reply,&Event)==XREDIS_TRACKING_EVENT && Event.Redirect==(uint64)Recipient,"redirection failure identity");xredisReplyRelease(P.Reply);
+    trackingRealSet(Writer,Key,"broken-recipient");
+    xredistrackingpush Broken=trackingRealEvent(C,XREDIS_TRACKING_REDIRECT_BROKEN,Key);
+    xredistrackingevent Event;
+    interopRequire(xredisTrackingEventRead(Broken.Reply,&Event)==XREDIS_TRACKING_EVENT &&
+        Event.Redirect==(uint64)Recipient,"redirection failure identity");
+    trackingRealMode(C,0);
+    xfuture* AfterBreak=trackingRealGet(C,Key);
+    const xredistrackingresult *LastRedirected=interopWait(BeforeBreak),*FirstDirect=interopWait(AfterBreak);
+    V=interopValue(AfterBreak);
+    interopRequire(V.Data.Size==sizeof("broken-recipient")-1 && !memcmp(V.Data.Data,"broken-recipient",V.Data.Size),"value read after returning to direct tracking");
+    trackingRealSet(Writer,Key,"after-redirect");
+    xredistrackingpush DirectAgain=trackingRealEvent(C,XREDIS_TRACKING_KEYS,Key);
+    interopRequire(LastRedirected->Sequence<Broken.Sequence && Broken.Sequence<FirstDirect->Sequence &&
+        FirstDirect->Sequence<DirectAgain.Sequence,"same connection resumes direct tracking in wire order");
+    trackingRealNone(C);
     interopClose(C);interopClose(Writer);interopRequire(xrtNetResolverDestroy(InteropResolver) && xrtNetEngineStop(Engine) && xrtNetEngineDestroy(Engine),"tracking physical owners joined");
     interopRequire(xredisTrackingEventRead(Invalidation.Reply,&Event)==XREDIS_TRACKING_EVENT && OldR->Sequence<Invalidation.Sequence && NewR->Sequence>Invalidation.Sequence,"real results survive all connections/Engine");
     interopRequire(ErrorPair->Control.Request.Status==XREDIS_REQUEST_SERVER_ERROR && ErrorPair->Query.Request.Status==XREDIS_REQUEST_OK,"both group replies survive every physical owner");
     xredisreplyvalue GroupValue;interopRequire(xredisReplyGet(ErrorPair->Control.Request.Reply,0,&GroupValue) && GroupValue.Type==XREDIS_REPLY_SIMPLE_ERROR && xredisReplyGet(ErrorPair->Query.Request.Reply,0,&GroupValue),"retained error and query allocations");
+    interopRequire(xredisTrackingEventRead(Flushed.Reply,&Event)==XREDIS_TRACKING_EVENT &&
+        Event.Kind==XREDIS_TRACKING_FLUSH && !Event.Keys && Event.FirstKey==XREDIS_REPLY_NONE,"flush event survives all connections/Engine");
+    interopRequire(xredisTrackingEventRead(Broken.Reply,&Event)==XREDIS_TRACKING_EVENT &&
+        Event.Kind==XREDIS_TRACKING_REDIRECT_BROKEN && Event.Redirect==(uint64)Recipient,"broken redirect survives all connections/Engine");
+    interopRequire(xredisTrackingEventRead(DirectAgain.Reply,&Event)==XREDIS_TRACKING_EVENT &&
+        Event.Kind==XREDIS_TRACKING_KEYS && trackingRealHas(&Event,Key),"resumed invalidation survives all connections/Engine");
+    xredisReplyRelease(DirectAgain.Reply);xredisReplyRelease(Broken.Reply);xredisReplyRelease(Flushed.Reply);
+    xrtFutureDestroy(AfterBreak);xrtFutureDestroy(BeforeBreak);xrtFutureDestroy(AfterFlush);xrtFutureDestroy(BeforeFlush);
     xredisReplyRelease(Invalidation.Reply);xrtFutureDestroy(Old);xrtFutureDestroy(New);xrtFutureDestroy(ControlError);if(Trust)xrtTlsVerifierRelease(Trust);if(Context)xrtTlsContextRelease(Context);
-    printf("[PASS] real Tracking: ordering, binary/missing keys, flush, BCAST/PREFIX/NOLOOP, OPTIN/OPTOUT, RESP2/3 redirect and broken redirect; mode=%u TLS=%u auth=%d\n",TrackingMode,TrackingVersion,TrackingAuth);return 0;
+    printf("[PASS] real Tracking: ordering, binary/missing keys, flush fencing, BCAST/PREFIX/NOLOOP, OPTIN/OPTOUT, RESP2/3 redirect and direct tracking recovery; mode=%u TLS=%u auth=%d\n",TrackingMode,TrackingVersion,TrackingAuth);return 0;
 }

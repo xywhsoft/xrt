@@ -43113,3 +43113,34 @@ All eight live endurance prefixes passed replay. Redis TLS reached
 6,780.64 and 2,195.88 seconds. The four MQTT runs reached 8.89 to 8.93
 awake hours. Prototype sources, checksums, timings and test receipts
 are under C:/XRT-results/service-extensions/service-hotpath-7e816876/.
+
+## 2026-12-01 xredis verifies Tracking recovery against Redis 8.0.5
+
+The Tracking probe verifies that a present GET, the null FLUSHDB
+invalidation and an absent GET are sequenced in wire order. It checks
+the broken redirect receiver's identity, restores direct tracking on
+the same connection and receives the next binary key invalidation.
+The app-held flush, broken redirect and resumed key notifications
+remain readable after every Client and the network Engine retire.
+
+Windows x64 IOCP and an independently booted Ubuntu x64 epoll guest
+each ran the single-header and modular probes over TCP, TLS 1.2 and
+TLS 1.3 with numeric, DNS and prepared address factories and no auth,
+password or ACL. All 108 cases passed independent replay with a fresh
+pinned Redis process per case. Windows reached the guest through a
+loopback QEMU port mapping. The Windows peer ledger recorded 145 GETs,
+274 SETs, 25 TRACKING commands, one FLUSHDB and one CLIENT KILL per
+probe, and only the observer connection remained before retirement.
+The Ubuntu modular matrix used ASan/UBSan with leak detection. Five
+focused Windows modular and single-header Tracking and CACHING tests
+also passed.
+
+The default modular build now resolves the compiler path before
+fingerprinting objects. The dedicated Ubuntu guest used a private
+tmpfs after its root filesystem filled, and retired after capture.
+Generated features and ordinary xredis maturity passed. Strict release
+remains open. All eight mixed-load prefixes replayed separately, with
+Redis TLS around 60 awake hours, Redis TCP at 7,516.79 seconds on
+Windows and 2,931.17 seconds on Ubuntu, and MQTT at 9.09 to 9.14
+awake hours. The frozen inputs and results are under
+C:/XRT-results/service-extensions/xredis-lifecycle-0e9f0e88/.
