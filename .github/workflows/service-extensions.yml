@@ -242,6 +242,16 @@ jobs:
           python tools/build.py --compiler gcc --manifest extlibs/xcron/config/modules.json --suite xcron_scheduler --trim-only
           python tools/package.py --compiler gcc --manifest extlibs/xcron/config/modules.json --suite xcron_scheduler --kind static --verify
           python tools/package.py --compiler gcc --manifest extlibs/xcron/config/modules.json --suite xcron_scheduler --kind shared --verify
+      - name: Relocated xcron SDK restart example
+        if: matrix.product == 'xcron'
+        shell: bash
+        run: |
+          for kind in static shared; do
+            python -B tools/package.py --compiler gcc --manifest extlibs/xcron/config/modules.json \
+              --suite xcron,file_whole --kind "$kind" --verify
+            python -B extlibs/xcron/tests/interop/run_packaged_catchup.py \
+              "release/gnu/native/xcron,file_whole/$kind" "out/service-extensions/xcron-restart-$kind-linux.json"
+          done
       - name: Workload smoke only
         if: matrix.product == 'xcron' || matrix.product == 'xrpc'
         run: >-
@@ -419,6 +429,15 @@ jobs:
           python tools/build.py --compiler gcc --manifest extlibs/xcron/config/modules.json --suite xcron_scheduler --trim-only
           python tools/package.py --compiler gcc --manifest extlibs/xcron/config/modules.json --suite xcron_scheduler --kind static --verify
           python tools/package.py --compiler gcc --manifest extlibs/xcron/config/modules.json --suite xcron_scheduler --kind shared --verify
+      - name: Relocated xcron SDK restart example
+        if: matrix.product == 'xcron'
+        run: |
+          foreach ($kind in @('static', 'shared')) {
+            python -B tools/package.py --compiler gcc --manifest extlibs/xcron/config/modules.json --suite 'xcron,file_whole' --kind $kind --verify
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python -B extlibs/xcron/tests/interop/run_packaged_catchup.py "release/gnu/native/xcron,file_whole/$kind" "out/service-extensions/xcron-restart-$kind-windows.json"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Workload smoke only
         if: matrix.product == 'xcron' || matrix.product == 'xrpc'
         run: >-

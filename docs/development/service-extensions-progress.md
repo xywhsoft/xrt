@@ -43684,3 +43684,33 @@ The four new MQTT runs passed another independent live replay at
 7,081–7,092 awake seconds. The archive, builds, controlled retirement
 receipts, and fault and live reports are under
 D:/XRT-results/service-extensions/xmqtt-endurance-replay-pubrel/.
+
+## 2026-12-02 xcron verifies packaged catch-up after process interruption
+
+Windows x64 and Ubuntu x64 QEMU/WHPX built the 9a06a8b4 GNU static and
+shared xcron and XRT packages with `xcron,file_whole`. The new interop
+driver copies the SDK libraries, public headers and existing restart APP
+and checkpoint gate into a temporary build directory. It moves the two
+compiled programs and any shared libraries into a second directory before
+running the cross-process suite. Both shared consumers import xcron and
+XRT by filename there. Both static consumers link their packaged archives.
+The xcron package source list contains only expression and calendar.
+
+All four combinations verified bounded replay, wall-clock rollback, a
+corrupt checkpoint and a denied checkpoint write. Each gate stopped the
+APP after emitting the 3,000 ms action and before publishing its
+checkpoint. The new process read the committed 2,000 ms value, replayed
+the 3,000 ms action, and committed through 4,000 ms.
+
+The first harness build selected the xcron feature header without loading
+the XRT feature header before the checkpoint gate's first file include.
+The retry preloads both in dependency order and passed all four cases.
+The workflow now runs this same driver on Windows and Linux. Both shell
+steps passed local syntax checks. The independent replay matched the
+four results, package import inventories, and hashes of 13 guest outputs.
+
+Generated headers and ordinary maturity passed at 9a06a8b4. The strict
+xcron and xcron_scheduler gates remain open. All eight live endurance
+journals replayed at 7,872–7,883 awake seconds for Redis and 877–887
+awake seconds for MQTT. The retained logs and packages are under
+D:/XRT-results/service-extensions/xcron-packaged-catchup-9a06a8b4/.

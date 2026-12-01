@@ -72,12 +72,18 @@ For a packaged catch-up APP, build the `xcron,file_whole` suite.
 
 ```sh
 python tools/package.py --manifest extlibs/xcron/config/modules.json --suite "xcron,file_whole" --kind static --verify
+python extlibs/xcron/tests/interop/run_packaged_catchup.py "release/gnu/native/xcron,file_whole/static" out/xcron-sdk-static.json
 ```
 
 Compile the consumer with `XCRON_MODULE_XCRON` and `XRT_MODULE_FILE_WHOLE`
 and include `xcron/features.h` before the public API headers. The xcron
 package supplies expression and calendar functions. XRT's `file_whole`
 module supplies the APP's bounded reads and checkpoint replacement.
+Use `shared` in both commands to check the dynamic SDK. The driver builds
+the APP and its checkpoint gate against copied headers and libraries,
+moves the executables and shared libraries to a new directory, and runs
+the same cross-process recovery checks there. Its report records the
+executables' library imports and the package hashes.
 
 Use the `xcron_scheduler` suite with `XCRON_MODULE_XCRON_SCHEDULER` for
 the poll and wait example. For shared packages, pass `--kind shared`
