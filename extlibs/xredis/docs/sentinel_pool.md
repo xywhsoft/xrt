@@ -93,3 +93,16 @@ add --tls 13 and supply --openssl if OpenSSL is outside PATH.
     python3 -B extlibs/xredis/tests/interop/run_redis_sentinel_pool.py \
       --server /path/to/redis-server --client out/sentinel-probe \
       --report out/sentinel-rejoin.json --listen master --case 0 3 --kill-primary --rejoin
+
+## Lost mutation reply during Sentinel promotion
+
+The plaintext fixture holds an INCR reply while it verifies that the primary
+and replica both hold the incremented value. After the owned primary exits,
+the pending acquisition receives a lease on the promoted replica. The old
+request reports `DISCONNECTED` with `MAY_HAVE_EXECUTED`. The key still reads
+`1`, and the next explicitly submitted INCR returns `2`. The probe retains
+the old request result through pool and engine shutdown.
+
+    python3 -B extlibs/xredis/tests/interop/run_redis_sentinel_pool.py \
+      --server /path/to/redis-server --client out/sentinel-probe \
+      --report out/sentinel-reply-loss.json --listen master --case 0 3 --kill-primary --drop-increment-reply

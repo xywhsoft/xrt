@@ -648,6 +648,9 @@ jobs:
           python -B extlibs/xredis/tests/interop/run_redis_sentinel_pool.py \
             --server "$peer" --client "$evidence/probe" --report "$evidence/primary-rejoin.json" \
             --listen master --case 0 3 --kill-primary --rejoin
+          python -B extlibs/xredis/tests/interop/run_redis_sentinel_pool.py \
+            --server "$peer" --client "$evidence/probe" --report "$evidence/primary-reply-loss.json" \
+            --listen master --case 0 3 --kill-primary --drop-increment-reply
       - name: Preserve Redis Sentinel recovery evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

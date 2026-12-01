@@ -43547,3 +43547,43 @@ After the retirement, all four new MQTT journals replayed at
 75–120 awake seconds. The archive, build and retirement receipts,
 fault reports and live-prefix proofs are under
 D:/XRT-results/service-extensions/xmqtt-endurance-connack-limit/.
+
+## 2026-12-02 xredis preserves a lost mutation result through Sentinel promotion
+
+The Redis 8.0.5 fixture holds all three old exclusive leases and queues
+an acquisition before submitting INCR. A loopback relay forwards one
+request and withholds the completed `:1\r\n` reply. Independent reads find
+`1` on the primary and replica before the controller verifies the old
+primary's PID and run ID and stops it. Sentinel elects the replica.
+
+The pending acquisition receives a lease from generation two. The old
+operation reports `DISCONNECTED` and `MAY_HAVE_EXECUTED` with an empty
+reply. The first read on the promoted node returns `1`. One explicitly
+submitted INCR returns `2`, which the controller verifies independently.
+The old result survives pool and engine retirement.
+
+The initial Ubuntu ASan/UBSan RESP3 attempt recorded a Sentinel election
+abort with no eligible replica. The controller now waits until Sentinel
+reports recent health and replication metadata for a positive-priority
+replica. The non-load primary-exit fixture uses a three-second down
+interval to give that metadata time to remain valid through the election.
+The original attempt and all peer logs are retained.
+
+The 93556a45 source and test changes passed plaintext RESP2 and RESP3 on
+Windows x64 IOCP with a modular client and Ubuntu x64 epoll under
+QEMU/WHPX with a single-header client. Ubuntu ASan/UBSan with leak
+detection passed both versions. The Windows client connects through
+Windows loopback forwards to the private Ubuntu fixture. The Ubuntu
+modular build also passed RESP3 reply loss and the existing forced
+failover arm. The former-primary rejoin case again replicated both
+post-promotion writes over plaintext and mutual TLS 1.3. The Linux CI
+Sentinel step includes the RESP3 regression and passed local YAML and
+Bash syntax checks.
+
+Generated headers and ordinary maturity passed. Strict xredis maturity
+still reports 29 developing modules. The eight live Redis and MQTT
+endurance runs passed a fresh prefix replay at 4,083–4,098 and 1,227–1,274
+awake seconds respectively. The independent replay checked seven lost-reply
+cases and three controls, including hashes of 81 guest artifacts. Build,
+fault and replay artifacts are under D:/XRT-results/service-extensions/
+xredis-sentinel-reply-loss-93556a45/.

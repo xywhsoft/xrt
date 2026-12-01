@@ -34,8 +34,11 @@ def main():
  trigger.add_argument('--control',action='store_true',help='run the same fixed-arrival workload without requesting failover')
  trigger.add_argument('--kill-primary',action='store_true',help='kill the owned primary and observe automatic Sentinel promotion')
  parser.add_argument('--rejoin',action='store_true',help='restart the former primary and verify replication and the same pool')
+ parser.add_argument('--drop-increment-reply',action='store_true',help='discard a replicated INCR reply once before primary exit')
  a=parser.parse_args()
  if a.rejoin and (not a.kill_primary or a.load):parser.error('--rejoin requires --kill-primary without --load')
+ if a.drop_increment_reply and (not a.kill_primary or a.rejoin or a.load or a.tls):
+  parser.error('--drop-increment-reply requires plaintext --kill-primary without --rejoin or --load')
  if a.control and not a.load:parser.error('--control requires --load')
  if a.kill_primary and (not a.listen or not a.case):parser.error('--kill-primary requires --listen master and one --case')
  if a.load:
@@ -61,6 +64,9 @@ def main():
  if a.kill_primary:
   result['trigger']='primary_exit'
   result['limits'][0]='Disposable loopback topology. The verified primary process is killed once and Sentinel promotes the replica.'
+ if a.drop_increment_reply:
+  result['limits'][1]='Three old leases held and one acquisition queued before the relay withholds one completed INCR reply.'
+  result['reply_loss_fixture_sha256']=sha(Path(__file__).with_name('sentinel_reply_loss.py'))
  def save():report.write_text(json.dumps(result,indent=2)+'\n')
  def identity(port):
   data,_=exchange(port,['INFO','SERVER']);return dict(line.split(b':',1) for line in data.split(b'\r\n') if b':' in line)
@@ -70,6 +76,7 @@ def main():
     assert p.poll() is not None,'owned primary still running'
     continue
    info=identity(port);expected=next(x for x in result['fixtures'] if x['name']==name);assert p.poll() is None and int(info[b'process_id'])==p.pid and info[b'run_id'].decode()==expected['run_id']
+ relay=None
  temporary=tempfile.TemporaryDirectory(prefix='sentinel-discovery ',dir=a.runtime_root)
  try:
   runtime=Path(temporary.name)
@@ -85,7 +92,7 @@ def main():
    result['openssl_sha256']=sha(tls.openssl)
    result['tls_fixture_sha256']=sha(Path(__file__).with_name('sentinel_tls_fixture.py'))
    exchange=tls.exchange
-  master,replica,sentinel,_=ports
+  master,replica,sentinel,relay_port=ports
   def start(name,port):
    directory=runtime/name;directory.mkdir()
    args=[a.server,'--bind','127.0.0.1','--port',str(port),'--dir',str(directory),'--save','','--appendonly','no','--repl-diskless-sync-delay','0']
@@ -121,6 +128,22 @@ def main():
      return fields
    return None
 
+  def confirm_promotable(primary,port):
+   # Redis 8 Sentinel may reject an INFO sample older than five seconds
+   # during election. A three-second down interval leaves room for the
+   # election to use this verified sample before it ages out.
+   due=time.monotonic()+12
+   while True:
+    peer=listed_replica(port)
+    if (peer and peer[b'role-reported']==b'slave' and peer[b'master-host']==b'127.0.0.1' and
+        int(peer[b'master-port'])==primary and peer[b'master-link-status']==b'ok' and
+        int(peer[b'slave-priority'])>0 and int(peer[b'info-refresh'])<1000 and
+        int(peer[b'last-ok-ping-reply'])<1000):
+     return dict(port=port,upstream_port=primary,info_age_ms=int(peer[b'info-refresh']),
+                 ping_age_ms=int(peer[b'last-ok-ping-reply']),priority=int(peer[b'slave-priority']))
+    assert time.monotonic()<due,'Sentinel has no fresh promotion candidate'
+    time.sleep(.05)
+
   def confirm_replicated(primary,former,expected):
    key='xredis-sentinel-rejoin'
    assert exchange(primary,['GET',key])[0]==expected.encode()
@@ -142,6 +165,9 @@ def main():
    peers,_=exchange(sentinel,['SENTINEL','REPLICAS','cache'])
    if value[3]==b'connected' and peers:break
    assert time.monotonic()<due,'replica not observed by Sentinel';time.sleep(.05)
+  if a.kill_primary and not a.load:
+   owned()
+   assert exchange(sentinel,['SENTINEL','SET','cache','down-after-milliseconds','3000'])[0]==b'OK'
   if tls:
    owned()
    result['policy_checks']=tls.check_policy(sentinel,master)
@@ -164,7 +190,13 @@ def main():
    if a.control:destination=initial
    initial_run=run(initial)
    args=[str(client),str(sentinel),str(destination),initial_run,run(destination),str(factory),str(protocol),'3']
-   if a.rejoin:args.append('events-master-rejoin')
+   if a.drop_increment_reply:
+    from sentinel_reply_loss import KEY, ReplyLoss
+    owned()
+    assert exchange(current,['GET',KEY])[0] is None and exchange(target,['GET',KEY])[0] is None
+    relay=ReplyLoss(('127.0.0.1',relay_port),current)
+    args.extend(['events-master-reply-loss',str(current),str(relay_port)])
+   elif a.rejoin:args.append('events-master-rejoin')
    elif a.listen:args.append('events-'+a.listen)
    elif a.replicas:args.append('replica')
    elif a.refresh:args.append('refresh')
@@ -183,8 +215,20 @@ def main():
        if line.strip()==marker:return
       if probe.poll() is not None:raise AssertionError(f'probe ended before {marker}: '+''.join(prefix)+probe.stdout.read())
       assert time.monotonic()<due,f'probe did not reach {marker}'
-    expect('READY',25)
-    case['ready']=True;save();owned()
+    if relay:
+     case['reply_loss']=relay.wait()
+     due=time.monotonic()+8
+     while exchange(target,['GET',KEY])[0]!=b'1':
+      assert time.monotonic()<due,'the withheld increment did not reach the replica'
+      time.sleep(.02)
+     assert exchange(current,['GET',KEY])[0]==b'1'
+     case['reply_loss']['replicated_before_exit']=1
+    else:
+     expect('READY',25)
+    if a.kill_primary and not a.load:
+     case['promotion_candidate']=confirm_promotable(current,target)
+    case['ready']=True
+    save();owned()
     if a.load:
      probe.stdin.write('GO\n');probe.stdin.flush()
      expect('ELECT',10);marker=time.monotonic()
@@ -241,7 +285,7 @@ def main():
          case['controller_timing_seconds']['send_to_verified_roles']=time.monotonic()-sent
         break
       assert time.monotonic()<due,'Sentinel failover did not complete';time.sleep(.05)
-    release=None if a.load else 'GO\n'
+    release=None if a.load or relay else 'GO\n'
     if a.rejoin:
      probe.stdin.write(release);probe.stdin.flush()
      expect('PROMOTED',25)
@@ -256,6 +300,12 @@ def main():
     output,_=probe.communicate(release,timeout=45 if a.load else 35)
     case.update(exit_code=probe.returncode,output=''.join(prefix)+output,probe_reaped=probe.poll() is not None)
     assert probe.returncode==0,case['output']
+    if relay:
+     assert 'REPLY-LOSS old=1 new=2 suppressed=1' in output.splitlines()
+     held=relay.evidence()
+     assert all(case['reply_loss'][key]==value for key,value in held.items())
+     assert exchange(target,['GET',KEY])[0]==b'2'
+     case['reply_loss']['after_promotion_and_new_increment']=2
     if a.rejoin:
      assert 'REJOIN verified generation=2 writes=2' in output.splitlines()
      confirm_replicated(target,current,'2')
@@ -276,10 +326,14 @@ def main():
    finally:
     if probe.poll() is None:probe.kill();tail,_=probe.communicate(timeout=5);case['aborted_output']=''.join(prefix)+tail
     case['probe_reaped']=probe.poll() is not None;case['exit_code']=probe.returncode;save()
+    if relay:
+     relay.close()
+     relay=None
   result['complete']=True
  except BaseException:
   result['failure']=traceback.format_exc();raise
  finally:
+  if relay:relay.close()
   for name,port,p in children:
    if p.poll() is None:p.terminate()
   for name,port,p in children:

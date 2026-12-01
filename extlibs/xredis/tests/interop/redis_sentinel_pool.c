@@ -15,7 +15,7 @@ static void sprRequire(bool B,cstr T){if(!B){fprintf(stderr,"[FAIL] real Sentine
 /* Three pool members, at most two discoveries and one optional subscriber. */
 enum { SPR_MAX_OBSERVERS = 6 };
 typedef struct sprcontext {
-    uint16 Seed, Learned;
+    uint16 Seed, Learned, FaultPrimary, FaultRelay;
     unsigned Factory;
     xredisinitmode Mode;
     xnetresolver* Resolver;
@@ -118,7 +118,11 @@ static xredissentinelstatus sprSeed(xnetengine* E,size_t Seed,int64 Timeout,ptr 
     return sprConnect(E,Seed==0?D->Seed:D->Learned,Timeout,D,C);
 }
 static xredissentinelstatus sprMaster(xnetengine* E,const xredissentinelendpoint* A,int64 Timeout,ptr Data,xredisclient** C)
-{sprRequire(A->Host.Size==9 && !memcmp(A->Host.Data,"127.0.0.1",9),"announced host");return sprConnect(E,A->Port,Timeout,Data,C);}
+{
+    sprcontext* D=Data;
+    sprRequire(A->Host.Size==9 && !memcmp(A->Host.Data,"127.0.0.1",9),"announced host");
+    return sprConnect(E,A->Port==D->FaultPrimary?D->FaultRelay:A->Port,Timeout,D,C);
+}
 static void sprDrop(ptr Data)
 {sprcontext* D=Data;for(size_t N=0;N<D->Count;++N){sprRequire(xrtFutureState(D->Closed[N])==XFUTURE_RESOLVED,"context drop after every seed/master closes");xrtFutureDestroy(D->Closed[N]);D->Closed[N]=NULL;}xrtAtomic32FetchAdd(&D->Drops,1,XMEMORY_RELEASE);}
 static const void* sprWait(xfuture* F)
@@ -290,8 +294,9 @@ int main(int Argc,char** Argv)
 #endif
     bool Learn=Argc==10 && (!strcmp(Argv[8],"seed-master") || !strcmp(Argv[8],"seed-replica"));
     bool Secure=Argc==13;
+    bool Loss=Argc==11 && !strcmp(Argv[8],"events-master-reply-loss");
     bool Rejoin=(Argc==9 || Secure) && !strcmp(Argv[8],"events-master-rejoin");
-    bool Listen=Rejoin || ((Argc==9 || Secure) && !strcmp(Argv[8],"events-master"));
+    bool Listen=Loss || Rejoin || ((Argc==9 || Secure) && !strcmp(Argv[8],"events-master"));
     bool Replicas=(Argc==9&&!strcmp(Argv[8],"replica")) || (Learn&&!strcmp(Argv[8],"seed-replica"));
     bool Refresh=Argc==9&&!strcmp(Argv[8],"refresh");
 #if !defined(XREDIS_FEATURE_XREDIS_SENTINEL_EVENTS)
@@ -304,6 +309,13 @@ int main(int Argc,char** Argv)
     if(Secure)return 2;
 #endif
     unsigned long Seed=strtoul(Argv[1],NULL,10),Next=strtoul(Argv[2],NULL,10);sprcontext D={0};D.Seed=(uint16)Seed;D.Factory=(unsigned)strtoul(Argv[5],NULL,10);D.Mode=(xredisinitmode)strtol(Argv[6],NULL,10);size_t Count=(size_t)strtoul(Argv[7],NULL,10);if(!Seed || Seed>65535 || !Next || Next>65535 || D.Factory>2 || Count!=3)return 2;
+    if(Loss){
+        unsigned long Primary=strtoul(Argv[9],NULL,10),Relay=strtoul(Argv[10],NULL,10);
+        if(!Primary || Primary>65535 || !Relay || Relay>65535 ||
+            Primary==Relay || Primary==Next || Relay==Next || Primary==Seed || Relay==Seed)return 2;
+        D.FaultPrimary=(uint16)Primary;
+        D.FaultRelay=(uint16)Relay;
+    }
     if(Learn){
         unsigned long Alternate=strtoul(Argv[9],NULL,10);
         if(!Alternate || Alternate>65535 || Alternate==Seed)return 2;
@@ -376,20 +388,59 @@ int main(int Argc,char** Argv)
         xredisPoolRelease(P);
         return 0;
     }
-    const xbytesview Block[]={XRT_BYTES_LITERAL("BLPOP"),XRT_BYTES_LITERAL("xredis-owned-failover-empty"),XRT_BYTES_LITERAL("0")};
+    const xbytesview Mutation[]={XRT_BYTES_LITERAL("INCR"),XRT_BYTES_LITERAL("xredis-owned-sentinel-lost-reply")};
+    xbytesview Clients[]={XRT_BYTES_LITERAL("CLIENT"),XRT_BYTES_LITERAL("LIST")};
     const char* Command="cmd=blpop";
-    xfuture* Old=sprCall(L[0],Block,3);
-    xbytesview Clients[]={XRT_BYTES_LITERAL("CLIENT"),XRT_BYTES_LITERAL("LIST")};double Limit=xrtTimer()+5;
-    for(;;){xfuture* F=sprCall(L[1],Clients,2);xredisreplyvalue V=sprValue(F);bool Sent=sprContains(V.Data,Command);xrtFutureDestroy(F);if(Sent)break;sprRequire(xrtTimer()<Limit,"old blocking command reached owned server");xrtSleep(1);}
-    xfuture* Waiting=sprAcquire(P);sprRequire(!xrtFutureDone(Waiting),"all old leases held while new acquisition waits");puts("READY");fflush(stdout);char Go[16];sprRequire(fgets(Go,sizeof(Go),stdin) && !strcmp(Go,"GO\n"),"owned failover release");
+    xfuture* Old;
+    xfuture* Waiting;
+    if(Loss){
+        Waiting=sprAcquire(P);
+        sprRequire(!xrtFutureDone(Waiting),"queued lease before faulted mutation");
+        Old=sprCall(L[0],Mutation,2);
+    }else{
+        const xbytesview Block[]={XRT_BYTES_LITERAL("BLPOP"),XRT_BYTES_LITERAL("xredis-owned-failover-empty"),XRT_BYTES_LITERAL("0")};
+        Old=sprCall(L[0],Block,3);
+        double Limit=xrtTimer()+5;
+        for(;;){xfuture* F=sprCall(L[1],Clients,2);xredisreplyvalue V=sprValue(F);bool Sent=sprContains(V.Data,Command);xrtFutureDestroy(F);if(Sent)break;sprRequire(xrtTimer()<Limit,"old blocking command reached owned server");xrtSleep(1);}
+        Waiting=sprAcquire(P);
+        sprRequire(!xrtFutureDone(Waiting),"all old leases held while new acquisition waits");
+        puts("READY");
+        fflush(stdout);
+        char Go[16];
+        sprRequire(fgets(Go,sizeof(Go),stdin) && !strcmp(Go,"GO\n"),"owned failover release");
+    }
     if(Refresh){
         xfuture* Live=sprIdentity(L[1],Argv[3]);xrtFutureDestroy(Live);
         sprRequire(!xrtFutureDone(Old) && !xrtFutureDone(Waiting),"old connection and queue still live before refresh");
         sprRequire(xredisSentinelPoolRefresh(P)==XREDIS_ADMISSION_ACCEPTED,"refresh requested");
     }
-    xredislease* New=sprLease(Waiting);xfuture* Current=sprIdentity(New,Argv[4]);const xredisrequestresult* OldResult=sprWait(Old);sprRequire(OldResult->Status!=XREDIS_REQUEST_OK && OldResult->Delivery==XREDIS_MAY_HAVE_EXECUTED,"old sent operation retains uncertainty");xfuture* List=sprCall(New,Clients,2);sprRequire(!sprContains(sprValue(List).Data,Command),"no old blocking command replayed on selected node");xrtFutureDestroy(List);
+    xredislease* New=sprLease(Waiting);
+    xfuture* Current=sprIdentity(New,Argv[4]);
+    const xredisrequestresult* OldResult=sprWait(Old);
+    sprRequire(OldResult->Status!=XREDIS_REQUEST_OK && OldResult->Delivery==XREDIS_MAY_HAVE_EXECUTED,
+        "old sent operation retains uncertainty");
+    if(Loss){
+        sprRequire(OldResult->Status==XREDIS_REQUEST_DISCONNECTED && !OldResult->Reply,
+            "disconnect preserves the lost mutation result");
+        const xbytesview Read[]={XRT_BYTES_LITERAL("GET"),Mutation[1]};
+        xfuture* F=sprCall(New,Read,2);
+        xredisreplyvalue V=sprValue(F);
+        sprRequire(V.Type==XREDIS_REPLY_BULK_STRING && V.Data.Size==1 && V.Data.Data[0]=='1',
+            "promoted node holds one old increment");
+        xrtFutureDestroy(F);
+        F=sprCall(New,Mutation,2);
+        V=sprValue(F);
+        sprRequire(V.Type==XREDIS_REPLY_INTEGER && V.Integer==2,"one explicitly submitted increment after promotion");
+        xrtFutureDestroy(F);
+        puts("REPLY-LOSS old=1 new=2 suppressed=1");
+    }else{
+        xfuture* List=sprCall(New,Clients,2);
+        sprRequire(!sprContains(sprValue(List).Data,Command),"no old blocking command replayed on selected node");
+        xrtFutureDestroy(List);
+    }
     xredissentinelpoolinfo I={0};I.Size=sizeof(I);sprRequire(xredisSentinelPoolInfo(P,&I) && I.Generation==2 && I.Changes==1 && I.Port==(uint16)Next,"whole verified generation replaced");
     if(Rejoin){
+        char Go[16];
         sprRejoinWrite(New,1);
         puts("PROMOTED");
         fflush(stdout);
