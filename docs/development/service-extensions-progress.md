@@ -42851,3 +42851,51 @@ four strict release checks remain open.
 Source and binary identities, raw timer rows and independent
 replay are under C:/XRT-results/service-extensions/
 xcron-wait-d7cf0c14/.
+
+## 2026-12-01 Windows xcron APP owner priority under contention
+
+The private x64 GCC experiment used the stock 6d0e8dce scheduler and
+XRT single headers. All three owners used the same executable and
+normal Windows process priority. Two owners used normal thread
+priority. The third used `THREAD_PRIORITY_ABOVE_NORMAL`. Each owner
+rotated through logical CPUs 1, 9 and 11. The unforced condition ran
+with the host's normal background workload. In the pulse condition,
+a normal-priority contender on each corresponding CPU ran across the
+callback deadline, with dynamic priority boosts disabled for the
+contender. All 144 matched pulse deadlines had contenders covering
+at least the interval from 2 ms before to 4 ms after the target.
+
+Independent replay verified build inputs, priority and affinity,
+all 12 groups, and 884,736 callbacks. Each condition had 144 waves
+of 1,024 callbacks for each of the three owners. A wave's latency is
+the interval from its UTC deadline to its last callback.
+
+| Condition | Normal A P99, ms | Normal B P99, ms | Above normal P99, ms |
+| --- | ---: | ---: | ---: |
+| Unforced | 4.898 | 2.615 | 1.076 |
+| Same-CPU pulse | 9.471 | 9.038 | 1.025 |
+
+With the pulse present, all 144 above-normal waves finished within
+4 ms of their deadline. Neither normal arm completed any wave by
+that time. The paired P99 ratios exceeded the repeatability limits
+in both conditions. Most CPU-time readings were zero at Windows
+accounting granularity. Thread cycle ratios also exceeded the
+repeatability limits, so the experiment does not quantify CPU cost.
+The pulse result isolates a Windows application scheduling policy.
+The library uses the existing wait path and leaves priorities to the
+host. The strict scheduler tail requirement remains open.
+
+The first pilot ran outside the fixture's bounded wait horizon and
+returned before the pulses began. The pilot was repeated with the
+fixture entering the horizon before arming each first pulse. The
+replay checks both affinity markers produced by the executable.
+Source, pilot records, full replay and receipts are under
+C:/XRT-results/service-extensions/xcron-priority-6d0e8dce/.
+
+The eight live endurance prefixes passed independent replay. Redis
+TLS reached 58.75 and 58.76 awake hours on Windows and Ubuntu. The
+replacement Redis TCP runs reached 3,114.77 and 6,289.41 seconds.
+The MQTT TCP and TLS runs on the two hosts reached 7.87 to 7.92
+awake hours. The current xcron single headers passed the generation
+check. All four ordinary maturity checks passed and all four strict
+release checks remain open.
