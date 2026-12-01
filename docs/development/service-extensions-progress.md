@@ -42932,3 +42932,34 @@ Ordinary maturity and generated-header checks passed. Strict release
 remains open, including matched performance and continuous endurance.
 The source archive, compiler receipts, fixture results and replay are
 under C:/XRT-results/service-extensions/xmqtt-paho311-fd9906f2/.
+
+## 2026-12-01 Isolated Ubuntu Redis TCP endurance replacement
+
+The prior Ubuntu TCP observer exited after an observation gap of
+66.294 seconds at 7,255.204 awake seconds. That guest also ran a
+separate validation build during the run. The source-bound terminal
+report was rejected by the release verifier. Its valid prefix
+contained 1,435 windows, 1,677,090 rounds and 7,188.906 awake seconds.
+The prefix and terminal records were captured separately.
+
+A dedicated Ubuntu x64 QEMU/WHPX guest restarted the 259,200-second
+qualification interval with the identical c9b8c9e0 Redis TCP binary,
+Redis 8.0.5 peer, workload and clock observer. The workload is pinned
+to guest CPUs 1, 2 and 3. No unrelated build is scheduled on that
+guest. It passed 2,048 clock samples, a 20-second smoke with 5,069
+verified rounds and command deltas, and a process-loss preflight
+with 1,271 verified rounds before intentional peer retirement.
+
+The first qualifying prefix confirmed the live supervisor, observer,
+workload and peer, their executable hashes and their affinity. It
+passed five journal windows, 6,313 rounds and 25.014 awake seconds.
+Redis TLS remained live at 59.17 and 59.18 awake hours on Windows
+and Ubuntu. The direct Windows TCP run reached 4,622.32 seconds.
+The four MQTT runs reached 8.29 to 8.34 awake hours. All eight
+current prefixes passed replay. None has a qualifying terminal
+report yet.
+
+The failed Ubuntu run is in the `ubuntu/continuous` capture of
+C:/XRT-results/service-extensions/xmqtt-paho311-fd9906f2/. The
+replacement identity, preflight and running evidence are in
+C:/XRT-results/service-extensions/xredis-tcp-isolated-fd9906f2/.
