@@ -5,7 +5,8 @@ from run_redis_role import exchange,send,frame
 
 def sha(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--client',type=Path,action='append',required=True);p.add_argument('--server',type=Path,default=Path(shutil.which('redis-server') or 'redis-server'));p.add_argument('--report',type=Path,required=True);p.add_argument('--port-candidate',type=int,action='append',default=[]);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--client',type=Path,action='append',default=[]);p.add_argument('--ask-stop-client',type=Path,action='append',default=[]);p.add_argument('--server',type=Path,default=Path(shutil.which('redis-server') or 'redis-server'));p.add_argument('--report',type=Path,required=True);p.add_argument('--port-candidate',type=int,action='append',default=[]);a=p.parse_args()
+    if not a.client and not a.ask_stop_client:p.error('supply a route or ASK stop client')
     clients=[x.absolute() for x in a.client];a.server=a.server.absolute();a.report=a.report.absolute();a.report.parent.mkdir(parents=True,exist_ok=True)
     result=dict(complete=False,server_version=subprocess.check_output([str(a.server),'--version'],text=True).strip(),server_sha256=sha(a.server),runner_sha256=sha(__file__),clients={str(x):sha(x) for x in clients},fixtures=[],cases=[],limits=['Owned real plaintext IPv4 Cluster; no real TLS or full authentication/trust matrix in this stage.','Low-level Cluster route controller only; actual SHARDS and an intentional stale snapshot drive automatic MOVED/ASK requests through authorized fixed/maintained shared node pools; persistent node-map cache/automatic refresh remain separate work.'])
     def save():a.report.write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
@@ -59,6 +60,18 @@ def main():
             owned();other=next(p for p in ports if p not in (source,target));runs={x['port']:x['run_id'] for x in result['fixtures']};args=[str(client),str(source),str(target),str(other),runs[source],runs[target],runs[other]];r=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=90)
             row=dict(client=str(client),client_sha256=sha(client),command=args,exit_code=r.returncode,output=r.stdout,expected_native_matrix_cases=36,native_matrix_cases=36 if r.returncode==0 else None);result['cases'].append(row);save();assert r.returncode==0 and '[PASS] real Cluster route: 36 ' in r.stdout,r.stdout
             print(client.name,'native 36-case automatic Cluster route matrix passed',flush=True)
+        for client in a.ask_stop_client:
+            owned()
+            client=client.absolute()
+            other=next(port for port in ports if port not in (source,target))
+            runs={node['port']:node['run_id'] for node in result['fixtures']}
+            args=[str(client),str(source),str(target),str(other),runs[source],runs[target],runs[other]]
+            run=subprocess.run(args,capture_output=True,text=True,timeout=90)
+            row=dict(kind='ask-stop',client=str(client),client_sha256=sha(client),command=args,
+                     exit_code=run.returncode,output=run.stdout+run.stderr)
+            result['cases'].append(row);save()
+            assert run.returncode==0 and '[PASS] real Cluster ASK stop: 8 cases' in run.stdout,row
+            print(client.name,'eight native ASK stop cases passed',flush=True)
         owned();exchange(source,['CLUSTER','SETSLOT',slot,'STABLE']);exchange(target,['CLUSTER','SETSLOT',slot,'STABLE']);result['complete']=True
     except BaseException:result['failure']=traceback.format_exc();raise
     finally:

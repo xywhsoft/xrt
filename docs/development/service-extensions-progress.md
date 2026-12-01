@@ -43330,3 +43330,32 @@ and 39 for xmqtt. Replay outputs are under
 C:/XRT-results/service-extensions/xredis-ask-stop-2ecbad42/host-reboot-endurance/.
 The Windows TLS terminal files are under
 D:/XRT-results/service-extensions/xredis-rekey-endurance-86818d9d/windows/.
+
+## 2026-12-01 xredis drains a stopped ASK on the same pool member
+
+Against Redis 8.0.5 on plaintext TCP, a fixed target pool sent ASKING
+and then issued BLPOP on the importing slot. The probe waited until Redis
+confirmed the block before cancelling the route or observing its original
+deadline. It then queued an ordinary command and fed two binary tokens to
+the blocked list over a separate control connection.
+
+One late pop consumed only the first token. The fixed member discarded
+exactly one late reply and returned MOVED for the ordinary command.
+Its Redis CLIENT ID stayed the same. The retained native stopped result
+preserved the successful ASKING control and the uncertain query result
+through physical pool and engine retirement.
+
+Windows x64 IOCP completed all eight cases. Ubuntu x64 epoll in QEMU/WHPX
+completed eight ordinary and eight ASan/UBSan cases with leak detection.
+Each build covered RESP2/3, ASK alone or MOVED followed by ASK, and
+timeout or cancellation. The first deadline probe let the parent request
+cancellation at expiry before the native worker had published its deadline
+result. The final probe waits for the native deadline before advancing
+the parent, while the cancel arm stops the parent with the request blocked.
+Windows modular Cluster Route and shared ASKING and the single-header
+shared ASKING TLS regression also passed. Generated headers are current.
+Only probes and documentation changed.
+
+The independently replayed results, pinned peer and client build hashes,
+fixture logs and the initial unsuccessful probe are under
+C:/XRT-results/service-extensions/xredis-ask-stop-2ecbad42/.

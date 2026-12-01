@@ -56,3 +56,11 @@ the input topology stays immutable. [Managed Cluster client](cluster_client.md)
 The broader four-library
 performance/upstream/native Linux/mixed-load/fixed-arrival/72h gates remain open.
 See the [runnable example](../examples/cluster_route/README.md).
+
+The real Redis Cluster runner `tests/interop/run_redis_cluster_route.py`
+also accepts `--ask-stop-client PATH`. Build `redis_cluster_ask_stop.c`
+as a single-header consumer with Cluster Route, Pool Shared Connect,
+Tracking, Dial and XRT Thread selected. The runner starts three private
+Redis nodes and supplies their ports and run IDs. The probe verifies
+deadline and cancel handling over RESP2 and RESP3, with current and stale
+topology, through an importing node on plaintext TCP.
