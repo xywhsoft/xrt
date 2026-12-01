@@ -12,8 +12,8 @@ The dated entries below retain the earlier implementation and test evidence.
 | --- | --- | --- |
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
-| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Windows TLS passed the 72-hour checker at 86818d9d. Ubuntu TLS terminal evidence is still open. The current TCP runs were interrupted by a host restart. The earlier 5b886da6 TCP reports passed at their own source revision. |
-| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including reproducible tails under QoS 2 saturation. The host restart interrupted the current TCP/TLS 72-hour campaign. |
+| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Windows TLS passed 72 hours at 86818d9d and the current Windows TLS executable is byte-identical. TCP and TLS have restarted on both platforms from 2e1d65ae. The earlier 5b886da6 TCP reports retain their original source identity. |
+| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. TCP and TLS 72-hour runs have restarted on both platforms from 2e1d65ae. |
 
 Work and verification use D:/GIT/xrt on master.
 
@@ -43359,3 +43359,43 @@ Only probes and documentation changed.
 The independently replayed results, pinned peer and client build hashes,
 fixture logs and the initial unsuccessful probe are under
 C:/XRT-results/service-extensions/xredis-ask-stop-2ecbad42/.
+
+## 2026-12-01 Native Redis and MQTT endurance restarts on master
+
+A fresh 2e1d65ae archive built all eight TCP and TLS workloads.
+Every complete executable matched its corresponding pre-restart
+candidate byte for byte. The Windows Redis TLS executable also
+matched the completed 86818d9d run. Strict replay of the original
+receipt and journal verified 14,492,794 rounds over 72 hours.
+The Ubuntu Redis TLS recovery boot found an empty old mount point
+and no durable terminal report. Its last independently captured
+journal remains the 60.853-hour prefix.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX passed all eight 13-second
+preflights. Each then began a new 259,200-second continuous run.
+The first independent replay checked live process ancestry,
+affinity, binary and receipt hashes, and exact workload ledgers.
+
+| Workload | Windows awake seconds | Ubuntu awake seconds |
+| --- | ---: | ---: |
+| xredis TCP | 140.24 | 125.06 |
+| xredis TLS | 140.25 | 125.07 |
+| xmqtt TCP | 250.33 | 125.05 |
+| xmqtt TLS | 250.48 | 125.20 |
+
+Windows Redis uses distinct loopback forwards to dedicated Redis
+8.0.5 peers. Ubuntu Redis controls its own guest-local peers. MQTT
+runs the client and broker on the respective host. Ubuntu journals
+now live on a dedicated ext4 virtual disk, whose image survives the
+Windows host boot. A new interruption still requires a new
+continuous interval.
+
+Separate MQTT TCP and TLS injections killed the owned broker after
+the observer recorded deliveries. The checker rejected all four
+resulting runs. The injection ledgers recorded 647 and 638
+verified rounds on Windows, and 2,398 and 2,079 on Ubuntu.
+
+Build receipts, source and binary comparisons, fault ledgers and
+verified prefixes are under D:/XRT-results/service-extensions/
+service-endurance-2e1d65ae/. Matched performance, the new terminal
+72-hour audits and strict release remain open.
