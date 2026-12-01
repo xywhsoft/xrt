@@ -10,43 +10,43 @@
   "profiles": [
     {
       "name": "xtp_codec",
-      "system": "xtp",
+      "system": "codec",
       "suite": "xtp_codec",
       "description": "Selected XTP capability with its complete dependency closure; owned and dependency artifacts reported separately"
     },
     {
       "name": "xtp_reader",
-      "system": "xtp",
+      "system": "reader",
       "suite": "xtp_reader",
       "description": "Selected XTP capability with its complete dependency closure; owned and dependency artifacts reported separately"
     },
     {
       "name": "xtp_session",
-      "system": "xtp",
+      "system": "session",
       "suite": "xtp_session",
       "description": "Selected XTP capability with its complete dependency closure; owned and dependency artifacts reported separately"
     },
     {
       "name": "xtp_delivery",
-      "system": "xtp",
+      "system": "session",
       "suite": "xtp_delivery",
       "description": "Selected XTP capability with its complete dependency closure; owned and dependency artifacts reported separately"
     },
     {
       "name": "xtp",
-      "system": "xtp",
+      "system": "session",
       "suite": "xtp",
       "description": "Selected XTP capability with its complete dependency closure; owned and dependency artifacts reported separately"
     },
     {
       "name": "xtp_native",
-      "system": "xtp",
+      "system": "transport",
       "suite": "xtp_native",
       "description": "Selected XTP capability with its complete dependency closure; owned and dependency artifacts reported separately"
     },
     {
       "name": "xtp_xrudp",
-      "system": "xtp",
+      "system": "transport",
       "suite": "xtp_xrudp",
       "description": "Selected XTP capability with its complete dependency closure; owned and dependency artifacts reported separately"
     }

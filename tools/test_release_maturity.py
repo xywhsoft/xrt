@@ -56,24 +56,30 @@ class ReleaseMaturityTest(unittest.TestCase):
 
 
 
-	def test_all_extensions_are_release_complete(self) -> None:
-		"""扩展产品必须独立覆盖源码、测试、单头、文档和发布 profile。"""
+	def test_extension_assets_and_release_states(self) -> None:
+		"""日常检查验证所有资产，严格检查拒绝尚未完成的发布状态。"""
 
 		manifests = sorted((ROOT / "extlibs").glob("*/config/modules.json"))
 		self.assertTrue(manifests, "没有发现扩展产品清单")
 		for manifest in manifests:
-			product = json.loads(manifest.read_text(encoding="utf-8"))["product"]
+			data = json.loads(manifest.read_text(encoding="utf-8"))
+			product = data["product"]
 			with self.subTest(product=product):
-				errors, summary = audit_repository(
-					ROOT,
-					release=True,
-					manifest_path=manifest.relative_to(ROOT),
-				)
+				errors, summary = audit_repository(ROOT, manifest_path=manifest)
 
 				self.assertEqual([], errors)
 				self.assertEqual(product, summary["product"])
 				for covered in ("test_covered", "single_covered", "docs_covered"):
 					self.assertEqual(summary["implementation_modules"], summary[covered])
+				expected = [
+					f"严格发布仍有未完成模块: {module['name']}"
+					for module in data["modules"] if module["state"] == "developing"
+				] + [
+					f"严格发布仍有待定体系: {system['name']}"
+					for system in data["scope"]["systems"] if system["state"] == "review"
+				]
+				release_errors, _ = audit_repository(ROOT, release=True, manifest_path=manifest)
+				self.assertCountEqual(expected, release_errors)
 
 
 

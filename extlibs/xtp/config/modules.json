@@ -14,6 +14,15 @@
   "declaration_marker": "XTP_DECLARATIONS",
   "package_consumer": "extlibs/xtp/tests/package/test_consumer.c",
   "product_root": "extlibs/xtp",
+  "performance_config": "extlibs/xtp/config/performance_profiles.json",
+  "size_config": "extlibs/xtp/config/size_profiles.json",
+  "optional_product_modules": [
+    "xtp_native",
+    "xtp_tcp",
+    "xtp_tls",
+    "xtp_ws",
+    "xtp_xrudp"
+  ],
   "features_guard": "XTP_FEATURES_H",
   "features_header": "extlibs/xtp/include/xtp/features.h",
   "include_dirs": [

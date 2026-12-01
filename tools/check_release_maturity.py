@@ -207,21 +207,25 @@ def _check_profiles(
 		if system["state"] == "retained"
 	}
 
-	def check_system(profile: dict, suites: list[str], kind: str) -> str | None:
+	def check_systems(profile: dict, suites: list[str], kind: str) -> set[str]:
 		"""验证 profile 标签确实触及所属体系的生产源码。"""
 
-		system = profile.get("system")
 		name = profile.get("name")
-		if (system == "all") and ("all" in suites):
-			return None
-		if system not in retained:
-			errors.append(f"{kind} profile {name} 的体系无效: {system}")
-			return None
-		if "all" in suites:
-			return system
+		covers = profile.get("covers", [])
+		if not isinstance(covers, list):
+			errors.append(f"{kind} profile {name} 的 covers 必须是列表")
+			covers = []
+		declared = set()
+		for system in [profile.get("system"), *covers]:
+			if system == "all" and "all" in suites:
+				continue
+			if not isinstance(system, str) or system not in retained:
+				errors.append(f"{kind} profile {name} 的体系无效: {system}")
+			else:
+				declared.add(system)
 		valid_suites = [suite for suite in suites if suite in names]
-		if not valid_suites:
-			return system
+		if not declared or not valid_suites or "all" in suites:
+			return declared
 		closure = dependency_closure(
 			valid_suites,
 			modules,
@@ -234,11 +238,12 @@ def _check_profiles(
 			for root_name in [_source_root(source, product_root, root)]
 			if root_name is not None
 		}
-		if not (roots & systems[system]):
-			errors.append(
-				f"{kind} profile {name} 未覆盖其声明体系: {system}"
-			)
-		return system
+		for system in sorted(declared):
+			if not (roots & systems[system]):
+				errors.append(
+					f"{kind} profile {name} 未覆盖其声明体系: {system}"
+				)
+		return declared
 
 	performance_path = root / manifest.get(
 		"performance_config", "config/performance_profiles.json"
@@ -277,9 +282,7 @@ def _check_profiles(
 					errors.append(
 					f"性能基准 {benchmark_name} 引用了未知模块: {suite}"
 					)
-		system = check_system(profile, profile_suites, "性能")
-		if system is not None:
-			performance_systems.add(system)
+		performance_systems.update(check_systems(profile, profile_suites, "性能"))
 	for system in sorted(retained - performance_systems):
 		errors.append(f"正式体系缺少性能 profile: {system}")
 
@@ -301,9 +304,7 @@ def _check_profiles(
 		for suite in suites:
 			if suite and suite != "all" and suite not in names:
 				errors.append(f"体积 profile {name} 引用了未知模块: {suite}")
-		system = check_system(profile, suites, "体积")
-		if system is not None:
-			size_systems.add(system)
+		size_systems.update(check_systems(profile, suites, "体积"))
 	for system in sorted(retained - size_systems):
 		errors.append(f"正式体系缺少体积 profile: {system}")
 

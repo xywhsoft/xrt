@@ -21,6 +21,7 @@
     {
       "name": "xtp_local",
       "system": "session",
+      "covers": ["codec", "reader", "transport"],
       "description": "Synchronous in-process four-shape RPC echo; capacity test, no network or HTTP parity",
       "benchmarks": [
         {
