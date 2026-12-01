@@ -43849,3 +43849,37 @@ also passed fresh replay. They covered 11,209–11,223 seconds for Redis and
 4,219–4,228 seconds for MQTT. The archived failures, new live journals and
 verification scripts are under D:/XRT-results/service-extensions/
 windows-service-tcp-recovery-717dbb29/ and the earlier campaign roots.
+
+## 2026-12-02 Redis and MQTT mixed workloads record timeout context
+
+The probe executables now retain the failing operation in stderr. Redis
+records the round, batch lane, typed outcome and relevant pool, reconnect
+or dedicated client counters. MQTT identifies CONNECT, SUBSCRIBE and
+DISCONNECT waits by client and round, records the Future state and client
+counters, and preserves typed subscription or disconnect outcomes when
+available. The workload and deadline values are unchanged. Stdout keeps
+the same journal records and retirement checks.
+
+The 8556e02e archive with the two probe changes passed the TCP mixed-load
+smoke on Windows x64 and Ubuntu x64 QEMU/WHPX, and both TLS probes passed
+on Windows. Independent replay confirmed the six smoke journals against
+their binaries and input fingerprints. The probe checker passed 12 tests.
+The Ubuntu guest exceeded its first two SSH startup waits. Qualification
+resumed on the same identified instance when SSH was ready.
+
+A loopback broker withheld CONNACK and then withheld SUBACK in separate
+tests on both platforms. Each recorded the expected phase and publisher
+state. The Windows SUBACK case also returned a typed timeout with an
+identifier and 25 accepted bytes. After a successful Redis window, the
+private Redis 8.0.5 peer paused commands for 3.5 seconds. The probes
+captured `TIMEOUT` and `MAY_HAVE_EXECUTED` with pool state for a Windows
+PUBLISH and an Ubuntu batch SET. The original Windows TCP failures remain
+open for root-cause investigation.
+
+All eight previously launched endurance profiles passed fresh live replay.
+The two replacement Windows TCP journals each exceeded 937 awake seconds.
+The continuing Redis profiles reached approximately 12,122–12,129 seconds
+and the MQTT profiles reached 5,128–5,133 seconds. The qualification used
+private fixture endpoints and left the active endurance binaries and
+clocks in place. Archive, receipts and captured output are under
+D:/XRT-results/service-extensions/mixed-timeout-diagnostics-8556e02e/.

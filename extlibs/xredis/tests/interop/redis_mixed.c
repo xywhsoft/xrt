@@ -39,19 +39,61 @@ static uint64 argument(const char* Text, uint64 Min, uint64 Max)
 	return (uint64)Value;
 }
 
-static const void* waitResult(xfuture* Future)
+typedef struct mixedoperation {
+	const char* Phase;
+	uint64 Round;
+	size_t Lane;
+	xredispool* Pool;
+	xredisclient* Client;
+} mixedoperation;
+
+static void describeOperation(const mixedoperation* Operation)
 {
-	require(Future != NULL && xrtFutureWaitFor(Future, DEADLINE_MS + 1000) == XWAIT_OK, "Future deadline");
-	const void* Value = xrtFutureValue(Future);
-	require(Value != NULL, "missing Future value");
+	fprintf(stderr, "Redis mixed operation: phase=%s round=%" PRIu64 " lane=%zu\n",
+		Operation->Phase, Operation->Round, Operation->Lane);
+	if (Operation->Pool) {
+		xredispoolinfo Pool = {.Size = sizeof(Pool)};
+		if (xredisPoolInfo(Operation->Pool, &Pool))
+			fprintf(stderr, "Redis mixed pool: state=%d live=%zu idle=%zu pending=%zu requests=%" PRIu64
+				" command_bytes=%" PRIu64 " retired=%" PRIu64 "\n",
+				(int)Pool.State, Pool.Live, Pool.Idle, Pool.Pending, Pool.Requests, Pool.CommandBytes, Pool.Retired);
+		xredispoolconnectinfo Connect = {.Size = sizeof(Connect)};
+		if (xredisPoolConnectInfo(Operation->Pool, &Connect))
+			fprintf(stderr, "Redis mixed connector: connecting=%zu waiting=%zu attempts=%" PRIu64
+				" failures=%" PRIu64 " connected=%" PRIu64 " last_failure=%d\n",
+				Connect.Connecting, Connect.Waiting, Connect.Attempts, Connect.Failures, Connect.Connected,
+				(int)Connect.LastFailure);
+	}
+	if (Operation->Client) {
+		xredisclientinfo Client = {.Size = sizeof(Client)};
+		if (xredisClientInfo(Operation->Client, &Client))
+			fprintf(stderr, "Redis mixed client: state=%d ready=%u close_status=%d requests=%zu pushes=%zu"
+				" accepted=%" PRIu64 " completed=%" PRIu64 " discarded_replies=%" PRIu64 "\n",
+				(int)Client.State, (unsigned)Client.Ready, (int)Client.CloseStatus, Client.Requests, Client.Pushes,
+				Client.Accepted, Client.Completed, Client.DiscardedReplies);
+	}
+}
+
+static const void* waitResult(xfuture* Future, const mixedoperation* Operation)
+{
+	xwaitresult Wait = Future ? xrtFutureWaitFor(Future, DEADLINE_MS + 1000) : XWAIT_ERROR;
+	const void* Value = Wait == XWAIT_OK ? xrtFutureValue(Future) : NULL;
+	if (!Value) {
+		fprintf(stderr, "Redis mixed wait: wait=%d future_state=%d\n", (int)Wait,
+			Future ? (int)xrtFutureState(Future) : -1);
+		describeOperation(Operation);
+		require(false, Wait == XWAIT_OK ? "missing Future value" : "Future wait failed");
+	}
 	return Value;
 }
 
-static xredisreplyvalue resultRoot(const xredisrequestresult* Result)
+static xredisreplyvalue resultRoot(const xredisrequestresult* Result, const mixedoperation* Operation)
 {
-	if (Result->Status != XREDIS_REQUEST_OK || Result->Delivery != XREDIS_REPLIED)
+	if (Result->Status != XREDIS_REQUEST_OK || Result->Delivery != XREDIS_REPLIED) {
 		fprintf(stderr, "request status=%d delivery=%d\n", (int)Result->Status, (int)Result->Delivery);
-	require(Result->Status == XREDIS_REQUEST_OK && Result->Delivery == XREDIS_REPLIED, "request failed");
+		describeOperation(Operation);
+		require(false, "request failed");
+	}
 	xredisreplyinfo Info = {.Size = sizeof(Info)};
 	xredisreplyvalue Root;
 	require(xredisReplyInfo(Result->Reply, &Info) && xredisReplyGet(Result->Reply, Info.Root, &Root), "missing reply root");
@@ -89,7 +131,8 @@ static xredisclient* connectDedicated(xnetengine* Engine, const mixedendpoint* E
 	require(redisProbeConnect(&Endpoint->Tls, Engine, &Endpoint->Address, Affinity, NULL, &Client),
 		"dedicated client connect");
 	xfuture* Ready = xredisClientReady(Client);
-	const xredisreadyresult* Result = waitResult(Ready);
+	mixedoperation Operation = {.Phase = "dedicated-ready", .Lane = (size_t)Affinity, .Client = Client};
+	const xredisreadyresult* Result = waitResult(Ready, &Operation);
 	require(Result->Status == XREDIS_READY_OK && Result->Protocol == XREDIS_RESP3, "dedicated HELLO 3");
 	xrtFutureDestroy(Ready);
 	return Client;
@@ -108,7 +151,7 @@ static void closeClient(xredisclient* Client)
 	xredisClientRelease(Client);
 }
 
-static void batch(xredispool* Pool, const xbytesview* Keys, const xbytesview* Values, bool Write)
+static void batch(xredispool* Pool, const xbytesview* Keys, const xbytesview* Values, bool Write, uint64 Round)
 {
 	xfuture* Futures[BATCH] = {0};
 	const xbytesview Set = XRT_BYTES_LITERAL("SET"), Get = XRT_BYTES_LITERAL("GET");
@@ -117,21 +160,24 @@ static void batch(xredispool* Pool, const xbytesview* Keys, const xbytesview* Va
 		require(xredisSharedPoolCallAsync(Pool, Args, Write ? 3 : 2, DEADLINE_MS, &Futures[Index]) ==
 			XREDIS_ADMISSION_ACCEPTED, "batch admission");
 	}
+	mixedoperation Operation = {.Phase = Write ? "batch-set" : "batch-get", .Round = Round, .Pool = Pool};
 	for (size_t Index = 0; Index < BATCH; ++Index) {
-		xredisreplyvalue Root = resultRoot(waitResult(Futures[Index]));
+		Operation.Lane = Index;
+		xredisreplyvalue Root = resultRoot(waitResult(Futures[Index], &Operation), &Operation);
 		if (Write) verifySet(Root);
 		else verifyValue(Root, Values[Index]);
 		xrtFutureDestroy(Futures[Index]);
 	}
 }
 
-static void trackingRound(xredispool* Pool, xredisclient* Tracking, xbytesview Key, xbytesview Old, xbytesview New)
+static void trackingRound(xredispool* Pool, xredisclient* Tracking, xbytesview Key, xbytesview Old, xbytesview New, uint64 Round)
 {
 	xbytesview Read[] = {XRT_BYTES_LITERAL("GET"), Key};
 	xfuture* Future = NULL;
 	require(xredisClientTrackingCall(Tracking, Read, 2, DEADLINE_MS, &Future) == XREDIS_ADMISSION_ACCEPTED, "tracking GET admission");
-	const xredistrackingresult* Observed = waitResult(Future);
-	verifyValue(resultRoot(&Observed->Request), Old);
+	mixedoperation Get = {.Phase = "tracking-get", .Round = Round, .Client = Tracking};
+	const xredistrackingresult* Observed = waitResult(Future, &Get);
+	verifyValue(resultRoot(&Observed->Request, &Get), Old);
 	uint64 Sequence = Observed->Sequence;
 	require(Sequence != 0, "missing observed receive sequence");
 	xrtFutureDestroy(Future);
@@ -139,7 +185,8 @@ static void trackingRound(xredispool* Pool, xredisclient* Tracking, xbytesview K
 	xbytesview Write[] = {XRT_BYTES_LITERAL("SET"), Key, New};
 	Future = NULL;
 	require(xredisSharedPoolCall(Pool, Write, 3, DEADLINE_MS, &Future) == XREDIS_ADMISSION_ACCEPTED, "tracking SET admission");
-	verifySet(resultRoot(waitResult(Future)));
+	mixedoperation Set = {.Phase = "tracking-set", .Round = Round, .Pool = Pool};
+	verifySet(resultRoot(waitResult(Future, &Set), &Set));
 	xrtFutureDestroy(Future);
 
 	xredistrackingpush Push;
@@ -156,7 +203,7 @@ static void trackingRound(xredispool* Pool, xredisclient* Tracking, xbytesview K
 	xredisReplyRelease(Push.Reply);
 }
 
-static void publication(xredispool* Pool, xredisclient* Subscriber, xbytesview Payload)
+static void publication(xredispool* Pool, xredisclient* Subscriber, xbytesview Payload, uint64 Round)
 {
 	xfuture* Notification = NULL;
 	require(xredisSubscriberReadable(Subscriber, &Notification) == XREDIS_ADMISSION_ACCEPTED &&
@@ -164,7 +211,8 @@ static void publication(xredispool* Pool, xredisclient* Subscriber, xbytesview P
 	xbytesview Args[] = {XRT_BYTES_LITERAL("PUBLISH"), Channel, Payload};
 	xfuture* Future = NULL;
 	require(xredisSharedPoolCall(Pool, Args, 3, DEADLINE_MS, &Future) == XREDIS_ADMISSION_ACCEPTED, "publish admission");
-	xredisreplyvalue Root = resultRoot(waitResult(Future));
+	mixedoperation Publish = {.Phase = "publish", .Round = Round, .Pool = Pool};
+	xredisreplyvalue Root = resultRoot(waitResult(Future, &Publish), &Publish);
 	require(Root.Type == XREDIS_REPLY_INTEGER && Root.Integer == 1, "one live recipient");
 	xrtFutureDestroy(Future);
 	require(xrtFutureWaitFor(Notification, DEADLINE_MS) == XWAIT_OK, "subscriber notification deadline");
@@ -246,14 +294,16 @@ int main(int Argc, char** Argv)
 	xfuture* Setup = NULL;
 	require(xredisClientTrackingConfigureAsync(Tracking, &TrackingConfig, DEADLINE_MS, &Setup) ==
 		XREDIS_ADMISSION_ACCEPTED, "enable tracking");
-	const xredistrackingresult* Tracked = waitResult(Setup);
-	verifySet(resultRoot(&Tracked->Request));
+	mixedoperation Track = {.Phase = "enable-tracking", .Client = Tracking};
+	const xredistrackingresult* Tracked = waitResult(Setup, &Track);
+	verifySet(resultRoot(&Tracked->Request, &Track));
 	xrtFutureDestroy(Setup);
 	Setup = NULL;
 	require(xredisSubscriberStart(Subscriber, NULL) == XREDIS_ADMISSION_ACCEPTED &&
 		xredisSubscriberCommand(Subscriber, XREDIS_PUBSUB_CMD_SUBSCRIBE, &Channel, 1, DEADLINE_MS, &Setup) ==
 			XREDIS_ADMISSION_ACCEPTED, "subscribe");
-	const xredissubscriberresult* Subscribed = waitResult(Setup);
+	mixedoperation Subscribe = {.Phase = "subscribe", .Client = Subscriber};
+	const xredissubscriberresult* Subscribed = waitResult(Setup, &Subscribe);
 	require(Subscribed->Request.Status == XREDIS_REQUEST_OK && Subscribed->Request.Delivery == XREDIS_REPLIED && Subscribed->Acknowledged == 1 &&
 		Subscribed->Subscriptions == 1, "subscription confirmed");
 	xrtFutureDestroy(Setup);
@@ -280,10 +330,10 @@ int main(int Argc, char** Argv)
 		memcpy(Updated, Data[Track], Bytes);
 		Updated[Bytes - 1] ^= 0xff;
 		xbytesview Value = {Updated, Bytes};
-		batch(Pool, Keys, Values, true);
-		batch(Pool, Keys, Values, false);
-		trackingRound(Pool, Tracking, Keys[Track], Values[Track], Value);
-		publication(Pool, Subscriber, Value);
+		batch(Pool, Keys, Values, true, Rounds);
+		batch(Pool, Keys, Values, false, Rounds);
+		trackingRound(Pool, Tracking, Keys[Track], Values[Track], Value, Rounds);
+		publication(Pool, Subscriber, Value, Rounds);
 		++Rounds;
 		Now = xrtTimer();
 		require(Count < SAMPLES, "bounded latency window");

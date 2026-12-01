@@ -49,11 +49,29 @@ static double cpuSeconds(void)
 #endif
 }
 
-static const void* result(xfuture* Future)
+static void describeClient(xmqttclient* Client, const char* Phase, const char* Id, uint64 Round)
 {
-	require(Future && xrtFutureWaitFor(Future, DEADLINE) == XWAIT_OK, "future deadline");
-	const void* Value = xrtFutureValue(Future);
-	require(Value != NULL, "terminal result absent");
+	fprintf(stderr, "MQTT mixed operation: phase=%s client=%s round=%" PRIu64 "\n", Phase, Id, Round);
+	xmqttclientinfo Info;
+	if (xmqttClientInfo(Client, &Info))
+		fprintf(stderr, "MQTT mixed client: state=%d ready=%u close_status=%d server_reason=0x%02x"
+			" requests=%zu outgoing_bytes=%zu startup_bytes=%zu messages=%zu accepted=%" PRIu64
+			" completed=%" PRIu64 " pings=%" PRIu64 " pongs=%" PRIu64 "\n",
+			(int)Info.State, (unsigned)Info.Ready, (int)Info.CloseStatus, (unsigned)Info.ServerReason,
+			Info.Requests, Info.OutgoingBytes, Info.StartupBytes, Info.Messages, Info.Accepted, Info.Completed,
+			Info.Pings, Info.Pongs);
+}
+
+static const void* result(xmqttclient* Client, xfuture* Future, const char* Phase, const char* Id, uint64 Round)
+{
+	xwaitresult Wait = Future ? xrtFutureWaitFor(Future, DEADLINE) : XWAIT_ERROR;
+	const void* Value = Wait == XWAIT_OK ? xrtFutureValue(Future) : NULL;
+	if (!Value) {
+		fprintf(stderr, "MQTT mixed wait: wait=%d future_state=%d\n", (int)Wait,
+			Future ? (int)xrtFutureState(Future) : -1);
+		describeClient(Client, Phase, Id, Round);
+		require(false, Wait == XWAIT_OK ? "terminal result absent" : "future wait failed");
+	}
 	return Value;
 }
 
@@ -68,7 +86,7 @@ static void printCauses(const char* Phase, const xerror* Cause)
 	}
 }
 
-static xmqttclient* connectClient(xnetengine* Engine, const xnetaddr* Address, const char* Id, unsigned Worker)
+static xmqttclient* connectClient(xnetengine* Engine, const xnetaddr* Address, const char* Id, unsigned Worker, uint64 Round)
 {
 	xmqttclientconfig Config;
 	require(xmqttClientConfigInit(&Config), "client defaults");
@@ -85,12 +103,13 @@ static xmqttclient* connectClient(xnetengine* Engine, const xnetaddr* Address, c
 	require(xmqttClientConnect(Engine, Address, Worker, &Config, &Packet, &Client), "client connect");
 #endif
 	xfuture* Ready = xmqttClientReady(Client);
-	const xmqttreadyresult* Outcome = result(Ready);
+	const xmqttreadyresult* Outcome = result(Client, Ready, "connect", Id, Round);
 	if (Outcome->Status != XMQTT_STATUS_OK || !Outcome->Negotiated.Accepted ||
 		Outcome->Negotiated.SessionPresent) {
 		fprintf(stderr, "MQTT mixed readiness: client=%s status=%d reason=0x%02x accepted=%u session_present=%u connack=%u\n",
 			Id, (int)Outcome->Status, (unsigned)Outcome->Reason, (unsigned)Outcome->Negotiated.Accepted,
 			(unsigned)Outcome->Negotiated.SessionPresent, (unsigned)(Outcome->Connack != NULL));
+		describeClient(Client, "connect", Id, Round);
 		printCauses("readiness", Outcome->Cause);
 		require(false, "fresh MQTT 5 CONNACK");
 	}
@@ -98,7 +117,7 @@ static xmqttclient* connectClient(xnetengine* Engine, const xnetaddr* Address, c
 	return Client;
 }
 
-static void subscribe(xmqttclient* Client, xstrview Filter, uint8 Options)
+static void subscribe(xmqttclient* Client, xstrview Filter, uint8 Options, const char* Id, uint64 Round)
 {
 	xmqttsubscription Subscription = {Filter, Options};
 	xmqttpacket Packet;
@@ -106,19 +125,33 @@ static void subscribe(xmqttclient* Client, xstrview Filter, uint8 Options)
 	Packet.Body.Topics = (xmqttsubscriptionlist){&Subscription, 1};
 	xfuture* Future = NULL;
 	require(xmqttClientSubscribeAsync(Client, &Packet, DEADLINE, &Future) == XMQTT_ADMISSION_ACCEPTED, "subscribe admission");
-	const xmqttsubscriptionresult* Outcome = result(Future);
-	require(Outcome->Status == XMQTT_STATUS_OK && Outcome->Acknowledged && Outcome->Requested == 1 &&
-		Outcome->Granted == 1 && !Outcome->Rejected, "subscription grant");
+	const xmqttsubscriptionresult* Outcome = result(Client, Future, "subscribe", Id, Round);
+	if (Outcome->Status != XMQTT_STATUS_OK || !Outcome->Acknowledged || Outcome->Requested != 1 ||
+		Outcome->Granted != 1 || Outcome->Rejected) {
+		fprintf(stderr, "MQTT mixed subscription result: status=%d identifier=%u accepted_bytes=%zu acknowledged=%u"
+			" requested=%zu granted=%zu rejected=%zu\n", (int)Outcome->Status, (unsigned)Outcome->Identifier,
+			Outcome->AcceptedBytes, (unsigned)Outcome->Acknowledged, Outcome->Requested, Outcome->Granted, Outcome->Rejected);
+		describeClient(Client, "subscribe", Id, Round);
+		printCauses("subscribe", Outcome->Cause);
+		require(false, "subscription grant");
+	}
 	xrtFutureDestroy(Future);
 }
 
-static void retire(xmqttclient* Client, uint64 Received)
+static void retire(xmqttclient* Client, uint64 Received, const char* Id, uint64 Round)
 {
 	xmqttclientinfo Info;
 	require(xmqttClientInfo(Client, &Info) && Info.Received == Received && !Info.Messages, "client delivery retirement ledger");
 	xfuture* Closed = NULL;
-	require(xmqttClientDisconnectAsync(Client, NULL, DEADLINE, &Closed) == XMQTT_ADMISSION_ACCEPTED &&
-		((const xmqttwriteresult*)result(Closed))->Status == XMQTT_STATUS_OK, "graceful disconnect");
+	require(xmqttClientDisconnectAsync(Client, NULL, DEADLINE, &Closed) == XMQTT_ADMISSION_ACCEPTED, "disconnect admission");
+	const xmqttwriteresult* Outcome = result(Client, Closed, "disconnect", Id, Round);
+	if (Outcome->Status != XMQTT_STATUS_OK) {
+		fprintf(stderr, "MQTT mixed disconnect result: status=%d delivery=%d accepted_bytes=%zu\n",
+			(int)Outcome->Status, (int)Outcome->Delivery, Outcome->AcceptedBytes);
+		describeClient(Client, "disconnect", Id, Round);
+		printCauses("disconnect", Outcome->Cause);
+		require(false, "graceful disconnect");
+	}
 	xrtFutureDestroy(Closed);
 	require(xmqttClientWaitFor(Client, DEADLINE) == XWAIT_OK && xmqttClientInfo(Client, &Info) &&
 		!Info.Requests && !Info.OutgoingBytes && !Info.StartupBytes && !Info.Messages &&
@@ -218,8 +251,9 @@ static void replay(xnetengine* Engine, const xnetaddr* Address, xmqttclient* Pub
 	unsigned char Data[32];
 	payload(Data, sizeof(Data), Sequence, BURST);
 	published(publish(Publisher, Retained, (xbytesview){Data, sizeof(Data)}, 1, true), 1, "retain", Sequence, BURST);
-	xmqttclient* Client = connectClient(Engine, Address, "soak-replay", 1);
-	subscribe(Client, Retained, 1);
+	const char* Id = "soak-replay";
+	xmqttclient* Client = connectClient(Engine, Address, Id, 1, Sequence);
+	subscribe(Client, Retained, 1, Id, Sequence);
 	xmqttmessage* Message = NULL;
 	uint64 Deadline = xbenchNowNs() + 5 * Ns;
 	while (!xmqttClientTakeMessage(Client, &Message)) {
@@ -228,7 +262,7 @@ static void replay(xnetengine* Engine, const xnetaddr* Address, xmqttclient* Pub
 	}
 	delivery(xmqttMessagePacket(Message), Retained, Data, sizeof(Data), 1, true);
 	xmqttMessageRelease(Message);
-	retire(Client, 1);
+	retire(Client, 1, Id, Sequence);
 }
 
 static int compare(const void* Left, const void* Right)
@@ -262,10 +296,10 @@ static int load(unsigned Port, unsigned Seconds, unsigned Pause)
 	require(xrtNetAddrLoopback(&Address, XNET_FAMILY_IPV4, (uint16)Port), "broker address");
 	static const char* const Ids[CLIENTS] = {"soak-publisher", "soak-direct", "soak-shared-a", "soak-shared-b"};
 	xmqttclient* Client[CLIENTS];
-	for (unsigned Index = 0; Index < CLIENTS; ++Index) Client[Index] = connectClient(Engine, &Address, Ids[Index], Index % 2);
-	subscribe(Client[0], DirectFilter, 6); /* QoS 2, No Local. */
-	subscribe(Client[DIRECT], DirectMultiLevelFilter, 2);
-	for (unsigned Index = 0; Index < MEMBERS; ++Index) subscribe(Client[2 + Index], SharedFilter, 2);
+	for (unsigned Index = 0; Index < CLIENTS; ++Index) Client[Index] = connectClient(Engine, &Address, Ids[Index], Index % 2, 0);
+	subscribe(Client[0], DirectFilter, 6, Ids[0], 0); /* QoS 2, No Local. */
+	subscribe(Client[DIRECT], DirectMultiLevelFilter, 2, Ids[DIRECT], 0);
+	for (unsigned Index = 0; Index < MEMBERS; ++Index) subscribe(Client[2 + Index], SharedFilter, 2, Ids[2 + Index], 0);
 	uint64 Rounds = 0, Replays = 0, SharedCount[MEMBERS] = {0};
 	size_t Count = 0;
 	double Samples[SAMPLE_LIMIT], Cpu = cpuSeconds();
@@ -291,9 +325,9 @@ static int load(unsigned Port, unsigned Seconds, unsigned Pause)
 	}
 	if (Count) tick(Rounds, Replays, SharedCount, (double)(Now - Start) / Ns, cpuSeconds() - Cpu, Samples, Count);
 	published(publish(Client[0], Retained, (xbytesview){NULL, 0}, 1, true), 1, "clear-retained", Rounds, BURST);
-	retire(Client[0], 0);
-	retire(Client[DIRECT], 3 * Rounds);
-	for (unsigned Index = 0; Index < MEMBERS; ++Index) retire(Client[2 + Index], SharedCount[Index]);
+	retire(Client[0], 0, Ids[0], Rounds);
+	retire(Client[DIRECT], 3 * Rounds, Ids[DIRECT], Rounds);
+	for (unsigned Index = 0; Index < MEMBERS; ++Index) retire(Client[2 + Index], SharedCount[Index], Ids[2 + Index], Rounds);
 	require(xrtNetEngineStop(Engine) && xrtNetEngineDestroy(Engine), "client engine retirement");
 	printf("{\"complete\":true,\"rounds\":%" PRIu64 ",\"replays\":%" PRIu64 ",\"deliveries\":%" PRIu64
 		",\"seconds\":%.6f}\n", Rounds, Replays, Rounds * BURST + Replays, (double)(Now - Start) / Ns);
