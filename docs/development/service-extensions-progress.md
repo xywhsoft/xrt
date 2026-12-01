@@ -13,7 +13,7 @@ The dated entries below retain the earlier implementation and test evidence.
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
 | xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The Windows TLS result at 86818d9d retains its 72-hour qualification. Current TCP and TLS qualification on both platforms uses 91300e13. Older results retain their source and binary identities. |
-| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. TCP and TLS 72-hour runs on both platforms use the PUBREL replay fix at f86b22ca. |
+| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. Current TCP and TLS 72-hour qualification on both platforms uses the 97e03342 snapshot with the PUBREL replay fix and timeout diagnostics. |
 
 Work and verification use D:/GIT/xrt on master.
 
@@ -43950,3 +43950,47 @@ Windows TLS and both Ubuntu profiles.
 
 Source, receipts, smoke and live proofs and superseded journals are under
 C:/XRT-results/service-extensions/xredis-endurance-91300e13/.
+
+## 2026-12-02 xmqtt starts current Windows and Ubuntu TCP and TLS endurance
+
+All four mixed MQTT client and broker probes were built from the
+checksum-verified 97e03342 archive. The compiler-reported inputs differed
+from f86b22ca in `single/xrt.h` and `mqtt_mixed.c`. The latter includes
+the timeout diagnostics from 4dd22cda. The xmqtt production single
+header is unchanged and retains the PUBREL replay fix. The compiler
+versions match the preceding runs and all four binary hashes changed.
+
+Windows TCP and TLS completed 166 and 114 rounds in the independent
+13-second smoke replay. Ubuntu x64 QEMU/WHPX TCP and TLS completed
+704 and 577. Separate broker termination runs verified 100 and 88
+rounds on Windows and 607 and 400 on Ubuntu before injection. Each
+reported a broker kill and was refused by strict replay.
+
+All four 259,200-second runs started after smoke replay. Live replay
+checked the process trees, affinities, binary digests and journals
+at 31–70 awake seconds. Windows uses the test directory on C:. Ubuntu
+uses the ext4 test volume and guest CPUs 2 and 3, with compilation
+isolated to guest CPUs 4 and 5.
+
+When the older runs were collected, both Windows observers had already
+exited with ENOSPC on D:. Their final reports were empty. The preserved
+raw journals independently replay to 4,232 awake seconds for TCP and
+8,486 for TLS. The original exit records and write errors are retained.
+The controller verified the two live f86b22ca Ubuntu process trees
+before retiring their observers. The cancelled Ubuntu runs replay
+through 9,489 and 9,545 awake seconds. Strict replay rejects all four
+older terminal results.
+
+During the build, master advanced to fc888c3a. Its binary64 table
+change is outside the enabled feature set of these probes. Preprocessing
+checks on both hosts produced byte-identical TCP inputs. The TLS
+comparison found only four discarded source-line constants in the
+arena trace macros. The archived receipts still record 97e03342 and
+its exact binary hashes.
+
+After the old observers exited, a second live replay confirmed all
+four current MQTT profiles at 1,414–1,436 awake seconds. All four
+xredis profiles at 91300e13 replayed at 2,570–2,580 awake seconds.
+The 72-hour and strict release gates remain open. Archive, receipt,
+smoke, fault, live and historically incomplete evidence is under
+C:/XRT-results/service-extensions/xmqtt-endurance-97e03342/.
