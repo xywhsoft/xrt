@@ -1203,7 +1203,6 @@ XRT_API size_t xrtNetBufConsume(xnetbuf* pBuffer, size_t iSize)
 		if ( iRemaining < iReadable ) {
 			pBlock->Begin += iRemaining;
 			pBuffer->Size -= iRemaining;
-			iRemaining = 0;
 			break;
 		}
 		iRemaining -= iReadable;

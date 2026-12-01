@@ -82074,7 +82074,6 @@ XRT_API size_t xrtNetBufConsume(xnetbuf* pBuffer, size_t iSize)
 		if ( iRemaining < iReadable ) {
 			pBlock->Begin += iRemaining;
 			pBuffer->Size -= iRemaining;
-			iRemaining = 0;
 			break;
 		}
 		iRemaining -= iReadable;
@@ -249024,6 +249023,9 @@ bool __xrtTlsRecordChaChaOpen(
 #define XRT_ONCE_RUNNING 1
 #define XRT_ONCE_COMPLETE 2
 
+#if !defined(__TINYC__) && (defined(__GNUC__) || defined(__clang__))
+	#define XRT_INTERNAL_ONCE_ATOMICS
+#endif
 
 
 /* Once 的内部布局保留初始化状态和递归检测所需的线程标识。 */
@@ -249050,7 +249052,9 @@ static pthread_mutex_t __xrtOnceAtomicLock = PTHREAD_MUTEX_INITIALIZER;
 /* 原子读取 Once 状态。 */
 static int32 __xrtOnceLoad(const volatile int32* pState)
 {
-	#if defined(_WIN32) || defined(_WIN64)
+	#if defined(XRT_INTERNAL_ONCE_ATOMICS)
+		return __atomic_load_n(pState, __ATOMIC_ACQUIRE);
+	#elif defined(_WIN32) || defined(_WIN64)
 		return (int32)InterlockedCompareExchange((volatile LONG*)pState, 0, 0);
 	#elif defined(__TINYC__)
 		int32 iState;
@@ -249112,7 +249116,11 @@ static void __xrtOnceOwnerStore(volatile uint64* pOwner, uint64 iOwner)
 /* 尝试把 Once 从待处理状态切换为运行状态。 */
 static bool __xrtOnceStart(volatile int32* pState)
 {
-	#if defined(_WIN32) || defined(_WIN64)
+	#if defined(XRT_INTERNAL_ONCE_ATOMICS)
+		int32 iExpected = XRT_ONCE_PENDING;
+		return __atomic_compare_exchange_n(pState, &iExpected, XRT_ONCE_RUNNING,
+			false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+	#elif defined(_WIN32) || defined(_WIN64)
 		return InterlockedCompareExchange(
 			(volatile LONG*)pState,
 			XRT_ONCE_RUNNING,
@@ -249142,7 +249150,9 @@ static bool __xrtOnceStart(volatile int32* pState)
 /* 发布初始化的完成或失败状态。 */
 static void __xrtOnceFinish(volatile int32* pState, int32 iState)
 {
-	#if defined(_WIN32) || defined(_WIN64)
+	#if defined(XRT_INTERNAL_ONCE_ATOMICS)
+		__atomic_store_n(pState, iState, __ATOMIC_RELEASE);
+	#elif defined(_WIN32) || defined(_WIN64)
 		(void)InterlockedExchange((volatile LONG*)pState, (LONG)iState);
 	#elif defined(__TINYC__)
 		(void)pthread_mutex_lock(&__xrtOnceAtomicLock);
@@ -249227,6 +249237,7 @@ XRT_API bool xrtOnce(xonce* pOnce, xonceproc pProc, ptr pData)
 	}
 }
 
+#undef XRT_INTERNAL_ONCE_ATOMICS
 #endif
 #endif
 
@@ -292731,7 +292742,6 @@ bool __xrtRootNativeRemove(xrootnative Parent,
 	int iDirResult;
 	int iDirCode;
 
-	iFileResult = -1;
 	iFileCode = ENOTDIR;
 	if ( !bDirectoryOnly ) {
 		do {

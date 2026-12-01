@@ -346,7 +346,6 @@ bool __xrtRootNativeRemove(xrootnative Parent,
 	int iDirResult;
 	int iDirCode;
 
-	iFileResult = -1;
 	iFileCode = ENOTDIR;
 	if ( !bDirectoryOnly ) {
 		do {
