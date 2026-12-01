@@ -43144,3 +43144,50 @@ Redis TLS around 60 awake hours, Redis TCP at 7,516.79 seconds on
 Windows and 2,931.17 seconds on Ubuntu, and MQTT at 9.09 to 9.14
 awake hours. The frozen inputs and results are under
 C:/XRT-results/service-extensions/xredis-lifecycle-0e9f0e88/.
+
+## 2026-12-01 xredis compares queued TCP sends at 36,000 offers/s
+
+The isolated c71c1659 comparison reran the bounded eight-request send
+candidate with the Windows loopback QEMU port mapping. Ubuntu epoll
+used guest-local loopback. Both used the same verified Redis 8.0.5
+process and Hiredis 1.3.0 archive. Windows client CPUs were 3 and 8,
+and the guest used Windows CPUs 7 and 10. The Ubuntu observer and
+worker used guest CPUs 0 and 1, with Redis pinned to guest CPU 1.
+The two host campaigns ran in sequence. The Linux build produced
+its Hiredis archive from the pinned source.
+
+Each host and arrival schedule used eight balanced rotations with
+two identical xredis controls, the candidate and Hiredis. Each
+trial scheduled 72,000 mixed RESP3 GET/SET offers on eight connections
+with 1 KiB values, 1,024 observer credits and one xredis worker.
+The schedules offered one or 128 operations per deadline. Independent
+replay matched 128 trials, 9,216,000 offers, 9,215,893 exact replies
+and the Redis command ledger for each host and schedule. The 107
+observer-credit refusals came from one Ubuntu stock trial. Client
+overload, missed deadlines and corrupt replies were zero.
+
+| Host and offers per deadline | Batched requests in the separate 4,096-offer probe | Candidate/stock A and B CPU | Candidate/stock A and B P99 | Candidate/stock A and B P99.9 |
+| --- | ---: | ---: | ---: | ---: |
+| Windows, 1 | 170 | 0.939 / 0.995 | 0.910 / 1.223 | 0.806 / 1.122 |
+| Windows, 128 | 3,647 | 1.007 / 1.000 | 1.083 / 1.235 | 0.891 / 1.218 |
+| Ubuntu, 1 | 1,301 | 0.985 / 0.976 | 0.649 / 0.681 | 0.590 / 0.715 |
+| Ubuntu, 128 | 3,899 | 0.928 / 0.911 | 0.749 / 0.748 | 0.758 / 0.785 |
+
+The cells use medians of complete paired trials. All 24 paired
+goodput series met repeatability near 1.000. Candidate process CPU
+and both candidate tail series exceeded the variation limits against
+both controls in all four profiles. The matching stock pair also
+exceeded the tail limits in every profile. In the Windows 128-offer
+profile, Hiredis process CPU ratios of 0.803 and 0.807 against the
+stock controls met repeatability. The candidate remains isolated.
+
+The ten comparator tests, generated single-header check and ordinary
+xredis maturity passed. The experiment replay was adjusted to read
+the default burst size from the benchmark stdout, which already
+reported it. The dedicated peer and guest retired. All eight endurance
+prefixes passed separate replay. Redis TLS reached 60.253 and 60.265
+awake hours on Windows and Ubuntu, Redis TCP reached 8,518.25 and
+3,931.55 seconds, and MQTT reached 9.37 to 9.42 awake hours.
+Strict performance and release acceptance remain open. The build
+receipts, candidate patch, compressed traces and replay are under
+C:/XRT-results/service-extensions/xredis-direct-batch-c71c1659/.
