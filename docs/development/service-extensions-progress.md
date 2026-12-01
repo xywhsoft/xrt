@@ -43587,3 +43587,47 @@ awake seconds respectively. The independent replay checked seven lost-reply
 cases and three controls, including hashes of 81 guest artifacts. Build,
 fault and replay artifacts are under D:/XRT-results/service-extensions/
 xredis-sentinel-reply-loss-93556a45/.
+
+## 2026-12-02 xrpc measures native TCP batch tails against paired controls
+
+Windows x64 and Ubuntu x64 QEMU/WHPX each ran all six orders of two
+identical Duplex arms and one minimal Dispatch arm from the same APP
+binary. The pinned stock binaries and observers were built at d76779cb.
+Git comparison against 47803e61 verified the same xrpc and XRT inputs.
+The copies used by the campaign match their original build digests.
+
+Each trial used eight staggered TCP peers and two executor workers.
+Each peer scheduled 64,003 measured calls at 8,000 calls/s in JSON-RPC
+arrays of up to eight requests. The observer verified the complete reply
+bytes, including the partial final array, and assigned one receive timestamp
+to all calls in each array. Each peer kept a window of 16 groups. The same
+CPU placement was used for the three arms on each platform. Both platforms
+passed the 14 native observer tests.
+
+Independent replay checked 36 trials, 18,432,864 exact replies, 2,304,288
+group write brackets and all reported latency percentiles. All arms
+sustained 63,980–63,995 verified calls/s by median elapsed time.
+Paired goodput and observer CPU met repeatability on both platforms.
+
+| Host | Scheduled P99, ms, Duplex A / Dispatch / Duplex B | Scheduled P99.9, ms, Duplex A / Dispatch / Duplex B | Credit stalls, Duplex A / Dispatch / Duplex B |
+| --- | --- | --- | --- |
+| Windows | 14.94 / 22.97 / 25.45 | 38.06 / 49.84 / 50.61 | 2,989 / 2,090 / 5,787 |
+| Ubuntu | 70.30 / 73.90 / 27.83 | 131.73 / 131.22 / 47.55 | 11,729 / 5,069 / 6,051 |
+
+The latency columns are medians across trials. Every paired P99 and P99.9
+series exceeded the variation limits, including the identical Duplex
+controls. The median share of the slowest one percent of groups spent
+after final write ranged from 35.5% to 75.0% on Windows and 21.2% to
+64.2% on Ubuntu. This span includes socket transport, APP processing and
+reply observation. The benchmark used host logical CPUs 0, 2 and 4 for
+both environments in sequence. CPU topology and live endurance receipts
+show that these CPUs and their siblings also served Windows endurance
+processes. The result adds native batch evidence and leaves strict TCP
+tail acceptance open.
+
+Generated headers and ordinary maturity passed. Strict maturity still
+reports xrpc and xrpc_duplex as developing. All eight Redis and MQTT
+endurance processes passed a fresh live replay at 5,404–5,417 and
+2,551–2,596 awake seconds respectively. The 22 captured guest files,
+CPU topology, source receipts, raw timing and independent replay are
+under D:/XRT-results/service-extensions/xrpc-native-batch-tail-47803e61/.
