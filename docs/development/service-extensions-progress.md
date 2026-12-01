@@ -42963,3 +42963,55 @@ The failed Ubuntu run is in the `ubuntu/continuous` capture of
 C:/XRT-results/service-extensions/xmqtt-paho311-fd9906f2/. The
 replacement identity, preflight and running evidence are in
 C:/XRT-results/service-extensions/xredis-tcp-isolated-fd9906f2/.
+
+## 2026-12-01 Windows xredis TCP compares guest port mapping and SSH
+
+The d7502192 Windows x64 builds used the same workload and pinned
+Hiredis 1.3.0 archive. Both routes reached one Redis 8.0.5 process
+on a dedicated Ubuntu QEMU/WHPX guest. The direct route used a
+Windows-loopback QEMU user-network port mapping. The SSH route
+forwarded a separate loopback port to the same Redis listener.
+The client launcher and affinity probes used host logical CPUs 3
+and 8, the relay used CPU 1, and the guest used CPUs 7 and 10.
+The long-run jobs continued on the shared Windows host.
+
+At each rate, ten balanced measured rotations and one warmup used
+five arms, including two identical direct xredis controls. Each
+trial offered 24,000 writes or reads on eight RESP3 connections with
+256 credits and 1 KiB values, at three GETs per SET. Independent
+replay matched all 110 traces and Redis command ledgers. Across
+2,640,000 offers, 2,632,235 replies were byte-exact and 7,765
+offers were refused by harness credit. Client overload, reply
+corruption and deadline misses were zero.
+
+At 12,000 scheduled offers/s all measured trials completed. The
+table gives medians of trial quantiles from the scheduled deadline.
+
+| Windows arm | P99, ms | P99.9, ms |
+| --- | ---: | ---: |
+| xredis direct A | 1.195 | 4.473 |
+| xredis direct B | 1.648 | 7.529 |
+| xredis SSH | 4.803 | 9.595 |
+| Hiredis direct | 1.070 | 2.470 |
+| Hiredis SSH | 3.265 | 9.079 |
+
+At that rate, SSH P99 was higher than its direct counterpart in ten
+of ten xredis A pairs, eight of ten xredis B pairs and ten of ten
+Hiredis pairs. The Windows relay process used a median 1.922 CPU
+seconds in the xredis trial interval and 1.898 with Hiredis. This
+counter covers the Windows relay only. The paired goodput ratios
+met repeatability near 1.000. Every paired P99 and P99.9 ratio
+exceeded the variation limits, including the identical direct
+controls. At 36,000 offers/s the harness refusals left at most
+three complete pairs per comparison. The 12,000/s direction supports
+using the direct mapping for further Windows comparisons. Strict
+matched TCP timing and release acceptance remain open.
+
+The ten comparator tests, generated-header check and ordinary
+maturity passed. The private Redis peer, relay and comparison
+VM retired. The eight endurance prefixes passed separate replay.
+Redis TLS reached 59.33 and 59.34 awake hours. Windows and Ubuntu
+Redis TCP reached 5,198.27 and 615.26 seconds, and MQTT reached
+8.45 to 8.50 awake hours. The builds, route receipts, raw traces
+and replay are under C:/XRT-results/service-extensions/
+service-performance-d7502192/.
