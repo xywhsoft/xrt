@@ -43663,3 +43663,24 @@ Generated headers and ordinary maturity passed. Strict maturity still
 reports 39 developing modules. The raw logs, verified inputs and 12
 checksummed guest outputs are under D:/XRT-results/service-extensions/
 xmqtt-replay-pubrel-window-9e6a154a/.
+
+## 2026-12-02 MQTT restarts endurance after the PUBREL replay repair
+
+The Windows x64 and Ubuntu x64 QEMU/WHPX TCP and TLS mixed probes
+were rebuilt from the f86b22ca archive. All four executables changed
+from the previous candidate. Each passed its 13-second smoke and
+began a new 259,200-second continuous run.
+
+After replay verified the new live process trees and journals, the
+controller retired the four 11dd5633 runs. Their archived journals
+retain 4,167–4,209 verified awake seconds. The strict replay rejected
+all four incomplete runs. Separate broker-loss injections on f86b22ca
+also produced the expected failing terminal reports. Their journals
+verified 227 and 248 completed rounds on Windows TCP and TLS, and
+853 and 745 on Ubuntu.
+
+The four new MQTT runs passed another independent live replay at
+85–101 awake seconds. The four Redis runs continued and replayed at
+7,081–7,092 awake seconds. The archive, builds, controlled retirement
+receipts, and fault and live reports are under
+D:/XRT-results/service-extensions/xmqtt-endurance-replay-pubrel/.
