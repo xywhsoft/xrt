@@ -4,14 +4,41 @@
 #include <xredis/features.h>
 #define XRT_IMPLEMENTATION
 #include "../../../../single/xrt.h"
+#include "../support/admission_clock.h"
 #define XREDIS_IMPLEMENTATION
 #include "../../../../single/extlibs/xredis.h"
+#undef xrtTimer
 #define main redisSharedPoolPublicTests
 #include "../test_pool_shared.c"
 #undef main
 
+static void sharedAdmissionClock(void)
+{
+    redispoolpeer Peer;
+    xredispool* Pool = sharedStart(&Peer, 2, NULL);
+    xrtMutexLock(&Pool->Gate);
+    xredispoolslot* First = Pool->IdleHead;
+    xrtMutexUnlock(&Pool->Gate);
+    xfuture* Output = (xfuture*)(uintptr_t)1;
+    xbytesview Ping = XRT_BYTES_LITERAL("PING");
+    FailAdmissionClock = true;
+    testRequire(xredisSharedPoolCallAsync(Pool, &Ping, 1, 5000, &Output) == XREDIS_ADMISSION_ERROR &&
+        Output == (xfuture*)(uintptr_t)1 && !FailAdmissionClock && xrtErrorKind(xrtGetError()) == XERR_IO,
+        "shared call refuses unavailable entry clock atomically");
+    xrtClearError();
+    xrtMutexLock(&Pool->Gate);
+    testRequire(First && Pool->IdleHead == First, "shared clock failure rotated members");
+    xrtMutexUnlock(&Pool->Gate);
+    sharedZero(Pool);
+    testRequire(xredisSharedPoolCall(Pool, &Ping, 1, 5000, &Output) == XREDIS_ADMISSION_ACCEPTED &&
+        sharedWait(Output)->Status == XREDIS_REQUEST_OK, "shared call succeeds after clock recovery");
+    xrtFutureDestroy(Output);
+    sharedStop(&Peer, Pool);
+}
+
 int main(void)
 {
+    sharedAdmissionClock();
     redispoolpeer Peer;
     xredispool* Pool = sharedStart(&Peer, 1, NULL);
     redisPeerWait(&Peer.Peers[0].Commands, 1);

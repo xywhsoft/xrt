@@ -49,6 +49,9 @@ Timeout is signed milliseconds, -1 forever and zero already due. Its monotonic
 deadline is captured at call entry and includes validation/encoding, admission
 queueing, connection setup and response processing. A delayed worker does not
 restart that timeout when it finally dequeues a request. Equality expires.
+If the entry clock is unavailable, a finite call returns `XREDIS_ADMISSION_ERROR`
+and preserves the Future output and the clock diagnostic. This also applies
+to tracked calls and transactions. Infinite call timeouts need no entry timestamp.
 The worker schedules finite timers at the original monotonic deadline.
 Cancellation and deadline are rechecked before send and before logical
 response completion.

@@ -42,6 +42,10 @@ grace positive and at most 60 seconds. Acquire Timeout is signed milliseconds
 wait and grant. FIFO means accepted enqueue order, not the entry order of two
 overlapping API calls still constructing their state. Idle members also rotate
 through a FIFO. Queued expiry/cancellation does not block the next waiter.
+An unavailable entry clock rejects a finite acquisition or shared call with
+`XREDIS_ADMISSION_ERROR`. The Future output stays unchanged and the caller
+can inspect the clock diagnostic. A refused acquisition adds no waiter and
+a refused shared call preserves member order.
 
 Every accepted acquisition resolves an immutable `xredisleaseresult`. Only OK
 contains a borrowed Lease; keep its Future alive or explicitly Retain/Release

@@ -3,8 +3,10 @@
 #include <xredis/features.h>
 #define XRT_IMPLEMENTATION
 #include "../../../../single/xrt.h"
+#include "../support/admission_clock.h"
 #define XREDIS_IMPLEMENTATION
 #include "../../../../single/extlibs/xredis.h"
+#undef xrtTimer
 #define main testClientSuite
 #include "../test_client.c"
 #undef main
@@ -104,8 +106,36 @@ static void testClientDrainReturnsCredit(void)
 	xrtFutureDestroy(First); xrtFutureDestroy(Second); testClientClose(&Peer, Client);
 }
 
+static void testClientAdmissionClock(void)
+{
+	redispeer Peer;
+	redisPeerStart(&Peer);
+	xredisclient* Client = testClientConnect(&Peer, NULL);
+	xbytesview Ping = XRT_BYTES_LITERAL("PING");
+	const int64 Timeouts[] = {0, 5000};
+	for (size_t I = 0; I < sizeof(Timeouts) / sizeof(Timeouts[0]); ++I) {
+		xfuture* Output = (xfuture*)(uintptr_t)1;
+		FailAdmissionClock = true;
+		testRequire(xredisClientCallAsync(Client, &Ping, 1, Timeouts[I], &Output) == XREDIS_ADMISSION_ERROR &&
+			Output == (xfuture*)(uintptr_t)1 && !FailAdmissionClock && xrtErrorKind(xrtGetError()) == XERR_IO,
+			"finite call refuses unavailable entry clock with original I/O error");
+		xrtClearError();
+	}
+	testRequire(!xrtAtomic32Load(&Peer.Commands, XMEMORY_ACQUIRE), "clock refusal sent a command");
+	FailAdmissionClock = true;
+	xfuture* Recovery = testClientSubmit(Client, "PING", NULL, XRT_WAIT_FOREVER);
+	testRequire(!FailAdmissionClock && testClientResult(Recovery)->Status == XREDIS_REQUEST_OK,
+		"infinite call still succeeds without an entry clock");
+	xrtClearError();
+	redisPeerWait(&Peer.Commands, 1);
+	testRequire(xrtAtomic32Load(&Peer.Commands, XMEMORY_ACQUIRE) == 1, "only the recovery call reaches Redis");
+	xrtFutureDestroy(Recovery);
+	testClientClose(&Peer, Client);
+}
+
 int main(void)
 {
+	testClientAdmissionClock();
 	testClientDrainReturnsCredit();
 	return testClientSuite();
 }

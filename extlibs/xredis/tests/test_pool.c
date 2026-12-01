@@ -315,7 +315,8 @@ static void poolHoldResult(ptr Data)
 }
 static void poolBounds(void)
 {
-    redispoolpeer Peer; redisPoolPeerStart(&Peer, 2); xredispoolconfig Config; xredisPoolConfigInit(&Config);
+    redispoolpeer Peer; redisPoolPeerStart(&Peer, 2); xredispoolconfig Config;
+    testRequire(xredisPoolConfigInit(&Config), "pool bounds defaults");
     for (unsigned Mode = 0; Mode < 11; ++Mode) {
         xredispoolconfig Bad = Config; xredispool* Output = (xredispool*)(uintptr_t)1; size_t Count = Peer.Count; xredisclient* const* Clients = Peer.Clients;
         if (Mode == 0) Bad.Size--;

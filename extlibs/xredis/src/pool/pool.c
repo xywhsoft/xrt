@@ -578,6 +578,7 @@ static xredisadmission xredisSharedPoolCallAdmit(xredispool* Pool, const xbytesv
         xrtMemRangesOverlap(Pool, Pool ? Pool->StorageBytes : 0, Future, sizeof(*Future))) {
         xredisPoolReport(XERR_ARGUMENT, "invalid shared pool call/output"); return XREDIS_ADMISSION_ERROR;
     }
+    if (Timeout != XRT_WAIT_FOREVER && !isfinite(Entered)) return XREDIS_ADMISSION_ERROR;
     xrtMutexLock(&Pool->Gate);
     if (Pool->Config.LeaseTimeout != 0 || (Sync && !Pool->Finished && xrtNetEngineCurrent(Pool->Engine))) {
         xrtMutexUnlock(&Pool->Gate);
@@ -633,6 +634,7 @@ static xredisadmission xredisPoolAcquireAdmit(xredispool* Pool, int64 Timeout, x
         xrtMemRangesOverlap(Pool, Pool ? Pool->StorageBytes : 0, Future, sizeof(*Future))) {
         xredisPoolReport(XERR_ARGUMENT, "invalid pool acquisition/output"); return XREDIS_ADMISSION_ERROR;
     }
+    if (Timeout != XRT_WAIT_FOREVER && !isfinite(Entered)) return XREDIS_ADMISSION_ERROR;
     xrtMutexLock(&Pool->Gate);
 #if defined(XREDIS_FEATURE_XREDIS_POOL_SHARED)
     if (!Pool->Config.LeaseTimeout) {

@@ -43883,3 +43883,34 @@ and the MQTT profiles reached 5,128–5,133 seconds. The qualification used
 private fixture endpoints and left the active endurance binaries and
 clocks in place. Archive, receipts and captured output are under
 D:/XRT-results/service-extensions/mixed-timeout-diagnostics-8556e02e/.
+
+## 2026-12-02 xredis refuses finite admission when the clock fails
+
+A one-shot thread-local clock fault reproduced the issue on the 4dd22cda
+single-header client, shared pool, exclusive acquisition and transaction
+on both Windows x64 IOCP and Ubuntu x64 QEMU/WHPX epoll. The Windows
+outcome probe observed `ACCEPTED`, followed by `MEMORY` and `NOT_SENT`,
+with zero commands received by the peer.
+
+Each finite entry now rejects an unavailable clock before admitting the
+request. It preserves the Future output and the original XRT I/O diagnostic.
+The shared pool leaves its rotation unchanged and exclusive acquisition
+leaves its pending and granted counts unchanged. The recovery checks use
+the same client or pool after the fault. The ordinary client additionally
+checks zero and positive timeouts and a successful infinite call.
+
+Windows passed all four full single-header suites. Ubuntu passed the same
+four suites with ASan, UBSan and leak detection. The first optimized
+Windows pool baseline compile flagged an unchecked config initializer in
+the existing test. Checking that initializer allowed the baseline to
+reproduce the admission error. The generated headers and ordinary xredis
+maturity passed. A Windows TCP mixed run against the private Redis 8.0.5
+smoke endpoint passed independent replay with 95 completed rounds.
+
+All eight existing endurance profiles passed fresh live replay. The two
+Windows TCP replacements each had about 2,084 awake seconds. Their
+receipts retain the actual running source revisions. The new Redis
+admission code needs its own final endurance qualification. The clock
+fault reproduction leaves the earlier Windows TCP timeout cause open.
+Source overlays, builds, baseline and fixed logs are under
+D:/XRT-results/service-extensions/xredis-admission-clock-4dd22cda/.

@@ -2126,6 +2126,7 @@ static xredisadmission xredisClientTransactionAdmit(xredisclient* Client,
 		(Config != NULL && (!xrtMemRangeValid(Config, sizeof(*Config)) || xrtMemRangesOverlap(Config, sizeof(*Config), Future, sizeof(*Future))))) {
 		xredisClientReport(XERR_ARGUMENT, XREDIS_CLIENT_ARGUMENT, "invalid transaction arguments/output"); return XREDIS_ADMISSION_ERROR;
 	}
+	if (Timeout != XRT_WAIT_FOREVER && !isfinite(Entered)) return XREDIS_ADMISSION_ERROR;
 	if (Config == NULL) xredisClientTransactionConfigInit(&Options); else Options = *Config;
 	if (Options.Size != sizeof(Options) || Options.MaxCommands == 0 || Options.MaxCommands > XREDIS_TRANSACTION_COMMANDS_MAX ||
 		Count > Options.MaxCommands || (Count != 0 && Commands == NULL) || !xrtMemRangeValid(Commands, Count * sizeof(*Commands)) ||
@@ -2272,6 +2273,7 @@ static xredisadmission xredisClientCallAdmit(xredisclient* Client,
 		xrtMemRangesOverlap(Client, Client == NULL ? 0 : Client->StorageBytes, Future, sizeof(*Future))) {
 		xredisClientReport(XERR_ARGUMENT, XREDIS_CLIENT_ARGUMENT, "invalid client call arguments"); return XREDIS_ADMISSION_ERROR;
 	}
+	if (Timeout != XRT_WAIT_FOREVER && !isfinite(Entered)) return XREDIS_ADMISSION_ERROR;
 #if defined(XREDIS_FEATURE_XREDIS_TRACKING)
     if(Observe && Observe<5 && !xredisTrackingOutput(Client,Future,sizeof(*Future))){
         xredisClientReport(XERR_ARGUMENT,XREDIS_CLIENT_ARGUMENT,"tracking output overlaps owned storage");return XREDIS_ADMISSION_ERROR;
