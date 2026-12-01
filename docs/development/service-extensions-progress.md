@@ -12,8 +12,8 @@ The dated entries below retain the earlier implementation and test evidence.
 | --- | --- | --- |
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
-| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Current TCP and TLS probes are running toward 72 continuous awake hours on both platforms. The earlier 5b886da6 TCP reports passed at their own source revision. The current Ubuntu TCP run starts after the clock observer recovery. The current Windows TCP run starts after a request timeout and uses the direct guest route. |
-| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including reproducible tails under QoS 2 saturation. Current TCP/TLS mixed workloads continue toward 72 continuous awake hours on both platforms. |
+| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Windows TLS passed the 72-hour checker at 86818d9d. Ubuntu TLS terminal evidence is still open. The current TCP runs were interrupted by a host restart. The earlier 5b886da6 TCP reports passed at their own source revision. |
+| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including reproducible tails under QoS 2 saturation. The host restart interrupted the current TCP/TLS 72-hour campaign. |
 
 Work and verification use D:/GIT/xrt on master.
 
@@ -43306,3 +43306,27 @@ reached 60.842 and 60.853 awake hours. Redis TCP reached 10,636.50
 and 6,047.50 seconds, and MQTT reached 9.96 to 10.00 awake hours.
 The source, builds and replay are under
 C:/XRT-results/service-extensions/xrpc-stopped-reply-5fe05e90/.
+
+## 2026-12-01 Windows Redis TLS passes native 72-hour replay
+
+The Windows x64 86818d9d Redis TLS 1.3 run retired at 21:29:58
+Asia/Shanghai. Strict replay passed with 51,727 windows, 14,492,794
+rounds and 259,200.004 seconds of workload time. The journal records
+259,200.060 awake seconds. The pinned Redis ledger recorded one
+SUBSCRIBE, four HELLOs, one PUBLISH per round and nine SETs and nine
+GETs per round. This receipt qualifies the Windows TLS run at its
+own source revision.
+
+The Windows host restarted at 22:31:52. The latest Windows Redis
+TCP journal replayed 54,458.23 awake seconds, and MQTT TCP and TLS
+replayed 79,846.18 and 79,686.27 awake seconds. These three journals
+have no success terminal. Only the earlier captured Ubuntu prefixes
+are confirmed here. The Ubuntu Redis TLS terminal report is still
+needed. A new run starts a new continuous qualification interval.
+
+All four ordinary maturity checks pass at 2ecbad42. Strict release
+reports 2 developing modules for xcron, 2 for xrpc, 29 for xredis
+and 39 for xmqtt. Replay outputs are under
+C:/XRT-results/service-extensions/xredis-ask-stop-2ecbad42/host-reboot-endurance/.
+The Windows TLS terminal files are under
+D:/XRT-results/service-extensions/xredis-rekey-endurance-86818d9d/windows/.
