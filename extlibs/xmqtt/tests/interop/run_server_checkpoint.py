@@ -167,10 +167,13 @@ def verify(program, directory):
             "finite_expiry_and_no_local": True, "corruption_and_clock_rejection": True}
 
 
-def persistent_connect(client_id, clean, *, version=5, will=b"", max_packet=None, expiry=60, will_qos=0):
+def persistent_connect(client_id, clean, *, version=5, will=b"", max_packet=None, expiry=60,
+                       will_qos=0, receive_maximum=None):
     fields = b"\x11" + expiry.to_bytes(4, "big")
     if max_packet is not None:
         fields += b"\x27" + max_packet.to_bytes(4, "big")
+    if receive_maximum is not None:
+        fields += b"\x21" + receive_maximum.to_bytes(2, "big")
     fields = bytes((len(fields),)) + fields if version == 5 else b""
     flags = (2 if clean else 0) | ((0x24 | will_qos << 3) if will else 0)
     return frame(0x10, b"\0\4MQTT" + bytes((version, flags, 0, 0)) + fields + topic(client_id) + will)
@@ -181,10 +184,11 @@ def expect_connack(peer, present=False, reason=0):
     assert kind == 0x20 and body[:2] == bytes((present, reason)), (kind, body)
 
 
-def persistent(address, client_id, clean, present=False, *, version=5, will=b"", max_packet=None, expiry=60, will_qos=0):
+def persistent(address, client_id, clean, present=False, *, version=5, will=b"", max_packet=None,
+               expiry=60, will_qos=0, receive_maximum=None):
     peer = socket.create_connection(address, timeout=8)
     peer.sendall(persistent_connect(client_id, clean, version=version, will=will, max_packet=max_packet,
-                                    expiry=expiry, will_qos=will_qos))
+                                    expiry=expiry, will_qos=will_qos, receive_maximum=receive_maximum))
     expect_connack(peer, present)
     return peer
 
@@ -923,6 +927,60 @@ def verify_incoming_window_restart(program, directory):
             barrier(peer)
 
     return {"receive_window_is_per_connection": True, "restored_incoming_qos2_ids": window + 1}
+
+
+def verify_outgoing_window_restart(program, directory):
+    image = directory / "outgoing-window.bin"
+    client, name = b"send-window-owner", b"window/outgoing"
+    identifiers = []
+    with broker(program, "capture", image) as address:
+        with persistent(address, client, True) as peer:
+            subscribe(peer, name, 1, 2)
+
+    with broker(program, "restore-online", image, crash=True) as address:
+        publisher, _ = connect(address, 5, b"window-source")
+        with publisher, persistent(address, client, False, True, receive_maximum=4) as peer:
+            for number, header in enumerate((0x32, 0x32, 0x34, 0x34), 1):
+                identifier = number.to_bytes(2, "big")
+                payload = bytes((0, number, 0xff))
+                publisher.sendall(frame(header, topic(name) + identifier + b"\0" + payload))
+                assert receive(publisher) == (0x40 if header == 0x32 else 0x50, identifier)
+                if header == 0x34:
+                    publisher.sendall(frame(0x62, identifier))
+                    assert receive(publisher) == (0x70, identifier)
+                identifiers.append(received_publish(peer, header, name, payload))
+            assert len(set(identifiers)) == 4 and b"\0\0" not in identifiers
+            for identifier in identifiers[2:]:
+                peer.sendall(frame(0x50, identifier))
+                assert receive(peer) == (0x62, identifier)
+            barrier(peer)
+
+    with broker(program, "restore-online", image, crash=True) as address:
+        with persistent(address, client, False, True, receive_maximum=1) as peer:
+            peer.sendall(PING)
+            replay = []
+            while len(replay) < 4:
+                packet = receive(peer)
+                if packet == PONG:
+                    break
+                replay.append(packet)
+            assert [body for kind, body in replay if kind == 0x62] == identifiers[2:], replay
+            assert [packet for packet in replay if packet[0] != 0x62] == [
+                (0x3a, topic(name) + identifiers[0] + b"\0\0\1\xff")], replay
+            for identifier in identifiers[2:]:
+                peer.sendall(frame(0x70, identifier))
+                barrier(peer)  # Restored PUBREL never spent a PUBLISH credit.
+            peer.sendall(frame(0x40, identifiers[0]))
+            assert received_publish(peer, 0x3a, name, b"\0\2\xff") == identifiers[1]
+            peer.sendall(frame(0x40, identifiers[1]))
+            barrier(peer)
+
+    with broker(program, "restore", image) as address:
+        with persistent(address, client, False, True, receive_maximum=1) as peer:
+            barrier(peer)
+
+    return {"replayed_pubrel_bypasses_full_publish_window": True,
+            "replayed_publish_keeps_order_and_credit": True}
 
 
 def verify_outbound_transactions(program, directory):
@@ -1908,6 +1966,8 @@ def main():
                        help="run the combined QoS 2 and Will crash case")
     cases.add_argument("--incoming-window-restart", action="store_true",
                        help="verify connection-local receive credits across session checkpoints")
+    cases.add_argument("--outgoing-window-restart", action="store_true",
+                       help="verify replayed PUBREL can proceed when the publish window is full")
     cases.add_argument("--version-resume", action="store_true",
                        help="verify cross-version refusal preserves live and restored sessions")
     cases.add_argument("--connack-limit", action="store_true",
@@ -1927,6 +1987,9 @@ def main():
         if args.incoming_window_restart:
             print(json.dumps(verify_incoming_window_restart(args.program, folder)))
             return
+        if args.outgoing_window_restart:
+            print(json.dumps(verify_outgoing_window_restart(args.program, folder)))
+            return
         if args.connack_limit:
             print(json.dumps(verify_connack_limit(args.program, folder)))
             return
@@ -1937,6 +2000,7 @@ def main():
                           **verify_version_resume(args.program, folder),
                           **verify_connack_limit(args.program, folder),
                           **verify_incoming_window_restart(args.program, folder),
+                          **verify_outgoing_window_restart(args.program, folder),
                           **verify_reset(args.program, folder), **verify_pubrel_commit(args.program, folder),
                           **verify_online_transactions(args.program, folder),
                           **verify_same_id_qos2_will_restart(args.program, folder),

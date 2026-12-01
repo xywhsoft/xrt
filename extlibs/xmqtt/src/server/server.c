@@ -259,6 +259,12 @@ typedef struct xmqttserveroutput {
 } xmqttserveroutput;
 #endif
 
+enum {
+	XMQTT_SERVER_REPLAY_ORDERED,
+	XMQTT_SERVER_REPLAY_RELEASES,
+	XMQTT_SERVER_REPLAY_PUBLISHES
+};
+
 struct xmqttserverpeer {
 	xatomic32 References;
 	xmqttserver* Server;
@@ -282,12 +288,13 @@ struct xmqttserverpeer {
 	xmqttserversession* Session;
 	xmqttserversession* AwaitingSession; /* Resumable old state or reserved fresh state. */
 	xatomic32 OutgoingStopped, TakenOver;
-	xmqttserverdelivery* Replay;
+	xmqttserverdelivery *Replay, *ReplayPublish;
 	xmqttserverwill* Will;
 	uint16 SendMaximum, InFlight, ReceiveInFlight;
 	xatomic32 SessionExpiry;
 	double ClosedAt, ResumeExpiry;
 	bool Pumping, Resumed;
+	uint8 ReplayPhase;
 	size_t PacketLimit;
 	size_t AnnouncePosts; /* Session gate: pending CONNACK and best-effort owner posts. */
 	uint32 Worker;
@@ -3015,6 +3022,7 @@ static void xmqttServerForgetDelivery(xmqttserverpeer* Peer, xmqttserverdelivery
 	if (Delivery->SentNext) Delivery->SentNext->SentPrevious = Delivery->SentPrevious;
 	else Session->SentTail = Delivery->SentPrevious;
 	if (Peer->Replay == Delivery) Peer->Replay = Delivery->SentNext;
+	if (Peer->ReplayPublish == Delivery) Peer->ReplayPublish = Delivery->SentNext;
 #if defined(XMQTT_FEATURE_XMQTT_SERVER_STORE)
 	if (Peer->FirstPublish == Delivery) Peer->FirstPublish = NULL;
 #endif
@@ -3146,12 +3154,34 @@ static void xmqttServerPumpOutgoing(xmqttserverpeer* Peer)
 	if (Peer->SessionCommit) return;
 #endif
 	Peer->Pumping = true;
-	while ((Peer->Replay || Session->Waiting) && !Peer->Closing &&
+	while ((Peer->Replay || Peer->ReplayPhase == XMQTT_SERVER_REPLAY_RELEASES || Session->Waiting) &&
+		!Peer->Closing &&
 		!xrtAtomic32Load(&Peer->OutgoingStopped, XMEMORY_RELAXED) &&
 		xrtAtomic32Load(&Session->State, XMEMORY_ACQUIRE) == XMQTT_SERVER_ONLINE) {
+		if (Peer->ReplayPhase == XMQTT_SERVER_REPLAY_RELEASES) {
+			while (Peer->Replay && Peer->Replay->ExpectedAck != XMQTT_PACKET_PUBCOMP)
+				Peer->Replay = Peer->Replay->SentNext;
+			if (!Peer->Replay) {
+				Peer->ReplayPhase = XMQTT_SERVER_REPLAY_PUBLISHES;
+				Peer->Replay = Peer->ReplayPublish;
+				Peer->ReplayPublish = NULL;
+				continue;
+			}
+		}
 		bool Retry = Peer->Replay != NULL;
 		bool Release = Retry && Peer->Replay->ExpectedAck == XMQTT_PACKET_PUBCOMP;
-		if (!Release && Peer->InFlight >= Peer->SendMaximum) break;
+		if (Release && Peer->ReplayPhase == XMQTT_SERVER_REPLAY_PUBLISHES) {
+			Peer->Replay = Peer->Replay->SentNext;
+			continue;
+		}
+		if (!Release && Peer->InFlight >= Peer->SendMaximum) {
+			if (!Retry || Peer->ReplayPhase != XMQTT_SERVER_REPLAY_ORDERED) break;
+			/* Keep the stalled PUBLISH in order and drain the later PUBRELs once. */
+			Peer->ReplayPublish = Peer->Replay;
+			Peer->ReplayPhase = XMQTT_SERVER_REPLAY_RELEASES;
+			Peer->Replay = Peer->Replay->SentNext;
+			continue;
+		}
 		xmqttserverdelivery* Delivery = Retry ? Peer->Replay : Session->Waiting;
 		xmqttserverpublication* Publication = Delivery->Publication;
 		bool Undelivered = !Retry;

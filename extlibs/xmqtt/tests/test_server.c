@@ -1740,6 +1740,55 @@ static void serverPersistentFlows(void)
 	serverStop(&Fixture);
 }
 
+static void serverReplayReleaseWindow(void)
+{
+	serverfixture Fixture;
+	serverStart(&Fixture, false, 0);
+	const xmqttversion Version = XMQTT_VERSION_5;
+	const char* Topic = "release/window";
+	const uint8 Two[] = {2};
+	xnetsocket Publisher = serverDial(&Fixture), Subscriber = serverDial(&Fixture);
+	serverQos1Connect(Publisher, Version, "prod");
+	serverPersistentConnect(Subscriber, Version, "sink", true, 60, 4, false, 0);
+	serverSubscribeWire(Subscriber, Version, true, 1, &Topic, Two, Two, 1);
+	for (uint16 Id = 1; Id <= 2; ++Id) {
+		serverPublishQos1(Publisher, Version, Topic, "publish", Id, 0);
+		serverExpectPuback(Publisher, Version, Id, 0);
+		serverExpectQos1(Subscriber, Version, Topic, "publish", Id, 0, NULL, 0);
+	}
+	for (uint16 Id = 3; Id <= 4; ++Id) {
+		serverPublishQos2(Publisher, Version, Topic, "release", Id, 0, false);
+		serverExpectFlowReply(Publisher, Version, 0x50, Id, 0);
+		serverReleaseQos2(Publisher, Version, Id);
+		serverPublishQos2(Subscriber, Version, Topic, "release", Id, 0, true);
+		serverSendFlowReply(Subscriber, Version, 0x50, Id, 0);
+		serverExpectFlowReply(Subscriber, Version, 0x62, Id, 0);
+	}
+	testRequire(xrtNetSocketClose(Subscriber), "close original wide-window connection");
+	serverWaitSessions(&Fixture, 1, 1);
+	serverConnections(&Fixture, 1);
+	Subscriber = serverDial(&Fixture);
+	serverPersistentConnect(Subscriber, Version, "sink", false, 60, 1, true, 0);
+	serverExpectQos1(Subscriber, Version, Topic, "publish", 1, XMQTT_PUBLISH_DUP, NULL, 0);
+	const unsigned char Ping[] = {0xc0, 0};
+	serverSend(Subscriber, Ping, sizeof(Ping));
+	for (uint16 Id = 3; Id <= 4; ++Id)
+		serverExpectFlowReply(Subscriber, Version, 0x62, Id, 0);
+	unsigned char Pong[2];
+	serverRecv(Subscriber, Pong, sizeof(Pong));
+	testRequire(Pong[0] == 0xd0 && !Pong[1], "replayed releases proceed at a full publish window");
+	for (uint16 Id = 3; Id <= 4; ++Id)
+		serverSendFlowReply(Subscriber, Version, 0x70, Id, 0);
+	serverPingPeer(Subscriber);
+	serverAckDelivery(Subscriber, Version, 1, 0);
+	serverExpectQos1(Subscriber, Version, Topic, "publish", 2, XMQTT_PUBLISH_DUP, NULL, 0);
+	serverAckDelivery(Subscriber, Version, 2, 0);
+	serverWaitOutgoing(Fixture.Server, 0, 0);
+	serverPingPeer(Subscriber);
+	testRequire(xrtNetSocketClose(Subscriber) && xrtNetSocketClose(Publisher), "close replay test peers");
+	serverStop(&Fixture);
+}
+
 static void serverOfflineWriteLimit(xmqttversion Version)
 {
 	serverfixture Fixture;
@@ -3026,6 +3075,7 @@ int main(void)
 	serverExpiryTimerAdmission();
 	serverWillTimerPressure();
 	serverPersistentFlows();
+	serverReplayReleaseWindow();
 	serverExpiredSession();
 	serverOfflineLimit();
 	serverOfflineWriteLimit(XMQTT_VERSION_5);

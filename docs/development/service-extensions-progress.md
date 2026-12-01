@@ -43631,3 +43631,35 @@ endurance processes passed a fresh live replay at 5,404–5,417 and
 2,551–2,596 awake seconds respectively. The 22 captured guest files,
 CPU topology, source receipts, raw timing and independent replay are
 under D:/XRT-results/service-extensions/xrpc-native-batch-tail-47803e61/.
+
+## 2026-12-02 MQTT replays PUBREL when the resumed publish window is full
+
+An MQTT 5 subscriber originally held two unacknowledged QoS 1 PUBLISH
+packets and two QoS 2 exchanges awaiting PUBCOMP. After a reconnect with
+Receive Maximum reduced from four to one, the 9e6a154a broker replayed
+one PUBLISH. The second PUBLISH then stalled both PUBRELs, even though
+MQTT 5 section 3.3.4 limits only PUBLISH traffic with this window.
+
+The broker keeps the original replay order until a PUBLISH stalls. It
+saves that position, sends the later PUBRELs in order, then continues the
+PUBLISH sequence as credit returns. The sweep uses one additional cursor
+per peer and keeps the original IDs and delivery records. The regression
+proves that PUBCOMP for the two replayed releases does not free a slot
+charged to the first PUBLISH. A PUBACK releases that slot and the second
+PUBLISH arrives with DUP set and its original ID.
+
+The in-memory wire test joins the standard server suite. The checkpoint
+test creates the outbound records through the online store and verifies
+both resume and a subsequent process restart after all four acknowledgments.
+The initial checkpoint fixture used unkeyed export records, which left
+the original image unchanged by the online acknowledgments. The revised
+fixture uses committed records for the persistence assertion.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX reproduced the original stall and
+matched all 81 report fields after the fix. Windows passed the modular
+and single-header server, compatibility, authentication and store suites.
+Ubuntu passed the compatibility suite and ASan/UBSan with leak detection.
+Generated headers and ordinary maturity passed. Strict maturity still
+reports 39 developing modules. The raw logs, verified inputs and 12
+checksummed guest outputs are under D:/XRT-results/service-extensions/
+xmqtt-replay-pubrel-window-9e6a154a/.
