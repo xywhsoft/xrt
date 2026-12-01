@@ -217,6 +217,12 @@ static void testScalarOperations(void)
 	int64 iInt64High = INT64_MAX;
 	uint64 iUInt64Low = 0u;
 	uint64 iUInt64High = UINT64_MAX;
+	const xint128 Int128Low = { 0, UINT64_C(1) << 63u };
+	const xint128 Int128High = { UINT64_MAX, INT64_MAX };
+	const xuint128 UInt128Low = { 7, 0 };
+	const xuint128 UInt128High = { 7, 1 };
+	const xcurrency CurrencyLow = -1, CurrencyHigh = 1;
+	const xlongcurrency AmountLow = { Int128Low }, AmountHigh = { Int128High };
 	float fFloat32Low = -1.25f;
 	float fFloat32High = 1.25f;
 	double fFloat64Low = -1.25;
@@ -238,6 +244,10 @@ static void testScalarOperations(void)
 	testScalarRelation(xrtTypeUInt32(), &iUInt32Low, &iUInt32High);
 	testScalarRelation(xrtTypeInt64(), &iInt64Low, &iInt64High);
 	testScalarRelation(xrtTypeUInt64(), &iUInt64Low, &iUInt64High);
+	testScalarRelation(xrtTypeInt128(), &Int128Low, &Int128High);
+	testScalarRelation(xrtTypeUInt128(), &UInt128Low, &UInt128High);
+	testScalarRelation(xrtTypeCurrency(), &CurrencyLow, &CurrencyHigh);
+	testScalarRelation(xrtTypeLongCurrency(), &AmountLow, &AmountHigh);
 	testScalarRelation(xrtTypeFloat32(), &fFloat32Low, &fFloat32High);
 	testScalarRelation(xrtTypeFloat64(), &fFloat64Low, &fFloat64High);
 	testScalarRelation(xrtTypeTime(), &TimeLow, &TimeHigh);
@@ -254,7 +264,8 @@ static void testBuiltins(void)
 		xrtTypeNull(), xrtTypeBool(), xrtTypeBool32(), xrtTypeInt8(),
 		xrtTypeUInt8(), xrtTypeInt16(), xrtTypeUInt16(), xrtTypeInt32(),
 		xrtTypeUInt32(), xrtTypeInt64(), xrtTypeUInt64(), xrtTypeFloat32(),
-		xrtTypeFloat64(), xrtTypeTime(), xrtTypePointer(), xrtTypeType()
+		xrtTypeFloat64(), xrtTypeTime(), xrtTypePointer(), xrtTypeType(),
+		xrtTypeInt128(), xrtTypeUInt128(), xrtTypeCurrency(), xrtTypeLongCurrency()
 	};
 
 	for ( size_t i = 0; i < sizeof(pTypes) / sizeof(pTypes[0]); i++ ) {

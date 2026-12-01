@@ -1,5 +1,6 @@
 #include "../internal/xrt_runtime_convert.h"
 
+#include <xrt/long_currency.h>
 #include <xrt/number.h>
 #include <xrt/runtime_type_string.h>
 #include <xrt/string.h>
@@ -27,6 +28,7 @@ bool __xrtTypeStringCanConvert(
 		return (pTargetType->Kind == XRT_TYPE_BOOL) ||
 			(pTargetType->Kind == XRT_TYPE_SIGNED_INT) ||
 			(pTargetType->Kind == XRT_TYPE_UNSIGNED_INT) ||
+			(pTargetType->Kind == XRT_TYPE_CURRENCY) ||
 			(pTargetType->Kind == XRT_TYPE_FLOAT) ||
 			(pTargetType->Kind == XRT_TYPE_TIME) ||
 			(pTargetType->Kind == XRT_TYPE_TYPE);
@@ -42,6 +44,7 @@ bool __xrtTypeStringCanConvert(
 		(pSourceType->Kind == XRT_TYPE_BOOL) ||
 		(pSourceType->Kind == XRT_TYPE_SIGNED_INT) ||
 		(pSourceType->Kind == XRT_TYPE_UNSIGNED_INT) ||
+		(pSourceType->Kind == XRT_TYPE_CURRENCY) ||
 		(pSourceType->Kind == XRT_TYPE_FLOAT) ||
 		(pSourceType->Kind == XRT_TYPE_TIME) ||
 		(pSourceType->Kind == XRT_TYPE_POINTER) ||
@@ -105,6 +108,14 @@ static bool __xrtTypeStringParse(
 			return xrtTypeConvert(xrtTypeBool(), &bValue,
 				pTargetType, pTarget, XTYPE_CONVERT_EXPLICIT);
 		case XRT_TYPE_SIGNED_INT:
+			if ( __xrtTypeWideNumber(pTargetType) ) {
+				xint128 Value;
+				if ( !xrtInt128Parse(Text, 10u, 0u, &Value) ) {
+					return __xrtTypeStringParseFailed("the string is not a strict signed integer");
+				}
+				memcpy(pTarget, &Value, sizeof(Value));
+				return true;
+			}
 			if ( !xrtIntParse(Text, 10u, 0u, &iSigned) ) {
 				return __xrtTypeStringParseFailed(
 					"the string is not a strict signed integer"
@@ -114,6 +125,14 @@ static bool __xrtTypeStringParse(
 				pTargetType, pTarget, XTYPE_CONVERT_EXPLICIT);
 		case XRT_TYPE_UNSIGNED_INT:
 		case XRT_TYPE_TYPE:
+			if ( __xrtTypeWideNumber(pTargetType) ) {
+				xuint128 Value;
+				if ( !xrtUInt128Parse(Text, 10u, 0u, &Value) ) {
+					return __xrtTypeStringParseFailed("the string is not a strict unsigned integer");
+				}
+				memcpy(pTarget, &Value, sizeof(Value));
+				return true;
+			}
 			if ( !xrtUIntParse(Text, 10u, 0u, &iUnsigned) ) {
 				return __xrtTypeStringParseFailed(
 					"the string is not a strict unsigned integer"
@@ -121,6 +140,21 @@ static bool __xrtTypeStringParse(
 			}
 			return xrtTypeConvert(xrtTypeUInt64(), &iUnsigned,
 				pTargetType, pTarget, XTYPE_CONVERT_EXPLICIT);
+		case XRT_TYPE_CURRENCY:
+			if ( __xrtTypeWideNumber(pTargetType) ) {
+				xlongcurrency Value;
+				if ( !xrtLongCurrencyParse(Text, &Value) ) {
+					return __xrtTypeStringParseFailed("the string is not a strict currency value");
+				}
+				memcpy(pTarget, &Value, sizeof(Value));
+			} else {
+				xcurrency Value;
+				if ( !xrtCurrencyParse(Text, &Value) ) {
+					return __xrtTypeStringParseFailed("the string is not a strict currency value");
+				}
+				memcpy(pTarget, &Value, sizeof(Value));
+			}
+			return true;
 		case XRT_TYPE_FLOAT:
 			if ( !xrtNumParse(Text,
 				(uint32)XNUMBER_PARSE_SPECIAL, &fValue) ) {
@@ -183,6 +217,12 @@ static bool __xrtTypeStringFormatBuiltin(
 				XRT_STR_LITERAL("false");
 			return true;
 		case XRT_TYPE_SIGNED_INT:
+			if ( __xrtTypeWideNumber(pSourceType) ) {
+				xint128 Value;
+				memcpy(&Value, pSource, sizeof(Value));
+				if ( !xrtInt128Write(&Value, 10u, sBuffer, iCapacity, &iSize, 0u) ) return false;
+				break;
+			}
 			if ( !__xrtTypeReadSigned(
 				pSource, pSourceType->Size, &iSigned
 			) || !xrtIntWrite(
@@ -193,12 +233,29 @@ static bool __xrtTypeStringFormatBuiltin(
 			break;
 		case XRT_TYPE_UNSIGNED_INT:
 		case XRT_TYPE_TYPE:
+			if ( __xrtTypeWideNumber(pSourceType) ) {
+				xuint128 Value;
+				memcpy(&Value, pSource, sizeof(Value));
+				if ( !xrtUInt128Write(&Value, 10u, sBuffer, iCapacity, &iSize, 0u) ) return false;
+				break;
+			}
 			if ( !__xrtTypeReadUnsigned(
 				pSource, pSourceType->Size, &iUnsigned
 			) || !xrtUIntWrite(
 				iUnsigned, 10u, sBuffer, iCapacity, &iSize, 0u
 			) ) {
 				return false;
+			}
+			break;
+		case XRT_TYPE_CURRENCY:
+			if ( __xrtTypeWideNumber(pSourceType) ) {
+				xlongcurrency Value;
+				memcpy(&Value, pSource, sizeof(Value));
+				if ( !xrtLongCurrencyWrite(&Value, sBuffer, iCapacity, &iSize) ) return false;
+			} else {
+				xcurrency Value;
+				memcpy(&Value, pSource, sizeof(Value));
+				if ( !xrtCurrencyWrite(Value, sBuffer, iCapacity, &iSize) ) return false;
 			}
 			break;
 		case XRT_TYPE_FLOAT:

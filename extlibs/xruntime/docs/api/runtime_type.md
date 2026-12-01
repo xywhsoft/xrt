@@ -284,8 +284,12 @@ if ( !xrtEnumValidate(&Enum) ) {
 
 以下函数返回进程期稳定、不可修改的借用描述：`xrtTypeNull`、`xrtTypeBool`、
 `xrtTypeBool32`、`xrtTypeInt8`、`xrtTypeUInt8`、`xrtTypeInt16`、`xrtTypeUInt16`、`xrtTypeInt32`、
-`xrtTypeUInt32`、`xrtTypeInt64`、`xrtTypeUInt64`、`xrtTypeFloat32`、
+`xrtTypeUInt32`、`xrtTypeInt64`、`xrtTypeUInt64`、`xrtTypeInt128`、
+`xrtTypeUInt128`、`xrtTypeCurrency`、`xrtTypeLongCurrency`、`xrtTypeFloat32`、
 `xrtTypeFloat64`、`xrtTypeTime`、`xrtTypePointer` 和 `xrtTypeType`。
+
+两个 128 位整数描述符沿用有符号和无符号整数种类。`currency` 和 `longcurrency`
+使用 `XRT_TYPE_CURRENCY`，共享四位小数定点语义，通过大小区分原始存储宽度。
 
 `xrtTypeBool()` 使用 C `bool` 存储；`xrtTypeBool32()` 使用 `int32` 存储，供表达式
 结果和外部语言 ABI 使用。两者身份不同，但都只表达真假语义；32 位输入的任意非零值

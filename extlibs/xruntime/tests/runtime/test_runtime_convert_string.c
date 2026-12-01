@@ -490,6 +490,36 @@ static void testStringConvertCustomFormat(void)
 
 
 
+static void testWideStringConvert(void)
+{
+	str sInput = (str)"340282366920938463463374607431768211455";
+	xuint128 UInt;
+	xlongcurrency Amount;
+	xcurrency Small = 0;
+	testRequire(xrtTypeConvert(xrtTypeString(), &sInput, xrtTypeUInt128(), &UInt,
+		XTYPE_CONVERT_EXPLICIT) && UInt.High == UINT64_MAX && UInt.Low == UINT64_MAX,
+		"parse unsigned maximum into a typed slot");
+	str sOutput = xrtTypeToString(xrtTypeUInt128(), &UInt);
+	testRequire(sOutput && strcmp(sOutput, sInput) == 0, "format typed uint128");
+	xrtFree(sOutput);
+
+	sInput = (str)"-17014118346046923173168730371588410.5728";
+	testRequire(xrtTypeConvert(xrtTypeString(), &sInput, xrtTypeLongCurrency(), &Amount,
+		XTYPE_CONVERT_EXPLICIT), "parse the signed currency minimum");
+	sOutput = xrtTypeToString(xrtTypeLongCurrency(), &Amount);
+	testRequire(sOutput && strcmp(sOutput, sInput) == 0, "format typed long currency");
+	xrtFree(sOutput);
+
+	sInput = (str)"3.1415";
+	testRequire(xrtTypeConvert(xrtTypeString(), &sInput, xrtTypeCurrency(), &Small,
+		XTYPE_CONVERT_EXPLICIT) && Small == 31415, "parse typed currency");
+	sInput = (str)"3.14159";
+	testRequire(!xrtTypeConvert(xrtTypeString(), &sInput, xrtTypeCurrency(), &Small,
+		XTYPE_CONVERT_EXPLICIT) && Small == 31415, "currency parse is strict and transactional");
+}
+
+
+
 /* 运行可裁剪文本转换扩展的完整契约。 */
 int main(void)
 {
@@ -502,6 +532,7 @@ int main(void)
 	testStringConvertExact();
 	testStringFormatBoundaries();
 	testStringConvertCustomFormat();
+	testWideStringConvert();
 	xrtClearError();
 	printf("[PASS] runtime string conversion\n");
 	return 0;

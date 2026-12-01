@@ -290,9 +290,45 @@ static void testConvertExact(void)
 
 
 
+/* 宽整数和货币只在可表示时写入目标。 */
+static void testWideConversion(void)
+{
+	const uint64 iMax64 = UINT64_MAX;
+	const xuint128 Max = { UINT64_MAX, UINT64_MAX };
+	xint128 Int = { 0, 0 };
+	xuint128 UInt = { 0, 0 };
+	xlongcurrency Amount = { { 0, 0 } };
+	xcurrency Small = -31415;
+	int64 iWhole = 0;
+	testRequire(xrtTypeCanWiden(xrtTypeUInt64(), xrtTypeInt128()) &&
+		xrtTypeConvert(xrtTypeUInt64(), &iMax64, xrtTypeInt128(), &Int, XTYPE_CONVERT_WIDEN) &&
+		Int.High == 0 && Int.Low == UINT64_MAX, "uint64 widens to signed int128");
+	testRequire(!xrtTypeConvert(xrtTypeUInt128(), &Max, xrtTypeInt128(), &Int, XTYPE_CONVERT_EXPLICIT) &&
+		Int.High == 0 && Int.Low == UINT64_MAX && xrtErrorKind(xrtGetError()) == XERR_RANGE,
+		"unsigned overflow leaves signed destination unchanged");
+	xrtClearError();
+	testRequire(xrtTypeConvert(xrtTypeUInt64(), &iMax64, xrtTypeLongCurrency(),
+		&Amount, XTYPE_CONVERT_WIDEN) && Amount.Raw.High != 0 &&
+		xrtTypeConvert(xrtTypeLongCurrency(), &Amount, xrtTypeUInt128(), &UInt, XTYPE_CONVERT_EXPLICIT) &&
+		UInt.High == 0 && UInt.Low == UINT64_MAX, "whole units round trip via long currency");
+	testRequire(!xrtTypeConvert(xrtTypeLongCurrency(), &Amount, xrtTypeCurrency(),
+		&Small, XTYPE_CONVERT_EXPLICIT) && Small == -31415, "long currency narrowing preserves overflow");
+	xrtClearError();
+	testRequire(xrtTypeConvert(xrtTypeCurrency(), &Small, xrtTypeLongCurrency(),
+		&Amount, XTYPE_CONVERT_WIDEN) && Amount.Raw.High == UINT64_MAX &&
+		Amount.Raw.Low == (uint64)Small && xrtTypeConvert(xrtTypeLongCurrency(), &Amount,
+			xrtTypeInt64(), &iWhole, XTYPE_CONVERT_EXPLICIT) && iWhole == -3,
+		"currency widens without scaling again and drops fractional units toward zero");
+	testRequire(!xrtTypeCanConvert(xrtTypeFloat64(), xrtTypeLongCurrency(),
+		XTYPE_CONVERT_EXPLICIT), "floating point is outside fixed-point conversion");
+}
+
+
+
 /* 运行不依赖字符串模块的类型转换契约。 */
 int main(void)
 {
+	testWideConversion();
 	testConvertWidenRelations();
 	testConvertModes();
 	testConvertIntegers();

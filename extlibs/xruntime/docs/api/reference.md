@@ -4,7 +4,7 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `465` 个函数、`125` 个常量或宏、
+当前登记 `469` 个函数、`126` 个常量或宏、
 `77` 个公共类型。
 
 ## `extlibs/xruntime/include/xrt/runtime_call.h`
@@ -250,7 +250,7 @@
 
 [查看带契约注释的公共头](../../include/xrt/runtime_type.h)
 
-### 函数 (60)
+### 函数 (64)
 
 - `xrtEnumFindName`
 - `xrtEnumFindTag`
@@ -273,6 +273,7 @@
 - `xrtTypeCloneValue`
 - `xrtTypeCompareValue`
 - `xrtTypeCopyValue`
+- `xrtTypeCurrency`
 - `xrtTypeDropInstance`
 - `xrtTypeDropValue`
 - `xrtTypeFindMethod`
@@ -282,6 +283,7 @@
 - `xrtTypeId`
 - `xrtTypeInitInstance`
 - `xrtTypeInitValue`
+- `xrtTypeInt128`
 - `xrtTypeInt16`
 - `xrtTypeInt32`
 - `xrtTypeInt64`
@@ -291,6 +293,7 @@
 - `xrtTypeIsCopyable`
 - `xrtTypeIsHashable`
 - `xrtTypeIsRelocatable`
+- `xrtTypeLongCurrency`
 - `xrtTypeMoveValue`
 - `xrtTypeNull`
 - `xrtTypePointer`
@@ -307,13 +310,14 @@
 - `xrtTypeTraceInstance`
 - `xrtTypeTraceValue`
 - `xrtTypeType`
+- `xrtTypeUInt128`
 - `xrtTypeUInt16`
 - `xrtTypeUInt32`
 - `xrtTypeUInt64`
 - `xrtTypeUInt8`
 - `xrtTypeValidate`
 
-### 常量与宏 (47)
+### 常量与宏 (48)
 
 - `XRT_FUNCTION_FLAG_KWARGS`
 - `XRT_FUNCTION_FLAG_VARARGS`
@@ -330,6 +334,7 @@
 - `XRT_TYPE_BYTES`
 - `XRT_TYPE_CALLABLE`
 - `XRT_TYPE_CLASS`
+- `XRT_TYPE_CURRENCY`
 - `XRT_TYPE_DICT`
 - `XRT_TYPE_ENUM`
 - `XRT_TYPE_FLAG_COPYABLE`

@@ -1,7 +1,6 @@
 #include "../internal/xrt_runtime_type.h"
 
 
-
 #if defined(XRUNTIME_FEATURE_RUNTIME_TYPE)
 
 #define XRT_TYPE_FLAGS (XRT_TYPE_FLAG_TRIVIAL_COPY | \
@@ -130,7 +129,11 @@ static bool __xrtTypeScalarLayoutValid(const xrttype* pType)
 		case XRT_TYPE_SIGNED_INT:
 		case XRT_TYPE_UNSIGNED_INT:
 			return (pType->Size == 1u) || (pType->Size == 2u) ||
-				(pType->Size == 4u) || (pType->Size == 8u);
+				(pType->Size == 4u) || (pType->Size == 8u) ||
+				(pType->Size == sizeof(xuint128));
+		case XRT_TYPE_CURRENCY:
+			return (pType->Size == sizeof(xcurrency)) ||
+				(pType->Size == sizeof(xlongcurrency));
 		case XRT_TYPE_FLOAT:
 			return (pType->Size == sizeof(float)) ||
 				(pType->Size == sizeof(double));
@@ -336,7 +339,7 @@ static bool __xrtTypeShapeValidate(const xrttype* pType)
 	if (
 		(pType == NULL) ||
 		(pType->Kind <= XRT_TYPE_INVALID) ||
-		(pType->Kind > XRT_TYPE_WEAK) ||
+		(pType->Kind > XRT_TYPE_CURRENCY) ||
 		!__xrtTypeViewValid(&pType->Name, false) ||
 		!__xrtTypeViewValid(&pType->AbiName, false) ||
 		(pType->Id != __xrtTypeComputedId(pType->AbiName)) ||
@@ -464,6 +467,7 @@ static bool __xrtTypeBuiltinComparable(const xrttype* pType)
 		 (pType->Kind == XRT_TYPE_BOOL) ||
 		 (pType->Kind == XRT_TYPE_SIGNED_INT) ||
 		 (pType->Kind == XRT_TYPE_UNSIGNED_INT) ||
+		 (pType->Kind == XRT_TYPE_CURRENCY) ||
 		 (pType->Kind == XRT_TYPE_FLOAT) ||
 		 (pType->Kind == XRT_TYPE_TIME) ||
 		 (pType->Kind == XRT_TYPE_POINTER) ||
@@ -849,6 +853,18 @@ static bool __xrtTypeBuiltinCompare(const xrttype* pType,
 	uint64 iLeft;
 	uint64 iRight;
 
+	if ( __xrtTypeWideNumber(pType) ) {
+		xuint128 Left, Right;
+		/* Flipping the sign bit maps two's-complement order to unsigned order. */
+		const uint64 iBias = pType->Kind == XRT_TYPE_UNSIGNED_INT ? 0u : UINT64_C(1) << 63u;
+		memcpy(&Left, pLeft, sizeof(Left));
+		memcpy(&Right, pRight, sizeof(Right));
+		iLeft = Left.High ^ iBias;
+		iRight = Right.High ^ iBias;
+		*pResult = iLeft != iRight ? (iLeft > iRight) - (iLeft < iRight) :
+			(Left.Low > Right.Low) - (Left.Low < Right.Low);
+		return true;
+	}
 	switch ( pType->Kind ) {
 		case XRT_TYPE_NULL:
 			*pResult = 0;
@@ -865,6 +881,7 @@ static bool __xrtTypeBuiltinCompare(const xrttype* pType,
 			return true;
 		}
 		case XRT_TYPE_SIGNED_INT:
+		case XRT_TYPE_CURRENCY:
 		case XRT_TYPE_TIME:
 			if ( !__xrtTypeReadSigned(pLeft, pType->Size, &iLeftSigned) ||
 				 !__xrtTypeReadSigned(pRight, pType->Size, &iRightSigned) ) {
@@ -920,6 +937,13 @@ static bool __xrtTypeBuiltinHash(const xrttype* pType,
 	uint64 iValue;
 	int64 iSigned;
 
+	if ( __xrtTypeWideNumber(pType) ) {
+		xuint128 Bits;
+		memcpy(&Bits, pValue, sizeof(Bits));
+		*pHash = __xrtTypeHashU64(__xrtTypeHashU64(
+			UINT64_C(14695981039346656037), Bits.Low), Bits.High);
+		return true;
+	}
 	switch ( pType->Kind ) {
 		case XRT_TYPE_NULL:
 			iValue = 0u;
@@ -934,6 +958,7 @@ static bool __xrtTypeBuiltinHash(const xrttype* pType,
 			break;
 		}
 		case XRT_TYPE_SIGNED_INT:
+		case XRT_TYPE_CURRENCY:
 		case XRT_TYPE_TIME:
 			if ( !__xrtTypeReadSigned(pValue, pType->Size, &iSigned) ) {
 				return false;
@@ -1921,6 +1946,34 @@ XRT_BUILTIN_TYPE(
 	XRT_TYPE_FLAG_TRIVIAL_COPY | XRT_TYPE_FLAG_TRIVIAL_DROP |
 		XRT_TYPE_FLAG_COPYABLE | XRT_TYPE_FLAG_FINAL,
 	"uint64", uint64
+)
+XRT_BUILTIN_TYPE(
+	xrtTypeInt128, UINT64_C(0x66C931E5456BA1E7),
+	XRT_TYPE_SIGNED_INT,
+	XRT_TYPE_FLAG_TRIVIAL_COPY | XRT_TYPE_FLAG_TRIVIAL_DROP |
+		XRT_TYPE_FLAG_COPYABLE | XRT_TYPE_FLAG_FINAL,
+	"int128", xint128
+)
+XRT_BUILTIN_TYPE(
+	xrtTypeUInt128, UINT64_C(0x5C3579BB5DBEE312),
+	XRT_TYPE_UNSIGNED_INT,
+	XRT_TYPE_FLAG_TRIVIAL_COPY | XRT_TYPE_FLAG_TRIVIAL_DROP |
+		XRT_TYPE_FLAG_COPYABLE | XRT_TYPE_FLAG_FINAL,
+	"uint128", xuint128
+)
+XRT_BUILTIN_TYPE(
+	xrtTypeCurrency, UINT64_C(0x024644521B70CA6E),
+	XRT_TYPE_CURRENCY,
+	XRT_TYPE_FLAG_TRIVIAL_COPY | XRT_TYPE_FLAG_TRIVIAL_DROP |
+		XRT_TYPE_FLAG_COPYABLE | XRT_TYPE_FLAG_FINAL,
+	"currency", xcurrency
+)
+XRT_BUILTIN_TYPE(
+	xrtTypeLongCurrency, UINT64_C(0xE72E80D6B44637E8),
+	XRT_TYPE_CURRENCY,
+	XRT_TYPE_FLAG_TRIVIAL_COPY | XRT_TYPE_FLAG_TRIVIAL_DROP |
+		XRT_TYPE_FLAG_COPYABLE | XRT_TYPE_FLAG_FINAL,
+	"longcurrency", xlongcurrency
 )
 XRT_BUILTIN_TYPE(
 	xrtTypeFloat32, UINT64_C(0x4686ECDDD67F49D8),

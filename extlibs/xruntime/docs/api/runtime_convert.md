@@ -1,6 +1,6 @@
 # 运行时类型转换
 
-`runtime_convert` 为 XRT 的运行时类型描述提供可检查、失败原子且宽度安全的标量转换。它只依赖 `runtime_type`，不会把字符串、数值文本或时间文本实现带入最小运行时。
+`runtime_convert` 为 XRT 的运行时类型描述提供可检查、失败原子且宽度安全的标量转换，复用 `runtime_type` 和 `long_currency`。
 
 `runtime_convert_string` 是独立裁剪的文本扩展，依赖 `runtime_convert`、`runtime_type_string`、`number_integer`、`number_float` 和 `time_text`。
 
@@ -31,7 +31,9 @@
 不启用文本扩展时支持：
 
 - `bool` 与 `bool32` 双向无损转换，并可继续拓宽到定宽整数和浮点；写入 `bool32` 时规范化为 `0` 或 `1`。
-- 有符号、无符号整数之间按真实 `1/2/4/8` 字节宽度转换。
+- 有符号、无符号整数之间按 `1/2/4/8/16` 字节宽度转换。
+- 两种货币之间保留四位定点原始值。货币与整数按完整金额单位转换，从货币转整数时向零截断，负值不能转为无符号整数。
+- 128 位整数和货币通过整数路径转换。64 位及以下整数沿用原有浮点转换规则。
 - 整数到浮点的类型级无损判断，以及显式模式下允许的精度缩窄。
 - `float32 -> float64` 无损拓宽；`float64 -> float32` 显式转换拒绝有限值溢出。
 - 浮点到整数向零截断，并在 C 强制转换前拒绝 NaN、无穷和越界值。
@@ -51,13 +53,14 @@
 - 整数固定十进制，不接受空白、进制前缀或数字分隔符。
 - 浮点接受完整十进制文本，以及规范的 `NaN`、`Infinity` 特殊值。
 - 时间使用 `xrtTimeParseAny` 支持的完整时间格式。
-- 解析为 64 位中间值后仍按目标实际宽度执行范围检查。
+- 整数和货币按目标宽度执行范围检查，货币文本最多接受四位小数。
 
 标量到字符串返回目标槽拥有的新字符串：
 
 - `null` 和空指针输出 `null`。
 - 布尔输出 `true` 或 `false`。
 - 整数和类型标识输出十进制。
+- 货币固定输出四位小数。
 - 浮点使用最短往返表示。
 - 时间输出 UTC RFC 3339。
 - 非空指针输出带 `0x` 前缀的十六进制地址。
@@ -89,6 +92,11 @@ writer、context 或借用分块供返回后使用。存在该回调时，
 | `XVALUE_NULL` | `xrtTypeNull()` |
 | `XVALUE_BOOL` | `xrtTypeBool()` |
 | `XVALUE_INT` | `xrtTypeInt64()` |
+| `XVALUE_UINT` | `xrtTypeUInt64()` |
+| `XVALUE_INT128` | `xrtTypeInt128()` |
+| `XVALUE_UINT128` | `xrtTypeUInt128()` |
+| `XVALUE_CURRENCY` | `xrtTypeCurrency()` |
+| `XVALUE_LONG_CURRENCY` | `xrtTypeLongCurrency()` |
 | `XVALUE_FLOAT` | `xrtTypeFloat64()` |
 | `XVALUE_TIME` | `xrtTypeTime()` |
 | `XVALUE_POINTER` | `xrtTypePointer()` |

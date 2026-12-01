@@ -1266,6 +1266,9 @@
 #if !defined(XRT_MODULE_INT_MAP)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_INT_MAP 1
 #endif
+#if !defined(XRT_MODULE_LONG_CURRENCY)
+#define XRT_DECLARATIONS_RESTORE_XRT_MODULE_LONG_CURRENCY 1
+#endif
 #if !defined(XRT_MODULE_MAP)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_MAP 1
 #endif
@@ -3139,6 +3142,9 @@
 #ifndef XRUNTIME_MODULE_RUNTIME_TYPE
 #define XRUNTIME_MODULE_RUNTIME_TYPE
 #endif
+#ifndef XRT_MODULE_LONG_CURRENCY
+#define XRT_MODULE_LONG_CURRENCY
+#endif
 #endif
 
 /* runtime_object_graph 及其直接依赖。 */
@@ -3298,7 +3304,8 @@ typedef enum xrttypekind {
 	XRT_TYPE_ENUM,
 	XRT_TYPE_PROTOCOL,
 	XRT_TYPE_OPTIONAL,
-	XRT_TYPE_WEAK
+	XRT_TYPE_WEAK,
+	XRT_TYPE_CURRENCY
 } xrttypekind;
 
 
@@ -3719,6 +3726,10 @@ XRT_API const xrttype* xrtTypeInt32(void);
 XRT_API const xrttype* xrtTypeUInt32(void);
 XRT_API const xrttype* xrtTypeInt64(void);
 XRT_API const xrttype* xrtTypeUInt64(void);
+XRT_API const xrttype* xrtTypeInt128(void);
+XRT_API const xrttype* xrtTypeUInt128(void);
+XRT_API const xrttype* xrtTypeCurrency(void);
+XRT_API const xrttype* xrtTypeLongCurrency(void);
 XRT_API const xrttype* xrtTypeFloat32(void);
 XRT_API const xrttype* xrtTypeFloat64(void);
 XRT_API const xrttype* xrtTypeTime(void);
@@ -4649,8 +4660,8 @@ XRT_EXTERN_C_END
 
 
 #if defined(XRUNTIME_FEATURE_RUNTIME_CONVERT) && \
-	!defined(XRUNTIME_FEATURE_RUNTIME_TYPE)
-	#error "XRUNTIME_FEATURE_RUNTIME_CONVERT requires XRUNTIME_FEATURE_RUNTIME_TYPE"
+	(!defined(XRUNTIME_FEATURE_RUNTIME_TYPE) || !defined(XRT_FEATURE_LONG_CURRENCY))
+	#error "XRUNTIME_FEATURE_RUNTIME_CONVERT requires XRUNTIME_FEATURE_RUNTIME_TYPE and XRT_FEATURE_LONG_CURRENCY"
 #endif
 
 #if defined(XRUNTIME_FEATURE_RUNTIME_CONVERT_STRING) && \
@@ -8760,6 +8771,10 @@ XRT_EXTERN_C_END
 #undef XRT_MODULE_INT_MAP
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_INT_MAP
 #endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_LONG_CURRENCY)
+#undef XRT_MODULE_LONG_CURRENCY
+#undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_LONG_CURRENCY
+#endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_MAP)
 #undef XRT_MODULE_MAP
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_MAP
@@ -9496,6 +9511,9 @@ XRT_EXTERN_C_END
 #endif
 #ifndef XRUNTIME_MODULE_RUNTIME_TYPE
 #define XRUNTIME_MODULE_RUNTIME_TYPE
+#endif
+#ifndef XRT_MODULE_LONG_CURRENCY
+#define XRT_MODULE_LONG_CURRENCY
 #endif
 #endif
 

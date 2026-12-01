@@ -1,4 +1,5 @@
 #include "../internal/xrt_runtime_convert.h"
+#include <xrt/long_currency.h>
 
 
 
@@ -88,6 +89,7 @@ static bool __xrtTypeConvertNumeric(const xrttype* pType)
 	return (pType->Kind == XRT_TYPE_BOOL) ||
 		(pType->Kind == XRT_TYPE_SIGNED_INT) ||
 		(pType->Kind == XRT_TYPE_UNSIGNED_INT) ||
+		(pType->Kind == XRT_TYPE_CURRENCY) ||
 		(pType->Kind == XRT_TYPE_FLOAT) ||
 		(pType->Kind == XRT_TYPE_TYPE);
 }
@@ -118,6 +120,18 @@ static bool __xrtTypeCanWidenBuiltin(
 
 	if ( xrtTypeSame(pSourceType, pTargetType) ) {
 		return xrtTypeIsCopyable(pSourceType);
+	}
+	if ( pTargetType->Kind == XRT_TYPE_CURRENCY ) {
+		switch ( pSourceType->Kind ) {
+			case XRT_TYPE_CURRENCY:
+				return pSourceType->Size <= pTargetType->Size;
+			case XRT_TYPE_BOOL:
+			case XRT_TYPE_SIGNED_INT:
+			case XRT_TYPE_UNSIGNED_INT:
+				return pSourceType->Size < pTargetType->Size;
+			default:
+				return false;
+		}
 	}
 	if ( (pSourceType->Kind == XRT_TYPE_NULL) &&
 		 (pTargetType->Kind == XRT_TYPE_POINTER) ) {
@@ -161,6 +175,13 @@ static bool __xrtTypeCanWidenBuiltin(
 
 
 
+static bool __xrtTypeExtendedNumber(const xrttype* pType)
+{
+	return (pType->Kind == XRT_TYPE_CURRENCY) || __xrtTypeWideNumber(pType);
+}
+
+
+
 /* 判断显式模式是否允许指定已验证类型组合。 */
 static bool __xrtTypeCanExplicitBuiltin(
 	const xrttype* pSourceType,
@@ -169,6 +190,10 @@ static bool __xrtTypeCanExplicitBuiltin(
 {
 	if ( __xrtTypeCanWidenBuiltin(pSourceType, pTargetType) ) {
 		return true;
+	}
+	if ( ((pSourceType->Kind == XRT_TYPE_FLOAT) && __xrtTypeExtendedNumber(pTargetType)) ||
+		 ((pTargetType->Kind == XRT_TYPE_FLOAT) && __xrtTypeExtendedNumber(pSourceType)) ) {
+		return false;
 	}
 	if ( __xrtTypeConvertNumeric(pSourceType) &&
 		 __xrtTypeConvertNumeric(pTargetType) ) {
@@ -182,7 +207,7 @@ static bool __xrtTypeCanExplicitBuiltin(
 		}
 	}
 	if ( pSourceType->Kind == XRT_TYPE_TIME ) {
-		if ( __xrtTypeConvertNumeric(pTargetType) ) {
+		if ( (pTargetType->Kind != XRT_TYPE_CURRENCY) && __xrtTypeConvertNumeric(pTargetType) ) {
 			return true;
 		}
 	}
@@ -523,6 +548,81 @@ static bool __xrtTypeConvertFloat(
 
 
 
+/* 读取完整整数位模式。货币使用其四位定点原始值。 */
+static bool __xrtTypeReadWideNumber(const xrttype* pType, const void* pSource, xint128* pBits)
+{
+	int64 iSigned;
+	uint64 iUnsigned;
+	bool bBool;
+	if ( __xrtTypeWideNumber(pType) ) {
+		memcpy(pBits, pSource, sizeof(*pBits));
+		return true;
+	}
+	switch ( pType->Kind ) {
+		case XRT_TYPE_NULL:
+			*pBits = (xint128){ 0, 0 };
+			return true;
+		case XRT_TYPE_BOOL:
+			if ( !__xrtTypeReadBool(pSource, pType->Size, &bBool) ) return false;
+			*pBits = (xint128){ bBool ? 1u : 0u, 0 };
+			return true;
+		case XRT_TYPE_SIGNED_INT:
+		case XRT_TYPE_TIME:
+		case XRT_TYPE_CURRENCY:
+			return __xrtTypeReadSigned(pSource, pType->Size, &iSigned) &&
+				(xrtInt128FromInt64(iSigned, pBits) == XINT128_OK);
+		case XRT_TYPE_UNSIGNED_INT:
+		case XRT_TYPE_TYPE:
+			if ( !__xrtTypeReadUnsigned(pSource, pType->Size, &iUnsigned) ) return false;
+			*pBits = (xint128){ iUnsigned, 0 };
+			return true;
+		default:
+			return false;
+	}
+}
+
+
+
+static bool __xrtTypeConvertWideNumber(const xrttype* pSourceType, const void* pSource,
+	const xrttype* pTargetType, ptr pTarget)
+{
+	xint128 Bits;
+	const bool bSourceCurrency = pSourceType->Kind == XRT_TYPE_CURRENCY;
+	const bool bTargetCurrency = pTargetType->Kind == XRT_TYPE_CURRENCY;
+	const bool bTargetUnsigned = (pTargetType->Kind == XRT_TYPE_UNSIGNED_INT) ||
+		(pTargetType->Kind == XRT_TYPE_TYPE);
+	if ( !__xrtTypeReadWideNumber(pSourceType, pSource, &Bits) ) return false;
+	if ( pTargetType->Kind == XRT_TYPE_BOOL ) {
+		return __xrtTypeWriteBool((Bits.Low != 0u) || (Bits.High != 0u), pTargetType->Size, pTarget);
+	}
+
+	const bool bSignBit = (Bits.High >> 63u) != 0;
+	if ( bSignBit && (bTargetUnsigned != (pSourceType->Kind == XRT_TYPE_UNSIGNED_INT)) ) {
+		return false;
+	}
+	if ( bSourceCurrency && !bTargetCurrency ) {
+		const xlongcurrency Amount = { Bits };
+		if ( xrtLongCurrencyToInt(&Amount, XCURRENCY_ROUND_TOWARD_ZERO, &Bits) != XINT128_OK ) return false;
+	} else if ( bTargetCurrency && !bSourceCurrency ) {
+		xlongcurrency Amount;
+		if ( xrtLongCurrencyFromInt(&Bits, &Amount) != XINT128_OK ) return false;
+		Bits = Amount.Raw;
+	}
+
+	if ( __xrtTypeWideNumber(pTargetType) ) {
+		memcpy(pTarget, &Bits, sizeof(Bits));
+		return true;
+	}
+	if ( bTargetUnsigned ) {
+		return (Bits.High == 0u) && __xrtTypeWriteUnsigned(Bits.Low, pTargetType->Size, pTarget);
+	}
+	int64 iSigned;
+	return (xrtInt128ToInt64(&Bits, &iSigned) == XINT128_OK) &&
+		__xrtTypeWriteSigned(iSigned, pTargetType->Size, pTarget);
+}
+
+
+
 /* 执行不依赖文本模块的内建标量转换。 */
 static bool __xrtTypeConvertBuiltin(
 	const xrttype* pSourceType,
@@ -538,6 +638,14 @@ static bool __xrtTypeConvertBuiltin(
 	ptr pPointer = NULL;
 	bool bSuccess = false;
 
+	if ( __xrtTypeExtendedNumber(pSourceType) || __xrtTypeExtendedNumber(pTargetType) ) {
+		bSuccess = __xrtTypeConvertWideNumber(pSourceType, pSource, pTargetType, pTarget);
+		if ( !bSuccess ) {
+			__xrtTypeConvertError(XERR_RANGE, XTYPE_CONVERT_ERROR_RANGE,
+				"convert", "the source value is outside the target representation");
+		}
+		return bSuccess;
+	}
 	if ( !__xrtTypeConvertRead(pSourceType, pSource, &Value) ) {
 		return false;
 	}

@@ -73,7 +73,8 @@ typedef enum xrttypekind {
 	XRT_TYPE_ENUM,
 	XRT_TYPE_PROTOCOL,
 	XRT_TYPE_OPTIONAL,
-	XRT_TYPE_WEAK
+	XRT_TYPE_WEAK,
+	XRT_TYPE_CURRENCY
 } xrttypekind;
 
 
@@ -494,6 +495,10 @@ XRT_API const xrttype* xrtTypeInt32(void);
 XRT_API const xrttype* xrtTypeUInt32(void);
 XRT_API const xrttype* xrtTypeInt64(void);
 XRT_API const xrttype* xrtTypeUInt64(void);
+XRT_API const xrttype* xrtTypeInt128(void);
+XRT_API const xrttype* xrtTypeUInt128(void);
+XRT_API const xrttype* xrtTypeCurrency(void);
+XRT_API const xrttype* xrtTypeLongCurrency(void);
 XRT_API const xrttype* xrtTypeFloat32(void);
 XRT_API const xrttype* xrtTypeFloat64(void);
 XRT_API const xrttype* xrtTypeTime(void);

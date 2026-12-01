@@ -12,6 +12,14 @@
 
 #define XRT_RUNTIME_TYPE_INHERITANCE_MAX 256u
 
+static inline bool __xrtTypeWideNumber(const xrttype* pType)
+{
+	return (pType->Size == sizeof(xuint128)) &&
+		((pType->Kind == XRT_TYPE_SIGNED_INT) ||
+		 (pType->Kind == XRT_TYPE_UNSIGNED_INT) ||
+		 (pType->Kind == XRT_TYPE_CURRENCY));
+}
+
 
 
 /* 检查借用字符串视图的指针、长度和空文本约束。 */

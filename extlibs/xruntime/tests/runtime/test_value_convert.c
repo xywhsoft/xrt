@@ -153,12 +153,45 @@ static void testValueConvertFailure(void)
 
 
 
+static void testValueConvertWide(void)
+{
+	const xint128 Int = { 0, UINT64_MAX };
+	const xuint128 UInt = { 7, 1 };
+	const xlongcurrency Amount = { { 19, 1 } };
+	xint128 IntResult;
+	xuint128 UIntResult;
+	xlongcurrency AmountResult;
+	xcurrency Small = 0;
+	xvalue* pValue = xrtValueInt128(&Int);
+	testRequire(pValue && xrtValueConvertTo(pValue, xrtTypeInt128(), &IntResult,
+		XTYPE_CONVERT_EXACT) && IntResult.High == Int.High && IntResult.Low == Int.Low,
+		"dynamic int128 exact conversion");
+	xrtValueRelease(pValue);
+	pValue = xrtValueUInt128(&UInt);
+	testRequire(pValue && xrtValueConvertTo(pValue, xrtTypeUInt128(), &UIntResult,
+		XTYPE_CONVERT_EXACT) && UIntResult.High == UInt.High && UIntResult.Low == UInt.Low,
+		"dynamic uint128 exact conversion");
+	xrtValueRelease(pValue);
+	pValue = xrtValueLongCurrency(&Amount);
+	testRequire(pValue && xrtValueConvertTo(pValue, xrtTypeLongCurrency(), &AmountResult,
+		XTYPE_CONVERT_EXACT) && AmountResult.Raw.High == Amount.Raw.High &&
+		AmountResult.Raw.Low == Amount.Raw.Low, "dynamic long currency exact conversion");
+	xrtValueRelease(pValue);
+	pValue = xrtValueCurrency(31415);
+	testRequire(pValue && xrtValueConvertTo(pValue, xrtTypeCurrency(), &Small,
+		XTYPE_CONVERT_EXACT) && Small == 31415, "dynamic currency exact conversion");
+	xrtValueRelease(pValue);
+}
+
+
+
 /* 运行动态 Value 标量转换契约。 */
 int main(void)
 {
 	testValueConvertModes();
 	testValueConvertKinds();
 	testValueConvertFailure();
+	testValueConvertWide();
 	xrtClearError();
 	printf("[PASS] Value runtime conversion\n");
 	return 0;

@@ -15,6 +15,10 @@ typedef union __xrt_value_convert_scalar {
 	bool Bool;
 	int64 Integer;
 	uint64 Unsigned;
+	xint128 Int128;
+	xuint128 UInt128;
+	xcurrency Currency;
+	xlongcurrency LongCurrency;
 	double Float;
 	xtime Time;
 	ptr Pointer;
@@ -132,6 +136,26 @@ XRT_API bool xrtValueConvertTo(
 			}
 			pSourceType = xrtTypeUInt64();
 			pValue = &Scalar.Unsigned;
+			break;
+		case XVALUE_INT128:
+			if ( !xrtValueGetInt128(pSource, &Scalar.Int128) ) return __xrtValueConvertReadFailed();
+			pSourceType = xrtTypeInt128();
+			pValue = &Scalar.Int128;
+			break;
+		case XVALUE_UINT128:
+			if ( !xrtValueGetUInt128(pSource, &Scalar.UInt128) ) return __xrtValueConvertReadFailed();
+			pSourceType = xrtTypeUInt128();
+			pValue = &Scalar.UInt128;
+			break;
+		case XVALUE_CURRENCY:
+			if ( !xrtValueGetCurrency(pSource, &Scalar.Currency) ) return __xrtValueConvertReadFailed();
+			pSourceType = xrtTypeCurrency();
+			pValue = &Scalar.Currency;
+			break;
+		case XVALUE_LONG_CURRENCY:
+			if ( !xrtValueGetLongCurrency(pSource, &Scalar.LongCurrency) ) return __xrtValueConvertReadFailed();
+			pSourceType = xrtTypeLongCurrency();
+			pValue = &Scalar.LongCurrency;
 			break;
 		case XVALUE_FLOAT:
 			if ( !xrtValueGetFloat(pSource, &Scalar.Float) ) {
