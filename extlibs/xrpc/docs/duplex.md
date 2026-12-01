@@ -61,8 +61,10 @@ also applies before the first Step after Close.
 A valid remote response batch can arrive in any order. The pending table
 matches the complete document before allocating a result snapshot. Valid
 replies to retired or unknown IDs are counted without taking result credit.
-If a matched reply encounters a local snapshot allocation or quota error,
-the call remains pending and the APP can retry with the same document.
+If timeout or cancellation is already due when a complete reply is matched,
+the endpoint records REPLIED without allocating a snapshot. If a live call
+encounters a snapshot allocation or quota error, it stays pending and the
+APP can retry the same document.
 The endpoint preserves typed capacity and lifetime limits for pending IDs,
 in-flight APP work, retained outputs and retained results.
 

@@ -1483,6 +1483,10 @@ bool xrpcBatchCallCreateEntered(const xrpccallconfig* Config, size_t Count,
     xrpccall** Call, xfuture** Future, double Entered);
 /* Use the owner's monotonic sample when scanning an existing call. */
 xrpccallfinish xrpcCallPollAt(xrpccall* Call, double Now);
+#if defined(XRPC_FEATURE_XRPC_DUPLEX)
+/* The owner has matched a complete valid reply. Publish only a local stop. */
+xrpccallfinish xrpcCallPollReplied(xrpccall* Call);
+#endif
 #if defined(XRPC_FEATURE_XRPC_RESULT_QUOTA)
 bool xrpcCallCreateQuota(const xrpccallconfig* Config,size_t Count,
     xrpccall** Call,xfuture** Future,double Entered,xrpcresultquota* Quota,bool* Limited);
@@ -3427,14 +3431,20 @@ XRPC_API xrpccallfinish xrpcBatchCallFinish(xrpccall* C,xrpcresponses* Responses
 Argument:
 	xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"invalid RPC batch completion/map");return XRPC_CALL_FINISH_ERROR;
 }
-xrpccallfinish xrpcCallPollAt(xrpccall* C,double Now)
+static xrpccallfinish xrpcCallPollStopped(xrpccall* C,double Now,bool Replied)
 {
 	if(!C){xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"RPC call is NULL");return XRPC_CALL_FINISH_ERROR;}
 	if(!C->Promise)return XRPC_CALL_ALREADY_DONE;
-	if(Now>=C->Deadline)return xrpcCallFinish(C,XRPC_CALL_TIMEOUT,NULL,0,NULL);
-	if(xrtCancelRequested(C->Cancel))return xrpcCallFinish(C,XRPC_CALL_CANCELLED,NULL,0,NULL);
+	if(Now>=C->Deadline)return xrpcCallPublish(C,XRPC_CALL_TIMEOUT,NULL,0,NULL,Replied,NULL);
+	if(xrtCancelRequested(C->Cancel))return xrpcCallPublish(C,XRPC_CALL_CANCELLED,NULL,0,NULL,Replied,NULL);
 	return XRPC_CALL_PENDING;
 }
+xrpccallfinish xrpcCallPollAt(xrpccall* C,double Now)
+{return xrpcCallPollStopped(C,Now,false);}
+#if defined(XRPC_FEATURE_XRPC_DUPLEX)
+xrpccallfinish xrpcCallPollReplied(xrpccall* C)
+{return xrpcCallPollStopped(C,isfinite(C->Deadline)?xrtTimer():-INFINITY,true);}
+#endif
 XRPC_API xrpccallfinish xrpcCallPoll(xrpccall* C)
 {
 	return xrpcCallPollAt(C,C && C->Promise ? xrtTimer() : -INFINITY);
@@ -3913,6 +3923,14 @@ static xrpcduplexadmission xrpcDuplexResponse(xrpcduplex* D,xstrview Input,const
     }
     if(!R){D->UnknownResponses+=Count;return XRPC_DUPLEX_ACCEPTED;}
     if(Matches!=Count || Matches!=R->Replies)return xrpcDuplexProtocol(D);
+
+    xrpccallfinish Stopped=xrpcCallPollReplied(R->Call);
+    if(Stopped!=XRPC_CALL_PENDING){
+        if(Stopped==XRPC_CALL_FINISH_ERROR)return XRPC_DUPLEX_ERROR;
+        xrpcDuplexPrepareFinish(D,R,XRPC_CALL_CLOSED);
+        R->Finished=true;
+        return xrpcDuplexFinish(D,R)?XRPC_DUPLEX_ACCEPTED:XRPC_DUPLEX_ERROR;
+    }
 
     xrpcresponses* Responses=NULL;
     xrpcresponsestatus S=xrpcResponsesReadQuota(Input,&D->Config.Response,D->Scratch,

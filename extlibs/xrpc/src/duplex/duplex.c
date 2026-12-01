@@ -464,6 +464,14 @@ static xrpcduplexadmission xrpcDuplexResponse(xrpcduplex* D,xstrview Input,const
     if(!R){D->UnknownResponses+=Count;return XRPC_DUPLEX_ACCEPTED;}
     if(Matches!=Count || Matches!=R->Replies)return xrpcDuplexProtocol(D);
 
+    xrpccallfinish Stopped=xrpcCallPollReplied(R->Call);
+    if(Stopped!=XRPC_CALL_PENDING){
+        if(Stopped==XRPC_CALL_FINISH_ERROR)return XRPC_DUPLEX_ERROR;
+        xrpcDuplexPrepareFinish(D,R,XRPC_CALL_CLOSED);
+        R->Finished=true;
+        return xrpcDuplexFinish(D,R)?XRPC_DUPLEX_ACCEPTED:XRPC_DUPLEX_ERROR;
+    }
+
     xrpcresponses* Responses=NULL;
     xrpcresponsestatus S=xrpcResponsesReadQuota(Input,&D->Config.Response,D->Scratch,
         Decode->MaxMessages,Decoded,&Responses,D->Results);

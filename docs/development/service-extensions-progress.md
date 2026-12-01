@@ -43258,3 +43258,51 @@ separate replay. Redis TLS reached 60.597 and 60.608 awake hours,
 Redis TCP reached 9,754.98 and 5,167.06 seconds, and MQTT reached
 9.71 to 9.76 awake hours. Source, observations and replay are under
 C:/XRT-results/service-extensions/xcron-wake-rearm-949291ce/.
+
+## 2026-12-01 xrpc records stopped replies without snapshot credit
+
+A sent call was cancelled while its endpoint's result quota was
+full. A complete matching reply then failed at snapshot allocation.
+The same failure reproduced on Windows and Ubuntu against 5fe05e90.
+
+After validating the complete reply and matching its IDs, Duplex now
+checks the call's local stop before retaining the snapshot. A
+timed-out or cancelled call records REPLIED in its preallocated
+result and retires its pending tokens. The live-call path retains a
+snapshot and still permits a retry after an allocation or quota error.
+
+Six single-header cases cover single and reordered batch replies
+under cancellation, expiry, and both at the exact call deadline.
+They preserve the earlier ambient diagnostic, leave snapshot
+refusals at zero, discard stopped payloads, and count stale replays
+without disturbing a live call on the same endpoint. The initial
+clock fixture used a rounded time and then the owner drive hint.
+The final probe uses the call's actual deadline.
+
+Windows x64 and an Ubuntu x64 QEMU/WHPX guest passed the Duplex and
+Call suites and the static and shared Duplex consumers. The new
+helper is private in both shared exports. Ubuntu also passed the
+single-header Duplex test with ASan, UBSan and leak detection.
+
+Twelve balanced rotations per timeout profile and host compared
+the fixed binary with two identical stock arms. Replay verified
+144 measured trials and 17,280,000 in-memory round trips.
+
+| Host and call timeout | Fixed / stock A and B throughput |
+| --- | ---: |
+| Windows, 5 seconds | 0.999 / 0.992 |
+| Windows, infinite | 0.991 / 0.991 |
+| Ubuntu, 5 seconds | 1.003 / 0.997 |
+| Ubuntu, infinite | 1.003 / 1.009 |
+
+The table uses medians of paired trials. One finite comparison per
+host met repeatability near 1.000. The other fixed-to-stock series
+exceeded the variation limits. Concurrent TCP tail acceptance
+remains open. Generated headers and ordinary maturity passed.
+Strict release still reports xrpc and xrpc_duplex as developing.
+
+All eight endurance prefixes passed separate replay. Redis TLS
+reached 60.842 and 60.853 awake hours. Redis TCP reached 10,636.50
+and 6,047.50 seconds, and MQTT reached 9.96 to 10.00 awake hours.
+The source, builds and replay are under
+C:/XRT-results/service-extensions/xrpc-stopped-reply-5fe05e90/.

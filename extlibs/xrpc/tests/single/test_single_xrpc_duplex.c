@@ -158,10 +158,78 @@ static void testDuplexScanClock(void)
     UseDuplexTestClock = false;
 }
 
+static void testDuplexStoppedReplyAtFullQuota(bool Batch, bool Expired, bool Cancel)
+{
+    duplexTestContext Context;
+    duplexTestInit(&Context);
+    xrpcduplexconfig Config;
+    testRequire(xrpcDuplexConfigInit(&Config), "stopped reply quota config");
+    Config.MaxResults = 2;
+    UseDuplexTestClock = true;
+    DuplexTestTime = 100.0;
+    xrpcduplex* D = duplexTestCreate(&Context, &Config);
+    xfuture *Stopped = NULL, *Live = NULL;
+    const xrpcduplexitem Items[] = {
+        {false, XRT_STR_LITERAL("echo"), (xstrview){0}},
+        {false, XRT_STR_LITERAL("echo"), (xstrview){0}}
+    };
+    int64 Timeout = Expired ? 250 : XRT_WAIT_FOREVER;
+    testRequire((Batch ? xrpcDuplexBatch(D, Items, 2, Timeout, &Stopped) :
+        xrpcDuplexCall(D, Items[0].Method, (xstrview){0}, Timeout, &Stopped)) == XRPC_DUPLEX_ACCEPTED &&
+        xrpcDuplexCall(D, Items[0].Method, (xstrview){0}, XRT_WAIT_FOREVER, &Live) ==
+            XRPC_DUPLEX_ACCEPTED, "two reserved terminal results fill the quota");
+    uint64 Token;
+    xrpcDuplexOutputRelease(duplexTestSend(D, &Token));
+    xrpcDuplexOutputRelease(duplexTestSend(D, &Token));
+
+    const xstrview Reply = Batch ? XRT_STR_LITERAL("[{\"jsonrpc\":\"2.0\",\"id\":\"2\",\"result\":20},"
+        "{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":10}]") :
+        XRT_STR_LITERAL("{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":10}");
+    if (Cancel) testRequire(xrtFutureCancel(Stopped), "cancel before receiving the matching reply");
+    if (Expired) DuplexTestTime = xrpcCallDeadline(D->Head->Call);
+    xrtSetErrorKind(XERR_STATE);
+    const xerror* Previous = xrtGetError();
+    testRequire(Previous && duplexTestInfo(D).Results == 2, "result quota and ambient diagnostic");
+    testRequire(xrpcDuplexReceive(D, Reply, (xbytesview){0}) == XRPC_DUPLEX_ACCEPTED &&
+        xrtGetError() == Previous, "stopped reply needs no snapshot credit or diagnostic");
+    const xrpccallresult* Result = duplexTestResult(Stopped,
+        Expired ? XRPC_CALL_TIMEOUT : XRPC_CALL_CANCELLED, XRPC_REPLIED);
+    testRequire(!Result->Responses, "the stopped call records delivery without a payload");
+    if (Batch) {
+        const xrpcbatchcallresult* Group = (const xrpcbatchcallresult*)Result;
+        testRequire(Group->Count == 2 && Group->Indices[0] == SIZE_MAX && Group->Indices[1] == SIZE_MAX,
+            "stopped batch has no retained indices");
+    }
+    testRequire(xrpcDuplexReceive(D, Reply, (xbytesview){0}) == XRPC_DUPLEX_ACCEPTED &&
+        duplexTestInfo(D).UnknownResponses == (Batch ? 2u : 1u) &&
+        !xrtFutureDone(Live) && !duplexTestInfo(D).ResultRefusals,
+        "stale replies do not consume credit or resolve a live call");
+
+    xrtClearError();
+    xrtFutureDestroy(Stopped);
+    const xstrview LiveReply = Batch ? XRT_STR_LITERAL("{\"jsonrpc\":\"2.0\",\"id\":\"3\",\"result\":42}") :
+        XRT_STR_LITERAL("{\"jsonrpc\":\"2.0\",\"id\":\"2\",\"result\":42}");
+    testRequire(xrpcDuplexReceive(D, LiveReply, (xbytesview){0}) == XRPC_DUPLEX_ACCEPTED,
+        "receive the live reply after the stopped result releases credit");
+    Result = duplexTestResult(Live, XRPC_CALL_OK, XRPC_REPLIED);
+    xrpcresponseinfo Info = {.Size = sizeof(Info)};
+    testRequire(Result->Responses && xrpcResponsesInfo(Result->Responses, &Info) &&
+        Info.Messages[Result->Index].Result.Raw.Size == 2 &&
+        !memcmp(Info.Messages[Result->Index].Result.Raw.Data, "42", 2), "the live reply keeps its payload");
+    duplexTestClose(D);
+    xrtFutureDestroy(Live);
+    UseDuplexTestClock = false;
+}
+
 int main(void)
 {
     testDuplexGeneratedIdLimit();
     testDuplexScanClock();
+    for (unsigned Batch = 0; Batch < 2; ++Batch) {
+        testDuplexStoppedReplyAtFullQuota(Batch != 0, false, true);
+        testDuplexStoppedReplyAtFullQuota(Batch != 0, true, false);
+        testDuplexStoppedReplyAtFullQuota(Batch != 0, true, true);
+    }
     testDuplexCloseWhileAllocatingHostJob(false);
     testDuplexCloseWhileAllocatingHostJob(true);
     puts("[PASS] xrpc duplex submission and close during APP allocation");
