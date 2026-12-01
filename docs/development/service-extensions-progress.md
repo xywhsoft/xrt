@@ -43448,3 +43448,46 @@ All eight Redis and MQTT endurance journals passed a new live
 replay at 1,001–1,128 awake seconds, rounded. Sources, timings,
 build receipts, and 66 checked Ubuntu artifacts are under
 D:/XRT-results/service-extensions/xrpc-decode-field-d76779cb/.
+
+## 2026-12-01 Ubuntu xcron tests a lower-priority same-CPU contender
+
+The diagnostic uses the stock 528dee93 scheduler on a dedicated
+Ubuntu x64 QEMU/WHPX guest. Each of three SCHED_OTHER owners runs
+at nice 0. A separate same-CPU process runs a short compute pulse
+around each scheduled UTC second. Two contenders run at nice 0
+and one at nice +10. The six permutations rotate all three pairs
+through vCPUs 0, 1 and 2 at matching deadlines.
+
+Replay checked 12 groups, 313,344 callbacks in registration order
+and the monotonic POSIX waiter in every owner. Of 96 waves per mix,
+93 dense and 95 sparse waves had all three recorded pulse intervals
+covering at least 2 ms before through 4 ms after the target. The
+table uses the matched waves. All four other waves remain in the
+capture and contribute to the unconditioned summaries.
+
+| Active / dormant jobs | Last-callback median, us, normal A / B / nice +10 | Last-callback P95, ms, normal A / B / nice +10 | Completed by 4 ms, normal A / B / nice +10 |
+| --- | --- | --- | --- |
+| 1,024 / 0 | 85.5 / 89.8 / 90.4 | 2.312 / 3.480 / 1.321 | 89 / 89 / 91 of 93 |
+| 64 / 960 | 89.3 / 90.6 / 87.6 | 2.172 / 2.291 / 2.320 | 93 / 95 / 93 of 95 |
+
+The median paired last-callback difference from each stock arm was
+within 0.4 us in both mixes. The nice +10 contender improved the
+dense P95 and had the largest sparse last-callback delay, 9.207 ms.
+Median waiter-return-to-last-callback time was 8.5–8.9 us across
+the six arms. Median per-process owner CPU per wave was 42–56 us.
+The compute pulses each used a median 25.7–25.8 ms of thread CPU.
+The nice change showed no consistent tail improvement across the
+job mixes. The current sample supports phase analysis, and strict
+P99/P99.9 acceptance remains open. Production source was unchanged.
+
+Windows passed the mainline modular and single-header tests and
+APP examples. Ubuntu passed the scripted clock suite and ASan/UBSan
+with leak detection. Generated headers and ordinary xcron maturity
+passed. The first private pulse build failed on malformed format
+string literals. The corrected build and pilot passed before the
+full campaign, and both build logs are retained.
+
+All eight Redis and MQTT endurance runs passed fresh live replay
+at 1,881–2,009 awake seconds. The build, timeline and independent
+replay are under D:/XRT-results/service-extensions/
+xcron-linux-priority-528dee93/.
