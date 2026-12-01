@@ -161,6 +161,59 @@ static void rtConcurrent(void)
     testRequire(xrtAtomic32Load(&F->Nodes[2].Prefixes,XMEMORY_ACQUIRE)==64,"concurrent automatic ASK routes");xredisClusterTopologyRelease(T);crStop(F);
 }
 #if defined(XREDIS_CLUSTER_ROUTE_WHITEBOX)
+static void rtProviderClock(void)
+{
+    crfixture* F=crStart();
+    xredisclustertopology* T=crTopology(F->Peer.Peers[0].Address.Port,"127.0.0.1",0,16383);
+    xredisclusterroute* R=rtCreate(F,T,NULL);
+    const double BeforeProvider[]={R->Deadline-.001,R->Deadline};
+    rtClockSamples=BeforeProvider;rtClockCount=2;
+    testRequire(xredisClusterRouteStep(R)==XREDIS_CLUSTER_ROUTE_DONE && !rtClockCount &&
+        R->Result.Status==XREDIS_CLUSTER_ROUTE_TIMEOUT && !R->Result.ProviderCalls && !R->Result.Attempts &&
+        !xrtAtomic32Load(&F->Calls,XMEMORY_ACQUIRE),"deadline at provider boundary must skip callback");
+    xredisClusterRouteDestroy(R);
+
+    xredisclusterrouteconfig C;crConfig(F,&C);
+    xbytesview A[]={XRT_BYTES_LITERAL("PING")};
+    const double FailedEntry[]={NAN};
+    rtClockSamples=FailedEntry;rtClockCount=1;R=NULL;
+    testRequire(xredisClusterRouteCreate(T,(xbytesview){0},1,A,1,&C,&R)==XREDIS_ADMISSION_ERROR && !R &&
+        !rtClockCount && xrtErrorKind(xrtGetError())==XERR_IO,"unavailable construction clock leaves route output alone");
+    xrtClearError();
+
+    R=rtCreate(F,T,NULL);
+    const double FailedBefore[]={R->Deadline-.001,NAN};
+    rtClockSamples=FailedBefore;rtClockCount=2;
+    testRequire(xredisClusterRouteStep(R)==XREDIS_CLUSTER_ROUTE_STEP_ERROR && !rtClockCount &&
+        !R->Result.ProviderCalls && xrtErrorKind(xrtGetError())==XERR_IO,"unavailable provider clock must skip callback");
+    xrtClearError();
+
+    xredispool* Pool=F->Pools[0];xredisPoolRetain(Pool);
+    const double FailedAfter[]={R->Deadline-.001,R->Deadline-.001,NAN};
+    rtClockSamples=FailedAfter;rtClockCount=3;
+    testRequire(xredisClusterRouteStep(R)==XREDIS_CLUSTER_ROUTE_STEP_ERROR && !rtClockCount &&
+        R->Result.ProviderCalls==1 && !R->Result.AdmissionObserved && !R->Result.Attempts &&
+        xrtErrorKind(xrtGetError())==XERR_IO,"unavailable post-provider clock must skip native admission");
+    xrtClearError();
+    rtEcho(crDrive(R));
+    testRequire(R->Result.ProviderCalls==2 && R->Result.Attempts==1,"clock recovery admits exactly one attempt");
+    redisPeerWait(&F->Nodes[0].Queries,1);
+    xredisClusterRouteDestroy(R);
+
+    R=rtCreate(F,T,NULL);
+    const double AfterProvider[]={R->Deadline-.001,R->Deadline-.001,R->Deadline};
+    rtClockSamples=AfterProvider;rtClockCount=3;
+    testRequire(xredisClusterRouteStep(R)==XREDIS_CLUSTER_ROUTE_DONE && !rtClockCount &&
+        R->Result.Status==XREDIS_CLUSTER_ROUTE_TIMEOUT && R->Result.ProviderCalls==1 &&
+        !R->Result.AdmissionObserved && !R->Result.Attempts,"deadline reached in provider must skip native admission");
+    testRequire(xrtAtomic32Load(&F->Nodes[0].Queries,XMEMORY_ACQUIRE)==1,"only recovered route reached peer");
+    xredisClusterRouteDestroy(R);
+    xredisClusterTopologyRelease(T);
+    crStop(F);
+    testRequire(xrtAtomic32Load(&Pool->References,XMEMORY_ACQUIRE)==1,"route returned transferred pool references");
+    xredisPoolRelease(Pool);
+}
+
 typedef struct rtdeadlineprobe {xredisclusterroute* Route;xredisclient* Client;xatomic32 Done;} rtdeadlineprobe;
 static void rtInspectDeadline(xnetworker* Worker,ptr Data)
 {
@@ -182,6 +235,9 @@ static void rtDeadlineExact(void)
 #endif
 int main(void)
 {
+#if defined(XREDIS_CLUSTER_ROUTE_WHITEBOX)
+    rtProviderClock();
+#endif
     rtPaths();rtSettledWaitHandle();rtLimitsAndErrors();rtWaitAndPolicy();rtStops();rtMetadata();rtMemory();rtHostGrowth();rtConcurrent();
 #if defined(XREDIS_CLUSTER_ROUTE_WHITEBOX)
     rtDeadlineExact();

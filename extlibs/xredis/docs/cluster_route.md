@@ -23,6 +23,10 @@ losing that wake. A resolved handle waits immediately; Step consumes it.
 One creation-entry deadline covers caller scheduling,
 provider/admission waits and all accepted attempts. Native calls inherit the
 same Entered/Timeout pair and arithmetic, so redirects never reset the budget.
+Step checks the deadline before requesting a pool and again before using it.
+If the monotonic clock read fails at either boundary, Step returns STEP_ERROR
+and releases any reference just transferred by the provider. An unavailable
+entry clock returns an admission error without publishing a route.
 Cancellation/timeout publishes an immutable parent snapshot and asks its native
 operation to stop. Independent native FIFO/wire/timer/cancel duties survive the
 controller; Destroy is nonblocking and never closes a shared member itself.

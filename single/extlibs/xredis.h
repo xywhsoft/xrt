@@ -2948,7 +2948,8 @@ XREDIS_API bool xredisClusterRouteConfigInit(xredisclusterrouteconfig* Config);
  * Topology/config/input need live only for this API; Data/code until DONE or
  * Destroy. Copies add real cost versus direct native calls. No worker, timer,
  * proxy Future or engine pin. Output changes only on ACCEPTED, including a
- * locally terminal NO_ROUTE/TIMEOUT. Failure consumes nothing. */
+ * locally terminal NO_ROUTE/TIMEOUT. An unavailable entry clock is an
+ * admission error. Failure consumes nothing. */
 XREDIS_API xredisadmission xredisClusterRouteCreate(const xredisclustertopology* Topology,
     xbytesview OriginHost, uint16 Slot, const xbytesview* Arguments, size_t Count,
     const xredisclusterrouteconfig* Config, xredisclusterroute** Route);
@@ -2957,6 +2958,9 @@ XREDIS_API xredisadmission xredisClusterRouteCreate(const xredisclustertopology*
  * or NextWake, whichever is earlier. Do not busy-poll. One original monotonic
  * deadline includes construction, caller scheduling, provider/admission waits
  * and every redirected native query. Native attempts inherit that exact deadline.
+ * An elapsed deadline skips a new provider or native admission. If the clock
+ * cannot be read at these boundaries, Step returns STEP_ERROR without starting
+ * that work. Any native attempt already accepted stays attached to Route.
  * Only a well-formed matching-slot MOVED/ASK server reply can trigger another
  * attempt; ASK uses adjacent native ASKING/query. Control must succeed before
  * following another redirect. Other server/transport outcomes are final.
@@ -12497,6 +12501,7 @@ static xredisadmission xredisRouteCreate(const xredisclustertopology* T,xbytesvi
     size_t Prefix,ptr* Context,bool Managed)
 {
     if(Failure)*Failure=XREDIS_CLUSTER_ROUTE_MEMORY;
+    if(!isfinite(Entered))return XREDIS_ADMISSION_ERROR;
     xredisclusterrouteconfig C;
     if(!T || !Out || !__xredisClusterTopologyOutput(T,Out,sizeof(*Out)) || Slot>=XREDIS_CLUSTER_SLOTS ||
         !Config || !xrtMemRangeValid(Config,sizeof(*Config)) || xrtMemRangesOverlap(Config,sizeof(*Config),Out,sizeof(*Out))){
@@ -12569,20 +12574,29 @@ static void xredisRouteWait(xredisclusterroute* R)
     if(R->Result.Waits>=R->Config.MaxWaits){xredisRouteFinish(R,XREDIS_CLUSTER_ROUTE_OVERLOADED);return;}
     ++R->Result.Waits;R->Due=fmin(R->Deadline,xredisRouteDue(xrtTimer(),R->Config.RetryDelay));R->Phase=XCR_BACKOFF;
 }
-static void xredisRouteResolve(xredisclusterroute* R)
+static bool xredisRouteResolve(xredisclusterroute* R)
 {
-    double Remaining=(R->Deadline-xrtTimer())*1000.;int64 Timeout=Remaining<=0?0:Remaining>=86400000.?86400000:(int64)ceil(Remaining);
+    double Now=xrtTimer();
+    if(!isfinite(Now))return false;
+    if(Now>=R->Deadline){xredisRouteFinish(R,XREDIS_CLUSTER_ROUTE_TIMEOUT);return true;}
+    double Remaining=(R->Deadline-Now)*1000.;
+    int64 Timeout=Remaining>=86400000.?86400000:(int64)ceil(Remaining);
     xredispool* Pool=NULL;++R->Result.ProviderCalls;
     R->Result.Provider=R->Config.GetPool(&R->Result.Address,Timeout,R->Config.Data,&Pool);
-    if(xrtTimer()>=R->Deadline){if(R->Result.Provider==XREDIS_CLUSTER_POOL_READY && Pool)xredisPoolRelease(Pool);xredisRouteFinish(R,XREDIS_CLUSTER_ROUTE_TIMEOUT);return;}
+    Now=xrtTimer();
+    if(!isfinite(Now) || Now>=R->Deadline){
+        if(R->Result.Provider==XREDIS_CLUSTER_POOL_READY)xredisPoolRelease(Pool);
+        if(!isfinite(Now))return false;
+        xredisRouteFinish(R,XREDIS_CLUSTER_ROUTE_TIMEOUT);return true;
+    }
     if(R->Result.Provider!=XREDIS_CLUSTER_POOL_READY){
         if(R->Result.Provider==XREDIS_CLUSTER_POOL_WAIT)xredisRouteWait(R);
         else xredisRouteFinish(R,R->Result.Provider==XREDIS_CLUSTER_POOL_DENIED?XREDIS_CLUSTER_ROUTE_POLICY:
             R->Result.Provider==XREDIS_CLUSTER_POOL_CLOSED?XREDIS_CLUSTER_ROUTE_CLOSED:
             R->Result.Provider==XREDIS_CLUSTER_POOL_MEMORY?XREDIS_CLUSTER_ROUTE_MEMORY:XREDIS_CLUSTER_ROUTE_PROVIDER_ERROR);
-        return;
+        return true;
     }
-    if(!Pool){xredisRouteFinish(R,XREDIS_CLUSTER_ROUTE_PROVIDER_ERROR);return;}
+    if(!Pool){xredisRouteFinish(R,XREDIS_CLUSTER_ROUTE_PROVIDER_ERROR);return true;}
     bool Asking=R->Result.Address.Reason==XREDIS_CLUSTER_ASK;xfuture* F=NULL;
     R->Result.AdmissionObserved=true;
     R->Result.Admission=Asking?__xredisSharedPoolAsking(Pool,R->Arguments,R->Count,R->Config.Timeout,&F,R->Entered,false):
@@ -12607,6 +12621,7 @@ static void xredisRouteResolve(xredisclusterroute* R)
 #endif
     else if(R->Result.Admission==XREDIS_ADMISSION_OVERLOADED)xredisRouteWait(R);
     else xredisRouteFinish(R,R->Result.Admission==XREDIS_ADMISSION_CLOSED?XREDIS_CLUSTER_ROUTE_CLOSED:XREDIS_CLUSTER_ROUTE_ADMISSION_ERROR);
+    return true;
 }
 static void xredisRouteReply(xredisclusterroute* R)
 {
@@ -12640,10 +12655,12 @@ XREDIS_API xredisclusterroutestep xredisClusterRouteStep(xredisclusterroute* R)
 {
     if(!R){xredisRouteError(XERR_ARGUMENT,"Cluster route is NULL");return XREDIS_CLUSTER_ROUTE_STEP_ERROR;}
     if(R->Phase==XCR_DONE)return XREDIS_CLUSTER_ROUTE_DONE;
-    if(xrtTimer()>=R->Deadline){xredisRouteFinish(R,XREDIS_CLUSTER_ROUTE_TIMEOUT);return XREDIS_CLUSTER_ROUTE_DONE;}
-    if(R->Phase==XCR_BACKOFF){if(xrtTimer()<R->Due)return XREDIS_CLUSTER_ROUTE_WAIT;R->Phase=XCR_RESOLVE;}
+    double Now=xrtTimer();
+    if(!isfinite(Now))return XREDIS_CLUSTER_ROUTE_STEP_ERROR;
+    if(Now>=R->Deadline){xredisRouteFinish(R,XREDIS_CLUSTER_ROUTE_TIMEOUT);return XREDIS_CLUSTER_ROUTE_DONE;}
+    if(R->Phase==XCR_BACKOFF){if(Now<R->Due)return XREDIS_CLUSTER_ROUTE_WAIT;R->Phase=XCR_RESOLVE;}
     else if(R->Phase==XCR_NATIVE){if(xrtFutureState(R->Future)==XFUTURE_PENDING)return XREDIS_CLUSTER_ROUTE_WAIT;xredisRouteReply(R);}
-    else xredisRouteResolve(R);
+    else if(!xredisRouteResolve(R))return XREDIS_CLUSTER_ROUTE_STEP_ERROR;
     return R->Phase==XCR_DONE?XREDIS_CLUSTER_ROUTE_DONE:R->Phase==XCR_BACKOFF ||
         (R->Phase==XCR_NATIVE && xrtFutureState(R->Future)==XFUTURE_PENDING)?XREDIS_CLUSTER_ROUTE_WAIT:XREDIS_CLUSTER_ROUTE_MORE;
 }
@@ -13430,6 +13447,7 @@ static bool xredisClusterClientOutput(xredisclusterclient* C,const void* P,size_
 static xredisadmission xredisClusterClientCallAt(xredisclusterclient* C,uint16 Slot,const xbytesview* A,size_t Count,
     int64 Timeout,xfuture** Out,double E)
 {
+    if(!isfinite(E))return XREDIS_ADMISSION_ERROR;
     if(!xredisClusterClientOutput(C,Out,sizeof(*Out)) || Slot>=XREDIS_CLUSTER_SLOTS || Timeout< -1 || Timeout>86400000 || !Count || Count>C->Config.Route.MaxArguments || !xrtMemRangeValid(A,Count*sizeof(*A)) || xrtMemRangesOverlap(A,Count*sizeof(*A),Out,sizeof(*Out))){xredisClusterClientError(XERR_ARGUMENT,"invalid Cluster call");return XREDIS_ADMISSION_ERROR;}
     if(Timeout==-1)Timeout=C->Config.Route.Timeout;
     size_t Wire=0,Payload=0;if(!xredisCommandSize(A,Count,&Wire) || Wire>C->Config.Route.MaxCommandBytes){xredisClusterClientError(XERR_RANGE,"Cluster call command limit");return XREDIS_ADMISSION_ERROR;}

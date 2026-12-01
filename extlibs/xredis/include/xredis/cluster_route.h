@@ -86,7 +86,8 @@ XREDIS_API bool xredisClusterRouteConfigInit(xredisclusterrouteconfig* Config);
  * Topology/config/input need live only for this API; Data/code until DONE or
  * Destroy. Copies add real cost versus direct native calls. No worker, timer,
  * proxy Future or engine pin. Output changes only on ACCEPTED, including a
- * locally terminal NO_ROUTE/TIMEOUT. Failure consumes nothing. */
+ * locally terminal NO_ROUTE/TIMEOUT. An unavailable entry clock is an
+ * admission error. Failure consumes nothing. */
 XREDIS_API xredisadmission xredisClusterRouteCreate(const xredisclustertopology* Topology,
     xbytesview OriginHost, uint16 Slot, const xbytesview* Arguments, size_t Count,
     const xredisclusterrouteconfig* Config, xredisclusterroute** Route);
@@ -95,6 +96,9 @@ XREDIS_API xredisadmission xredisClusterRouteCreate(const xredisclustertopology*
  * or NextWake, whichever is earlier. Do not busy-poll. One original monotonic
  * deadline includes construction, caller scheduling, provider/admission waits
  * and every redirected native query. Native attempts inherit that exact deadline.
+ * An elapsed deadline skips a new provider or native admission. If the clock
+ * cannot be read at these boundaries, Step returns STEP_ERROR without starting
+ * that work. Any native attempt already accepted stays attached to Route.
  * Only a well-formed matching-slot MOVED/ASK server reply can trigger another
  * attempt; ASK uses adjacent native ASKING/query. Control must succeed before
  * following another redirect. Other server/transport outcomes are final.

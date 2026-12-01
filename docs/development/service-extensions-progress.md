@@ -13,7 +13,7 @@ The dated entries below retain the earlier implementation and test evidence.
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
 | xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Windows TLS passed 72 hours at 86818d9d and the current Windows TLS executable is byte-identical. TCP and TLS have restarted on both platforms from 2e1d65ae. The earlier 5b886da6 TCP reports retain their original source identity. |
-| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. TCP and TLS 72-hour runs on both platforms now use the CONNACK admission fix at 11dd5633. |
+| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. TCP and TLS 72-hour runs on both platforms use the PUBREL replay fix at f86b22ca. |
 
 Work and verification use D:/GIT/xrt on master.
 
@@ -43714,3 +43714,37 @@ xcron and xcron_scheduler gates remain open. All eight live endurance
 journals replayed at 7,872–7,883 awake seconds for Redis and 877–887
 awake seconds for MQTT. The retained logs and packages are under
 D:/XRT-results/service-extensions/xcron-packaged-catchup-9a06a8b4/.
+
+## 2026-12-02 xredis enforces the original deadline across pool resolution
+
+A scripted monotonic clock reproduced a zero-budget pool provider call on the
+83acc024 route in Windows x64 IOCP and Ubuntu x64 epoll under QEMU/WHPX. The
+first Step sample was within budget and the provider-boundary sample reached
+the exact deadline. The fixture rejected the provider's zero budget.
+
+The route now checks the clock before invoking the provider and again before
+starting native admission. An unavailable entry clock leaves the output alone.
+An unavailable Step clock reports an error without initiating the next phase.
+If a provider transfers a pool as the deadline expires or the clock becomes
+unavailable, the route returns that reference. A restored clock can continue
+the same explicit route under its original deadline. The regression verifies
+one binary reply, one native attempt, and the final pool reference count after
+engine retirement.
+
+The frozen Windows build passed the modular and single-header Cluster route,
+managed client and synchronous client tests and the runnable examples. The
+frozen Ubuntu single-header route passed ASan/UBSan, including float-cast
+overflow and leak checking. The first Ubuntu launcher appended a carriage
+return to the binary path. A direct launch of that same baseline binary
+reproduced the zero-budget call. Generated headers and ordinary xredis
+maturity passed. Strict maturity remains open for 29 modules.
+
+The Windows and Ubuntu TCP/TLS Redis endurance receipts still identify
+2e1d65ae. Substituting the changed xredis header leaves all four preprocessed
+probes byte-identical. Neither Cluster entry point is compiled in those probes.
+Using the 83acc024 Core header as well leaves both TCP probes identical and
+shifts four TLS diagnostic source positions on each platform. The original
+endurance processes kept running. All eight Redis and MQTT journals passed
+fresh independent replay at 8,960–8,972 and 1,966–1,978 awake seconds,
+respectively. Source inputs, logs and closure comparisons are under
+D:/XRT-results/service-extensions/xredis-route-provider-deadline-83acc024/.
