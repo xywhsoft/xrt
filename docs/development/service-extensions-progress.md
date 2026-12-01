@@ -44039,3 +44039,46 @@ all four MQTT profiles at 2,217–2,244 awake seconds and all four
 Redis profiles at 3,376–3,394 awake seconds. Build receipts, trace
 rows and replay are under
 C:/XRT-results/service-extensions/xcron-windows-dispatch-71b24024/.
+
+## 2026-12-02 xredis measures the cost of reading the parsed reply root
+
+The isolated 494103c8 candidate reads the root view and reserved bytes
+once for a completed reply on the client worker. It shares node view
+construction with xredisReplyGet. The public accessors retain their
+argument, range and overlap checks. The private accessor receives a
+complete, owned reply and a local output from the client.
+
+The direct fixture compares every view field and the reservation with
+the public path across eight reply forms, including an embedded-NUL
+bulk string, a server error, a push and a root with RESP3 attributes.
+Windows x64 and Ubuntu x64 QEMU/WHPX each ran two identical controls
+and the candidate in eight rotations. The first rotation was warmup.
+Each trial performed four million root lookups. Exact checksums and
+all binary and log digests replayed.
+
+| Host | Direct wall ns per root, control A / B / candidate | Pipeline CPU per exact reply, candidate / control A and B | Pipeline P99, candidate / control A and B |
+| --- | ---: | ---: | ---: |
+| Windows | 24.17 / 31.19 / 5.40 | 0.943 / 0.868 | 0.853 / 1.040 |
+| Ubuntu guest | 29.04 / 29.45 / 5.44 | 1.153 / 1.078 | 1.622 / 0.805 |
+
+The pipeline used the existing local peer on IOCP or epoll, with
+64,000 requests and a depth of 128. It verified 3,072,000 ordered
+integer replies across 48 trials including warmup. Process CPU
+includes the fixture peer. Candidate pipeline numbers are medians
+of paired measured ratios. Both platforms recorded lower direct
+root time on every measured pair, with paired variation above the
+repeatability limits. All pipeline throughput, CPU and tail pairs
+also exceeded those limits, including the identical controls. The
+candidate remains isolated and strict performance stays open.
+
+The candidate passed the modular and single-header xredis_client
+and memory_stats suite on both platforms. The first Windows test
+archive omitted Core test files. The first Ubuntu application of
+the candidate patch encountered CRLF source inputs. The retries
+used the pinned Core test archive and checksum-verified candidate
+sources with the generated header. Ordinary xredis maturity passed.
+
+A fresh replay verified continued operation of the four Redis and
+four MQTT endurance profiles. The archive, build and test logs, raw
+trial outputs and independent replay are under
+C:/XRT-results/service-extensions/xredis-root-view-494103c8/.
