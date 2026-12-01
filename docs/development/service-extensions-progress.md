@@ -43063,3 +43063,53 @@ and 59.48 awake hours on Windows and Ubuntu, Redis TCP reached
 5,704.09 and 1,120.46 seconds, and MQTT reached 8.59 to 8.63 awake
 hours. The frozen builds, trials and replay are under
 C:/XRT-results/service-extensions/xredis-tcp-credits-f28af859/.
+
+## 2026-12-01 xrpc compares short ASCII JSON token emission
+
+A private 7e816876 encoder candidate writes an already classified
+short ASCII method or error message directly into the measured output.
+The differential covers raw JSON validation and the output byte,
+string, method and value limits.
+The 32-byte prototypes showed overhead on trailing escapes or UTF-8.
+The final candidate bounded the extra classification scan at eight
+bytes. Each host compared 98,672 input and limit combinations with the
+stock encoder. Their checksums cover output bytes, untouched buffers,
+reported lengths, error kinds, codes and JSON error positions.
+
+Windows x64 and a dedicated Ubuntu x64 QEMU/WHPX guest used the same
+archive and GCC -O2. Each host ran 216 trials and verified 118,620,000
+encoded messages. Two identical stock arms and the candidate rotated
+through every arm order. The table gives the median throughput ratio
+against the two stock arms, using wall time.
+
+| Encoding profile | Windows candidate / stock A and B | Ubuntu candidate / stock A and B |
+| --- | ---: | ---: |
+| Call with short ASCII method | 1.425 / 1.404 | 1.318 / 1.298 |
+| Notification with short ASCII method | 3.544 / 3.608 | 2.931 / 2.942 |
+| Short ASCII error message | 1.785 / 1.777 | 1.582 / 1.569 |
+| Eight-byte method with trailing UTF-8 | 0.966 / 0.963 | 0.951 / 0.957 |
+| Result with no text token | 0.944 / 0.936 | 1.001 / 0.998 |
+
+The Ubuntu short UTF-8 per-thread CPU throughput ratios of 0.945 and
+0.948 met repeatability. A longer Windows recheck moved result wall
+ratios to 0.968 and 0.957. One result ratio met repeatability and the
+identical stock control exceeded the variation limit. The Windows
+encoder run function has the same 380 normalized instructions in
+both objects, with its entry 544 bytes later in the candidate object.
+The cause of the result timing change remains unresolved. The
+candidate stays in the isolated study. These are in-memory encoder
+ratios. The strict TCP latency gate stays open.
+
+The repository's independent quote oracle now generates plain ASCII
+alongside mixed text. Its zero-heap and ambient-error tests alternate
+plain emission and escaping. Mainline Windows modular and single-header
+encoder tests passed. Ubuntu verified the same test bytes with modular,
+single-header, and ASan/UBSan builds with leak detection. Generated
+headers and ordinary xrpc maturity passed. Strict maturity still has
+two developing modules. The dedicated guest retired.
+
+All eight live endurance prefixes passed replay. Redis TLS reached
+59.77 and 59.78 awake hours on Windows and Ubuntu. Redis TCP reached
+6,780.64 and 2,195.88 seconds. The four MQTT runs reached 8.89 to 8.93
+awake hours. Prototype sources, checksums, timings and test receipts
+are under C:/XRT-results/service-extensions/service-hotpath-7e816876/.

@@ -234,8 +234,16 @@ static void testRpcEncodeProperties(void)
 	for (size_t Trial = 0; Trial < 10000; ++Trial) {
 		char Text[96], Quoted[600], Expected[4096]; size_t TextSize = 0, Size = 0, Count = 1u + rpcEncodeRandom(&State) % 6u;
 		bool Request = (Trial & 1u) == 0, Batch = Count > 1 || (Trial & 2u) != 0;
-		for (unsigned Index = 0, Length = rpcEncodeRandom(&State) % 60u; Index < Length; ++Index) Text[TextSize++] = (char)(rpcEncodeRandom(&State) % 128u);
-		memcpy(Text+TextSize, "\xe4\xb8\xad\xf0\x9f\x98\x80", 7); TextSize += 7;
+		bool Plain = (Trial & 4u) != 0;
+		unsigned Length = rpcEncodeRandom(&State) % (Plain ? 13u : 60u);
+		for (unsigned Index = 0; Index < Length; ++Index) {
+			uint32 Random = rpcEncodeRandom(&State);
+			Text[TextSize++] = Plain ? (char)('a' + Random % 26u) : (char)(Random % 128u);
+		}
+		if (!Plain) {
+			memcpy(Text+TextSize, "\xe4\xb8\xad\xf0\x9f\x98\x80", 7);
+			TextSize += 7;
+		}
 		rpcEncodeQuoteOracle(Quoted, (xstrview){Text, TextSize});
 		xrpcoutgoing Messages[6] = {{0}};
 		if (Batch) Expected[Size++] = '[';
@@ -311,7 +319,9 @@ static void testRpcEncodeAllocation(void)
 	#if defined(XRT_FEATURE_MEMORY_STATS)
 	xmemstats Before, After; xrtMemStatsEnable(true); xrtMemStatsGet(&Before);
 	#endif
+	xstrview Escaped = Message.Method;
 	for (size_t Index = 0; Index < 10000; ++Index) {
+		Message.Method = (Index & 1u) ? XRT_STR_LITERAL("subtract") : Escaped;
 		testRequire(xrpcEncodeSize(&Message, 1, false, NULL, &Required) && xrpcEncodeWrite(Output, sizeof(Output), &Message, 1, false, NULL, &Written) &&
 			Required == Written && xrtGetError() == Ambient, "RPC encode success changed ambient error");
 	}
@@ -320,7 +330,8 @@ static void testRpcEncodeAllocation(void)
 	testRequire(After.BlockAllocCalls == Before.BlockAllocCalls && After.MallocCalls == Before.MallocCalls && After.CallocCalls == Before.CallocCalls &&
 		After.ReallocCalls == Before.ReallocCalls, "RPC encoder allocated on success");
 	#endif
-	xrtClearError(); xallocationbudget* Budget = NULL; xallocationscope Scope = {0};
+	xrtClearError(); Message.Method = Escaped;
+	xallocationbudget* Budget = NULL; xallocationscope Scope = {0};
 	testRequire(xrtAllocationBudgetCreate(1, &Budget) && xrtAllocationBudgetEnter(Budget, &Scope), "RPC encode quota");
 	testRequire(xrpcEncodeSize(&Message, 1, true, NULL, &Required) && xrpcEncodeWrite(Output, sizeof(Output), &Message, 1, true, NULL, &Written), "RPC encode under one-byte quota");
 	memset(Output, 0xa5, sizeof(Output)); Message.Id = XRT_STR_LITERAL("1e+"); Written = 54321;
