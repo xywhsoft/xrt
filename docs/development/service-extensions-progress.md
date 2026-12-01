@@ -43994,3 +43994,48 @@ xredis profiles at 91300e13 replayed at 2,570–2,580 awake seconds.
 The 72-hour and strict release gates remain open. Archive, receipt,
 smoke, fault, live and historically incomplete evidence is under
 C:/XRT-results/service-extensions/xmqtt-endurance-97e03342/.
+
+## 2026-12-02 xcron joins guest scheduler wake and dispatch events
+
+The Windows ETW start returned ERROR_ACCESS_DENIED under the current
+medium-integrity token. The phase experiment used the Ubuntu x64
+QEMU/WHPX guest with Linux 6.8.0-147 instead. The 71b24024 archive
+supplied the unmodified xcron and XRT single headers. The benchmark
+recorded the monotonic entry and return of the existing waiter and
+the first and last callbacks. A temporary tracefs instance recorded
+sched_wakeup and sched_switch for the two benchmark TIDs using the
+same monotonic clock. The trace used PID filters, and the instance
+was removed after each run. Several Redis peer processes also used
+the test vCPUs during the capture.
+
+A pilot verified eight joined waves. The four full groups swapped
+Scheduler Wait and the precise direct EventWaiter across vCPUs 4
+and 5 for 1,024 active jobs and for 64 active with 960 dormant jobs.
+Replay matched the programmed deadlines, CPU and PID markers and
+139,264 ordered callbacks. All 256 waits had a single sleep, wake
+and switch-in sequence. The trace reported no dropped or overwritten
+events. The projected due time differed from the wall-derived due
+time by at most 862 ns.
+
+| Active / dormant | Drive | Due to guest runnable median / P90 | Runnable to guest switch-in median / P90 | Return to first callback P90 |
+| --- | --- | ---: | ---: | ---: |
+| 1,024 / 0 | Scheduler Wait | 0.452 / 17.561 ms | 11.0 us / 1.322 ms | 7.4 us |
+| 1,024 / 0 | Direct waiter | 2.534 / 19.154 ms | 47.5 us / 1.254 ms | 3.2 us |
+| 64 / 960 | Scheduler Wait | 0.227 / 21.881 ms | 15.5 us / 1.461 ms | 6.7 us |
+| 64 / 960 | Direct waiter | 0.740 / 15.584 ms | 16.5 us / 0.883 ms | 3.1 us |
+
+Of the seven slowest last-callback waves in each group, 27 of 28
+spent more than half of their late wait before the guest woke the
+thread. The longest callback-phase span was 5.096 ms and contained
+a 1.781-ms guest switch-out interval while the scheduler was still
+runnable. The trace resolves guest-visible wait phases. Host vCPU
+descheduling and kernel timer delivery within the pre-wakeup interval
+remain unresolved. This is phase attribution under shared host load.
+Strict scheduler P99 and P99.9 repeatability remain open.
+
+Ordinary xcron maturity passed. Strict maturity still reports xcron
+and xcron_scheduler as developing. Fresh independent replay confirmed
+all four MQTT profiles at 2,217–2,244 awake seconds and all four
+Redis profiles at 3,376–3,394 awake seconds. Build receipts, trace
+rows and replay are under
+C:/XRT-results/service-extensions/xcron-windows-dispatch-71b24024/.
