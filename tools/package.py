@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -166,41 +165,6 @@ def _clang_cl_target(compiler: str, arch: str) -> list[str]:
 
 
 
-def _msvc_environment(
-	compiler: str,
-	arch: str,
-	sources: list[str],
-	options: list[str],
-	header_roots: list[str] | None = None,
-) -> str:
-	"""计算 MSVC 对象闭包的共享环境指纹。"""
-
-	digest = hashlib.sha256()
-	path = Path(compiler).resolve()
-	stat = path.stat()
-	for value in [
-		sys.platform,
-		str(path),
-		str(stat.st_size),
-		str(stat.st_mtime_ns),
-		arch,
-		*options,
-		*sources,
-	]:
-		digest.update(value.encode("utf-8"))
-		digest.update(b"\0")
-	roots = [ROOT / "include", ROOT / "src"]
-	roots.extend(ROOT / path for path in header_roots or [])
-	for root in roots:
-		for header in sorted(root.rglob("*.h")):
-			digest.update(str(header.relative_to(ROOT)).encode("utf-8"))
-			digest.update(b"\0")
-			digest.update(header.read_bytes())
-			digest.update(b"\0")
-	return digest.hexdigest()
-
-
-
 def _compile_msvc_objects(
 	compiler: str,
 	arch: str,
@@ -209,7 +173,6 @@ def _compile_msvc_objects(
 	object_dir: Path,
 	rebuild: bool,
 	extra_cflags: list[str],
-	header_roots: list[str] | None = None,
 ) -> list[Path]:
 	"""增量编译 MSVC 风格对象文件。"""
 
@@ -219,54 +182,7 @@ def _compile_msvc_objects(
 		preprocessor_conformance="clang" not in compiler,
 	)
 	options.extend(_clang_cl_target(compiler, arch))
-	environment = _msvc_environment(
-		compiler,
-		arch,
-		sources,
-		options,
-		header_roots,
-	)
-	objects = [
-		object_dir / ("__".join(Path(source).with_suffix("").parts) + ".obj")
-		for source in sources
-	]
-	object_dir.mkdir(parents=True, exist_ok=True)
-	compiled = 0
-	for source, output in zip(sources, objects):
-		source_path = ROOT / source
-		stamp = output.with_suffix(output.suffix + ".fingerprint")
-		fingerprint = xrt_build._object_source_fingerprint(
-			environment,
-			source_path,
-		)
-		if (
-			not rebuild and
-			output.is_file() and
-			stamp.is_file() and
-			(stamp.read_text(encoding="ascii").strip() == fingerprint)
-		):
-			continue
-		command = [
-			compiler,
-			*options,
-			"/c",
-			str(source_path),
-			f"/Fo{output}",
-		]
-		xrt_build._run_compiler(
-			command,
-			output.with_suffix(output.suffix + ".rsp"),
-		)
-		stamp.write_text(fingerprint + "\n", encoding="ascii")
-		compiled += 1
-	if compiled == 0:
-		print(f"[reuse] objects={len(objects)} dir={object_dir.relative_to(ROOT)}")
-	elif compiled < len(objects):
-		print(
-			f"[reuse] objects={len(objects) - compiled} "
-			f"rebuilt={compiled} dir={object_dir.relative_to(ROOT)}"
-		)
-	return objects
+	return xrt_build._compile_dependency_objects(compiler, options, sources, object_dir, rebuild)
 
 
 
@@ -686,7 +602,7 @@ def _separate_packages(
 		if family == "msvc":
 			objects = _compile_msvc_objects(
 				compiler, args.arch, owned, group_defines, objects_dir,
-				args.rebuild, extra_flags, header_roots,
+				args.rebuild, extra_flags,
 			)
 		else:
 			flags = ["-O2", *extra_flags]
@@ -821,7 +737,6 @@ def main() -> int:
 			object_dir,
 			args.rebuild,
 			extra_cflags,
-			header_roots,
 		)
 	else:
 		compile_flags = ["-O2", *extra_cflags]

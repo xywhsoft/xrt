@@ -7,10 +7,14 @@ from __future__ import annotations
 import argparse
 from fnmatch import fnmatchcase
 import hashlib
+import json
+import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -369,63 +373,68 @@ def _compile_options(
 
 
 
-def _object_fingerprint(
-	compiler: str,
-	arch: str,
-	sources: list[str],
-	defines: list[str],
-	extra_cflags: list[str] | None = None,
-	header_roots: list[str] | None = None,
-	platform: str | None = None,
-) -> str:
-	"""计算编译器、选项、源文件清单与全部头文件的环境指纹。"""
+def _object_environment(compiler: str, options: list[str]) -> str:
+	"""隔离编译选项和隐式工具链环境不同的对象。"""
 
-	digest = hashlib.sha256()
 	compiler_path = Path(compiler).resolve()
 	compiler_stat = compiler_path.stat()
-	platform = platform_name() if platform is None else platform
 	settings = [
+		"depfile-v1",
 		sys.platform,
-		platform,
 		str(compiler_path),
 		str(compiler_stat.st_size),
 		str(compiler_stat.st_mtime_ns),
-		arch,
-		*_compile_options(
-			compiler, arch, defines, extra_cflags, platform,
-		),
+		*options,
+		*(os.environ.get(name) for name in (
+			"PATH", "CPATH", "C_INCLUDE_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX",
+			"SDKROOT", "MACOSX_DEPLOYMENT_TARGET", "SOURCE_DATE_EPOCH", "TCCDIR",
+			"INCLUDE", "CL", "_CL_", "VSCMD_ARG_TGT_ARCH",
+		)),
 	]
-	for setting in settings:
-		digest.update(setting.encode("utf-8"))
-		digest.update(b"\0")
-	for source in sources:
-		digest.update(source.encode("utf-8"))
-		digest.update(b"\0")
-	files: list[Path] = []
-	roots = [ROOT / "include", ROOT / "src"]
-	roots.extend(ROOT / path for path in header_roots or [])
-	for root in roots:
-		files.extend(sorted(root.rglob("*.h")))
-	for path in sorted(set(files)):
-		digest.update(str(path.relative_to(ROOT)).encode("utf-8"))
-		digest.update(b"\0")
-		digest.update(path.read_bytes())
-		digest.update(b"\0")
-	return digest.hexdigest()
+	return hashlib.sha256(json.dumps(settings).encode()).hexdigest()
 
 
 
-def _object_source_fingerprint(
-	environment: str,
-	source: Path,
+def _dependency_paths(depfile: Path, msvc_json: bool = False) -> list[Path]:
+	"""读取预处理器报告的源文件和包含文件。"""
+
+	if msvc_json:
+		data = json.loads(depfile.read_text(encoding="utf-8-sig"))["Data"]
+		return [ROOT / path for path in [data["Source"], *data["Includes"]]]
+	line = re.sub(r"\\\n", " ", depfile.read_text(encoding="utf-8")).splitlines()[0]
+	parts = re.split(r":[ \t]", line, maxsplit=1)
+	if len(parts) != 2:
+		raise ValueError("invalid compiler dependency file")
+	words = re.findall(r"(?:\\[ \t#\\]|[^\s])+", parts[1])
+	return list(dict.fromkeys(
+		ROOT / re.sub(r"\\([ \t#\\])", r"\1", word.replace("$$", "$"))
+		for word in words
+	))
+
+
+
+def _dependency_hash(
+	path: Path,
+	memo: dict[Path, tuple[tuple[int, ...], str]],
+	started: int | None = None,
 ) -> str:
-	"""把共享编译环境与单个实现文件折叠为可续编对象指纹。"""
+	"""在一轮构建中只读取一次内容一致的公共头文件。"""
 
-	digest = hashlib.sha256()
-	digest.update(environment.encode("ascii"))
-	digest.update(b"\0")
-	digest.update(source.read_bytes())
-	return digest.hexdigest()
+	def stat_key() -> tuple[int, ...]:
+		info = path.stat()
+		return info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino
+
+	key = stat_key()
+	if started is not None and max(key[1:3]) > started:
+		raise ValueError("dependency changed during compilation")
+	cached = memo.get(path)
+	if cached is not None and cached[0] == key:
+		return cached[1]
+	digest = hashlib.sha256(path.read_bytes()).hexdigest()
+	if stat_key() != key:
+		raise ValueError("dependency changed while reading")
+	memo[path] = (key, digest)
+	return digest
 
 
 
@@ -505,56 +514,100 @@ def _compile_objects(
 	header_roots: list[str] | None = None,
 	platform: str | None = None,
 ) -> list[Path]:
-	"""按环境与单源指纹增量编译，并允许中断后从首个旧对象续建。"""
+	"""按编译器报告的依赖复用已完成的对象。"""
 
 	options = _compile_options(
 		compiler, arch, defines, extra_cflags, platform,
 	)
-	objects = [
-		object_dir / (
-			"__".join(Path(source).with_suffix("").parts) + ".o"
-		)
-		for source in sources
-	]
-	fingerprint_path = object_dir / ".fingerprint"
-	environment = _object_fingerprint(
-		compiler,
-		arch,
-		sources,
-		defines,
-		extra_cflags,
-		header_roots,
-		platform,
-	)
-	object_dir.mkdir(parents=True, exist_ok=True)
-	compiled = 0
-	for source, output in zip(sources, objects):
-		source_path = ROOT / source
-		stamp_path = output.with_suffix(output.suffix + ".fingerprint")
-		fingerprint = _object_source_fingerprint(
-			environment,
-			source_path,
-		)
-		if (
-			not rebuild and
-			output.is_file() and
-			stamp_path.is_file() and
-			(stamp_path.read_text(encoding="ascii").strip() ==
-			 fingerprint)
-		):
-			continue
-		command = [compiler, *options, "-c", str(ROOT / source), "-o", str(output)]
+	return _compile_dependency_objects(compiler, options, sources, object_dir, rebuild)
 
-		_run_compiler(command, output.with_suffix(output.suffix + ".rsp"))
-		stamp_path.write_text(fingerprint + "\n", encoding="ascii")
+
+def _compile_dependency_objects(
+	compiler: str, options: list[str], sources: list[str], object_dir: Path, rebuild: bool,
+) -> list[Path]:
+	driver = Path(compiler).stem.lower()
+	msvc = driver in {"cl", "clang-cl"}
+	suffix = ".obj" if msvc else ".o"
+	# gcov and similar tools derive companion filenames from the object path.
+	# These builds must produce their side effects on every invocation.
+	side_effect_flags = (
+		"--coverage", "-fprofile-", "-ftest-coverage", "-gsplit-dwarf",
+		"-save-temps", "-MJ", "-fdump-",
+	)
+	if not msvc and any(option.startswith(side_effect_flags) for option in options):
+		object_dir.mkdir(parents=True, exist_ok=True)
+		objects = []
+		for source in sources:
+			output = object_dir / ("__".join(Path(source).with_suffix("").parts) + ".o")
+			command = [compiler, *options, "-c", str(ROOT / source), "-o", str(output)]
+			_run_compiler(command, output.with_suffix(".rsp"))
+			objects.append(output)
+		return objects
+
+	cache = object_dir / _object_environment(compiler, options)[:24]
+	cache.mkdir(parents=True, exist_ok=True)
+	objects = []
+	memo: dict[Path, tuple[tuple[int, ...], str]] = {}
+	compiled = 0
+	cacheable = not any(option.startswith("@") for option in options)
+	for source in sources:
+		source_path = ROOT / source
+		name = source_path.stem[:24] + "-" + hashlib.sha256(os.fsencode(source_path)).hexdigest()[:16]
+		stamp_path = cache / (name + ".json")
+		if cacheable and not rebuild:
+			try:
+				object_name, dependencies = json.loads(stamp_path.read_text(encoding="utf-8"))
+				output = cache / object_name
+				if str(source_path) in dependencies and output.is_file() and all(
+					_dependency_hash(Path(path), memo) == digest
+					for path, digest in dependencies.items()
+				):
+					objects.append(output)
+					continue
+			except (OSError, ValueError, TypeError, AttributeError):
+				pass
+
+		with tempfile.TemporaryDirectory(prefix=".compile-", dir=cache) as scratch:
+			unit = Path(scratch) / ("unit" + suffix)
+			depfile = unit.with_suffix(".d")
+			if driver == "cl":
+				flags = ["/sourceDependencies", str(depfile)]
+			elif driver == "clang-cl":
+				flags = ["/clang:-MD", "/clang:-MF", "/clang:" + str(depfile)]
+			else:
+				flags = ["-MD", "-MF", str(depfile)]
+			if msvc:
+				flags += ["/c", str(source_path), f"/Fo{unit}"]
+			else:
+				flags += ["-c", str(source_path), "-o", str(unit)]
+			started = time.time_ns()
+			_run_compiler([compiler, *options, *flags], unit.with_suffix(".rsp"))
+			ident = hashlib.sha256(unit.read_bytes()).hexdigest()[:24]
+			output = cache / (f"{name}-{ident}{suffix}")
+			if not output.is_file():
+				try:
+					unit.replace(output)
+				except PermissionError:
+					if not output.is_file():
+						raise
+			if cacheable:
+				try:
+					paths = _dependency_paths(depfile, msvc_json=driver == "cl")
+					if source_path in paths:
+						paths = dict.fromkeys([source_path, *paths])
+						dependencies = {str(path): _dependency_hash(path, memo, started) for path in paths}
+						stamp = unit.with_suffix(".json")
+						stamp.write_text(json.dumps([output.name, dependencies]), encoding="utf-8")
+						stamp.replace(stamp_path)
+				except (OSError, ValueError, IndexError, KeyError, TypeError):
+					# Unsupported depfiles or moving inputs still leave a usable object.
+					pass
+		objects.append(output)
 		compiled += 1
-	fingerprint_path.write_text(environment + "\n", encoding="ascii")
-	if compiled == 0:
-		print(f"[reuse] objects={len(objects)} dir={object_dir.relative_to(ROOT)}")
-	elif compiled < len(objects):
+	if compiled < len(objects):
 		print(
 			f"[reuse] objects={len(objects) - compiled} "
-			f"rebuilt={compiled} dir={object_dir.relative_to(ROOT)}"
+			f"rebuilt={compiled} dir={object_dir}"
 		)
 	return objects
 

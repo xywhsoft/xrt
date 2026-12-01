@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -876,10 +877,13 @@ class ObjectCacheTest(unittest.TestCase):
 		(self.root / "src/a.c").write_text("int a;\n", encoding="utf-8")
 		(self.root / "src/b.c").write_text("int b;\n", encoding="utf-8")
 		(self.root / "include/x.h").write_text("#define X 1\n", encoding="utf-8")
+		self.forced = self.root / "forced #$.inc"
+		self.forced.write_text("#define FORCED 1\n", encoding="utf-8")
 		self.compiler = self.root / "fake-gcc.exe"
 		self.compiler.write_bytes(b"compiler")
 		self.object_dir = self.root / "objects"
 		self.commands: list[list[str]] = []
+		self.fail_compile = False
 
 	def tearDown(self) -> None:
 		"""释放临时源码树。"""
@@ -892,7 +896,23 @@ class ObjectCacheTest(unittest.TestCase):
 		def run(command: list[str], response: Path) -> None:
 			self.assertIsInstance(response, Path)
 			self.commands.append(command)
-			Path(command[-1]).write_bytes(b"object")
+			source = Path(command[command.index("-c") + 1])
+			paths = [source]
+			if source.name == "a.c":
+				paths.append(self.root / "include/x.h")
+				if "-include" in command:
+					paths.append(self.forced)
+			Path(command[-1]).write_bytes(b"\n".join(path.read_bytes() for path in paths))
+			if self.fail_compile:
+				raise subprocess.CalledProcessError(1, command)
+			if "-MF" in command:
+				words = [
+					path.as_posix().replace("$", "$$").replace("#", r"\#").replace(" ", r"\ ")
+					for path in paths
+				]
+				Path(command[command.index("-MF") + 1]).write_text(
+					"C:/object.o: " + " \\\n  ".join(words) + "\nignored.h:\n", encoding="utf-8",
+				)
 
 		with mock.patch.object(xrt_build, "ROOT", self.root), \
 			mock.patch.object(xrt_build, "_run_compiler", run):
@@ -915,26 +935,72 @@ class ObjectCacheTest(unittest.TestCase):
 		self.compile()
 
 		self.assertEqual(len(self.commands), 1)
-		self.assertTrue(self.commands[0][-1].endswith("src__a.o"))
+		self.assertTrue(self.commands[0][self.commands[0].index("-c") + 1].endswith("a.c"))
 
-	def test_header_change_rebuilds_all_objects(self) -> None:
-		"""共享头文件变化仍保守重建整个对象闭包。"""
-
+	def test_header_change_rebuilds_dependent_objects(self) -> None:
 		self.compile()
 		self.commands.clear()
+		(self.root / "include/unused.h").write_text("#define X 3\n", encoding="utf-8")
+		self.compile()
+		self.assertEqual(self.commands, [])
 		(self.root / "include/x.h").write_text("#define X 2\n", encoding="utf-8")
 		self.compile()
+		self.assertEqual(len(self.commands), 1)
 
-		self.assertEqual(len(self.commands), 2)
+	def test_forced_include_invalidates_cached_object(self) -> None:
+		flags = ["-include", str(self.forced)]
+		before = self.compile(flags)
+		self.commands.clear()
+		self.assertEqual(before, self.compile(flags))
+		self.assertEqual(self.commands, [])
+		self.forced.write_text("#define FORCED 2\n", encoding="utf-8")
+		after = self.compile(flags)
+		self.assertEqual(len(self.commands), 1)
+		self.assertNotEqual(before[0], after[0])
+		self.assertEqual(before[1], after[1])
+		self.assertIn(b"FORCED 1", before[0].read_bytes())
+		self.assertIn(b"FORCED 2", after[0].read_bytes())
 
 	def test_compiler_flag_change_rebuilds_all_objects(self) -> None:
-		"""Sanitizer 等附加参数变化时不能复用普通构建对象。"""
-
-		self.compile()
+		before = self.compile()
 		self.commands.clear()
-		self.compile(["-fsanitize=address"])
-
+		after = self.compile(["-fsanitize=address"])
 		self.assertEqual(len(self.commands), 2)
+		self.assertNotEqual(before[0].parent, after[0].parent)
+		self.commands.clear()
+		self.assertEqual(before, self.compile())
+		self.assertEqual(self.commands, [])
+
+	def test_coverage_keeps_companion_paths(self) -> None:
+		before = self.compile(["--coverage"])
+		self.commands.clear()
+		self.assertEqual(before, self.compile(["--coverage"]))
+		self.assertEqual(before[0], self.object_dir / "src__a.o")
+		self.assertEqual(len(self.commands), 2)
+
+	def test_failed_compile_preserves_previous_object(self) -> None:
+		before = self.compile()
+		original = before[0].read_bytes()
+		source = self.root / "src/a.c"
+		source.write_text("int a = 2;\n", encoding="utf-8")
+		self.fail_compile = True
+		with self.assertRaises(subprocess.CalledProcessError):
+			self.compile()
+		self.assertEqual(before[0].read_bytes(), original)
+		source.write_text("int a;\n", encoding="utf-8")
+		self.assertEqual(before, self.compile())
+
+	def test_msvc_dependency_file(self) -> None:
+		depfile = self.root / "object.d"
+		depfile.write_text(
+			'{"Version":"1.2","Data":{"Source":"src/a.c","Includes":["forced #$.inc"]}}',
+			encoding="utf-8-sig",
+		)
+		with mock.patch.object(xrt_build, "ROOT", self.root):
+			self.assertEqual(
+				xrt_build._dependency_paths(depfile, msvc_json=True),
+				[self.root / "src/a.c", self.forced],
+			)
 
 
 
