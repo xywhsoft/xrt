@@ -10,6 +10,7 @@ import hashlib
 import shutil
 import subprocess
 import sys
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -431,18 +432,9 @@ def _object_source_fingerprint(
 def _response_argument(argument: str, msvc: bool = False) -> str:
 	"""按驱动器语法生成一个不会丢失路径边界的响应文件参数。"""
 
-	normalized = argument.replace("\\", "/")
-	if msvc and argument.startswith("/"):
-		if not any(character.isspace() for character in normalized):
-			return normalized
-		for prefix in ("/I", "/Fe", "/Fo", "/Fd", "/Fa", "/Fp", "/FI", "/FU"):
-			if normalized.startswith(prefix):
-				value = normalized[len(prefix):]
-				return prefix + '"' + value.replace('"', '\\"') + '"'
-		if ":" in normalized:
-			option, value = normalized.split(":", 1)
-			return option + ':"' + value.replace('"', '\\"') + '"'
-	return '"' + normalized.replace('"', '\\"') + '"'
+	if msvc:
+		return subprocess.list2cmdline([argument])
+	return '"' + argument.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 
@@ -472,26 +464,22 @@ def _run_compiler(
 
 	actual = command
 	use_response = len(subprocess.list2cmdline(command)) >= 24000
-	if use_response:
-		response_path.parent.mkdir(parents=True, exist_ok=True)
-		msvc = _response_uses_msvc_syntax(command[0])
-		response_path.write_text(
-			"\n".join(
-				_response_argument(item, msvc) for item in command[1:]
-			) + "\n",
-			encoding="utf-8",
-		)
-		actual = [command[0], "@" + str(response_path)]
-		print(
-			"[build]",
-			actual[0],
-			"@" + str(response_path.relative_to(ROOT)),
-			f"arguments={len(command) - 1}",
-		)
-	else:
-		print("[build]", " ".join(command))
-
+	response = None
 	try:
+		if use_response:
+			response_path.parent.mkdir(parents=True, exist_ok=True)
+			msvc = _response_uses_msvc_syntax(command[0])
+			with tempfile.NamedTemporaryFile(
+				mode="w", encoding="utf-8", dir=response_path.parent,
+				prefix=response_path.stem + "-", suffix=".rsp", delete=False,
+			) as stream:
+				response = Path(stream.name)
+				for item in command[1:]:
+					stream.write(_response_argument(item, msvc) + "\n")
+			actual = [command[0], "@" + str(response)]
+			print("[build]", *actual, f"arguments={len(command) - 1}")
+		else:
+			print("[build]", " ".join(command))
 		return subprocess.run(
 			actual,
 			cwd=ROOT,
@@ -501,8 +489,8 @@ def _run_compiler(
 			text=capture,
 		)
 	finally:
-		if use_response:
-			response_path.unlink(missing_ok=True)
+		if response is not None:
+			response.unlink(missing_ok=True)
 
 
 

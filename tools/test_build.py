@@ -824,19 +824,31 @@ class ResponseArgumentTest(unittest.TestCase):
 			'"/tmp/xrt objects/core.o"',
 		)
 
-	def test_msvc_path_option_quotes_only_the_value(self) -> None:
-		"""MSVC 路径选项只引用值，不能把选项名伪装成文件名。"""
+	def test_msvc_path_option_preserves_backslashes(self) -> None:
+		"""MSVC 路径选项按 Windows 命令行规则编码。"""
 
 		self.assertEqual(
 			xrt_build._response_argument(
 				"/OUT:C:\\xrt release\\xrt.dll",
 				True,
 			),
-			'/OUT:"C:/xrt release/xrt.dll"',
+			'"/OUT:C:\\xrt release\\xrt.dll"',
 		)
 		self.assertEqual(
 			xrt_build._response_argument("/nologo", True),
 			"/nologo",
+		)
+
+	def test_gnu_argument_preserves_macro_quotes_and_backslashes(self) -> None:
+		import shlex
+
+		argument = r'-DAUDIT_TEXT="A\\B"'
+		self.assertEqual(shlex.split(xrt_build._response_argument(argument)), [argument])
+
+	def test_msvc_macro_is_quoted_even_without_spaces(self) -> None:
+		self.assertEqual(
+			xrt_build._response_argument(r'/DVALUE="a\b"', True),
+			r'/DVALUE=\"a\b\"',
 		)
 
 	def test_response_syntax_uses_driver_name(self) -> None:
