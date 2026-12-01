@@ -43748,3 +43748,41 @@ endurance processes kept running. All eight Redis and MQTT journals passed
 fresh independent replay at 8,960–8,972 and 1,966–1,978 awake seconds,
 respectively. Source inputs, logs and closure comparisons are under
 D:/XRT-results/service-extensions/xredis-route-provider-deadline-83acc024/.
+
+## 2026-12-02 Windows xrpc measures TCP tails by process priority
+
+Windows x64 ran all six orders of two identical Duplex controls and one
+minimal Dispatch arm at both Normal and AboveNormal priority. The controller
+alternated which priority ran first in each rotation. Each trial checked
+the priority of its own observer process and the APP process before the
+TCP exchange. The APP used logical CPUs 0 and 2 and the observer used CPU 4.
+The Redis and MQTT endurance probes continued on shared cores.
+
+Both priority classes used the same verified d76779cb binaries, eight
+staggered peers, two executor workers, 8,000 calls/s per peer and 64,003
+measured calls per peer. Each TCP group held up to eight JSON-RPC calls.
+The observer verified 18,432,864 replies in 36 trials. Independent replay
+checked every group write bracket and scheduled reply percentile. Both
+priority classes passed all 14 observer tests.
+
+| Priority | Scheduled P99, ms, Duplex A / Dispatch / Duplex B | Scheduled P99.9, ms, same order | Total observer credit stalls |
+| --- | --- | --- | ---: |
+| Normal | 15.54 / 14.52 / 14.25 | 36.18 / 29.51 / 31.91 | 7,187 |
+| AboveNormal | 0.24 / 0.50 / 0.24 | 10.07 / 3.89 / 3.66 | 127 |
+
+The cells are medians of trial quantiles. All three arms sustained about
+63,995 verified calls/s at both priorities. Every matched pair's P99 fell
+at AboveNormal. The relative median P99 was 1.7%, 2.9% and 2.2% of Normal
+for the three arms. Even at AboveNormal, paired P99 and P99.9 exceeded
+repeatability limits for the identical Duplex controls. The measurements
+identify a strong scheduling sensitivity in this deployment. Strict TCP
+tail acceptance remains open.
+
+The 6f14d5c6 Core header changes the preprocessed APP inputs through
+the XRT value code. The timing trials retain the original stock binary
+identity. A separate 6f14d5c6 archive build passed the 37-case native
+TCP interop suite, including the framed batch and backpressure checks.
+Ordinary maturity passed. Strict maturity still reports xrpc and
+xrpc_duplex. The build receipts, control schedule and raw/replayed
+observations are under D:/XRT-results/service-extensions/
+xrpc-tcp-priority-6f14d5c6/.
