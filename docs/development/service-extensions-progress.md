@@ -43015,3 +43015,51 @@ Redis TCP reached 5,198.27 and 615.26 seconds, and MQTT reached
 8.45 to 8.50 awake hours. The builds, route receipts, raw traces
 and replay are under C:/XRT-results/service-extensions/
 service-performance-d7502192/.
+
+## 2026-12-01 Windows xredis TCP qualifies the 36,000/s observation window
+
+The Windows x64 xredis and Hiredis 1.3.0 executables reused their
+verified d7502192 builds. The compiled inputs match f28af859 byte
+for byte. Both clients used host logical CPUs 3 and 8 and the same
+Redis 8.0.5 process through a loopback QEMU user-network port mapping.
+The dedicated guest used host CPUs 7 and 10. The Windows host
+continued the existing endurance loads.
+
+Each profile used eight RESP3 connections, 1 KiB values, a mix of
+three GETs per SET, 72,000 single scheduled offers per trial and two
+identical xredis arms. Each profile and arm ran one warmup and 12
+balanced measured rotations. The 36,000/s profiles used 256 and
+1,024 observer credits. The 48,000/s profile used 1,024. The xredis
+benchmark also applies the selected credit value to the per-client
+physical request and in-flight limits. Independent replay matched
+all 117 trial ledgers, 8,424,000 scheduled offers, 8,387,523 exact
+replies and 36,477 harness refusals. Client overload, corruption and
+missed deadlines were zero.
+
+| Offers/s and credits | Complete measured trials, xredis A / Hiredis / xredis B | Measured harness refusals, same order |
+| --- | ---: | ---: |
+| 36,000 and 256 | 0 / 0 / 0 | 13,192 / 5,361 / 12,224 |
+| 36,000 and 1,024 | 12 / 12 / 12 | 0 / 0 / 0 |
+| 48,000 and 1,024 | 9 / 8 / 8 | 291 / 1,634 / 1,358 |
+
+At 36,000/s with 1,024 credits, paired goodput ratios met
+repeatability near 1.000. Median scheduled P99 was 10.874 ms for
+xredis A, 10.465 ms for Hiredis and 11.223 ms for xredis B.
+The paired P99 and P99.9 comparisons exceeded the variation limits.
+Median paired xredis/Hiredis process CPU ratios were 1.730 and
+1.680 and also exceeded those limits. Per-trial tails attribute
+98.3 to 99.5 percent of the measured slowest-one-percent elapsed
+interval to time after submission, using the median per arm.
+The complete 36,000/s trials support matched throughput evidence.
+The strict latency and release gates remain open. At 48,000/s the
+fully complete pair counts were seven, seven and five. The single
+repeatable P99 comparison uses only five pairs. The duplicate
+xredis controls exceeded the tail variation limits.
+
+The ten comparator tests, generated-header check and ordinary
+maturity passed. The private peer and guest retired. All eight
+endurance prefixes passed separate replay. Redis TLS reached 59.47
+and 59.48 awake hours on Windows and Ubuntu, Redis TCP reached
+5,704.09 and 1,120.46 seconds, and MQTT reached 8.59 to 8.63 awake
+hours. The frozen builds, trials and replay are under
+C:/XRT-results/service-extensions/xredis-tcp-credits-f28af859/.
