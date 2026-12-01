@@ -780,6 +780,55 @@ def verify_same_id_qos2_will_restart(program, directory):
             "restored_clean_start_publishes_prior_will": True}
 
 
+def verify_version_resume(program, directory):
+    client = b"version-resume"
+    live_topic, will_topic = b"version/live", b"version/will"
+    payload = b"still-online\x00\xff"
+
+    for version, other, refusal in ((4, 5, 0x83), (5, 4, 3)):
+        image = directory / f"version-resume-{version}.bin"
+        will = (b"\0" if version == 5 else b"") + topic(will_topic) + topic(b"prior-owner")
+
+        with broker(program, "capture", image):
+            pass
+
+        with broker(program, "restore-online-will", image) as address:
+            observer, _ = connect(address, 5, b"version-observer")
+            with observer, persistent(address, client, version == 5, version=version, will=will) as owner:
+                subscribe(observer, b"version/#", 1, 0)
+                armed = image.read_bytes()
+                assert any(armed[at] == 6 for at, _, _ in session_records(armed)), "checkpoint has the armed Will"
+                with socket.create_connection(address, timeout=8) as rejected:
+                    rejected.sendall(persistent_connect(client, False, version=other))
+                    expect_connack(rejected, reason=refusal)
+                    expect_disconnect(rejected)
+                barrier(owner)
+                barrier(observer)
+                assert image.read_bytes() == armed, "version refusal changed the active checkpoint"
+
+                packet_id = b"\0\x01"
+                properties = b"\0" if version == 5 else b""
+                owner.sendall(frame(0x32, topic(live_topic) + packet_id + properties + payload))
+                assert receive(owner) == (0x40, packet_id)
+                assert receive(observer) == (0x30, topic(live_topic) + b"\0" + payload)
+                owner.sendall(b"\xe0\0")
+                expect_disconnect(owner)
+                barrier(observer)
+
+        parked = image.read_bytes()
+        with broker(program, "restore-online-will", image) as address:
+            with socket.create_connection(address, timeout=8) as rejected:
+                rejected.sendall(persistent_connect(client, False, version=other))
+                expect_connack(rejected, reason=refusal)
+                expect_disconnect(rejected)
+            assert image.read_bytes() == parked, "version refusal changed the restored checkpoint"
+            with persistent(address, client, False, True, version=version) as resumed:
+                barrier(resumed)
+
+    return {"version_mismatch_preserves_live_session_and_will": True,
+            "version_mismatch_preserves_restored_session": True}
+
+
 def verify_incoming_window_restart(program, directory):
     image = directory / "incoming-window.bin"
     client = b"receive-window-owner"
@@ -1816,6 +1865,8 @@ def main():
                        help="run the combined QoS 2 and Will crash case")
     cases.add_argument("--incoming-window-restart", action="store_true",
                        help="verify connection-local receive credits across session checkpoints")
+    cases.add_argument("--version-resume", action="store_true",
+                       help="verify cross-version refusal preserves live and restored sessions")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="xmqtt-retained-") as directory:
         folder = Path(directory)
@@ -1831,7 +1882,11 @@ def main():
         if args.incoming_window_restart:
             print(json.dumps(verify_incoming_window_restart(args.program, folder)))
             return
+        if args.version_resume:
+            print(json.dumps(verify_version_resume(args.program, folder)))
+            return
         print(json.dumps({**verify(args.program, folder), **verify_sessions(args.program, folder),
+                          **verify_version_resume(args.program, folder),
                           **verify_incoming_window_restart(args.program, folder),
                           **verify_reset(args.program, folder), **verify_pubrel_commit(args.program, folder),
                           **verify_online_transactions(args.program, folder),

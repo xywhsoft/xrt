@@ -206,7 +206,8 @@ inbound outcome.
 MQTT 5 Session Expiry and MQTT 3.1.1 Clean Session control how long the broker
 keeps a session in memory. `MaxPersistentSessions` bounds the number of retained
 sessions. An authorized CONNECT with Clean Start disabled resumes saved state
-for the same Client ID and protocol version. If the previous connection is
+for the same Client ID and protocol version. Refusing a cross-version resume
+preserves the active owner and its armed Will. If the previous connection is
 still live, the broker asks its worker to close it. For MQTT 5 the broker
 attempts DISCONNECT 0x8E (Session taken over). MQTT 3.1.1 closes the old
 transport. CONNACK and any replay wait for that transport's retirement.

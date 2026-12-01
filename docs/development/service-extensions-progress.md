@@ -43191,3 +43191,38 @@ awake hours on Windows and Ubuntu, Redis TCP reached 8,518.25 and
 Strict performance and release acceptance remain open. The build
 receipts, candidate patch, compressed traces and replay are under
 C:/XRT-results/service-extensions/xredis-direct-batch-c71c1659/.
+
+## 2026-12-01 MQTT cross-version resume preserves the active durable Will
+
+An MQTT 5.0 or 3.1.1 connection with an armed, zero-delay durable Will
+was closed when a second connection requested the same persistent
+session under the other protocol version. CONNACK refused the
+successor and an independent subscriber received the old Will.
+This reproduced in both directions on Windows and the independently
+booted Ubuntu x64 QEMU/WHPX guest.
+
+The broker now rejects a version mismatch for the otherwise resumable
+session before entering the armed Will retirement path. The wire test
+verifies refusal and transport retirement for the new connection,
+PING and exact QoS 1 delivery from the old connection, no early Will,
+and a byte-identical checkpoint across refusal. After a broker restart,
+the wrong protocol is refused again and the original protocol resumes
+with Session Present. The full checkpoint suite produced 77 matching
+report fields on both platforms. The new case also passed Ubuntu
+ASan/UBSan with leak detection. The server and server-store modular
+and single-header suites and static and shared package consumers
+passed on both platforms.
+
+GCC preprocessing used the exact commands and source inputs from the
+four live 4f14aca8 MQTT build receipts. The TCP and TLS translation
+units on both hosts matched the repaired master inputs byte for byte.
+Those mixed-load probes select the in-memory broker. The checkpoint
+and package results above cover the repaired store module.
+
+Generated headers and ordinary xmqtt maturity passed. Strict release
+still reports 39 developing modules. All eight running endurance
+prefixes passed separate replay. Redis TLS reached 60.441 and 60.452
+awake hours on Windows and Ubuntu. Redis TCP reached 9,194.21 and
+4,606.84 seconds, and MQTT reached 9.56 to 9.60 awake hours.
+The dedicated diagnostic guest retired. The source, hashes and
+receipts are under C:/XRT-results/service-extensions/xmqtt-version-resume-74e0bb1c/.

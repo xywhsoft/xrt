@@ -1496,6 +1496,12 @@ static uint8 xmqttServerClaimId(xmqttserverpeer* Peer, xstrview Id, bool CleanSt
 		xrtMutexLock(&Old->Gate);
 		bool End = CleanStart || !xrtAtomic32Load(&Previous->SessionExpiry, XMEMORY_RELAXED) ||
 			(Old->Expires > 0 && Old->Expires <= Now);
+		if (!End && Old->Version != Peer->Version) {
+			/* Refuse an incompatible resume before closing the live owner. */
+			xrtMutexUnlock(&Old->Gate);
+			xrtMutexUnlock(&Server->Gate);
+			return 0x83;
+		}
 		bool Due = !Old->ArmedWillDelay || (Old->ClosingWillDue > 0 && Old->ClosingWillDue <= Now);
 		if (End || Due) {
 			if (End) {
