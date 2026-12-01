@@ -43825,3 +43825,27 @@ The source archive, original failure prefix, process receipts, independently
 replayed comparison and follow-up are under D:/XRT-results/service-extensions/
 xrpc-tcp-priority-6f14d5c6/. The controller retired its diagnostic VM after
 capturing the output and verified the base image digest.
+
+## 2026-12-02 Windows Redis and MQTT TCP endurance restarts after timeouts
+
+Both Windows plaintext TCP observers exited with terminal failures. Redis
+reported `TIMEOUT` with `NOT_SENT`. MQTT reported a Future deadline.
+Independent replay recovered the last completed observations. The Redis
+2e1d65ae journal covered 10,423.55 awake seconds and 525,691 verified
+rounds. The MQTT f86b22ca journal covered 2,776.21 awake seconds and
+110,736 verified rounds. Strict replay rejected both terminal reports.
+The timeout cause remains open.
+
+The restart keeps byte-identical binaries, receipts, workloads and CPU
+masks. It stores every original failure artifact separately. Redis 8.0.5
+returned the expected process and run IDs on the two existing loopback
+endpoints before the smoke and sustained comparisons. Both TCP replacements
+passed a fresh 13-second smoke. Their new 72-hour clocks started from zero.
+
+The first replacement replay verified both process trees, CPU masks and
+binary digests. The new Redis and MQTT journals covered 45.20 and 50.22
+awake seconds. The six continuing Windows TLS and Ubuntu TCP/TLS journals
+also passed fresh replay. They covered 11,209–11,223 seconds for Redis and
+4,219–4,228 seconds for MQTT. The archived failures, new live journals and
+verification scripts are under D:/XRT-results/service-extensions/
+windows-service-tcp-recovery-717dbb29/ and the earlier campaign roots.
