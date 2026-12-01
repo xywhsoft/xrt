@@ -13,7 +13,7 @@ The dated entries below retain the earlier implementation and test evidence.
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
 | xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Windows TLS passed 72 hours at 86818d9d and the current Windows TLS executable is byte-identical. TCP and TLS have restarted on both platforms from 2e1d65ae. The earlier 5b886da6 TCP reports retain their original source identity. |
-| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. TCP and TLS 72-hour runs have restarted on both platforms from 2e1d65ae. |
+| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. TCP and TLS 72-hour runs on both platforms now use the CONNACK admission fix at 11dd5633. |
 
 Work and verification use D:/GIT/xrt on master.
 
@@ -43522,3 +43522,28 @@ maturity passed. The build receipts and 24 verified guest artifacts
 are under D:/XRT-results/service-extensions/
 xmqtt-connack-limit-e5938e52/. The current source still needs its
 mixed-load and strict release qualification.
+
+## 2026-12-01 MQTT restarts native endurance after the admission fix
+
+The Windows x64 and Ubuntu x64 QEMU/WHPX TCP and TLS mixed
+probes were built from the clean 11dd5633 archive. All four
+completed their 13-second smoke and began fresh 72-hour
+intervals. The new executables differ from the pre-fix builds.
+
+The controller verified the new live process trees and their
+journals before retiring the four superseded MQTT workloads.
+The previous journals retain 2,893–3,021 independently verified
+awake seconds and their terminal reports record the controlled
+retirement. The strict checker rejected all four incomplete runs.
+
+The four separate broker-loss injections on the repaired source
+also produced the expected failing terminal reports. The proof
+journals contain 618 and 534 completed rounds on Windows TCP and
+TLS, and 1,721 and 1,432 on Ubuntu. The Redis campaign continued
+through the rotation. Its four processes still matched their
+existing receipts and had 2,932–2,946 verified awake seconds.
+
+After the retirement, all four new MQTT journals replayed at
+75–120 awake seconds. The archive, build and retirement receipts,
+fault reports and live-prefix proofs are under
+D:/XRT-results/service-extensions/xmqtt-endurance-connack-limit/.
