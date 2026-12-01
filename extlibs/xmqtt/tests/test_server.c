@@ -1421,6 +1421,70 @@ static void serverWaitWills(serverfixture* Fixture, bool Present)
 	}
 }
 
+static size_t serverLimitWire(unsigned char* Wire, bool Clean, uint8 Limit)
+{
+	size_t Size = serverPersistentWire(Wire, XMQTT_VERSION_5, "same", Clean, 60, 64);
+	const unsigned char Maximum[] = {39, 0, 0, 0, Limit};
+	size_t At = 13u + Wire[12];
+	memmove(Wire + At + sizeof(Maximum), Wire + At, Size - At);
+	memcpy(Wire + At, Maximum, sizeof(Maximum));
+	Wire[12] += sizeof(Maximum);
+	Wire[1] += sizeof(Maximum);
+	return Size + sizeof(Maximum);
+}
+
+static void serverConnackLimit(void)
+{
+	serverfixture Fixture;
+	serverStartConfigured(&Fixture, false, 0, true, 65536);
+	const xmqttversion Version = XMQTT_VERSION_5;
+	const char* Route[] = {"work"};
+	const char* Will[] = {"last"};
+	const uint8 Zero[] = {0};
+	xnetsocket Old = serverDial(&Fixture), Publisher = serverDial(&Fixture);
+	serverWillConnect(Old, Version, "same", "last", 60, 0, 0, false, 0);
+	serverQos1Connect(Publisher, Version, "prod");
+	serverSubscribeWire(Old, Version, true, 1, Route, Zero, Zero, 1);
+	serverSubscribeWire(Publisher, Version, true, 1, Will, Zero, Zero, 1);
+	serverWaitWills(&Fixture, true);
+
+	unsigned char Wire[64];
+	const unsigned char Payload[] = {'x', 0, 0xff};
+	const uint8 Limits[] = {4, 5, 20};
+	for (unsigned Clean = 0; Clean < 2; ++Clean) {
+		for (size_t Index = 0; Index < sizeof(Limits); ++Index) {
+			xnetsocket Refused = serverDial(&Fixture);
+			serverSend(Refused, Wire, serverLimitWire(Wire, Clean != 0, Limits[Index]));
+			if (Limits[Index] >= 5) serverConnack(Refused, Version, 0x95);
+			serverEof(Refused);
+			serverPingPeer(Old);
+			serverPingPeer(Publisher);
+			serverConnections(&Fixture, 2);
+			serverWaitSessions(&Fixture, 1, 0);
+			serverWaitWills(&Fixture, true);
+			serverSend(Publisher, Wire, serverPublishWire(Wire, Version, Route[0], Payload, sizeof(Payload), NULL, 0));
+			serverExpectPublish(Old, Version, Route[0], Payload, sizeof(Payload), NULL, 0);
+		}
+	}
+
+	const unsigned char Disconnect[] = {0xe0, 0};
+	serverSend(Old, Disconnect, sizeof(Disconnect));
+	serverEof(Old);
+	serverConnections(&Fixture, 1);
+	serverWaitSessions(&Fixture, 1, 1);
+	serverWaitWills(&Fixture, false);
+	serverPingPeer(Publisher);
+
+	xnetsocket Resumed = serverDial(&Fixture);
+	serverSend(Resumed, Wire, serverLimitWire(Wire, false, 21));
+	serverConnackState(Resumed, Version, 0, true, true, true, 64);
+	serverSend(Publisher, Wire, serverPublishWire(Wire, Version, Route[0], Payload, sizeof(Payload), NULL, 0));
+	serverExpectPublish(Resumed, Version, Route[0], Payload, sizeof(Payload), NULL, 0);
+	testRequire(xrtNetSocketClose(Resumed) && xrtNetSocketClose(Publisher), "retire packet-limit peers");
+	serverStop(&Fixture);
+	puts("[PASS] MQTT CONNACK size refusal preserves the active owner and packet-limit boundary");
+}
+
 static void serverWillFlows(xmqttversion Origin)
 {
 	serverfixture Fixture;
@@ -2942,6 +3006,7 @@ static void serverRoutingOom(void)
 
 int main(void)
 {
+	serverConnackLimit();
 	serverControl();
 	serverRouting(XMQTT_VERSION_5);
 	serverAdvertisedCapabilities();

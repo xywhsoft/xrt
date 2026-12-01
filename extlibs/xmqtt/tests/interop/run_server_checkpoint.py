@@ -829,6 +829,49 @@ def verify_version_resume(program, directory):
             "version_mismatch_preserves_restored_session": True}
 
 
+def verify_connack_limit(program, directory):
+    image = directory / "connack-limit.bin"
+    client = b"limited-resume"
+    will_topic = b"limit/will"
+    will = b"\0" + topic(will_topic) + topic(b"prior-owner")
+
+    with broker(program, "capture", image):
+        pass
+
+    with broker(program, "restore-online-will", image) as address:
+        observer, _ = connect(address, 5, b"limit-observer")
+        with observer, persistent(address, client, True, will=will) as owner:
+            subscribe(observer, will_topic, 1, 0)
+            armed = image.read_bytes()
+            assert any(armed[at] == 6 for at, _, _ in session_records(armed)), "checkpoint has the armed Will"
+            for clean in (False, True):
+                for maximum in (4, 20):
+                    with socket.create_connection(address, timeout=8) as successor:
+                        successor.sendall(persistent_connect(client, clean, max_packet=maximum))
+                        if maximum >= 5:
+                            assert receive(successor) == (0x20, bytes((0, 0x95, 0)))
+                        expect_disconnect(successor)
+                    barrier(owner)
+                    barrier(observer)
+                    assert image.read_bytes() == armed, "size refusal changed the active checkpoint"
+            owner.sendall(b"\xe0\0")
+            expect_disconnect(owner)
+            barrier(observer)
+
+    parked = image.read_bytes()
+    with broker(program, "restore-online-will", image) as address:
+        with socket.create_connection(address, timeout=8) as successor:
+            successor.sendall(persistent_connect(client, True, max_packet=20))
+            assert receive(successor) == (0x20, bytes((0, 0x95, 0)))
+            expect_disconnect(successor)
+        assert image.read_bytes() == parked, "size refusal changed the restored checkpoint"
+        with persistent(address, client, False, True, max_packet=21) as resumed:
+            barrier(resumed)
+
+    return {"connack_limit_preserves_live_session_and_will": True,
+            "connack_limit_preserves_restored_session": True}
+
+
 def verify_incoming_window_restart(program, directory):
     image = directory / "incoming-window.bin"
     client = b"receive-window-owner"
@@ -1867,6 +1910,8 @@ def main():
                        help="verify connection-local receive credits across session checkpoints")
     cases.add_argument("--version-resume", action="store_true",
                        help="verify cross-version refusal preserves live and restored sessions")
+    cases.add_argument("--connack-limit", action="store_true",
+                       help="verify size refusal preserves live and restored sessions")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="xmqtt-retained-") as directory:
         folder = Path(directory)
@@ -1882,11 +1927,15 @@ def main():
         if args.incoming_window_restart:
             print(json.dumps(verify_incoming_window_restart(args.program, folder)))
             return
+        if args.connack_limit:
+            print(json.dumps(verify_connack_limit(args.program, folder)))
+            return
         if args.version_resume:
             print(json.dumps(verify_version_resume(args.program, folder)))
             return
         print(json.dumps({**verify(args.program, folder), **verify_sessions(args.program, folder),
                           **verify_version_resume(args.program, folder),
+                          **verify_connack_limit(args.program, folder),
                           **verify_incoming_window_restart(args.program, folder),
                           **verify_reset(args.program, folder), **verify_pubrel_commit(args.program, folder),
                           **verify_online_transactions(args.program, folder),

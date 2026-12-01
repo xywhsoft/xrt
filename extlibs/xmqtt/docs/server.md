@@ -24,6 +24,11 @@ Run the example on loopback and install application policy before enabling
 external access. A peer supplies a nonempty Client ID and chooses session
 lifetime in CONNECT.
 
+The broker checks whether the success CONNACK fits the MQTT 5 peer's
+Maximum Packet Size before it claims a session. It refuses an undersized
+limit with 0x95 when the refusal itself fits. Smaller limits cause the
+new connection to close.
+
 SUBACK and MQTT 5 UNSUBACK return results in packet order. Repeat SUBSCRIBE
 replaces that connection's options without consuming another slot. Exact
 matching preserves case and bytes. MQTT 5 No Local excludes the same Client ID.

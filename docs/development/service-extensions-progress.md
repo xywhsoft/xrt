@@ -43491,3 +43491,34 @@ All eight Redis and MQTT endurance runs passed fresh live replay
 at 1,881–2,009 awake seconds. The build, timeline and independent
 replay are under D:/XRT-results/service-extensions/
 xcron-linux-priority-528dee93/.
+
+## 2026-12-01 MQTT enforces the CONNACK size before session takeover
+
+An MQTT 5 CONNECT can advertise a Maximum Packet Size smaller than
+the broker's successful CONNACK. The e5938e52 broker could begin
+replacing an active owner before it found that the success packet
+would not fit. The new loopback regression demonstrated the old
+owner's lost PING on Windows x64 and Ubuntu x64 QEMU/WHPX.
+
+The broker now checks the encoded success size before claiming the
+session. Limits that already cover the ordinary encoder's buffer
+keep the existing fast path. Smaller limits use the exact codec
+size. A refusal sends CONNACK 0x95 when it fits, and otherwise
+closes the new transport.
+
+The wire test covers limits of 4, 5 and 20 bytes for resume and
+Clean Start against a live persistent owner. The old owner keeps
+routing exact binary payloads and its Will stays armed. A valid
+21-byte limit accepts the exact-size CONNACK and resumes the
+subscription. The independent checkpoint test verifies byte
+identity of the persisted state across refusals before and after
+restart. Both hosts matched 79 full checkpoint report fields.
+
+Windows passed modular and single-header server, compatibility,
+authentication and server-store tests. Ubuntu passed the native
+server, compatibility and authentication suites and the server
+ASan/UBSan suite with leak detection. Generated headers and ordinary
+maturity passed. The build receipts and 24 verified guest artifacts
+are under D:/XRT-results/service-extensions/
+xmqtt-connack-limit-e5938e52/. The current source still needs its
+mixed-load and strict release qualification.

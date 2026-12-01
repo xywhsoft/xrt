@@ -1320,9 +1320,11 @@ static void xmqttServerConnack5(xmqttserverpeer* Peer, uint8 Reason, xmqttproper
 	Reply->Properties = (xmqttpropertylist){Limits, sizeof(Properties) / sizeof(Properties[0])};
 }
 
+enum { XMQTT_SERVER_CONNACK_CAPACITY = 48 };
+
 static bool xmqttServerWriteConnack(xmqttserverpeer* Peer, uint8 Reason5, uint8 Reason311, size_t PacketLimit)
 {
-	unsigned char Wire[48];
+	unsigned char Wire[XMQTT_SERVER_CONNACK_CAPACITY];
 	size_t Bytes;
 	if (Peer->Version == XMQTT_VERSION_5) {
 #if defined(XMQTT_FEATURE_XMQTT_SERVER_AUTH)
@@ -2141,6 +2143,18 @@ static uint8 xmqttServerPrepareWill(xmqttserverpeer* Peer, const xmqttconnectpac
 
 static void xmqttServerInstallConnect(xmqttserverpeer* Peer, xstrview ClientId, bool CleanStart, double Now)
 {
+	/* A success CONNACK must fit before claiming or retiring a session.
+	 * Larger limits already fit the ordinary encoder's buffer. */
+	if (Peer->Version == XMQTT_VERSION_5 && Peer->PacketLimit < XMQTT_SERVER_CONNACK_CAPACITY) {
+		xmqttpacket Reply;
+		xmqttproperty Limits[6];
+		size_t Bytes;
+		xmqttServerConnack5(Peer, 0, Limits, &Reply);
+		if (!xmqttPacketSize5(&Reply, XMQTT_SERVER_TO_CLIENT, NULL, &Bytes) || Bytes > Peer->PacketLimit) {
+			xmqttServerRefuse(Peer, 0x95, 3, Peer->PacketLimit, Now);
+			return;
+		}
+	}
 	uint8 Refusal = xmqttServerClaimId(Peer, ClientId, CleanStart, Now);
 	if (Refusal) xmqttServerRefuse(Peer, Refusal, 3, Peer->PacketLimit, Now);
 	else if (!Peer->AwaitingSession) xmqttServerAcceptConnect(Peer, Now);
