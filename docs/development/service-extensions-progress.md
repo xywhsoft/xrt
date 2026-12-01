@@ -43786,3 +43786,42 @@ Ordinary maturity passed. Strict maturity still reports xrpc and
 xrpc_duplex. The build receipts, control schedule and raw/replayed
 observations are under D:/XRT-results/service-extensions/
 xrpc-tcp-priority-6f14d5c6/.
+
+## 2026-12-02 Ubuntu xrpc checks guest and host scheduling under TCP load
+
+The Ubuntu x64 QEMU/WHPX guest built the TCP APP from 6f14d5c6 and
+passed the 37-case native TCP interop suite. The VM exceeded the initial
+SSH startup budget. Preparation resumed against the same confirmed guest
+process after network startup. The benchmark retained the pinned native
+observer and the Windows workload's 8 peers, 2 executor workers, 8,000
+calls/s per peer, 64,003 measured calls per peer and groups of up to 8.
+
+At Normal host process priority, the first 15 trials exceeded the observer
+deadline across both guest nice levels and both APP paths. The controller
+archived the interrupted run and raised the priority of its existing VM
+process to AboveNormal, keeping the PID and affinity mask on host CPUs 0,
+2 and 4. The Redis and MQTT Windows probes shared those physical cores.
+
+The restarted comparison ran all 36 trials and parsed exact replies before
+retirement. Independent replay validated 18,432,864 replies and all reported
+quantiles in the 44 captured result files. Both guest nice levels passed
+the 14 native observer tests.
+
+| Guest nice | Scheduled P99, ms, Duplex A / Dispatch / Duplex B | Scheduled P99.9, ms, same order |
+| ---: | --- | --- |
+| 0 | 38.67 / 27.13 / 51.17 | 71.93 / 53.06 / 86.23 |
+| -5 | 48.04 / 51.73 / 52.40 | 72.26 / 79.66 / 77.96 |
+
+Each arm's median throughput was 63,991–63,995 verified calls/s.
+Identical Duplex controls exceeded the P99 and P99.9 repeatability limits
+at both nice levels. Restoring the VM process to Normal later in the same
+guest lifetime allowed all four follow-up trials to complete at the same
+load. Both the d76779cb and 6f14d5c6 APPs completed one Dispatch and one
+Duplex trial. Their P99 ranged from 2.74 ms to 1.10 s. The follow-up shows
+that completion in this deployment also varied over time at Normal host
+priority. Strict TCP tail acceptance remains open.
+
+The source archive, original failure prefix, process receipts, independently
+replayed comparison and follow-up are under D:/XRT-results/service-extensions/
+xrpc-tcp-priority-6f14d5c6/. The controller retired its diagnostic VM after
+capturing the output and verified the base image digest.
