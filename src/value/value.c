@@ -1799,8 +1799,8 @@ static bool __xrtValueWideWordsEqual(xuint128 Left, xuint128 Right)
 	return (Left.Low == Right.Low) && (Left.High == Right.High);
 }
 
-/* Decode binary64 into its exact integer magnitude, without conversion rounding. */
-static bool __xrtValueFloatMagnitude(double Value, xuint128* pMagnitude, bool* pNegative)
+bool __xrtValueTruncateFloatMagnitude(double Value, xuint128* pMagnitude,
+	bool* pNegative, bool* pFractional)
 {
 	const uint64 FractionMask = UINT64_C(0x000FFFFFFFFFFFFF);
 	uint64 Bits;
@@ -1808,17 +1808,18 @@ static bool __xrtValueFloatMagnitude(double Value, xuint128* pMagnitude, bool* p
 	uint32 iExponent = (uint32)((Bits >> 52u) & 2047u);
 	uint64 iFraction = Bits & FractionMask;
 
-	if ( (iExponent == 0) && (iFraction == 0) ) {
+	if ( iExponent >= 1023u + 128u ) return false;
+	*pNegative = Value < 0.0;
+	*pFractional = false;
+	if ( iExponent < 1023u ) {
 		*pMagnitude = (xuint128){ 0, 0 };
-		*pNegative = false;
+		*pFractional = Value != 0.0;
 		return true;
 	}
-	if ( (iExponent < 1023u) || (iExponent >= 1023u + 128u) ) return false;
-	*pNegative = (Bits >> 63u) != 0;
 	uint64 iSignificand = iFraction | (UINT64_C(1) << 52u);
 	if ( iExponent <= 1075u ) {
 		uint32 iShift = 1075u - iExponent;
-		if ( iSignificand & ((UINT64_C(1) << iShift) - 1u) ) return false;
+		*pFractional = (iSignificand & ((UINT64_C(1) << iShift) - 1u)) != 0;
 		*pMagnitude = (xuint128){ iSignificand >> iShift, 0 };
 	} else {
 		uint32 iShift = iExponent - 1075u;
@@ -1832,8 +1833,11 @@ static bool __xrtValueIntegerMagnitude(const xvalue* pValue, xuint128* pMagnitud
 {
 	xuint128 Bits;
 	switch ( (xvaluetype)pValue->Type ) {
-		case XVALUE_FLOAT:
-			return __xrtValueFloatMagnitude(pValue->Data.Float, pMagnitude, pNegative);
+		case XVALUE_FLOAT: {
+			bool bFractional;
+			return __xrtValueTruncateFloatMagnitude(pValue->Data.Float, pMagnitude,
+				pNegative, &bFractional) && !bFractional;
+		}
 		case XVALUE_UINT:
 		case XVALUE_CHAR:
 			*pMagnitude = (xuint128){ pValue->Data.UInt, 0 };

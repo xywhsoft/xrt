@@ -49729,6 +49729,11 @@ static inline const xrt_future_bridge_impl* __xrtFutureBridgeConstImpl(
 
 #if defined(XRT_FEATURE_VALUE)
 
+/* Truncate binary64 to a 128-bit magnitude. False means non-finite or too
+ * large. Finite fractional input is reported separately from its magnitude. */
+bool __xrtValueTruncateFloatMagnitude(double Value, xuint128* pMagnitude,
+	bool* pNegative, bool* pFractional);
+
 /* Public ownership-mutating entries delegate to a private body so every
  * early return balances the outer transition. Nested calls use the same
  * domain, but mutations remain concurrent with each other: this is not a
@@ -102829,8 +102834,8 @@ static bool __xrtValueWideWordsEqual(xuint128 Left, xuint128 Right)
 	return (Left.Low == Right.Low) && (Left.High == Right.High);
 }
 
-/* Decode binary64 into its exact integer magnitude, without conversion rounding. */
-static bool __xrtValueFloatMagnitude(double Value, xuint128* pMagnitude, bool* pNegative)
+bool __xrtValueTruncateFloatMagnitude(double Value, xuint128* pMagnitude,
+	bool* pNegative, bool* pFractional)
 {
 	const uint64 FractionMask = UINT64_C(0x000FFFFFFFFFFFFF);
 	uint64 Bits;
@@ -102838,17 +102843,18 @@ static bool __xrtValueFloatMagnitude(double Value, xuint128* pMagnitude, bool* p
 	uint32 iExponent = (uint32)((Bits >> 52u) & 2047u);
 	uint64 iFraction = Bits & FractionMask;
 
-	if ( (iExponent == 0) && (iFraction == 0) ) {
+	if ( iExponent >= 1023u + 128u ) return false;
+	*pNegative = Value < 0.0;
+	*pFractional = false;
+	if ( iExponent < 1023u ) {
 		*pMagnitude = (xuint128){ 0, 0 };
-		*pNegative = false;
+		*pFractional = Value != 0.0;
 		return true;
 	}
-	if ( (iExponent < 1023u) || (iExponent >= 1023u + 128u) ) return false;
-	*pNegative = (Bits >> 63u) != 0;
 	uint64 iSignificand = iFraction | (UINT64_C(1) << 52u);
 	if ( iExponent <= 1075u ) {
 		uint32 iShift = 1075u - iExponent;
-		if ( iSignificand & ((UINT64_C(1) << iShift) - 1u) ) return false;
+		*pFractional = (iSignificand & ((UINT64_C(1) << iShift) - 1u)) != 0;
 		*pMagnitude = (xuint128){ iSignificand >> iShift, 0 };
 	} else {
 		uint32 iShift = iExponent - 1075u;
@@ -102862,8 +102868,11 @@ static bool __xrtValueIntegerMagnitude(const xvalue* pValue, xuint128* pMagnitud
 {
 	xuint128 Bits;
 	switch ( (xvaluetype)pValue->Type ) {
-		case XVALUE_FLOAT:
-			return __xrtValueFloatMagnitude(pValue->Data.Float, pMagnitude, pNegative);
+		case XVALUE_FLOAT: {
+			bool bFractional;
+			return __xrtValueTruncateFloatMagnitude(pValue->Data.Float, pMagnitude,
+				pNegative, &bFractional) && !bFractional;
+		}
 		case XVALUE_UINT:
 		case XVALUE_CHAR:
 			*pMagnitude = (xuint128){ pValue->Data.UInt, 0 };
@@ -316100,66 +316109,62 @@ bool __xrtTemplateEvalInteger(
 
 
 
-typedef enum xrt_template_number_kind {
-	XRT_TEMPLATE_NUMBER_SIGNED,
-	XRT_TEMPLATE_NUMBER_UNSIGNED,
-	XRT_TEMPLATE_NUMBER_FLOAT
-} xrt_template_number_kind;
-
-
-
 typedef struct xrt_template_number {
-	xrt_template_number_kind Kind;
-	union {
-		int64 Signed;
-		uint64 Unsigned;
-		double Float;
-	} Value;
+	xuint128 Magnitude;
+	double Float;
+	bool Negative;
+	bool IsFloat;
 } xrt_template_number;
 
 
 
-/* 读取可比较的数字并保留 signed/unsigned 整数精度。 */
+/* Represent every integer as a sign and two unsigned words. */
 static bool __xrtTemplateEvalNumber(
 	const xrt_template_eval* pValue,
 	xrt_template_number* pNumber
 )
 {
-	if ( pValue->Type == XVALUE_INT ) {
-		pNumber->Kind = XRT_TEMPLATE_NUMBER_SIGNED;
-		if ( pValue->Value != NULL ) {
-			return xrtValueGetInt(pValue->Value, &pNumber->Value.Signed);
+	*pNumber = (xrt_template_number){0};
+	switch ( pValue->Type ) {
+		case XVALUE_INT: {
+			int64 iValue;
+			if ( pValue->Value ) {
+				if ( !xrtValueGetInt(pValue->Value, &iValue) ) return false;
+			} else iValue = pValue->Data.Integer;
+			pNumber->Negative = iValue < 0;
+			pNumber->Magnitude.Low = pNumber->Negative ? UINT64_C(0) - (uint64)iValue : (uint64)iValue;
+			return true;
 		}
-		pNumber->Value.Signed = pValue->Data.Integer;
-		return true;
-	}
-	if ( (pValue->Type == XVALUE_UINT) || (pValue->Type == XVALUE_CHAR) ) {
-		pNumber->Kind = XRT_TEMPLATE_NUMBER_UNSIGNED;
-		if ( pValue->Value != NULL ) {
-			if ( pValue->Type == XVALUE_UINT ) {
-				return xrtValueGetUInt(pValue->Value, &pNumber->Value.Unsigned);
-			} else {
-				uint32 iCharacter;
-
-				if ( !xrtValueGetChar(pValue->Value, &iCharacter) ) {
-					return false;
-				}
-				pNumber->Value.Unsigned = iCharacter;
-				return true;
-			}
+		case XVALUE_UINT:
+			if ( pValue->Value ) return xrtValueGetUInt(pValue->Value, &pNumber->Magnitude.Low);
+			pNumber->Magnitude.Low = pValue->Data.Unsigned;
+			return true;
+		case XVALUE_CHAR: {
+			uint32 iCharacter;
+			if ( pValue->Value ) {
+				if ( !xrtValueGetChar(pValue->Value, &iCharacter) ) return false;
+				pNumber->Magnitude.Low = iCharacter;
+			} else pNumber->Magnitude.Low = pValue->Data.Unsigned;
+			return true;
 		}
-		pNumber->Value.Unsigned = pValue->Data.Unsigned;
-		return true;
-	}
-	if ( pValue->Type == XVALUE_FLOAT ) {
-		pNumber->Kind = XRT_TEMPLATE_NUMBER_FLOAT;
-		if ( pValue->Value != NULL ) {
-			return xrtValueGetFloat(pValue->Value, &pNumber->Value.Float);
+		case XVALUE_INT128: {
+			xint128 Value;
+			if ( !xrtValueGetInt128(pValue->Value, &Value) ) return false;
+			xuint128 Bits = __xrtWideBits(Value);
+			pNumber->Negative = __xrtWideNegative(Bits);
+			pNumber->Magnitude = __xrtWideMagnitude(Bits);
+			return true;
 		}
-		pNumber->Value.Float = pValue->Data.Float;
-		return true;
+		case XVALUE_UINT128:
+			return xrtValueGetUInt128(pValue->Value, &pNumber->Magnitude);
+		case XVALUE_FLOAT:
+			pNumber->IsFloat = true;
+			if ( pValue->Value ) return xrtValueGetFloat(pValue->Value, &pNumber->Float);
+			pNumber->Float = pValue->Data.Float;
+			return true;
+		default:
+			return false;
 	}
-	return false;
 }
 
 
@@ -316195,88 +316200,48 @@ bool __xrtTemplateEvalText(
 
 
 
-/* 精确比较 int64 与 double，避免先转 double 丢失大整数低位。 */
-static int __xrtTemplateCompareIntegerFloat(
-	int64 iInteger,
-	double fValue,
-	bool* pUnordered
-)
+/* Compare the integer magnitude with the truncated float and any fraction. */
+static int __xrtTemplateCompareIntegerFloat(const xrt_template_number* pInteger, double fValue)
 {
-	int64 iFloatInteger;
-
-	*pUnordered = fValue != fValue;
-	if ( *pUnordered ) {
-		return 0;
+	xuint128 Magnitude;
+	bool bNegative;
+	bool bFractional;
+	if ( !__xrtValueTruncateFloatMagnitude(fValue, &Magnitude, &bNegative, &bFractional) ) {
+		return fValue < 0.0 ? 1 : -1;
 	}
-	if ( fValue >= 9223372036854775808.0 ) {
-		return -1;
-	}
-	if ( fValue < -9223372036854775808.0 ) {
-		return 1;
-	}
-	iFloatInteger = (int64)fValue;
-	if ( iInteger < iFloatInteger ) {
-		return -1;
-	}
-	if ( iInteger > iFloatInteger ) {
-		return 1;
-	}
-	if ( fValue > (double)iFloatInteger ) {
-		return -1;
-	}
-	if ( fValue < (double)iFloatInteger ) {
-		return 1;
-	}
-	return 0;
+	if ( pInteger->Negative != bNegative ) return pInteger->Negative ? -1 : 1;
+	int iCompare = __xrtWideCompare(pInteger->Magnitude, Magnitude);
+	if ( iCompare == 0 && bFractional ) iCompare = -1;
+	return bNegative ? -iCompare : iCompare;
 }
 
 
 
-/* 精确比较 uint64 与 double，避免高位整数先转 double。 */
-static int __xrtTemplateCompareUnsignedFloat(
-	uint64 iUnsigned,
-	double fValue,
-	bool* pUnordered
-)
+static int __xrtTemplateCompareNumbers(const xrt_template_number* pLeft,
+	const xrt_template_number* pRight, bool* pUnordered)
 {
-	uint64 iFloatUnsigned;
-
-	*pUnordered = fValue != fValue;
-	if ( *pUnordered ) {
-		return 0;
+	*pUnordered = (pLeft->IsFloat && pLeft->Float != pLeft->Float) ||
+		(pRight->IsFloat && pRight->Float != pRight->Float);
+	if ( *pUnordered ) return 0;
+	if ( pLeft->IsFloat && pRight->IsFloat ) {
+		return (pLeft->Float > pRight->Float) - (pLeft->Float < pRight->Float);
 	}
-	if ( fValue < 0.0 ) {
-		return 1;
-	}
-	if ( fValue >= 18446744073709551616.0 ) {
-		return -1;
-	}
-	iFloatUnsigned = (uint64)fValue;
-	if ( iUnsigned < iFloatUnsigned ) {
-		return -1;
-	}
-	if ( iUnsigned > iFloatUnsigned ) {
-		return 1;
-	}
-	if ( fValue > (double)iFloatUnsigned ) {
-		return -1;
-	}
-	return 0;
+	if ( pLeft->IsFloat ) return -__xrtTemplateCompareIntegerFloat(pRight, pLeft->Float);
+	if ( pRight->IsFloat ) return __xrtTemplateCompareIntegerFloat(pLeft, pRight->Float);
+	if ( pLeft->Negative != pRight->Negative ) return pLeft->Negative ? -1 : 1;
+	int iCompare = __xrtWideCompare(pLeft->Magnitude, pRight->Magnitude);
+	return pLeft->Negative ? -iCompare : iCompare;
 }
 
 
 
-/* 转为仅供近似比较使用的浮点尺度。 */
+/* Convert only for the explicitly approximate operator. */
 static double __xrtTemplateNumberFloat(const xrt_template_number* pNumber)
 {
-	switch ( pNumber->Kind ) {
-		case XRT_TEMPLATE_NUMBER_SIGNED:
-			return (double)pNumber->Value.Signed;
-		case XRT_TEMPLATE_NUMBER_UNSIGNED:
-			return (double)pNumber->Value.Unsigned;
-		default:
-			return pNumber->Value.Float;
-	}
+	if ( pNumber->IsFloat ) return pNumber->Float;
+	double fMagnitude = (double)pNumber->Magnitude.High * 18446744073709551616.0 +
+		(double)pNumber->Magnitude.Low;
+	return pNumber->Negative ? -fMagnitude : fMagnitude;
 }
 
 
@@ -316309,8 +316274,6 @@ static bool __xrtTemplateEvalCompare(
 {
 	xrt_template_number LeftNumber;
 	xrt_template_number RightNumber;
-	double fLeft;
-	double fRight;
 	bool bUnordered = false;
 	int iCompare = 0;
 
@@ -316326,63 +316289,10 @@ static bool __xrtTemplateEvalCompare(
 		iCompare = xrtLongCurrencyCompare(&Left, &Right);
 	} else if ( __xrtTemplateEvalNumber(pLeft, &LeftNumber) &&
 			    __xrtTemplateEvalNumber(pRight, &RightNumber) ) {
-		fLeft = __xrtTemplateNumberFloat(&LeftNumber);
-		fRight = __xrtTemplateNumberFloat(&RightNumber);
-		if ( (LeftNumber.Kind == XRT_TEMPLATE_NUMBER_SIGNED) &&
-			 (RightNumber.Kind == XRT_TEMPLATE_NUMBER_SIGNED) ) {
-			iCompare = LeftNumber.Value.Signed < RightNumber.Value.Signed ? -1 :
-				(LeftNumber.Value.Signed > RightNumber.Value.Signed ? 1 : 0);
-		} else if ( (LeftNumber.Kind == XRT_TEMPLATE_NUMBER_UNSIGNED) &&
-			 (RightNumber.Kind == XRT_TEMPLATE_NUMBER_UNSIGNED) ) {
-			iCompare = LeftNumber.Value.Unsigned < RightNumber.Value.Unsigned ? -1 :
-				(LeftNumber.Value.Unsigned > RightNumber.Value.Unsigned ? 1 : 0);
-		} else if ( (LeftNumber.Kind == XRT_TEMPLATE_NUMBER_SIGNED) &&
-			 (RightNumber.Kind == XRT_TEMPLATE_NUMBER_UNSIGNED) ) {
-			iCompare = LeftNumber.Value.Signed < 0 ? -1 :
-				((uint64)LeftNumber.Value.Signed < RightNumber.Value.Unsigned ? -1 :
-				 ((uint64)LeftNumber.Value.Signed > RightNumber.Value.Unsigned ? 1 : 0));
-		} else if ( (LeftNumber.Kind == XRT_TEMPLATE_NUMBER_UNSIGNED) &&
-			 (RightNumber.Kind == XRT_TEMPLATE_NUMBER_SIGNED) ) {
-			iCompare = RightNumber.Value.Signed < 0 ? 1 :
-				(LeftNumber.Value.Unsigned < (uint64)RightNumber.Value.Signed ? -1 :
-				 (LeftNumber.Value.Unsigned > (uint64)RightNumber.Value.Signed ? 1 : 0));
-		} else if ( (LeftNumber.Kind == XRT_TEMPLATE_NUMBER_SIGNED) &&
-			 (RightNumber.Kind == XRT_TEMPLATE_NUMBER_FLOAT) ) {
-			iCompare = __xrtTemplateCompareIntegerFloat(
-				LeftNumber.Value.Signed,
-				RightNumber.Value.Float,
-				&bUnordered
-			);
-		} else if ( (LeftNumber.Kind == XRT_TEMPLATE_NUMBER_FLOAT) &&
-			 (RightNumber.Kind == XRT_TEMPLATE_NUMBER_SIGNED) ) {
-			iCompare = -__xrtTemplateCompareIntegerFloat(
-				RightNumber.Value.Signed,
-				LeftNumber.Value.Float,
-				&bUnordered
-			);
-		} else if ( (LeftNumber.Kind == XRT_TEMPLATE_NUMBER_UNSIGNED) &&
-			 (RightNumber.Kind == XRT_TEMPLATE_NUMBER_FLOAT) ) {
-			iCompare = __xrtTemplateCompareUnsignedFloat(
-				LeftNumber.Value.Unsigned,
-				RightNumber.Value.Float,
-				&bUnordered
-			);
-		} else if ( (LeftNumber.Kind == XRT_TEMPLATE_NUMBER_FLOAT) &&
-			 (RightNumber.Kind == XRT_TEMPLATE_NUMBER_UNSIGNED) ) {
-			iCompare = -__xrtTemplateCompareUnsignedFloat(
-				RightNumber.Value.Unsigned,
-				LeftNumber.Value.Float,
-				&bUnordered
-			);
-		} else {
-			bUnordered = (LeftNumber.Value.Float != LeftNumber.Value.Float) ||
-				(RightNumber.Value.Float != RightNumber.Value.Float);
-			if ( !bUnordered ) {
-				iCompare = LeftNumber.Value.Float < RightNumber.Value.Float ? -1 :
-					(LeftNumber.Value.Float > RightNumber.Value.Float ? 1 : 0);
-			}
-		}
+		iCompare = __xrtTemplateCompareNumbers(&LeftNumber, &RightNumber, &bUnordered);
 		if ( Type == XRT_TEMPLATE_EXPR_APPROX ) {
+			double fLeft = __xrtTemplateNumberFloat(&LeftNumber);
+			double fRight = __xrtTemplateNumberFloat(&RightNumber);
 			double fDiff = fLeft - fRight;
 			double fScale;
 

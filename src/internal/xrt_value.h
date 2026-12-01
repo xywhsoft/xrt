@@ -7,6 +7,11 @@
 
 #if defined(XRT_FEATURE_VALUE)
 
+/* Truncate binary64 to a 128-bit magnitude. False means non-finite or too
+ * large. Finite fractional input is reported separately from its magnitude. */
+bool __xrtValueTruncateFloatMagnitude(double Value, xuint128* pMagnitude,
+	bool* pNegative, bool* pFractional);
+
 /* Public ownership-mutating entries delegate to a private body so every
  * early return balances the outer transition. Nested calls use the same
  * domain, but mutations remain concurrent with each other: this is not a

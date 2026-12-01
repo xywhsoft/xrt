@@ -158,6 +158,30 @@ static void testTemplateConditions(void)
 
 
 
+static void testTemplateWideIntegers(void)
+{
+	xvalue* pData = xrtValueObject();
+	testRequire(pData != NULL &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("wide"), xrtValueInt128(&(xint128){ 0, 1 })) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("same"), xrtValueUInt128(&(xuint128){ 0, 1 })) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("next"), xrtValueUInt128(&(xuint128){ 1, 1 })) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("negative"), xrtValueInt128(&(xint128){ 0, UINT64_MAX })) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("small"), xrtValueUInt128(&(xuint128){ 1, 0 })) &&
+		xrtValueObjectSetNew(pData, XRT_STR_LITERAL("max"), xrtValueUInt128(&(xuint128){ UINT64_MAX, UINT64_MAX })),
+		"template wide integer setup failed");
+	testTemplateControlRender(
+		XRT_STR_LITERAL(
+			"{#if:wide = wide and wide = same and wide <= same}A{#end}"
+			"{#if:wide < next and negative < wide and negative < -1}B{#end}"
+			"{#if:wide = 18446744073709551616.0 and next > 18446744073709551616.0}C{#end}"
+			"{#if:small = 1 and small < 1.5 and 0.5 < small}D{#end}"
+			"{#if:max < 3.402823669209385e38}E{#end}"
+		), pData, XRT_STR_LITERAL("ABCDE"), "template exact wide integer comparison failed");
+	xrtValueRelease(pData);
+}
+
+
+
 static void testTemplateAmounts(void)
 {
 	xvalue* pData = xrtValueObject();
@@ -375,6 +399,7 @@ int main(void)
 {
 	testTemplateConditions();
 	testTemplateAmounts();
+	testTemplateWideIntegers();
 	testTemplateFor();
 	testTemplateForeach();
 	testTemplateControlErrors();
