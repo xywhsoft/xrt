@@ -12,7 +12,7 @@ The dated entries below retain the earlier implementation and test evidence.
 | --- | --- | --- |
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
-| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. Windows TLS passed 72 hours at 86818d9d and the current Windows TLS executable is byte-identical. TCP and TLS have restarted on both platforms from 2e1d65ae. The earlier 5b886da6 TCP reports retain their original source identity. |
+| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The Windows TLS result at 86818d9d retains its 72-hour qualification. Current TCP and TLS qualification on both platforms uses 91300e13. Older results retain their source and binary identities. |
 | xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. TCP and TLS 72-hour runs on both platforms use the PUBREL replay fix at f86b22ca. |
 
 Work and verification use D:/GIT/xrt on master.
@@ -43914,3 +43914,39 @@ admission code needs its own final endurance qualification. The clock
 fault reproduction leaves the earlier Windows TCP timeout cause open.
 Source overlays, builds, baseline and fixed logs are under
 D:/XRT-results/service-extensions/xredis-admission-clock-4dd22cda/.
+
+## 2026-12-02 xredis starts current Windows and Ubuntu TCP and TLS endurance
+
+All four Redis mixed probes built from the same checksum-verified 91300e13
+Git archive. Every binary digest differs from its 2e1d65ae predecessor.
+The build verification checked each compiler input against the archive.
+All four probes passed independent 13-second smoke replay and began
+new 259,200-second runs. The Windows TCP and TLS smoke journals contain
+384 and 209 rounds. The Ubuntu counterparts contain 943 and 795 rounds.
+
+Ubuntu x64 QEMU/WHPX compiled on guest CPUs 4 and 5 and runs the workload
+on CPUs 0 and 1 as before. The guest root filesystem reported 100% use.
+Source, temporary files, Redis working directories and run journals use
+the separate ext4 test volume, which had about 2.2 GiB available. Each
+Ubuntu probe runs a separate, checksum-pinned Redis 8.0.5 process.
+Windows IOCP uses the two dedicated loopback forwards on ports 49561 and
+49562 throughout this qualification. Both peer identities were verified
+in the initial and live journals. The TLS materials passed the validity
+check for the full requested interval before launch.
+
+Independent replay verified the four new process trees, affinity masks,
+binary digests and journals at 51–70 awake seconds before retirement.
+The controller identified the four superseded observers and workload
+processes before stopping them. Their archived prefixes contain 2,887.84
+awake seconds on Windows TCP and 14,090.11–14,094.51 awake seconds on the
+other profiles. Each early terminal record was rejected by strict replay.
+The Windows records reflect the controlled client stop, and the Ubuntu
+records reflect the controlled observer interrupt.
+
+After rotation, all four Redis profiles passed a fresh live replay at
+191–206 awake seconds. The four MQTT profiles also replayed separately
+at 3,004 awake seconds for Windows TCP and 7,189–7,194 seconds for
+Windows TLS and both Ubuntu profiles.
+
+Source, receipts, smoke and live proofs and superseded journals are under
+C:/XRT-results/service-extensions/xredis-endurance-91300e13/.
