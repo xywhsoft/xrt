@@ -1,3 +1,4 @@
+/* 实现源自采用 CC0-1.0 的 portable8439，由 XRT 维护。 */
 #include "../internal/xrt_crypto.h"
 
 

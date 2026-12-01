@@ -1,3 +1,4 @@
+/* 算法实现源自 Andrew Moon 的 Public Domain poly1305-donna，由 XRT 维护。 */
 #include "../internal/xrt_crypto.h"
 
 
