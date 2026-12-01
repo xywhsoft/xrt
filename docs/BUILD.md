@@ -99,6 +99,8 @@ Android shell 的 SELinux 策略可能拒绝创建硬链接或 FIFO；测试必�
 
 ## 单头文件
 
+浮点转换的私有幂表可用 `python tools/gen_number_float_table.py` 从整数公式生成。
+
 ```text
 python tools/amalgamate.py
 python tools/amalgamate.py --check

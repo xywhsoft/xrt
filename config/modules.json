@@ -1422,7 +1422,7 @@
 			],
 			"internal_headers": [
 				"src/internal/xrt_number.h",
-				"src/third_party/yyjson/yyjson_number_table.h"
+				"src/internal/xrt_number_float_table.h"
 			],
 			"sources": [
 				"src/text/number_float_core.c",
@@ -1441,7 +1441,7 @@
 			],
 			"docs": [
 				"docs/api/number.md",
-				"src/third_party/yyjson/README.xrt.md"
+				"docs/THIRD_PARTY.md"
 			]
 		},
 		{

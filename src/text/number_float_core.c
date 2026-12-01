@@ -1,13 +1,28 @@
 /*
-	浮点转换核心精炼自 yyjson 0.12.0 的数值读取与写出实现。
+	XRT 浮点转换核心，部分数值算法源自 yyjson 0.12.0。
 	Copyright (c) 2020 YaoYuan <ibireme@gmail.com>
 	SPDX-License-Identifier: MIT
 
-	XRT 只保留整数运算、BigInt 后备、Schubfach 和共用十进制幂表。
-	公开语法、显式长度、错误和内存契约由 number_float.c 负责。
+	Permission is hereby granted, free of charge, to any person obtaining a copy
+	of this software and associated documentation files (the "Software"), to deal
+	in the Software without restriction, including without limitation the rights
+	to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+	copies of the Software, and to permit persons to whom the Software is
+	furnished to do so, subject to the following conditions:
+
+	The above copyright notice and this permission notice shall be included in
+	all copies or substantial portions of the Software.
+
+	THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+	IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+	FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+	AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+	LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+	OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+	THE SOFTWARE.
 */
 #include "../internal/xrt_number.h"
-#include "../third_party/yyjson/yyjson_number_table.h"
+#include "../internal/xrt_number_float_table.h"
 
 
 
@@ -20,8 +35,6 @@
 #define XRT_NUMBER_F64_EXP_BIAS		1023
 #define XRT_NUMBER_F64_MAX_BIN_EXP	1024
 #define XRT_NUMBER_F64_MIN_BIN_EXP	(-1021)
-#define XRT_NUMBER_POWER10_MIN		(-343)
-#define XRT_NUMBER_POWER10_MAX		324
 #define XRT_NUMBER_U64_MAX			UINT64_MAX
 #define XRT_NUMBER_F64_INF			UINT64_C(0x7FF0000000000000)
 #define XRT_NUMBER_F64_SIG_MASK		UINT64_C(0x000FFFFFFFFFFFFF)

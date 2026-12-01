@@ -2,13 +2,14 @@
 
 XRT 会把复用的第三方实现隔离在明确的模块边界中，并在源码和发布文档中保留许可证。以下组件已进入 2.0 源码。
 
-## yyjson 0.12.0 数值内核
+## 浮点转换的历史来源（yyjson 0.12.0）
 
 - 作者：YaoYuan
 - 来源：<https://github.com/ibireme/yyjson>
-- 使用位置：`src/text/number_float_core.c`、`src/third_party/yyjson`
+- 取用修订：`9365ddc7061033df656578bf86040048b5b5531a`
+- 使用位置：`src/text/number_float_core.c`
 - 许可证：MIT License
-- 改动：没有引入 JSON DOM、读取器或写出器；只精炼复用 Eisel-Lemire 风格读取快路、固定栈 BigInt 精确舍入后备、Schubfach 最短写出和二者共用的 128 位十进制幂表。XRT 自行实现显式长度语法、错误、分配、容量和公开 API。
+- 维护边界：XRT 在数值模块内维护 Eisel-Lemire 快速读取、固定栈 BigInt 精确舍入和 Schubfach 最短写出。共用的 128 位十进制幂表由 `tools/gen_number_float_table.py` 按整数公式生成。输入语法、容量、分配和错误由 XRT API 管理。
 
 Copyright (c) 2020 YaoYuan <ibireme@gmail.com>
 

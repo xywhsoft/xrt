@@ -434,7 +434,7 @@ bool xrtIntParse(
 - 使用小写 `e` 和显式指数符号；
 - 稳定写出 `nan`、`inf`、`-inf`。
 
-旧版浮点核心不能保证任意 IEEE-754 位模式往返，且解析存在严格别名和静默截断问题。新实现的语法层由 XRT 编写，正确舍入内核精炼自 yyjson 的 Eisel-Lemire、固定栈 BigInt 和 Schubfach 实现。它不依赖 libc `strtod`、`printf` 或当前区域设置。
+`number_float` 在 XRT 内部维护文本语法、Eisel-Lemire 快速解析、固定栈 BigInt 精确舍入和 Schubfach 最短写出。转换以 ASCII 数值语法和整数运算为基础，十进制幂表由仓库内的整数公式生成。数值内核的历史来源及许可证见[第三方组件](../THIRD_PARTY.md)。
 
 ### 写入
 

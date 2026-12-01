@@ -126,6 +126,7 @@ jobs:
       - name: Verify generated features
         run: |
           python tools/generate_features.py --check
+          python tools/gen_number_float_table.py --check
           python tools/amalgamate.py --all --check
           python tools/generate_api_reference.py --check
           python tools/generate_example_index.py --check
