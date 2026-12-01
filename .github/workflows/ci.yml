@@ -130,6 +130,27 @@ jobs:
           python tools/generate_api_reference.py --check
           python tools/generate_example_index.py --check
 
+  wide-integer:
+    name: Wide integer / ${{ matrix.backend }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - backend: native
+            flag: ""
+          - backend: portable-division
+            flag: --cflag=-DXRT_INT128_FORCE_PORTABLE_DIVISION
+          - backend: portable
+            flag: --cflag=-DXRT_INT128_FORCE_PORTABLE
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Test arithmetic and formatting
+        run: python3 tools/build.py --compiler gcc --suite int128,long_currency --no-examples --jobs 2 ${{ matrix.flag }}
+
   extension-metadata:
     name: Metadata / ${{ matrix.product }}
     runs-on: ubuntu-latest

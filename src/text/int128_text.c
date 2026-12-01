@@ -17,12 +17,26 @@ char* __xrtWideDigits(xuint128 Value, uint32 iBase, bool bUpper, char* sEnd)
 {
 	cstr sDigits = bUpper ? "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" :
 		"0123456789abcdefghijklmnopqrstuvwxyz";
-	do {
+	while ( Value.High != 0 ) {
 		uint64 iDigit;
-		uint64 iLow = __xrtWideDivWord(Value.High % iBase, Value.Low, iBase, &iDigit);
-		Value = (xuint128){ iLow, Value.High / iBase };
-		*--sEnd = sDigits[iDigit];
-	} while ( !__xrtWideZero(Value) );
+		uint32 iDivisor = iBase == 10 ? UINT32_C(1000000000) : iBase;
+		Value.Low = __xrtWideDivWord(Value.High % iDivisor, Value.Low, iDivisor, &iDigit);
+		Value.High /= iDivisor;
+		if ( iBase == 10 ) {
+			/* Every block below the most significant one has exactly nine digits. */
+			uint32 iBlock = (uint32)iDigit;
+			for ( uint32 i = 0; i < 9u; ++i ) {
+				*--sEnd = (char)('0' + iBlock % 10u);
+				iBlock /= 10u;
+			}
+		} else {
+			*--sEnd = sDigits[iDigit];
+		}
+	}
+	do {
+		*--sEnd = sDigits[Value.Low % iBase];
+		Value.Low /= iBase;
+	} while ( Value.Low != 0 );
 	return sEnd;
 }
 

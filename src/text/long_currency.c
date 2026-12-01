@@ -177,13 +177,16 @@ XRT_API xint128status xrtLongCurrencyMulRatio(const xlongcurrency* pValue, int64
 
 XRT_API xint128status xrtLongCurrencyMulInt(const xlongcurrency* pValue, int64 iFactor, xlongcurrency* pResult)
 {
-	return xrtLongCurrencyMulRatio(pValue, iFactor, 1, XCURRENCY_ROUND_TOWARD_ZERO, pResult);
+	if ( !pValue || !pResult ) return XINT128_INVALID_ARGUMENT;
+	xint128 Factor;
+	(void)xrtInt128FromInt64(iFactor, &Factor);
+	return xrtInt128Mul(&pValue->Raw, &Factor, &pResult->Raw);
 }
 
 XRT_API xint128status xrtLongCurrencyFromInt(const xint128* pWhole, xlongcurrency* pResult)
 {
-	return __xrtLongCurrencyRatio(pWhole, XRT_CURRENCY_SCALE, 1,
-		XCURRENCY_ROUND_TOWARD_ZERO, pResult ? &pResult->Raw : NULL);
+	const xint128 Scale = { XRT_CURRENCY_SCALE, 0 };
+	return xrtInt128Mul(pWhole, &Scale, pResult ? &pResult->Raw : NULL);
 }
 
 XRT_API xint128status xrtLongCurrencyToInt(const xlongcurrency* pValue,
@@ -196,7 +199,12 @@ XRT_API xint128status xrtLongCurrencyToInt(const xlongcurrency* pValue,
 XRT_API xint128status xrtLongCurrencyRound(const xlongcurrency* pValue, uint32 iDigits,
 	xcurrencyround Mode, xlongcurrency* pResult)
 {
-	if ( (iDigits > 4u) || !pResult ) return XINT128_INVALID_ARGUMENT;
+	if ( !pValue || !pResult || (iDigits > 4u) ) return XINT128_INVALID_ARGUMENT;
+	if ( iDigits == 4u ) {
+		if ( (uint32)Mode > XCURRENCY_ROUND_HALF_AWAY_FROM_ZERO ) return XINT128_INVALID_ARGUMENT;
+		*pResult = *pValue;
+		return XINT128_OK;
+	}
 	int64 iStep = __xrtLongCurrencyPowers[4u - iDigits];
 	xlongcurrency Rounded;
 	xint128status Status = xrtLongCurrencyMulRatio(pValue, 1, iStep, Mode, &Rounded);

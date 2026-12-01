@@ -42,6 +42,14 @@ static void testLongCurrencyArithmetic(void)
 	xcurrency Small = 0;
 	xint128 Whole;
 
+	testRequire(xrtLongCurrencyRound(&Min, 4, XCURRENCY_ROUND_HALF_EVEN, &Amount) == XINT128_OK &&
+		xrtLongCurrencyCompare(&Amount, &Min) == 0 &&
+		xrtLongCurrencyRound(&Max, 4, (xcurrencyround)-1, &Amount) == XINT128_INVALID_ARGUMENT &&
+		xrtLongCurrencyCompare(&Amount, &Min) == 0, "full precision rounding validates its mode");
+	testRequire(xrtLongCurrencyMulInt(&Amount, 1, &Amount) == XINT128_OK &&
+		xrtLongCurrencyCompare(&Amount, &Min) == 0 &&
+		xrtLongCurrencyMulInt(&Amount, -1, &Amount) == XINT128_OVERFLOW &&
+		xrtLongCurrencyCompare(&Amount, &Min) == 0, "in-place scalar multiply at the signed limit");
 	testRequire(xrtLongCurrencyMulRatio(&Min, INT64_MIN, INT64_MIN,
 		XCURRENCY_ROUND_HALF_EVEN, &Amount) == XINT128_OK &&
 		xrtLongCurrencyCompare(&Amount, &Min) == 0, "192-bit product with fitting negative result");

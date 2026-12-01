@@ -16,6 +16,14 @@ static void testWideText(void)
 		iSize == Minimum.Size && strcmp(Buffer, Minimum.Data) == 0, "write signed minimum");
 	testRequire(xrtUInt128Parse(Maximum, 10, 0, &Unsigned) &&
 		Unsigned.High == UINT64_MAX && Unsigned.Low == UINT64_MAX, "parse unsigned maximum");
+	testRequire(xrtUInt128Write(&(xuint128){ UINT64_MAX, 0 }, 10,
+		Buffer, sizeof(Buffer), &iSize, 0) && strcmp(Buffer, "18446744073709551615") == 0 &&
+		xrtUInt128Write(&(xuint128){ 0, 1 }, 10,
+		Buffer, sizeof(Buffer), &iSize, 0) && strcmp(Buffer, "18446744073709551616") == 0,
+		"decimal formatting at the word boundary");
+	testRequire(xrtUInt128Write(&(xuint128){ UINT64_C(5076944270305263616), UINT64_C(54210108624) },
+		10, Buffer, sizeof(Buffer), &iSize, 0) &&
+		strcmp(Buffer, "1000000000000000000000000000000") == 0, "zero-filled decimal blocks");
 	for ( uint32 iBase = 2; iBase <= 36; ++iBase ) {
 		testRequire(xrtUInt128Write(&Unsigned, iBase, Buffer, sizeof(Buffer), &iSize, XNUMBER_UPPER) &&
 			xrtUInt128Parse((xstrview){ Buffer, iSize }, iBase, 0, &Reparsed) &&
