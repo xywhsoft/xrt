@@ -43399,3 +43399,52 @@ Build receipts, source and binary comparisons, fault ledgers and
 verified prefixes are under D:/XRT-results/service-extensions/
 service-endurance-2e1d65ae/. Matched performance, the new terminal
 72-hour audits and strict release remain open.
+
+## 2026-12-01 xrpc checks reuse of decoded container member identities
+
+A private d76779cb decoder retains the field recognized at each
+envelope or error-object container begin. It reuses that field at
+the matching end and skips decoder callback work below the depths
+where envelope members matter. The XRT scanner still validates
+every byte and enforces all JSON limits.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX passed the public decoder
+suite and 37 independent TCP wire cases for both builds. All 14
+native observer tests passed per host. The differential matched
+29,400 input/configuration pairs across request, response and
+duplex modes, comparing the borrowed spans, classifications,
+configured-limit diagnostics and malformed-document results.
+The independent replay checked another 54,000,000 timed decodes.
+None of the five codec timing profiles established repeatability
+against both stock controls.
+
+Each host completed 36 fixed-arrival TCP trials with 16 staggered
+connections, two APP executor workers, one native observer and
+32,000 offers/s. Each scheduled write held one or eight records.
+The six rotations used two identical stock arms and the candidate.
+Replay matched all 3,689,856 exact replies, complete group write
+brackets and scheduled and service percentiles. The host
+measurements ran sequentially while the endurance jobs continued.
+
+| Host and records per write | Candidate/stock A and B APP CPU | Candidate/stock A and B scheduled P99 | Candidate/stock A and B scheduled P99.9 |
+| --- | ---: | ---: | ---: |
+| Windows, 1 | 0.963 / 1.084 | 1.052 / 0.591 | 1.067 / 0.632 |
+| Windows, 8 | 1.061 / 1.028 | 1.405 / 1.137 | 1.527 / 1.140 |
+| Ubuntu, 1 | 0.989 / 0.997 | 0.743 / 2.847 | 0.577 / 4.218 |
+| Ubuntu, 8 | 1.051 / 1.031 | 8.457 / 4.514 | 6.052 / 3.338 |
+
+The table shows paired medians. Goodput and its repeatability held
+near 1.000. All P99 and P99.9 series exceeded repeatability limits,
+including the identical stock pair. The two Ubuntu single-record
+APP CPU ratios met repeatability and stayed close to 1.000.
+In the same slowest one percent of groups, the median share after
+the final write was 93.6–99.4% on Windows and 82.6–97.8% on Ubuntu.
+That interval covers socket transport, APP processing and reply
+observation. The decoder candidate remains isolated.
+
+Generated headers and ordinary xrpc maturity passed. Strict
+maturity still reports xrpc and xrpc_duplex as developing.
+All eight Redis and MQTT endurance journals passed a new live
+replay at 1,001–1,128 awake seconds, rounded. Sources, timings,
+build receipts, and 66 checked Ubuntu artifacts are under
+D:/XRT-results/service-extensions/xrpc-decode-field-d76779cb/.
