@@ -25,6 +25,11 @@
 #define XREDIS_MODULE_XREDIS_POOL_CONNECT
 #endif
 #include <xredis.h>
+#if defined(INTEROP_TLS)
+#include <xrt/atomic.h>
+#include <xrt/thread.h>
+#include <xrt/time.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -206,11 +211,53 @@ static xtlsverifier* interopTrust(cstr Path)
 	xtlsverifier* Verifier = xrtTlsVerifierCreateLimited(&Config, &Limits); xrtX509StoreFree(Store);
 	interopRequire(Verifier != NULL, "limited default verifier"); return Verifier;
 }
+typedef struct interopsetupcut {
+	xatomic32 Held, Released;
+} interopsetupcut;
+
+static void interopWaitSetupCut(xatomic32* Flag)
+{
+	double End = xrtTimer() + 5.0;
+	while (!xrtAtomic32Load(Flag, XMEMORY_ACQUIRE)) {
+		interopRequire(xrtTimer() < End, "TLS rejection fixture worker barrier");
+		xrtSleep(1);
+	}
+}
+
+static void interopHoldSetup(xnetworker* Worker, ptr Context)
+{
+	(void)Worker;
+	interopsetupcut* Cut = Context;
+	xrtAtomic32Store(&Cut->Held, 1, XMEMORY_RELEASE);
+	interopWaitSetupCut(&Cut->Released);
+}
+
+static void interopBeginSetupCut(xnetengine* Engine, interopsetupcut* Cut)
+{
+	xrtAtomic32Init(&Cut->Held, 0);
+	xrtAtomic32Init(&Cut->Released, 0);
+	/* All rejection factories submit the initial client work to worker 0. */
+	interopRequire(xrtNetEnginePost(Engine, 0, interopHoldSetup, Cut), "hold TLS setup before queued request");
+	interopWaitSetupCut(&Cut->Held);
+}
+
+static xfuture* interopQueueRejectedPing(xredisclient* Client, interopsetupcut* Cut)
+{
+	xfuture* Request = NULL;
+	xbytesview Ping = XRT_BYTES_LITERAL("PING");
+	xredisadmission Admission = xredisClientCallAsync(Client, &Ping, 1, 5000, &Request);
+	xrtAtomic32Store(&Cut->Released, 1, XMEMORY_RELEASE);
+	interopRequire(Admission == XREDIS_ADMISSION_ACCEPTED, "queued rejected TLS request");
+	return Request;
+}
+
 static void interopTlsRejected(xnetengine* Engine, const xnetaddr* Address, xtlsverifier* Wrong)
 {
 	for (size_t Trial = 0; Trial < 2; ++Trial) {
 		xredisclienttlsconfig Bad = InteropTLS;
 		if (Trial == 0) Bad.Session.VerifyName = (xstrview)XRT_STR_LITERAL("wrong.fixture"); else Bad.Session.Verifier = Wrong;
+		interopsetupcut Cut;
+		interopBeginSetupCut(Engine, &Cut);
 #if defined(INTEROP_TLS_AUTH)
 		uint32 Before = xrtAtomic32Load(&InteropSigns, XMEMORY_ACQUIRE);
 		xredisclient* Client = NULL; interopRequire(interopAuthConnect(Engine, Address, NULL, &Bad, &Client), "rejected auth TLS admission");
@@ -218,8 +265,8 @@ static void interopTlsRejected(xnetengine* Engine, const xnetaddr* Address, xtls
 		xredisclient* Client = NULL; interopRequire(xredisClientTlsDial(Engine, InteropResolver, XRT_STR_LITERAL("localhost"), Address->Port,
 			0, NULL, NULL, &Bad, &Client), "rejected TLS admission");
 #endif
-		xfuture* Ready = xredisClientReady(Client), *Request = NULL; xbytesview Ping = XRT_BYTES_LITERAL("PING");
-		interopRequire(xredisClientCallAsync(Client, &Ping, 1, 5000, &Request) == XREDIS_ADMISSION_ACCEPTED, "queued rejected TLS request");
+		xfuture* Ready = xredisClientReady(Client);
+		xfuture* Request = interopQueueRejectedPing(Client, &Cut);
 		const xredisreadyresult* State = (const xredisreadyresult*)interopWait(Ready);
 		const xredisrequestresult* Result = (const xredisrequestresult*)interopWait(Request);
 		interopRequire(State->Status == XREDIS_READY_DISCONNECTED && State->Hello == NULL && State->Cause != NULL && Result->Delivery == XREDIS_NOT_SENT,
@@ -240,9 +287,11 @@ static void interopAuthRejected(xnetengine* Engine, const xnetaddr* Address, xtl
 		xtlsidentity* Original = InteropIdentity; InteropMissing = Mode == 0u; InteropCorrupt = Mode == 2u;
 		InteropMemory = Mode == 3u;
 		if (Mode == 1u) InteropIdentity = Wrong;
+		interopsetupcut Cut;
+		interopBeginSetupCut(Engine, &Cut);
 		xredisclient* Client = NULL; interopRequire(interopConnect(Engine, Address, NULL, &Client), "bad client authentication admission");
-		xfuture* Ready = xredisClientReady(Client), *Request = NULL; xbytesview Ping = XRT_BYTES_LITERAL("PING");
-		interopRequire(xredisClientCallAsync(Client, &Ping, 1, 5000, &Request) == XREDIS_ADMISSION_ACCEPTED, "bad client queued business");
+		xfuture* Ready = xredisClientReady(Client);
+		xfuture* Request = interopQueueRejectedPing(Client, &Cut);
 		const xredisreadyresult* State = interopWait(Ready); const xredisrequestresult* Result = interopWait(Request);
 		interopRequire(State->Status == (Mode == 3u ? XREDIS_READY_MEMORY : XREDIS_READY_DISCONNECTED) && !State->Hello && Result->Delivery == XREDIS_NOT_SENT,
 			"missing/untrusted/corrupt client proof published managed readiness or sent business");

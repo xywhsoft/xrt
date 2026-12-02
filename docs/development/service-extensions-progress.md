@@ -44310,3 +44310,35 @@ Existing 72-hour Redis observations continue against their pinned
 
 Logs and receipts are under
 C:/XRT-results/service-extensions/xredis-managed-setup-clock-eb4e7157/.
+
+## 2026-12-02 xredis orders real Redis TLS rejection before releasing the worker
+
+The real Redis TLS fixture now holds the chosen engine worker during
+connection and request admission. It releases the worker immediately
+after queuing PING. Each fixture still requires rejected managed
+readiness and a typed NOT_SENT request. The server rejection cases
+also compare client signing counters. This makes the queued-work
+assertion independent of whether an unguarded loopback handshake can
+fail before the test thread submits PING.
+
+The patched 75944694 fixture passed on Ubuntu x64 QEMU/WHPX against
+the pinned Redis 8.0.5 binary. The real peer passed 24 mutual TLS
+cases across TLS 1.2 and 1.3, four client key types, and Redis
+no-password, password and ACL setup. Six server-authenticated TLS
+cases passed across the same versions and Redis setup modes. The
+reports include the rejection checks and source and peer digests.
+Windows validated both translation units and linked and loaded both
+single-header fixtures. The monolithic Windows modular compilation
+hit its 300-second limit. Interoperability executions in this stage
+used the Ubuntu guest, with separate Windows fixture build evidence.
+
+Fresh live replay verified all eight active long-run profiles.
+Windows MQTT covered about 45,467–45,474 awake seconds and Redis
+46,625–46,631. Ubuntu MQTT covered 4,298–4,300 and Redis 4,237–4,257.
+These retain the existing pinned binary revisions. Ordinary xredis
+maturity passed. Strict release still reports 29 developing modules.
+
+The original fixture failure, independent peer results, source
+digests and Windows build artifacts are under
+C:/XRT-results/service-extensions/xredis-tls-rejected-queue-75944694/
+and C:/XRT-results/service-extensions/xredis-managed-setup-clock-eb4e7157/.
