@@ -71,11 +71,13 @@ while old QoS1 awaits acknowledgement. Old and new outgoing identifiers share
 one bounded namespace. A cancelled new selection with zero native output is
 withdrawn and refunded; accepted prefixes retain their protocol obligation.
 
-A prior-generation ACK can arrive before replay. If it arrives while a replayed
-PUBLISH is only partially accepted, protocol progress is committed and that
-transport closes with SESSION status. A later explicit connection continues any
-remaining PUBREL obligation. This avoids continuing an abandoned partial frame
-or causing an unnecessary second application delivery.
+A prior-generation ACK can arrive before replay. If the selected PUBLISH has
+accepted zero native bytes, the client releases the selection and its quota
+reservation. A successful PUBREC advances directly to PUBREL on the same
+connection. A terminal ACK completes the old flow and lets later work continue.
+If the transport has accepted only a prefix, the client commits the ACK and
+closes with SESSION status. A later connection continues any remaining PUBREL
+obligation.
 
 New incoming QoS 2 state commits after the selected receive queue admits the
 message, under its lock and before queue publication and PUBREC. Resumed duplicates are acknowledged without another

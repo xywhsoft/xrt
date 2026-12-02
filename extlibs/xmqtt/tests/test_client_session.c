@@ -210,7 +210,7 @@ static void csCancellationBudget(xmqttversion V)
     xallocationbudget* B=NULL;xallocationscope Scope={0};testRequire(xrtAllocationBudgetCreate(64u*1024u*1024u,&B) && xrtAllocationBudgetEnter(B,&Scope),"retained-result budget scope");csQueuedCancel(V);xrtClearError();testRequire(xrtAllocationBudgetLeave(&Scope),"leave retained-result scope");xallocationbudgetinfo Info={0};Info.Size=sizeof(Info);testRequire(xrtAllocationBudgetInfo(B,&Info) && !Info.LiveBytes && !Info.LiveCount,"all main-owned Futures, state and quota headers physically retired");xrtAllocationBudgetFree(B);
 }
 #if defined(XMQTT_CLIENT_SESSION_SINGLE_TEST)
-typedef struct csProbeArm {bool Armed;} csProbeArm;
+typedef struct csProbeArm {bool Armed;unsigned Mode;} csProbeArm;
 static void csIdentifierWordScan(void)
 {
     static const uint16 Boundary[]={1,2,7,8,15,16,30,31,32,33,63,64,65,32767,32768,65534,65535};
@@ -239,7 +239,7 @@ static void csIdentifierFullMap(xmqttversion V)
     for(unsigned I=0;I<65535;++I){xmqttSessionPacketRelease(Held[I]);}xrtFree(Held);mqttResumeConnack(&P);csReady(Ready);csDone(S,C);csClose(C);mqttResumeStop(&P);xrtFutureDestroy(Ready);testRequire(xmqttSessionDestroy(S),"full id map cleanup");
 }
 static void csProbeArmReady(xmqttclient* C,ptr Data)
-{csProbeArm* A=Data;xmqttclientinfo I;xmqttClientInfo(C,&I);if(I.Ready && !A->Armed){A->Armed=true;csProbeReset(2);}}
+{csProbeArm* A=Data;xmqttclientinfo I;xmqttClientInfo(C,&I);if(I.Ready && !A->Armed){A->Armed=true;csProbeReset(A->Mode);}}
 static void csNativeBoundary(xmqttversion V,bool Partial)
 {
     xmqttsession* S;csPair(V,&S);mqttResumePeer P;mqttResumeStart(&P,V,0,false);xmqttclientconfig K={0};xmqttClientConfigInit(&K);K.WriteChunkBytes=K.WriteBytes=1;xfuture* Ready;xmqttclient* C=csConnect(&P,S,&Ready,&K);csReady(Ready);
@@ -257,10 +257,82 @@ static void csEarlyAckPartial(xmqttversion V)
 {
     xmqttsession* S;csPair(V,&S);mqttResumePeer P;mqttResumeStart(&P,V,MQTT_RESUME_HOLD_ACK,false);xfuture *Ready,*Next;xmqttclient* C=csConnect(&P,S,&Ready,NULL);csReady(Ready);
     xmqttpacket Q;xmqttPacketInit(XMQTT_PACKET_PUBLISH,&Q);Q.Flags=2;Q.Identifier=31;Q.Body.Publish.Topic=XRT_STR_LITERAL("early");Q.Body.Publish.Payload=XRT_BYTES_LITERAL("previous complete packet");xfuture* F=NULL;testRequire(xmqttClientPublishAsync(C,&Q,8000,&F)==XMQTT_ADMISSION_ACCEPTED,"old complete publication");mqttResumeWait(&P.Publishes,1);csClose(C);mqttResumeStop(&P);
-    csProbeReset(0);mqttResumeCaps Caps={0};Caps.MaximumQos=2;Caps.EarlyId=31;mqttResumeStartWith(&P,V,MQTT_RESUME_HOLD_ACK|MQTT_RESUME_EARLY_ACK,true,&Caps);xmqttclientconfig K={0};xmqttClientConfigInit(&K);K.WriteChunkBytes=K.WriteBytes=1;csProbeArm Arm={0};K.Notify=csProbeArmReady;K.User=&Arm;C=csConnect(&P,S,&Next,&K);csReady(Next);
+    csProbeReset(0);mqttResumeCaps Caps={0};Caps.MaximumQos=2;Caps.EarlyId=31;mqttResumeStartWith(&P,V,MQTT_RESUME_HOLD_ACK|MQTT_RESUME_EARLY_ACK,true,&Caps);xmqttclientconfig K={0};xmqttClientConfigInit(&K);K.WriteChunkBytes=K.WriteBytes=1;csProbeArm Arm={.Mode=2};K.Notify=csProbeArmReady;K.User=&Arm;C=csConnect(&P,S,&Next,&K);csReady(Next);
     testRequire(xmqttClientWaitFor(C,8000)==XWAIT_OK,"early prior-generation ACK retires a partial replay transport");xmqttclientinfo CI;xmqttClientInfo(C,&CI);
     testRequire(CI.CloseStatus==XMQTT_STATUS_SESSION && !csInfo(S).ActiveOutgoing && !csInfo(S).Objects && !xrtAtomic32Load(&P.Publishes,XMEMORY_ACQUIRE),"commit old ACK, release native/frame ownership, do not finish duplicate packet");csClose(C);mqttResumeStop(&P);csProbeReset(0);
     xrtFutureDestroy(F);xrtFutureDestroy(Ready);xrtFutureDestroy(Next);testRequire(xmqttSessionDestroy(S),"early ACK cleanup");
+}
+static void csEarlyAckUnwritten(xmqttversion V,xmqttpackettype Ack,uint8 Reason)
+{
+    xmqttsession* S;
+    csPair(V,&S);
+    mqttResumePeer P;
+    mqttResumeStart(&P,V,MQTT_RESUME_HOLD_ACK|MQTT_RESUME_HOLD_REC,false);
+    xfuture *Ready,*Next,*Old=NULL,*New=NULL;
+    xmqttclient* C=csConnect(&P,S,&Ready,NULL);
+    csReady(Ready);
+    xmqttpacket Q;
+    xmqttPacketInit(XMQTT_PACKET_PUBLISH,&Q);
+    Q.Flags=Ack==XMQTT_PACKET_PUBACK?2:4;
+    Q.Identifier=31;
+    Q.Body.Publish.Topic=XRT_STR_LITERAL("early");
+    Q.Body.Publish.Payload=XRT_BYTES_LITERAL("previous complete packet");
+    testRequire(xmqttClientPublishAsync(C,&Q,8000,&Old)==XMQTT_ADMISSION_ACCEPTED,"old complete publication");
+    mqttResumeWait(&P.Publishes,1);
+    csClose(C);
+    mqttResumeStop(&P);
+
+    mqttResumeCaps Caps={.ReceiveMaximum=1,.MaximumQos=2};
+    mqttResumeStartWith(&P,V,0,true,&Caps);
+    xmqttclientconfig K;
+    xmqttClientConfigInit(&K);
+    K.WriteChunkBytes=K.WriteBytes=1;
+    csProbeArm Arm={.Mode=1};
+    K.Notify=csProbeArmReady;
+    K.User=&Arm;
+    C=csConnect(&P,S,&Next,&K);
+    csReady(Next);
+    mqttResumeWait(&csProbeSeen,1);
+    testRequire(!xrtAtomic32Load(&csProbeAccepted,XMEMORY_ACQUIRE),"replay selected with zero accepted bytes");
+
+    xmqttpacket Reply;
+    xmqttPacketInit(Ack,&Reply);
+    Reply.Identifier=31;
+    Reply.Reason=Reason;
+    mqttResumePacket(&P,&Reply);
+    xmqttPacketInit(XMQTT_PACKET_PUBLISH,&Reply);
+    Reply.Body.Publish.Topic=XRT_STR_LITERAL("inbound");
+    Reply.Body.Publish.Payload=XRT_BYTES_LITERAL("ACK barrier");
+    mqttResumePacket(&P,&Reply);
+    double End=xrtTimer()+8;
+    while(!csReceiveInfo(C).Messages){
+        testRequire(csReceiveInfo(C).State==XMQTT_CLIENT_OPEN && xrtTimer()<End,"prior ACK leaves transport open");
+        xrtSleep(1);
+    }
+    xrtMutexLock(&S->Gate);
+    bool Stale=S->Selected && S->Selected->SelectedType==XMQTT_PACKET_PUBLISH;
+    xrtMutexUnlock(&S->Gate);
+    testRequire(!Stale,"prior ACK releases the unwritten replay selection");
+    testRequire(!xrtAtomic32Load(&P.Publishes,XMEMORY_ACQUIRE),"no replay bytes crossed the unwritten boundary");
+    xrtAtomicPtrStore(&csProbeStream,NULL,XMEMORY_RELEASE);
+    xrtAtomic32Store(&csProbeMode,0,XMEMORY_RELEASE);
+
+    Q.Flags=2;
+    Q.Identifier=32;
+    testRequire(xmqttClientPublishAsync(C,&Q,8000,&New)==XMQTT_ADMISSION_ACCEPTED,"submit a new publication after the prior ACK");
+    testRequire(((const xmqttwriteresult*)csResult(New))->Status==XMQTT_STATUS_OK,"prior ACK releases the unwritten replay selection");
+    csDone(S,C);
+    bool Release=Ack==XMQTT_PACKET_PUBREC && Reason<0x80;
+    testRequire(xrtAtomic32Load(&P.Publishes,XMEMORY_ACQUIRE)==1 && P.Log[0].Id==32 &&
+        xrtAtomic32Load(&P.Releases,XMEMORY_ACQUIRE)==(Release?1u:0u),"no duplicate PUBLISH and correct QoS 2 continuation");
+    csClose(C);
+    mqttResumeStop(&P);
+    csProbeReset(0);
+    xrtFutureDestroy(Old);
+    xrtFutureDestroy(New);
+    xrtFutureDestroy(Ready);
+    xrtFutureDestroy(Next);
+    testRequire(xmqttSessionDestroy(S),"unwritten replay cleanup");
 }
 static int32 csReleasePacketThread(ptr Data)
 {xmqttSessionPacketRelease(Data);return 0;}
@@ -303,6 +375,13 @@ static void csRequestPhysicalRetirement(xmqttversion V)
 #include "client_session_assigned_cases.h"
 int main(void)
 {
+#if defined(XMQTT_CLIENT_SESSION_SINGLE_TEST)
+    csEarlyAckUnwritten(XMQTT_VERSION_5,XMQTT_PACKET_PUBACK,0);
+    csEarlyAckUnwritten(XMQTT_VERSION_5,XMQTT_PACKET_PUBREC,0);
+    csEarlyAckUnwritten(XMQTT_VERSION_5,XMQTT_PACKET_PUBREC,0x87);
+    csEarlyAckUnwritten(XMQTT_VERSION_311,XMQTT_PACKET_PUBACK,0);
+    csEarlyAckUnwritten(XMQTT_VERSION_311,XMQTT_PACKET_PUBREC,0);
+#endif
     csAssignedTests();
     csIdentifierPhysicalRace(XMQTT_VERSION_5);csIdentifierPhysicalRace(XMQTT_VERSION_311);
     for(unsigned V=0;V<2;++V)for(unsigned Phase=0;Phase<3;++Phase)csOutgoing(V?XMQTT_VERSION_311:XMQTT_VERSION_5,Phase,false);

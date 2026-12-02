@@ -44082,3 +44082,36 @@ A fresh replay verified continued operation of the four Redis and
 four MQTT endurance profiles. The archive, build and test logs, raw
 trial outputs and independent replay are under
 C:/XRT-results/service-extensions/xredis-root-view-494103c8/.
+
+## 2026-12-02 MQTT releases an unwritten replay after an earlier ACK
+
+After a resumed connection selects an outgoing PUBLISH, a valid
+PUBACK or PUBREC can arrive while the transport has accepted zero
+bytes of that replay. In 1cdcc9fa the Session retained the stale
+selection. The new client Session path releases the selected frame
+and its loan on the worker. Successful PUBREC then makes PUBREL
+runnable and releases the credit reserved for the unwritten replay.
+A replay with a partially transmitted frame still closes the
+transport after recording the ACK.
+
+The live TCP regression first failed against 1cdcc9fa on Windows
+x64 and Ubuntu x64 QEMU/WHPX. The fixed single-header client Session
+suite passed five zero-write cases on both hosts: PUBACK, successful
+PUBREC and rejected PUBREC in MQTT 5, and PUBACK and successful
+PUBREC in 3.1.1. The existing partial-write cases also passed.
+Both hosts passed the single-header Session, durable Client store
+and Client image recovery suites. The exact new zero-write cases
+use the volatile Client Session. Windows passed the registered
+modular client Session suite. Ubuntu passed the full single-header
+client Session suite under ASan, UBSan and leak detection.
+
+The Windows and Ubuntu TCP and TLS mixed probes at 97e03342 do
+not select the optional Client Session path. Using their recorded
+compiler commands yielded byte-identical preprocessed inputs
+before and after this change in all four profiles. Their ongoing
+endurance results cover that existing workload. The optional path
+has separate regression evidence. Strict release stays open.
+
+The verified source inputs, baseline failures, passing logs and
+preprocessing checks are under
+C:/XRT-results/service-extensions/xmqtt-early-unwritten-ack-1cdcc9fa/.

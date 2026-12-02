@@ -349,7 +349,8 @@ static xmqttsessionstatus xmqttSessionSentOwned(xmqttsession* S,const void* Owne
     if(P->Active && P->Need)xmqttSessionReadyAdd(S,P);
     xrtMutexUnlock(&S->Gate);xmqttSessionPacketRelease(P);return XMQTT_SESSION_DONE;
 }
-static xmqttsessionstatus xmqttSessionAcknowledgeOwned(xmqttsession* S,const void* Owner,const xmqttpacket* Ack,bool PriorAttempt)
+static xmqttsessionstatus xmqttSessionAcknowledgeOwned(xmqttsession* S,const void* Owner,
+    const xmqttpacket* Ack,bool PriorAttempt,bool Unwritten)
 {
     if(!S || !xmqttSessionSpan(Ack,sizeof(*Ack)) || (Ack->Type!=XMQTT_PACKET_PUBACK && Ack->Type!=XMQTT_PACKET_PUBREC && Ack->Type!=XMQTT_PACKET_PUBCOMP))return xmqttSessionFailure(XMQTT_SESSION_ERROR,"invalid session acknowledgement");
     size_t Bytes;if(!xmqttSessionSizePacket(S,Owner,Ack,XMQTT_SERVER_TO_CLIENT,&Bytes))return XMQTT_SESSION_ERROR;
@@ -363,11 +364,25 @@ static xmqttsessionstatus xmqttSessionAcknowledgeOwned(xmqttsession* S,const voi
         if(!Owner || S->Selected!=P || P->SelectedType!=XMQTT_PACKET_PUBREL)xmqttSessionReadyAdd(S,P);
         xrtMutexUnlock(&S->Gate);return XMQTT_SESSION_DUPLICATE;
     }
+    /* The client can discard a selected replay only before any native bytes
+     * were accepted. Return its reservation and make the new phase selectable. */
+    if(Unwritten){
+        if(S->Selected!=P || P->SelectedType!=XMQTT_PACKET_PUBLISH)abort();
+        S->Selected=NULL;
+    }
     if(Ack->Type==XMQTT_PACKET_PUBREC){P->PubrecReceived=true;P->PubrecReason=Ack->Reason;
-        if(Ack->Reason<0x80){xmqttSessionReadyRemove(S,P);P->Sent=true;P->Stage=XMQTT_SESSION_PUBREL;P->ReleaseSent=false;xmqttSessionReadyAdd(S,P);xrtMutexUnlock(&S->Gate);return XMQTT_SESSION_DONE;}}
+        if(Ack->Reason<0x80){
+            xmqttSessionReadyRemove(S,P);P->Sent=true;P->Stage=XMQTT_SESSION_PUBREL;P->ReleaseSent=false;xmqttSessionReadyAdd(S,P);
+            if(Unwritten && S->Quota<S->InitialQuota)++S->Quota;
+            xrtMutexUnlock(&S->Gate);
+            if(Unwritten)xmqttSessionPacketRelease(P);
+            return XMQTT_SESSION_DONE;
+        }}
     P->Reason=Ack->Reason;P->Stage=XMQTT_SESSION_COMPLETE;xmqttSessionUnlink(S,P);
     if(S->Quota<S->InitialQuota)++S->Quota;
-    xrtMutexUnlock(&S->Gate);xmqttSessionPacketRelease(P);
+    xrtMutexUnlock(&S->Gate);
+    if(Unwritten)xmqttSessionPacketRelease(P);
+    xmqttSessionPacketRelease(P);
     return Ack->Reason>=0x80?XMQTT_SESSION_REJECTED:XMQTT_SESSION_DONE;
 }
 static xmqttsessionstatus xmqttSessionReceiveChange(xmqttsession* S,const void* Owner,uint16 Id,unsigned Operation,uint8* Reason)
@@ -584,10 +599,11 @@ XMQTT_INTERNAL void xmqttInternalSessionRestoreExpiry(xmqttsession* S,double Now
 }
 #endif
 XMQTT_API xmqttsessionstatus xmqttSessionAcknowledge(xmqttsession* S,const xmqttpacket* Ack)
-{return xmqttSessionAcknowledgeOwned(S,NULL,Ack,false);}
+{return xmqttSessionAcknowledgeOwned(S,NULL,Ack,false,false);}
 #if defined(XMQTT_FEATURE_XMQTT_CLIENT_SESSION)
-XMQTT_INTERNAL xmqttsessionstatus xmqttInternalSessionAcknowledge(xmqttsession* S,const void* Owner,const xmqttpacket* Ack,bool PriorAttempt)
-{return xmqttSessionAcknowledgeOwned(S,Owner,Ack,PriorAttempt);}
+XMQTT_INTERNAL xmqttsessionstatus xmqttInternalSessionAcknowledge(xmqttsession* S,const void* Owner,
+    const xmqttpacket* Ack,bool PriorAttempt,bool Unwritten)
+{return xmqttSessionAcknowledgeOwned(S,Owner,Ack,PriorAttempt,Unwritten);}
 #endif
 XMQTT_API xmqttsessionstatus xmqttSessionNext(xmqttsession* S,xmqttsessionframe* Out)
 {return xmqttSessionNextOwned(S,NULL,NULL,Out);}
