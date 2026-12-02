@@ -97,7 +97,7 @@ static void cgCase(xmqttversion V,unsigned Mode)
 typedef struct cg_receive_peer {
     mqttExamplePeer Net;
     xmqttstorewrite* Writer;
-    bool Resume,CapturePublish,EarlyPuback,Alias,Control,ZeroExpiry;
+    bool Resume,CapturePublish,EarlyPuback,Alias,Control,ZeroExpiry,ReceiveOne;
     unsigned char Ack[8][32];
     size_t AckSize[8];
     uint64 AckTransaction[8];
@@ -126,6 +126,9 @@ static void cgReceivePeerRead(xnetstream* S,xnetbuf* Buffer,ptr Data)
             }
             if(Peer->ZeroExpiry){
                 Ack[1]=8;Ack[4]=5;Ack[5]=0x11;
+            }
+            if(Peer->ReceiveOne&&Net->Version==XMQTT_VERSION_5){
+                Ack[1]=6;Ack[4]=3;Ack[5]=0x21;Ack[6]=0;Ack[7]=1;
             }
             size_t Size=Ack[1]+2u;
             if(Peer->EarlyPuback){
@@ -166,7 +169,7 @@ static bool cgReceiveAccept(xnetlistener* L,xnetstream* S,ptr Data)
     xrtAtomicPtrStore(&Net->Stream,S,XMEMORY_RELEASE);
     return true;
 }
-enum {CG_RESUME=1,CG_CAPTURE_PUBLISH=2,CG_EARLY_PUBACK=4,CG_ALIAS=8,CG_CONTROL=16,CG_ZERO_EXPIRY=32};
+enum {CG_RESUME=1,CG_CAPTURE_PUBLISH=2,CG_EARLY_PUBACK=4,CG_ALIAS=8,CG_CONTROL=16,CG_ZERO_EXPIRY=32,CG_RECEIVE_ONE=64};
 static void cgPeerStart(cg_receive_peer* Peer,xmqttversion V,xmqttstorewrite* W,unsigned Flags)
 {
     memset(Peer,0,sizeof(*Peer));
@@ -177,6 +180,7 @@ static void cgPeerStart(cg_receive_peer* Peer,xmqttversion V,xmqttstorewrite* W,
     Peer->Alias=(Flags&CG_ALIAS)!=0;
     Peer->Control=(Flags&CG_CONTROL)!=0;
     Peer->ZeroExpiry=(Flags&CG_ZERO_EXPIRY)!=0;
+    Peer->ReceiveOne=(Flags&CG_RECEIVE_ONE)!=0;
     mqttExamplePeer* Net=&Peer->Net;
     Net->Version=V;
     xnetengineconfig E;
@@ -452,7 +456,8 @@ static void cgReceiveCase(xmqttversion V,cg_receive_mode Mode)
 typedef enum cg_send_mode {
     CG_SEND_FIRST, CG_SEND_PUT_CLOSE, CG_SEND_PUT_TIMEOUT, CG_SEND_ACK_CLOSE, CG_SEND_EARLY_ACK,
     CG_SEND_PUBREC_CLOSE, CG_SEND_TWO, CG_SEND_ACK_LIMIT, CG_SEND_UNATTEMPTED,
-    CG_SEND_PUT_REFUSAL, CG_SEND_ACK_UNCERTAIN, CG_SEND_REJECTED
+    CG_SEND_PUT_REFUSAL, CG_SEND_ACK_UNCERTAIN, CG_SEND_REJECTED,
+    CG_SEND_UNWRITTEN_ACK, CG_SEND_UNWRITTEN_REC, CG_SEND_UNWRITTEN_REJECTED
 } cg_send_mode;
 
 static void cgSentFrame(cg_receive_peer* Peer,unsigned Count,unsigned Qos,bool Duplicate,bool Alias,uint64 Tx)
@@ -509,21 +514,76 @@ static xmqttsession* cgImportSend(xmqttstorestate* Store,const xmqttsessionconfi
     testRequire(xmqttStoreSessionRestore(Store,SK,&Import,&Session)==XMQTT_SESSION_DONE,"restore exact committed outgoing Session");
     return Session;
 }
+#if defined(XMQTT_CLIENT_STORE_SINGLE_TEST)
+static void cgUnwrittenReplay(cg_receive_peer* Peer,xmqttclient* C,xmqttsession* Session,
+    cgdrive* Drive,uint64* Tx,unsigned* Frames,cg_send_mode Mode)
+{
+    jwAwait(&cgReplaySeen);
+    bool Release=Mode==CG_SEND_UNWRITTEN_REC;
+    bool Rejected=Mode==CG_SEND_UNWRITTEN_REJECTED;
+    unsigned char Ack[]={Mode==CG_SEND_UNWRITTEN_ACK?0x40:0x50,Rejected?3:2,0,9,0x87};
+    Drive->IO.Hold=Drive->IO.Base.Calls+7; /* Final sync of this ACK's journal transaction. */
+    cgReceiveSend(Peer,Ack,(size_t)Ack[1]+2);
+    jwAwait(&Drive->IO.Entered);
+    testRequire(swInfo(Peer->Writer).State.Transactions==*Tx&&swInfo(Peer->Writer).State.Outgoing==1&&
+                !xrtAtomic32Load(&Peer->Net.Acks,XMEMORY_ACQUIRE),"held ACK checkpoint has not changed durable or wire state");
+    xrtAtomic32Store(&Drive->IO.Release,1,XMEMORY_RELEASE);
+    cgReceivePublish(Peer,0,false,false,false);
+    cgTakeProtocolMessage(C,0);
+    xmqttclientinfo Info;
+    testRequire(xmqttClientInfo(C,&Info)&&Info.State==XMQTT_CLIENT_OPEN,
+                "durable prior ACK keeps the zero-byte replay connection open");
+    xrtAtomic32Store(&cgReplayBlock,0,XMEMORY_RELEASE);
+    cgTransactions(Peer->Writer,++*Tx,Release?1:0);
+    if(Release){
+        cgSentFrame(Peer,++*Frames,0,false,false,*Tx);
+        const unsigned char Pubcomp[]={0x70,2,0,9};
+        cgReceiveSend(Peer,Pubcomp,sizeof(Pubcomp));
+        cgTransactions(Peer->Writer,++*Tx,0);
+    }
+    double End=xrtTimer()+10;
+    xmqttsessioninfo SI;
+    do{
+        testRequire(xmqttSessionInfo(Session,&SI)&&xrtTimer()<End,"replay identifier retires after durable ACK");
+        if(SI.Objects)xrtSleep(1);
+    }while(SI.Objects);
+    testRequire(!SI.ActiveOutgoing&&SI.SendQuota==SI.InitialSendQuota,"durable ACK refunds the replay credit");
+    xmqttpacket Pub;
+    xmqttPacketInit(XMQTT_PACKET_PUBLISH,&Pub);
+    Pub.Flags=2;
+    Pub.Identifier=9;
+    Pub.Body.Publish.Topic=XRT_STR_LITERAL("t");
+    Pub.Body.Publish.Payload=XRT_BYTES_LITERAL("x");
+    xfuture* Written=NULL;
+    testRequire(xmqttClientPublishAsync(C,&Pub,10000,&Written)==XMQTT_ADMISSION_ACCEPTED,
+                "reuse the retired identifier on the same durable connection");
+    cgSentFrame(Peer,++*Frames,1,false,false,++*Tx);
+    const unsigned char Puback[]={0x40,2,0,9};
+    cgReceiveSend(Peer,Puback,sizeof(Puback));
+    (void)cgWriteResult(Written,XMQTT_STATUS_OK,XMQTT_PEER_ACCEPTED);
+    cgTransactions(Peer->Writer,++*Tx,0);
+    xrtFutureDestroy(Written);
+}
+#endif
+
 static void cgSendCase(xmqttversion V,cg_send_mode Mode)
 {
     cgdrive D={0};
     str NativePath=NULL;
-    if(Mode==CG_SEND_TWO){
+    bool Unwritten=Mode>=CG_SEND_UNWRITTEN_ACK;
+    if(Mode==CG_SEND_TWO||Unwritten){
         D.IO.Base.Native=xrtFileTemp(NULL,"xmqtt-client-outgoing-",NULL,&NativePath);
         testRequire(D.IO.Base.Native!=NULL,"true native outgoing journal");
     }
     bool Seeded=Mode==CG_SEND_UNATTEMPTED;
-    bool Qos2=Mode==CG_SEND_TWO||Mode==CG_SEND_PUBREC_CLOSE||Mode==CG_SEND_REJECTED;
+    bool Qos2=Mode==CG_SEND_TWO||Mode==CG_SEND_PUBREC_CLOSE||Mode==CG_SEND_REJECTED||
+        (Unwritten&&Mode!=CG_SEND_UNWRITTEN_ACK);
     bool Alias=V==XMQTT_VERSION_5&&Mode==CG_SEND_TWO;
     unsigned Qos=Qos2?2:1;
     bool PutHeld=Seeded||Mode<=CG_SEND_PUT_TIMEOUT;
     bool AckHeld=Mode==CG_SEND_ACK_CLOSE||Mode==CG_SEND_PUBREC_CLOSE;
-    bool Resume=Mode==CG_SEND_PUT_CLOSE||Mode==CG_SEND_PUT_TIMEOUT||Mode==CG_SEND_EARLY_ACK||Mode==CG_SEND_PUBREC_CLOSE;
+    bool EarlierAck=Mode==CG_SEND_EARLY_ACK||Unwritten;
+    bool Resume=Mode==CG_SEND_PUT_CLOSE||Mode==CG_SEND_PUT_TIMEOUT||EarlierAck||Mode==CG_SEND_PUBREC_CLOSE;
     const unsigned char Puback[]={0x40,2,0,9},Pubrec[]={0x50,2,0,9},Pubcomp[]={0x70,2,0,9};
     const unsigned char Reject[]={0x50,3,0,9,0x80};
     jpfile File=cgFile(&D);
@@ -631,7 +691,7 @@ static void cgSendCase(xmqttversion V,cg_send_mode Mode)
         cgSentFrame(&Peer,1,Qos,false,Alias,SendTx);
         testRequire(swInfo(W).State.Outgoing==1,"wire has a committed durable obligation");
         FinalFrames=1;
-        if(Mode==CG_SEND_EARLY_ACK){
+        if(EarlierAck){
             testRequire(xmqttClientClose(C),"disconnect after PUBLISH before broker ACK");
             cgWriteResult(Written,XMQTT_STATUS_CLOSED,XMQTT_MAY_HAVE_REACHED_PEER);
             FinalTx=3;
@@ -752,34 +812,49 @@ static void cgSendCase(xmqttversion V,cg_send_mode Mode)
     testRequire(S.Transactions==FinalTx&&S.Outgoing==(Resume?1u:0u),"fresh store reproduces outgoing ACK cut");
     if(Resume){
         xmqttstoreview Record=stView(Store,XMQTT_STORE_OUTGOING,0);
-        testRequire(Record.Key==1&&Record.Identifier==9&&Record.Attempted&&Record.Pubrel==Qos2&&
-                    Record.Sent==Qos2&&Record.Wire.Data[0]==(0x30u|(Qos<<1)),"canonical persistent attempt and PUBREL state");
+        bool SentRelease=Mode==CG_SEND_PUBREC_CLOSE;
+        testRequire(Record.Key==1&&Record.Identifier==9&&Record.Attempted&&Record.Pubrel==SentRelease&&
+                    Record.Sent==SentRelease&&Record.Wire.Data[0]==(0x30u|(Qos<<1)),"canonical persistent attempt and PUBREL state");
         Session=cgImportSend(Store,&SK,&SC);
         W=NULL;
         testRequire(xmqttStoreWriteCreate(Pool,J,Store,&WC,&W),"reopened outgoing writer");
         Plan.Writer=W;
         xrtAtomic64Store(&Clock.Value,201001,XMEMORY_RELEASE);
         bool Early=Mode==CG_SEND_EARLY_ACK;
-        cgPeerStart(&Peer,V,W,CG_RESUME|CG_CAPTURE_PUBLISH|(Early?CG_EARLY_PUBACK:0));
+        cgPeerStart(&Peer,V,W,CG_RESUME|CG_CAPTURE_PUBLISH|(Early?CG_EARLY_PUBACK:0)|(Unwritten?CG_RECEIVE_ONE:0));
+#if defined(XMQTT_CLIENT_STORE_SINGLE_TEST)
+        if(Unwritten){
+            xrtAtomic32Store(&cgReplaySeen,0,XMEMORY_RELAXED);
+            xrtAtomic32Store(&cgReplayBlock,1,XMEMORY_RELEASE);
+        }
+#endif
         C=NULL;
         testRequire(xmqttClientConnectStore(Peer.Net.Engine,&Peer.Net.Address,1,&Cfg,Session,&Plan,&Connect,&C),"actual resumed publishing Client");
         Ready=xmqttClientReady(C);
         testRequire(cgReady(Ready)->Status==XMQTT_STATUS_OK,"resume surviving broker epoch");
-        if(!Early){
-            cgSentFrame(&Peer,1,Qos2?0:1,true,false,FinalTx+1);
-            cgReceiveSend(&Peer,Qos2?Pubcomp:Puback,4);
+        uint64 ResumeTx=FinalTx+1;
+        unsigned ResumeFrames=0;
+#if defined(XMQTT_CLIENT_STORE_SINGLE_TEST)
+        if(Unwritten)cgUnwrittenReplay(&Peer,C,Session,&D,&ResumeTx,&ResumeFrames,Mode);
+        else
+#endif
+        {
+            if(!Early){
+                cgSentFrame(&Peer,++ResumeFrames,Qos2?0:1,true,false,ResumeTx);
+                cgReceiveSend(&Peer,Qos2?Pubcomp:Puback,4);
+            }
+            cgTransactions(W,++ResumeTx,0);
         }
-        cgTransactions(W,FinalTx+2,0);
         testRequire(xmqttClientDestroy(C),"retire resumed publishing connection");
         mqttExampleStop(&Peer.Net);
-        testRequire(xrtAtomic32Load(&Peer.Net.Acks,XMEMORY_ACQUIRE)==(Early?0u:1u),"replay sends only the outstanding protocol stage");
+        testRequire(xrtAtomic32Load(&Peer.Net.Acks,XMEMORY_ACQUIRE)==ResumeFrames,"replay sends only the expected frames");
         testRequire(xmqttSessionDestroy(Session)&&xmqttStoreWriteDestroy(W),"release resumed owners");
         xrtFutureDestroy(Ready);
         J=jpReopen(File,&JC);
         Store=NULL;
         SC.WallMilliseconds=202000;
         stStatus(xmqttStoreStateRecover(J,&SC,&Store),XMQTT_STORE_DONE,"replay final resumed acknowledgement");
-        testRequire(!stInfo(Store).Outgoing&&stInfo(Store).Transactions==FinalTx+3,"replayed completion and end persist");
+        testRequire(!stInfo(Store).Outgoing&&stInfo(Store).Transactions==ResumeTx+1,"replayed completion and end persist");
     }
     xmqttStoreStateDestroy(Store);
     testRequire(xmqttJournalDestroy(J),"release recovered state, file and independent Inbox");
@@ -1170,6 +1245,14 @@ static void cgDialFailure(xmqttclientstatus Expected)
 
 int main(void)
 {
+#if defined(XMQTT_CLIENT_STORE_SINGLE_TEST)
+    cgSendCase(XMQTT_VERSION_5,CG_SEND_UNWRITTEN_ACK);
+    cgSendCase(XMQTT_VERSION_5,CG_SEND_UNWRITTEN_REC);
+    cgSendCase(XMQTT_VERSION_5,CG_SEND_UNWRITTEN_REJECTED);
+    cgSendCase(XMQTT_VERSION_311,CG_SEND_UNWRITTEN_ACK);
+    cgSendCase(XMQTT_VERSION_311,CG_SEND_UNWRITTEN_REC);
+    puts("[PASS] durable earlier ACK retires zero-byte PUBLISH replay on both protocol levels");
+#endif
     for(unsigned I=0;I<2;++I)
         for(cg_end_mode Mode=CG_END_NORMAL;Mode<=CG_END_PENDING_TX;++Mode)
             cgEndCase(I?XMQTT_VERSION_5:XMQTT_VERSION_311,Mode,CG_NUMERIC);

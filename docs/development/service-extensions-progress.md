@@ -44115,3 +44115,29 @@ has separate regression evidence. Strict release stays open.
 The verified source inputs, baseline failures, passing logs and
 preprocessing checks are under
 C:/XRT-results/service-extensions/xmqtt-early-unwritten-ack-1cdcc9fa/.
+
+## 2026-12-02 Durable MQTT scope for earlier ACKs and zero-byte replay
+
+The durable Client TCP suite now exercises the 1ecfdf55 fix with
+a native file beneath the existing journal fixture. The peer first
+receives the original PUBLISH. A fresh client reopens its journal,
+resumes the session and selects a DUP PUBLISH. The test transport
+returns AGAIN before the replay accepts a byte. The peer sends
+PUBACK, successful PUBREC or negative PUBREC. The fixture holds the
+final ACK sync and verifies the outstanding journal state and wire
+remain unchanged. After commit it verifies the live connection,
+PUBREL when required, restored send credit, and reuse of the old
+identifier for a new durable publication. A second journal reopen
+recovers the exact terminal transaction count with zero outgoing
+obligations. The cases cover MQTT 5 and 3.1.1. MQTT 5 advertises a
+receive window of one.
+
+The suite fails against the prior MQTT single header on Windows x64
+and Ubuntu x64 QEMU/WHPX. With 1ecfdf55 it passes on both. Windows
+also passed the registered modular suite. The Ubuntu rerun
+passed ASan, UBSan and leak detection. Its journal files used
+tmpfs after the old guest ext4 disk returned I/O errors. That run
+covers the live application and journal ordering under the injected
+barrier. The Windows run also exercises the host filesystem.
+Receipts, both baselines, and sanitizer evidence are under
+C:/XRT-results/service-extensions/xmqtt-durable-unwritten-ack-1ecfdf55/.
