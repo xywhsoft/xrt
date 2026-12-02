@@ -44184,3 +44184,27 @@ Storage failure evidence:
 C:/XRT-results/service-extensions/ubuntu-vda-interruption-20261202.txt.
 Launch receipts, smoke controls and live replays:
 C:/XRT-results/service-extensions/ubuntu-endurance-c-20261202/.
+
+## 2026-12-02 MQTT verifies durable replay on Ubuntu ext4
+
+The replacement Ubuntu x64 QEMU/WHPX guest ran the registered
+xmqtt_client_store_tests suite from the 5599db10 archive. The drive
+held test temporaries and journal files on the C-backed ext4
+filesystem. The GCC 13.3 modular and single-header O2 builds passed.
+The registered single-header suite also passed with ASan, UBSan
+and leak detection. Both single-header runs executed the five
+zero-byte durable replay cases from ef616feb. This confirms the
+ordering, protocol progress and cold journal reopen on native
+Linux filesystem calls as a complement to the earlier tmpfs run.
+
+The archive and exported inputs match the pinned revision. The
+systemd unit exited successfully. Build and execution logs, receipts
+and replay commands are under
+C:/XRT-results/service-extensions/xmqtt-durable-native-ext4-5599db10/.
+
+The eight continuous profiles passed independent live replay during
+this check. Windows MQTT had completed 41,636–41,646 awake seconds
+and Windows Redis 42,801–42,804. Replacement Ubuntu MQTT replayed
+467–471 awake seconds and Redis 406–426. Strict release still reports
+2 developing modules each for xcron and xrpc, 29 for xredis and
+39 for xmqtt.
