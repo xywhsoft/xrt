@@ -3,8 +3,10 @@
 #include <xredis/features.h>
 #define XRT_IMPLEMENTATION
 #include "../../../../single/xrt.h"
+#include "../support/admission_clock.h"
 #define XREDIS_IMPLEMENTATION
 #include "../../../../single/extlibs/xredis.h"
+#undef xrtTimer
 #define main testClientInitSuite
 #include "../test_client_init.c"
 #undef main
@@ -62,8 +64,39 @@ static void testClientAbsoluteDeadlines(void)
 	initClose(&Peer, Client);
 }
 
+static void testClientSetupClock(void)
+{
+	const redisinitpeerstep Step = {{INIT_B("HELLO"), INIT_B("3")}, 2, INIT_B(REDIS_INIT_HELLO_REPLY), false, false};
+	redisinitpeer Peer;
+	redisInitPeerStart(&Peer, &Step, 1);
+	xredisclientinitconfig Init;
+	xredisClientInitConfigInit(&Init);
+	const int64 Timeouts[] = {0, 5000};
+	for (size_t I = 0; I < sizeof(Timeouts) / sizeof(Timeouts[0]); ++I) {
+		Init.Timeout = Timeouts[I];
+		xredisclient* Output = (xredisclient*)(uintptr_t)1;
+		FailAdmissionClock = true;
+		testRequire(!xredisClientConnectInit(Peer.Peer.Engine, &Peer.Peer.Address, 0, NULL, &Init, &Output) &&
+			Output == (xredisclient*)(uintptr_t)1 && !FailAdmissionClock && xrtErrorKind(xrtGetError()) == XERR_IO,
+			"finite managed connection refuses unavailable entry clock");
+		xrtClearError();
+	}
+	testRequire(!xrtAtomic32Load(&Peer.Peer.Accepted, XMEMORY_ACQUIRE), "clock refusal started no connection");
+
+	Init.Timeout = XRT_WAIT_FOREVER;
+	FailAdmissionClock = true;
+	xredisclient* Client = initConnect(&Peer, NULL, &Init);
+	testRequire(!FailAdmissionClock, "forever setup consumed the clock failure at entry");
+	xrtClearError();
+	xfuture* Ready = xredisClientReady(Client);
+	initExpectReady(Ready, XREDIS_RESP3, false);
+	xrtFutureDestroy(Ready);
+	initClose(&Peer, Client);
+}
+
 int main(void)
 {
+	testClientSetupClock();
 	testClientAbsoluteDeadlines();
 	return testClientInitSuite();
 }

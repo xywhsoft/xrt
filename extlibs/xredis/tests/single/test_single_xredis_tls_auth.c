@@ -4,6 +4,9 @@
 #include <xredis/features.h>
 #define XRT_IMPLEMENTATION
 #include "../../../../single/xrt.h"
+#include "../support/admission_clock.h"
 #define XREDIS_IMPLEMENTATION
 #include "../../../../single/extlibs/xredis.h"
+#undef xrtTimer
+#define XREDIS_TEST_TLS_AUTH_SETUP_CLOCK
 #include "../test_tls_auth.c"

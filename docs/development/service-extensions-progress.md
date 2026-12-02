@@ -44279,3 +44279,34 @@ All eight ongoing Redis and MQTT endurance profiles passed independent
 live replay at the end of this stage. Windows MQTT had 43,593–43,603
 awake seconds and Windows Redis had 44,760–44,762. Ubuntu had
 2,419–2,440 awake seconds across its four replacement profiles.
+
+## 2026-12-02 xredis refuses managed setup when the original clock sample fails
+
+A managed client now rejects a finite setup deadline if it cannot
+sample the monotonic clock at entry. The check runs in the shared
+constructor before the engine is pinned or a connection is posted.
+It preserves the clock diagnostic and the caller's output pointer.
+A setup configured to wait forever can still send HELLO and reach
+Ready. The TLS-auth factories use the same constructor and retire
+any staged session and identity on rejection.
+
+Windows x64 IOCP and Ubuntu x64 QEMU/WHPX epoll reproduced admission
+of a failed clock sample against eb4e7157. The fixed tests cover
+zero and positive TCP setup deadlines and hostname, numeric and
+prepared-endpoint TLS-auth admission. They verify zero connection
+or resolver activity and no TLS verification or signing on refusal.
+Both platforms passed the optimized single-header managed setup
+and TLS-auth suites. Windows passed the modular managed setup
+suite and Ubuntu passed managed setup under ASan, UBSan and leak
+detection. The generated xredis header and ordinary maturity passed.
+
+A separate real Redis mutual TLS run passed the first RSA TLS 1.2
+case and hit a queue-order assertion in the TLS 1.3 rejection fixture.
+That fixture requires ordering before the fast rejection and is
+handled independently. Client-certificate session resumption still
+depends on XRT native binding of the ticket to the local identity.
+Existing 72-hour Redis observations continue against their pinned
+91300e13 binary. The constructor fix has separate current evidence.
+
+Logs and receipts are under
+C:/XRT-results/service-extensions/xredis-managed-setup-clock-eb4e7157/.

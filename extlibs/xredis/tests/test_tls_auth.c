@@ -159,8 +159,40 @@ static void authAllocations(void)
     }
     testRequire(failed && created, "auth quota sweep reaches both failure and success");
 }
+#if defined(XREDIS_TEST_TLS_AUTH_SETUP_CLOCK)
+static void testTlsAuthSetupClock(void)
+{
+    redistlspeer Peer;
+    redisTlsPeerStart(&Peer, false, false, 0);
+    redis_auth_signer Signer = {0};
+    xtlsidentity* Identity = authIdentity(&Peer, &Signer);
+    xtlsclientauthconfigv1 Auth;
+    xrtTlsClientAuthConfigInitV1(&Auth);
+    Auth.Identity = Identity;
+    xredisclienttlsconfig TLS;
+    redisTlsPeerConfig(&Peer, &TLS);
+    for (unsigned Mode = 0; Mode < 3u; ++Mode) {
+        xredisclient* Output = (xredisclient*)(uintptr_t)1;
+        FailAdmissionClock = true;
+        testRequire(!authConnect(&Peer, Mode, NULL, NULL, &TLS, &Auth, &Output) &&
+            Output == (xredisclient*)(uintptr_t)1 && !FailAdmissionClock && xrtErrorKind(xrtGetError()) == XERR_IO,
+            "finite TLS auth connection refuses unavailable entry clock");
+        xrtClearError();
+    }
+    testRequire(!xrtAtomic32Load(&Peer.Dial.Lookups, XMEMORY_ACQUIRE) &&
+        !xrtAtomic32Load(&Peer.Dial.Init.Peer.Accepted, XMEMORY_ACQUIRE) &&
+        !xrtAtomic32Load(&Peer.Verified, XMEMORY_ACQUIRE), "clock refusal started no DNS, TCP or TLS");
+    xrtTlsIdentityRelease(Identity);
+    redisTlsPeerStop(&Peer);
+    authReleased(&Signer);
+}
+#endif
+
 int main(void)
 {
+#if defined(XREDIS_TEST_TLS_AUTH_SETUP_CLOCK)
+    testTlsAuthSetupClock();
+#endif
     authBasic(); authFailures(); authInvalid(); authAllocations();
     puts("[PASS] xredis TLS authentication: retained signer/configs before DNS; three factories; binary pipeline; no-request policy; faults/quota/close/lifetimes");
     return 0;

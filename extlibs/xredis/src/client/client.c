@@ -1847,6 +1847,7 @@ static bool xredisClientCreate(xnetengine* Engine, const xnetaddr* Remote,
 		(Remote != NULL && ((Remote->Family != XNET_FAMILY_IPV4 && Remote->Family != XNET_FAMILY_IPV6) || Remote->Port == 0)) ||
 		!xrtNetStreamConfigValid(&Copy.Stream))
 		return xredisClientReport(XERR_ARGUMENT, XREDIS_CLIENT_ARGUMENT, "invalid client config or endpoint");
+	if (Init != NULL && InitCopy.Timeout != XRT_WAIT_FOREVER && !isfinite(Entered)) return false;
 	if (!xrtNetEnginePin(Engine)) return false;
 	size_t Bytes = sizeof(xredisclient) + Copy.MaxPushes * sizeof(xredisreply*);
 	xredisclient* Client = (xredisclient*)xrtCalloc(1, Bytes);
