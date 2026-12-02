@@ -44233,3 +44233,49 @@ Commands, source and binary receipts, the initial failure and mutation
 logs are under
 C:/XRT-results/service-extensions/xrpc-verified-write-bracket-332a58e4/
 and C:/XRT-results/service-extensions/xrpc-inline-echo-332a58e4/.
+
+## 2026-12-02 xrpc measures bounded echo work on the TCP APP owner
+
+A private TCP APP variant prepares an already decoded echo on the
+connection owner when a single JSON-RPC document is ready. Other
+documents and groups use the existing two-worker pool. The stock and
+variant APPs share the xrpc and XRT inputs from 332a58e4. Both passed
+the 37-case TCP peer suite on Windows x64 and Ubuntu x64 QEMU/WHPX.
+
+Each host ran all six orders of two identical stock Duplex controls
+and the variant. Every trial used eight staggered peers at 8,000
+scheduled calls/s each, batches up to eight, 16 group credits per
+peer and 64,003 measured calls per peer. Windows used APP CPUs 0
+and 2 and observer CPU 4. Ubuntu used guest APP CPU 4 and observer
+CPU 5 to keep the diagnostic off the guest endurance CPUs. Windows
+used the verified write-accounting fixture above. Ubuntu used its
+previous observer build and verified complete replies and timestamps
+with the same within-host controls.
+
+Independent replay validated 18,432,864 exact replies and 2,304,288
+group write intervals across 36 trials. Arm median goodput ranged from
+63,896 to 63,985 calls/s. Measured release-bound latency ratios follow.
+
+| Host | APP CPU, variant / controls A and B | Scheduled P99, variant / controls A and B | Scheduled P99.9, variant / controls A and B |
+| --- | ---: | ---: | ---: |
+| Windows | 0.846 / 0.827 | 0.777 / 0.638 | 0.919 / 0.832 |
+| Ubuntu | 0.939 / 0.936 | 0.987 / 1.212 | 0.979 / 1.124 |
+
+Each ratio is a median of six within-order pairs. All goodput ratios
+met repeatability. APP CPU met repeatability against one Ubuntu
+control. Every scheduled P99 and P99.9 comparison exceeded the
+variation limits, including the two identical controls on each
+host. The experiment leaves the APP variant isolated and strict
+xrpc latency acceptance open.
+
+Windows preflight first hit the drain timing race and later exceeded
+the unpinned unit-suite deadline. The matched performance run reused
+the checksum-verified successful pinned unit-suite receipt for the
+same Windows observer and test script. Its timed CPU placement is
+listed above. The raw trials, build receipts and replay are under
+C:/XRT-results/service-extensions/xrpc-inline-echo-332a58e4/.
+
+All eight ongoing Redis and MQTT endurance profiles passed independent
+live replay at the end of this stage. Windows MQTT had 43,593–43,603
+awake seconds and Windows Redis had 44,760–44,762. Ubuntu had
+2,419–2,440 awake seconds across its four replacement profiles.
