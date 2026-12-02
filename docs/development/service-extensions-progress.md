@@ -44342,3 +44342,39 @@ The original fixture failure, independent peer results, source
 digests and Windows build artifacts are under
 C:/XRT-results/service-extensions/xredis-tls-rejected-queue-75944694/
 and C:/XRT-results/service-extensions/xredis-managed-setup-clock-eb4e7157/.
+
+## 2026-12-02 xcron consumes a pending wake before creating its timer waiter
+
+A cold finite scheduler wait checks the existing auto-reset wake event
+before initializing its reusable timer waiter. An already signaled wait
+returns WOKEN, preserves the next occurrence, and skips the native timer
+handle on Windows. An unsignaled wait initializes the waiter once. A wake
+arriving during a failed initialization remains available on retry.
+
+The new scripted regression fails on unmodified 022f0b46 at the expected
+pending-wake assertion on Windows x64 and Ubuntu x64 under QEMU/WHPX. Both
+platforms passed the fixed single-header scheduler and clock suites and
+the registered modular scheduler suite. Ubuntu also passed both
+single-header suites with ASan, leak detection, and UBSan. The regression
+covers coalesced wakes, finite and indefinite waits with an upcoming job,
+unchanged output after a failed initialization, and subsequent dispatch.
+
+Each platform ran six orders of two identical controls and the candidate
+on one CPU, with 8,192 empty, 4,096 one-job and 128 real one-millisecond
+timeout samples per order and version. All 73,728 candidate pending-wake
+samples per platform skipped waiter initialization. All candidate and
+control timeout samples initialized it. The warm path uses the existing
+waiter as before.
+
+The median across trials of the one-job pending-wake Windows P50 was
+1.70 microseconds for each control and 0.40 for the candidate. The P99
+trial medians were 2.45 and 3.30 microseconds for the controls and 0.60
+for the candidate. Ubuntu initializes a waiter in place. Its P50 trial
+medians were 120 ns for both controls and 130 ns for the candidate.
+Timeout P99 varied across trials on both platforms. The probe covers
+the first Wait on a fresh scheduler. Repeatable dispatch P99 and P99.9
+and strict release acceptance remain open.
+
+Frozen inputs, Windows receipts, Ubuntu logs and the 108 individual
+trial reports are under
+C:/XRT-results/service-extensions/xcron-pending-wake-022f0b46/.

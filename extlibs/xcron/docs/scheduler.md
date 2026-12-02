@@ -45,7 +45,9 @@ time-change or resume handler to bring the check forward.
 The heap preserves registration order for equal deadlines. An idle Poll reads
 one wall timestamp and inspects the heap minimum. Registration and removal
 use logarithmic heap updates. Storage is allocated during
-creation. The waiter is initialized on the first wait with a finite deadline.
+creation. A pending wake is consumed before the first initialization of
+the reusable timer waiter. If initialization fails while a wake arrives,
+the next Wait can consume that wake.
 The dispatched APP callback controls execution cost.
 
 Dispatch reuses a successful next-time calculation for adjacent due jobs

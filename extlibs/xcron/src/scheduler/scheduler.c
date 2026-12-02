@@ -379,6 +379,13 @@ static xcronschedulestatus xcronScheduleDrive(xcronscheduler* S, int64 Timeout,
             break;
         }
         if (!S->HasWaiter) {
+            /* A signaled wake needs no native timer. The waiter will check
+             * the same event again if a wake arrives during initialization. */
+            xwaitresult Ready = xrtEventTryWait(&S->Wake);
+            if (Ready != XWAIT_TIMEOUT) {
+                Status = Ready == XWAIT_OK ? XCRON_SCHEDULE_WOKEN : XCRON_SCHEDULE_ERROR;
+                break;
+            }
             if (!xrtEventWaiterInit(&S->Waiter, &S->Wake, 0)) {
                 Status = XCRON_SCHEDULE_ERROR;
                 break;

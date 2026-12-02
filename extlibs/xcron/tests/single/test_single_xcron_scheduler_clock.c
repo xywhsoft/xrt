@@ -29,7 +29,7 @@ static struct {
     const clockstep* Steps;
     size_t Count, Consumed;
     size_t WaiterInitCalls;
-    bool FailWaiterInit, FailWait, CheckPendingWake;
+    bool FailWaiterInit, FailWait;
     unsigned Trace[MODEL_CAPACITY];
     size_t Called;
 } Clock;
@@ -62,6 +62,7 @@ static bool initWaiter(xeventwaiter* Waiter, xevent* Event, uint32 Flags)
     ++Clock.WaiterInitCalls;
     if (Clock.FailWaiterInit) {
         Clock.FailWaiterInit = false;
+        testRequire(xrtEventSet(Event), "signal during injected waiter initialization failure");
         xrtSetErrorKind(XERR_IO);
         return false;
     }
@@ -74,10 +75,6 @@ static xwaitresult waitStep(xeventwaiter* Waiter, double Deadline)
         Clock.FailWait = false;
         xrtSetErrorKind(XERR_IO);
         return XWAIT_ERROR;
-    }
-    if (Clock.CheckPendingWake) {
-        Clock.CheckPendingWake = false;
-        return xrtEventWaiterWaitFor(Waiter, 0);
     }
     testRequire(Clock.Consumed < Clock.Count, "unexpected clock wait");
     const clockstep* Step = &Clock.Steps[Clock.Consumed++];
@@ -124,7 +121,7 @@ static void beginScheduler(xtime Wall, double Monotonic, size_t Capacity, xcrond
     Clock.Steps = NULL;
     Clock.Count = Clock.Consumed = Clock.Called = 0;
     Clock.WaiterInitCalls = 0;
-    Clock.FailWaiterInit = Clock.FailWait = Clock.CheckPendingWake = false;
+    Clock.FailWaiterInit = Clock.FailWait = false;
     testRequire(xcronSchedulerCreate(Capacity, Dialect, &Clock.Scheduler), "create clock-test scheduler");
 }
 
@@ -348,7 +345,6 @@ static void testWakeAfterCallerDeadlineBeforeArming(void)
         testRequire(xcronSchedulerWake(Clock.Scheduler), "publish a wake before waiting");
         Clock.DelayAfterWall = 0.625;
         Clock.WallAfterRead = 21375;
-        Clock.CheckPendingWake = true;
         xcronpoll Result;
         testRequire(xcronSchedulerWait(Clock.Scheduler, Timeouts[I], &Result) == XCRON_SCHEDULE_WOKEN &&
             report(Result, 0, 21000) && !Clock.Called,
@@ -441,6 +437,27 @@ static void testClockFailure(void)
     end();
 }
 
+static void testPendingWakeAvoidsWaiter(void)
+{
+    const int64 Timeouts[] = {1000, XRT_WAIT_FOREVER};
+    for (unsigned I = 0; I < sizeof(Timeouts) / sizeof(*Timeouts); ++I) {
+        begin(40750, 40.0);
+        clockjob Job = {.Marker = 1};
+        add(XRT_STR_LITERAL("* * * * * *"), &Job);
+        testRequire(xcronSchedulerWake(Clock.Scheduler) && xcronSchedulerWake(Clock.Scheduler),
+            "coalesce pending wakes on a scheduler with an upcoming job");
+        Clock.FailWaiterInit = true;
+        xcronpoll Result;
+        testRequire(xcronSchedulerWait(Clock.Scheduler, Timeouts[I], &Result) == XCRON_SCHEDULE_WOKEN &&
+            report(Result, 0, 41000) && !Clock.Called && Clock.WaiterInitCalls == 0 &&
+            !Clock.Scheduler->HasWaiter && Clock.FailWaiterInit,
+            "pending wake avoids creating the timer waiter");
+        testRequire(xrtEventTryWait(&Clock.Scheduler->Wake) == XWAIT_TIMEOUT,
+            "pending wake is consumed once");
+        end();
+    }
+}
+
 static void testWaiterFailure(void)
 {
     begin(40750, 40.0);
@@ -448,7 +465,6 @@ static void testWaiterFailure(void)
     add(XRT_STR_LITERAL("* * * * * *"), &Job);
     const xcronpoll Sentinel = {.Count = 17, .HasNext = true, .Next = 42};
     xcronpoll Result = Sentinel;
-    testRequire(xcronSchedulerWake(Clock.Scheduler), "publish a wake before lazy waiter initialization");
     Clock.FailWaiterInit = true;
     testRequire(xcronSchedulerWait(Clock.Scheduler, 1000, &Result) == XCRON_SCHEDULE_ERROR &&
         xrtErrorKind(xrtGetError()) == XERR_IO && report(Result, 17, 42) && !Clock.Called &&
@@ -458,10 +474,9 @@ static void testWaiterFailure(void)
     testRequire(xcronSchedulerPoll(Clock.Scheduler, &Result) == XCRON_SCHEDULE_IDLE &&
         report(Result, 0, 41000), "the original occurrence stays pending");
 
-    Clock.CheckPendingWake = true;
     testRequire(xcronSchedulerWait(Clock.Scheduler, 1000, &Result) == XCRON_SCHEDULE_WOKEN &&
-        report(Result, 0, 41000) && !Clock.Called && Clock.Scheduler->HasWaiter &&
-        Clock.WaiterInitCalls == 2, "waiter retry observes the original wake event");
+        report(Result, 0, 41000) && !Clock.Called && !Clock.Scheduler->HasWaiter &&
+        Clock.WaiterInitCalls == 1, "retry consumes the wake that arrived during initialization");
 
     Result = Sentinel;
     Clock.FailWait = true;
@@ -742,6 +757,7 @@ int main(void)
     testWaveSample();
     testEmptyScheduler();
     testClockFailure();
+    testPendingWakeAvoidsWaiter();
     testWaiterFailure();
     testDistinctRecurrences();
     testMixedOrderedWaves();
