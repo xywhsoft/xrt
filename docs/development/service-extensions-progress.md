@@ -17,6 +17,11 @@ The dated entries below retain the earlier implementation and test evidence.
 
 Work and verification use D:/GIT/xrt on master.
 
+The four Windows endurance profiles remain continuous. The four Ubuntu
+profiles restarted on December 2 after a guest disk I/O failure. See the
+[storage recovery and verified restart](#2026-12-02-ubuntu-redis-and-mqtt-endurance-restart-on-c-backed-storage)
+for the prior evidence, active revisions, and current qualification scope.
+
 ## Baseline checks
 
 Source: `1d4109aff9d52d0452742669e81caa8bef626922`.
@@ -44141,3 +44146,41 @@ covers the live application and journal ordering under the injected
 barrier. The Windows run also exercises the host filesystem.
 Receipts, both baselines, and sanitizer evidence are under
 C:/XRT-results/service-extensions/xmqtt-durable-unwritten-ack-1ecfdf55/.
+
+## 2026-12-02 Ubuntu Redis and MQTT endurance restart on C-backed storage
+
+The preceding Ubuntu QEMU/WHPX guest reported block I/O errors and an
+aborted ext4 journal on its D-backed test volume. All four observers
+exited at 03:58:24–03:58:27 UTC. Some old guest artifacts returned I/O
+errors on read. The previous independently replayed prefixes and the
+terminal unit and kernel evidence are retained. The last preserved
+all-host prefix covered 30,017–30,028 awake seconds for MQTT on Ubuntu
+and 31,170–31,171 for Redis. None of these interrupted runs qualify.
+
+The replacement QEMU/WHPX guest kept the six-vCPU layout with a new
+ext4 filesystem on a 4 GiB fully written raw disk under C:. Compilation
+and probe temporary files use the test volume. The prior guest stays
+up to serve the existing Windows Redis tests. The Windows probes keep
+their original processes. Fresh replay confirmed MQTT at 41,253–41,264
+awake seconds and Redis at 42,414–42,418.
+
+Ubuntu rebuilt both transports from the existing checksum-verified
+xredis 91300e13 and xmqtt 97e03342 snapshots. Redis uses the same
+pinned Redis 8.0.5 executable. Its initial TLS smoke failed with a
+new ECDSA fixture because the pinned profile required the prior RSA
+signature configuration. The RSA control passed 906 rounds and the
+failed ECDSA observation was retained. Redis TCP smoke passed 1,289
+rounds. MQTT TCP and TLS passed 1,357 and 786 rounds.
+
+All four replacement 259,200-second profiles started. Independent
+replay checked live ancestry, executable hashes, CPU affinity, and
+journal records at 15–40 awake seconds. The four existing Windows
+profiles also passed prefix replay. The new Linux clocks start from
+zero. Qualification still requires 72 uninterrupted awake hours and
+strict terminal replay for each profile. The optional MQTT Client
+Session regression is covered separately.
+
+Storage failure evidence:
+C:/XRT-results/service-extensions/ubuntu-vda-interruption-20261202.txt.
+Launch receipts, smoke controls and live replays:
+C:/XRT-results/service-extensions/ubuntu-endurance-c-20261202/.
