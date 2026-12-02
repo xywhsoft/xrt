@@ -2,6 +2,7 @@
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+import ctypes
 import multiprocessing
 import os
 import socket
@@ -139,23 +140,15 @@ class NativeObserverTest(unittest.TestCase):
         from tcp_native_observer import NativeObserver
         cls.observer = NativeObserver(os.environ["XRPC_TCP_OBSERVER_NATIVE"])
 
-    def exchange(self, batches, reply_chunks, before_drain=None):
+    def exchange(self, batches, reply_chunks):
         observer, responder = socket.socketpair()
         with observer, responder, ThreadPoolExecutor(max_workers=1) as pool:
             observer.setblocking(False)
             responder.settimeout(2)
             expected_request = b"".join(wire for wire, _, _ in batches)
-            if before_drain is not None:
-                observer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-                self.assertLess(observer.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF), len(expected_request))
-
             def reply():
                 with responder.makefile("rb") as stream:
-                    first = b""
-                    if before_drain is not None:
-                        first = stream.read(1)
-                        before_drain()
-                    self.assertEqual(first + stream.read(), expected_request)
+                    self.assertEqual(stream.read(), expected_request)
                 for chunk in reply_chunks:
                     responder.sendall(chunk)
                 responder.shutdown(socket.SHUT_WR)
@@ -180,15 +173,14 @@ class NativeObserverTest(unittest.TestCase):
         self.assertEqual(peer.times, sorted(peer.times))
         self.assertEqual(peer.times[2], peer.times[3])
         self.assertGreaterEqual(peer.times[0], peer.sent_at[-1])
+        for sent, written in zip(peer.sent_at, peer.written_at, strict=True):
+            self.assertGreaterEqual(written, sent)
         self.assertEqual(peer.peak, 3)
 
-    def test_native_write_timestamp_follows_a_backpressured_send(self):
-        drain_times = []
-        peer = self.exchange([(b"a" * (512 * 1024), [b"abc\n"], 1)], (b"abc\n",),
-                             before_drain=lambda: drain_times.append(time.perf_counter_ns()))
-        self.assertLessEqual(peer.sent_at[0], drain_times[0])
-        self.assertLessEqual(drain_times[0], peer.written_at[0])
-        self.assertLessEqual(peer.written_at[0], peer.times[0])
+    def test_native_write_timestamp_follows_the_last_partial_send(self):
+        check = self.observer.library.xrpcTcpObserverTestWriteBracket
+        check.argtypes, check.restype = [], ctypes.c_int
+        self.assertEqual(check(), 1)
 
     def test_shards_preserve_peer_order_and_common_schedule(self):
         for depth in (1, 3, SATURATION_DEPTH):

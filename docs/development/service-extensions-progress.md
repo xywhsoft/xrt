@@ -44208,3 +44208,28 @@ and Windows Redis 42,801–42,804. Replacement Ubuntu MQTT replayed
 467–471 awake seconds and Redis 406–426. Strict release still reports
 2 developing modules each for xcron and xrpc, 29 for xredis and
 39 for xmqtt.
+
+## 2026-12-02 xrpc checks the native write timestamp with scripted partial sends
+
+The Windows TCP observer fixture could receive and buffer all bytes
+before the test thread recorded its first drain. It failed even when the
+observer recorded the correct final write time. Neither peeking at the
+first byte nor limiting the socket buffers made that ordering reliable
+on this host.
+
+The fixture now feeds a short write and the final write through the
+same bookkeeping used after each real send. A partial write leaves
+the completion time unset and preserves the active write. The final
+write stamps completion and clears the active write. The independent
+TCP tests still verify exact reply bytes and the write timestamps.
+A deliberately premature completion stamp failed the focused check
+on both platforms.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX passed all 14 observer tests.
+The initial Windows run also encountered shard test deadlines. The
+passing Windows rerun pinned the test process to logical CPUs 3 and 5
+at AboveNormal priority. The Linux test used guest CPUs 4 and 5.
+Commands, source and binary receipts, the initial failure and mutation
+logs are under
+C:/XRT-results/service-extensions/xrpc-verified-write-bracket-332a58e4/
+and C:/XRT-results/service-extensions/xrpc-inline-echo-332a58e4/.

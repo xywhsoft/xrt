@@ -57,6 +57,15 @@ static bool tcpWouldBlock(void)
 #endif
 }
 
+static bool tcpCompleteWrite(tcppeer* Peer, tcpstate* State, const tcpgroup* Group, size_t Count)
+{
+    State->SendOffset += Count;
+    if (State->SendOffset != Group->WireSize) return false;
+    Peer->Written[State->Offered - 1] = xbenchNowNs();
+    State->Writing = false;
+    return true;
+}
+
 static bool tcpFlush(tcppeer* Peer, tcpstate* State)
 {
     const tcpgroup* Group = &Peer->Groups[State->Offered - 1];
@@ -65,11 +74,8 @@ static bool tcpFlush(tcppeer* Peer, tcpstate* State)
     int Count = (int)send(Socket, Group->Wire + State->SendOffset, Left, 0);
     if (Count < 0) return tcpWouldBlock();
     if (!Count) return false;
-    State->SendOffset += (size_t)Count;
-    if (State->SendOffset != Group->WireSize) return true;
-    Peer->Written[State->Offered - 1] = xbenchNowNs();
-    State->Writing = false;
-    return State->Offered != Peer->Count || shutdown(Socket, BENCH_SHUT_WRITE) == 0;
+    return !tcpCompleteWrite(Peer, State, Group, (size_t)Count) ||
+        State->Offered != Peer->Count || shutdown(Socket, BENCH_SHUT_WRITE) == 0;
 }
 
 static int tcpRead(tcppeer* Peer, tcpstate* State, char* Data, int Capacity)
@@ -103,6 +109,20 @@ static int tcpRead(tcppeer* Peer, tcpstate* State, char* Data, int Capacity)
         }
     }
     return 0;
+}
+
+/* Exercise native write accounting independently of loopback buffer sizes. */
+BENCH_EXPORT int xrpcTcpObserverTestWriteBracket(void)
+{
+    uint64_t Written = 0;
+    tcpgroup Group = {.WireSize = 3};
+    tcppeer Peer = {.Written = &Written};
+    tcpstate State = {.Offered = 1, .Writing = true};
+    if (tcpCompleteWrite(&Peer, &State, &Group, 1) ||
+        Written || State.SendOffset != 1 || !State.Writing) return 0;
+    uint64_t Before = xbenchNowNs();
+    return tcpCompleteWrite(&Peer, &State, &Group, 2) &&
+        State.SendOffset == 3 && !State.Writing && Written >= Before && Written <= xbenchNowNs();
 }
 
 BENCH_EXPORT uint64_t xrpcTcpObserverNow(void)
