@@ -106,6 +106,56 @@ static void testClientDrainReturnsCredit(void)
 	xrtFutureDestroy(First); xrtFutureDestroy(Second); testClientClose(&Peer, Client);
 }
 
+#if defined(__linux__) && defined(XRT_FEATURE_NET_PORT_EPOLL)
+static void testBatchReleaseWrite(xnetworker* Worker, ptr Data)
+{
+	(void)Worker;
+	xredisclient* Client = Data;
+	xnetstream* Stream = Client->Stream;
+	testRequire(Client->BatchTcp && Stream->WriteConsuming && Client->SentCount == 4 && Client->PendingHead != NULL &&
+		Client->PendingHead->Previous == NULL &&
+		Stream->WriteBuffer.Head != NULL && Stream->WriteBuffer.Head->Release == __xrtNetStreamRefsRelease &&
+		xrtNetStreamWritable(Stream) < Client->PendingHead->WireBytes,
+		"first batch accepted and second batch restored behind the write limit");
+	Stream->WriteConsuming = false;
+	__xrtNetStreamDriveWrite(Stream);
+}
+
+static void testClientBatchDrainReturnsCredit(void)
+{
+	redispeer Peer; redisPeerStart(&Peer); xredisclientconfig Config; xredisClientConfigInit(&Config);
+	Config.MaxCommandBytes = Config.Stream.WriteLimit = Config.Stream.WriteHighWater = 96;
+	Config.Stream.WriteLowWater = 0;
+	xredisclient* Client = testClientConnect(&Peer, &Config);
+	xfuture* Warm = testClientSubmit(Client, "PING", NULL, 5000);
+	testRequire(testClientResult(Warm)->Status == XREDIS_REQUEST_OK, "batch drain warmup"); xrtFutureDestroy(Warm);
+	xnetworker* Worker = xrtNetEngineWorker(Peer.Engine, 0);
+	testdrain Drain = {.Client = Client};
+	testRequire(xrtNetEnginePost(Peer.Engine, 0, testDrainHoldWrite, &Drain), "hold transport for two batches");
+	redisPeerWait(&Drain.Held, 1);
+	testClientStall Stall = {0};
+	testRequire(xrtNetEnginePost(Peer.Engine, 0, testClientStallWorker, &Stall), "hold owner while submitting both batches");
+	redisPeerWait(&Stall.Entered, 1);
+	xfuture* Futures[8];
+	for (size_t Index = 0; Index < 8; ++Index) {
+		char Text[16]; snprintf(Text, sizeof(Text), "%zu", Index + 100);
+		Futures[Index] = testClientSubmit(Client, "ID", Text, XRT_WAIT_FOREVER);
+	}
+	xnetpost Barrier;
+	testRequire(xrtNetPostInit(&Barrier) && xrtNetPost(Worker, &Barrier, testBatchReleaseWrite, Client),
+		"inspect and drain after the batch submission turn");
+	xrtAtomic32Store(&Stall.Release, 1, XMEMORY_RELEASE);
+	for (size_t Index = 0; Index < 8; ++Index) {
+		const xredisrequestresult* Result = testClientResult(Futures[Index]); xredisreplyvalue Value;
+		testRequire(Result->Status == XREDIS_REQUEST_OK && Result->Delivery == XREDIS_REPLIED &&
+			xredisReplyGet(Result->Reply, 0, &Value) && Value.Integer == (int64)Index + 100,
+			"restored batch sent once in FIFO order");
+		xrtFutureDestroy(Futures[Index]);
+	}
+	testClientClose(&Peer, Client);
+}
+#endif
+
 static void testClientAdmissionClock(void)
 {
 	redispeer Peer;
@@ -137,5 +187,8 @@ int main(void)
 {
 	testClientAdmissionClock();
 	testClientDrainReturnsCredit();
+#if defined(__linux__) && defined(XRT_FEATURE_NET_PORT_EPOLL)
+	testClientBatchDrainReturnsCredit();
+#endif
 	return testClientSuite();
 }

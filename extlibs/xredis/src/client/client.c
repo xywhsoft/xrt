@@ -188,6 +188,9 @@ struct xredisclient {
 	/* Only the owning worker accesses these fields. */
 	bool Started, TransportClosed, ReadEnded, Reading, ReadYielded, ReadPaused;
 	bool Managed, TransportOpen;
+#if defined(__linux__) && defined(XRT_FEATURE_NET_PORT_EPOLL)
+	bool BatchTcp;
+#endif
 #if defined(XREDIS_FEATURE_XREDIS_DIAL)
 	const xredisconnectplan* Plan;
 	bool PlanOwned, PlanPending, PlanCancelled;
@@ -1251,6 +1254,15 @@ static void xredisClientOnOpen(xnetstream* Stream, ptr Data)
 {
 	(void)Stream; xredisclient* Client = (xredisclient*)Data;
 	Client->TransportOpen = true;
+#if defined(__linux__) && defined(XRT_FEATURE_NET_PORT_EPOLL)
+	if (Stream != NULL) {
+		/* epoll can write immediately for each enqueue. Enable aggregation
+		 * on this backend, where it reduces the native write count. */
+		xnetportbackendinfo Backend;
+		Client->BatchTcp = xrtNetEngineBackendInfo(Client->Engine, xrtNetWorkerIndex(Client->Worker), &Backend) &&
+			Backend.Backend == XNET_PORT_EPOLL;
+	}
+#endif
 	if (!Client->Managed) xredisClientReadyFinish(Client, XREDIS_READY_OK, NULL);
 	else if (Client->InitMode == XREDIS_INIT_RESP2) {
 		xrtMutexLock(&Client->Gate); Client->Info.Protocol = XREDIS_RESP2; xrtMutexUnlock(&Client->Gate);
@@ -1594,6 +1606,63 @@ static void xredisClientTlsPump(xredisclient* Client)
 }
 #endif
 
+#if defined(__linux__) && defined(XRT_FEATURE_NET_PORT_EPOLL)
+enum { XREDIS_TCP_BATCH_MIN = 4, XREDIS_TCP_BATCH_MAX = 16, XREDIS_TCP_BATCH_BYTES = 64 * 1024 };
+
+static bool xredisClientBatchEligible(const xredisrequest* Request)
+{
+#if defined(XREDIS_FEATURE_XREDIS_TRANSACTION)
+	if (Request->Transaction) return false;
+#endif
+#if defined(XREDIS_FEATURE_XREDIS_POOL_ASKING)
+	if (xredisAskingPair(Request)) return false;
+#endif
+#if defined(XREDIS_FEATURE_XREDIS_TRACKING) || defined(XREDIS_FEATURE_XREDIS_SUBSCRIBER)
+	if (Request->Observe != 0) return false;
+#endif
+	return !xrtAtomic32Load(&Request->Cancelled, XMEMORY_ACQUIRE);
+}
+
+/* Only already pending ordinary requests can share a TCP write. Keep the
+ * same in-flight and work budgets and stop at the first FIFO boundary. */
+static size_t xredisClientSendBatch(xredisclient* Client, size_t WorkLeft, bool* TryBatch)
+{
+	size_t Limit = Client->Config.MaxInFlight - Client->SentCount;
+	if (Limit > WorkLeft) Limit = WorkLeft;
+	if (Limit < XREDIS_TCP_BATCH_MIN) return 0;
+	if (Limit > XREDIS_TCP_BATCH_MAX) Limit = XREDIS_TCP_BATCH_MAX;
+	size_t BytesLeft = Client->Config.Stream.WriteLimit;
+	if (BytesLeft > XREDIS_TCP_BATCH_BYTES) BytesLeft = XREDIS_TCP_BATCH_BYTES;
+	xnetref Refs[XREDIS_TCP_BATCH_MAX];
+	size_t Count = 0;
+	double Now = xrtTimer();
+	for (xredisrequest* Request = Client->PendingHead; Request != NULL && Count < Limit; Request = Request->Next) {
+		if (Request->WireBytes > BytesLeft || Now >= Request->Deadline || !xredisClientBatchEligible(Request)) break;
+		Refs[Count++] = (xnetref){Request->Wire, Request->WireBytes, xredisClientWireDrop, Request};
+		BytesLeft -= Request->WireBytes;
+	}
+	if (Count < XREDIS_TCP_BATCH_MIN) return 0;
+
+	for (size_t Index = 0; Index < Count; ++Index) {
+		xredisrequest* Request = Refs[Index].Context;
+		xredisClientUnlink(Request); xredisClientAppend(Client, Request, true); xredisRequestRef(Request);
+	}
+	if (xrtNetStreamSendRefs(Client->Stream, Refs, Count) == XNET_RESULT_OK) return Count;
+
+	/* Rejection accepts no references. Restore FIFO before the single-send
+	 * path retries the head, which can fit when the full batch cannot. */
+	*TryBatch = false;
+	while (Count != 0) {
+		xredisrequest* Request = Refs[--Count].Context;
+		xredisClientUnlink(Request); Request->Phase = XREDIS_R_PENDING;
+		Request->Next = Client->PendingHead;
+		if (Client->PendingHead != NULL) Client->PendingHead->Previous = Request; else Client->PendingTail = Request;
+		Client->PendingHead = Request; xredisRequestRelease(Request);
+	}
+	return 0;
+}
+#endif
+
 static void xredisClientPump(xredisclient* Client)
 {
 	if (Client->ReadyPromise != NULL) return;
@@ -1604,6 +1673,9 @@ static void xredisClientPump(xredisclient* Client)
 	if (Client->TLS != NULL) { xredisClientTlsPump(Client); return; }
 #endif
 	size_t Work = 0;
+#if defined(__linux__) && defined(XRT_FEATURE_NET_PORT_EPOLL)
+	bool TryBatch = Client->BatchTcp;
+#endif
 	for (; Work < Client->Config.WorkRequests && Client->PendingHead != NULL &&
 		Client->SentCount < Client->Config.MaxInFlight && !xredisClientClosing(Client) &&
 		xredisClientTransportOpen(Client); ++Work) {
@@ -1612,6 +1684,12 @@ static void xredisClientPump(xredisclient* Client)
 		if (Request->Transaction) {
 			if (Client->SentCount != 0) return;
 			xredisClientUnlink(Request); xredisClientAppend(Client, Request, true); xredisTransactionPump(Request); return;
+		}
+#endif
+#if defined(__linux__) && defined(XRT_FEATURE_NET_PORT_EPOLL)
+		if (TryBatch && Request->Next != NULL && Request->Next->Next != NULL && Request->Next->Next->Next != NULL) {
+			size_t Count = xredisClientSendBatch(Client, Client->Config.WorkRequests - Work, &TryBatch);
+			if (Count != 0) { Work += Count - 1; continue; }
 		}
 #endif
 		if (xrtAtomic32Load(&Request->Cancelled, XMEMORY_ACQUIRE) || xrtTimer() >= Request->Deadline) {

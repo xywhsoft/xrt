@@ -205,6 +205,44 @@ static void testClientQueueDeadline(void)
 	xrtFutureDestroy(Future); testClientClose(&Peer, Client);
 }
 
+static void testClientTcpBatch(void)
+{
+	enum { Requests = 19, Expired = 9, Cancelled = 10 };
+	redispeer Peer; redisPeerStart(&Peer); xredisclientconfig Config; xredisClientConfigInit(&Config);
+	Config.MaxInFlight = 12; Config.WorkRequests = 13;
+	Config.MaxCommandBytes = 96; Config.Stream.WriteLimit = 96;
+	Config.Stream.WriteHighWater = 96; Config.Stream.WriteLowWater = 32;
+	xredisclient* Client = testClientConnect(&Peer, &Config);
+	xfuture* Warm = testClientSubmit(Client, "PING", NULL, 5000);
+	testRequire(testClientResult(Warm)->Status == XREDIS_REQUEST_OK, "batch warmup"); xrtFutureDestroy(Warm);
+
+	testClientStall Stall = {0};
+	testRequire(xrtNetEnginePost(Peer.Engine, 0, testClientStallWorker, &Stall), "collect pending batch on one turn");
+	redisPeerWait(&Stall.Entered, 1);
+	xfuture* Futures[Requests];
+	for (size_t Index = 0; Index < Requests; ++Index) {
+		char Text[16]; snprintf(Text, sizeof(Text), "%zu", Index + 100);
+		Futures[Index] = testClientSubmit(Client, "ID", Text, Index == Expired ? 0 : XRT_WAIT_FOREVER);
+	}
+	testRequire(xrtFutureCancel(Futures[Cancelled]), "cancel before batch admission");
+	xrtAtomic32Store(&Stall.Release, 1, XMEMORY_RELEASE);
+	for (size_t Index = 0; Index < Requests; ++Index) {
+		const xredisrequestresult* Result = testClientResult(Futures[Index]);
+		if (Index == Expired || Index == Cancelled) {
+			xredisrequeststatus Status = Index == Expired ? XREDIS_REQUEST_TIMEOUT : XREDIS_REQUEST_CANCELLED;
+			testRequire(Result->Status == Status && Result->Delivery == XREDIS_NOT_SENT, "batch sent an abandoned request");
+		} else {
+			xredisreplyvalue Value;
+			testRequire(Result->Status == XREDIS_REQUEST_OK && Result->Delivery == XREDIS_REPLIED &&
+				xredisReplyGet(Result->Reply, 0, &Value) && Value.Integer == (int64)Index + 100,
+				"batch FIFO across write limit and work turns");
+		}
+		xrtFutureDestroy(Futures[Index]);
+	}
+	testRequire(xrtAtomic32Load(&Peer.Commands, XMEMORY_ACQUIRE) == Requests - 1, "batch peer command count");
+	testClientClose(&Peer, Client);
+}
+
 static void testClientSyncWorker(xnetworker* Worker, ptr Data)
 {
 	(void)Worker; redispeer* Peer = (redispeer*)Data; xbytesview Ping = XRT_BYTES_LITERAL("PING"); xfuture* Output = (xfuture*)(uintptr_t)1;
@@ -371,7 +409,23 @@ static void testClientWorkerOOM(void)
 	xfuture* Future = testClientSubmit(Client, "PING", NULL, XRT_WAIT_FOREVER);
 	const xredisrequestresult* Result = testClientResult(Future);
 	testRequire(Result->Status == XREDIS_REQUEST_MEMORY && Result->Reply == NULL, "worker/diagnostic OOM lost typed outcome");
+	xrtFutureDestroy(Future);
+	testClientStall Stall = {0};
+	testRequire(xrtNetEnginePost(Peer.Engine, 0, testClientStallWorker, &Stall), "stall quota worker before batch");
+	redisPeerWait(&Stall.Entered, 1);
+	xfuture* Futures[6];
+	for (size_t Index = 0; Index < 6; ++Index) Futures[Index] = testClientSubmit(Client, "PING", NULL, XRT_WAIT_FOREVER);
+	xrtAtomic32Store(&Stall.Release, 1, XMEMORY_RELEASE);
+	for (size_t Index = 0; Index < 6; ++Index) {
+		Result = testClientResult(Futures[Index]);
+		testRequire(Result->Status == XREDIS_REQUEST_MEMORY && Result->Delivery == XREDIS_NOT_SENT &&
+			Result->Reply == NULL, "batch allocation failure lost request or delivery certainty");
+		xrtFutureDestroy(Futures[Index]);
+	}
+	testRequire(xrtAtomic32Load(&Peer.Commands, XMEMORY_ACQUIRE) == 1, "failed batch reached the peer");
 	testRequire(xrtNetEnginePost(Peer.Engine, 0, testClientLeaveQuota, &Context), "worker quota exit post"); redisPeerWait(&Context.Stage, 2);
+	Future = testClientSubmit(Client, "PING", NULL, 5000);
+	testRequire(testClientResult(Future)->Status == XREDIS_REQUEST_OK, "client did not recover after batch allocation failure");
 	xrtFutureDestroy(Future); testClientClose(&Peer, Client);
 	xallocationbudgetinfo Info = {0}; Info.Size = sizeof(Info);
 	testRequire(xrtAllocationBudgetInfo(Context.Budget, &Info) && Info.LiveBytes == 0 && Info.Rejections != 0, "worker OOM scope leak/coverage");
@@ -492,7 +546,7 @@ static void testClientBatchedClose(void)
 int main(void)
 {
 	testClientBasic(); testClientTimeoutCancel(); testClientReplyReturnsCredit(); testClientFailures(); testClientAdmission();
-	testClientQueueDeadline(); testClientInvalid(); testClientThreads();
+	testClientQueueDeadline(); testClientTcpBatch(); testClientInvalid(); testClientThreads();
 	testClientAllocations(); testClientByteLimits();
 	testClientWorkerOOM(); testClientReentry();
 	testClientEdges();
