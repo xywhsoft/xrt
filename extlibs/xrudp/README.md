@@ -132,6 +132,8 @@ Changed 提供 PATH_CHANGED/PATH_FAILED，SessionState.Path 提供无秘密的�
 每秒 32 次未知地址验密拆为 DATA 等普通报文 24 次和认证 PATH 控制 8 次，业务洪峰不占用响应额度。
 模块 rudp_sent 提供有界发送记录、合法 ACK 校验、丢失事件与取消，固定分配后不再分配。
 模块 rudp_congestion 默认采用 NewReno。将 `Session.CongestionAlgorithm` 设为 `XRUDP_CC_CUBIC` 可在单个端点尝试 CUBIC，原始会话可直接设置同名字段。两种算法都使用两数据报突发上限的 pacing，并共享各流的在途预算。
+
+原生端点可配置 `SendBatch`，把一次会话轮询中已经通过节拍与拥塞检查的数据报一起交给 XRT。轮询结束即提交，临时背压按顺序重试已加密的剩余包。批量缓冲计入端点的 `MemoryLimit`。
 模块 rudp_receive 提供固定数据环/位图重组，不为乱序片段另行分配元数据。
 同包多个 STREAM 帧可整体预检和原子提交，连接累计偏移按各流最高值计费一次。
 ReceiveStop 已提供本地停止交付的基础状态：清除未读明文和位图，仍校验迟到 STREAM 的

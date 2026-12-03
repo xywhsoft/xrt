@@ -19,6 +19,7 @@ typedef struct stream_side {
 	stream_case* Test; unsigned int Index;
 	size_t Written, Read; unsigned int Changes, PeerCloses, Closes;
 	bool Fin, Eof, Acked, InChanged;
+	uint64_t BatchPackets;
 } stream_side;
 struct stream_case {
 	xnetengine* Engine; xrudpendpoint* Endpoint[2]; xrudppeer* Peer[2];
@@ -26,6 +27,7 @@ struct stream_case {
 	xatomic32 Ready, Dialed, Confirmed, Complete, PeerClosed, Closed, Failure;
 	unsigned char Private[2][32], Public[2][32], Input[2][NATIVE_BYTES];
 	unsigned int Mode; xnetfamily Family;
+	bool Batch;
 };
 static void require(stream_side* s, bool ok, const char* message)
 {
@@ -71,7 +73,9 @@ static void changed(xrudpendpoint* e, xrudppeer* p, uint32 events, void* context
 	s->InChanged = true; ++s->Changes;
 	if (events & (XRUDP_PEER_READ_READY | XRUDP_PEER_READ_EOF)) {
 		unsigned char output[73];
-		for (size_t step=0;step<16;++step) {
+		/* Read notifications are edges. Drain the larger batch fixture's
+		 * receive ring as well as the legacy small-ring configuration. */
+		for (size_t step=0; step<=NATIVE_BYTES/sizeof(output)+1; ++step) {
 			size_t count; xrudpresult r = xrtRudpPeerRead(p,output,sizeof(output),&count);
 			if (r==XRUDP_CLOSED && xrtRudpEndpointState(e)!=XRUDP_ENDPOINT_OPEN) break; /* Cross-thread cancel. */
 			require(s,r==XRUDP_OK || r==XRUDP_DONE || r==XRUDP_BACKPRESSURE,"read failed");
@@ -99,7 +103,15 @@ static void changed(xrudpendpoint* e, xrudppeer* p, uint32 events, void* context
 		require(s,xrtRudpPeerSessionState(p,&state)==XRUDP_OK && state.Transmit.PendingBytes==0 && state.Transmit.FinAcknowledged,
 			"write completion was not fully acknowledged"); s->Acked=true;
 	}
-	if (s->Acked && s->Eof) (void)xrtAtomic32FetchOr(&t->Complete,1u<<s->Index,XMEMORY_RELEASE);
+	if (s->Acked && s->Eof) {
+		if (t->Batch && s->BatchPackets == 0) {
+			xrudpendpointinfo info;
+			bool ok=xrtRudpEndpointInfo(e,&info)==XRUDP_OK;
+			require(s,ok,"batch counters unavailable");
+			if (ok) s->BatchPackets=info.BatchedPackets;
+		}
+		(void)xrtAtomic32FetchOr(&t->Complete,1u<<s->Index,XMEMORY_RELEASE);
+	}
 	s->InChanged=false;
 }
 static void peer_closed(xrudpendpoint* e, xrudppeer* p, xrudpresult reason, void* context)
@@ -127,6 +139,11 @@ static void bind_one(xnetworker* worker, ptr context)
 	cfg.Session.Local.StreamCredit=512; cfg.Session.Local.ConnectionCredit=512;
 	cfg.Session.Local.DatagramSize=512; cfg.Session.Local.MaxAckDelayUs=1000;
 	cfg.Session.InitialRttUs=10000; cfg.Session.KeyUpdatePackets=16;
+	if (t->Batch) {
+		cfg.SendBatch=XRUDP_SESSION_POLL_BURST;
+		cfg.Session.ReceiveCapacity=cfg.Session.TransmitCapacity=16384;
+		cfg.Session.Local.StreamCredit=cfg.Session.Local.ConnectionCredit=16384;
+	}
 	xnetaddr local; require(s,xrtNetAddrLoopback(&local,t->Family,0),"loopback failed");
 	xrudpendpointevents events={opened,confirmed,peer_closed,closed,changed,NULL};
 	/* Handshake admission must budget the future session, not just the small
@@ -149,9 +166,9 @@ static void dial(xnetworker* worker, ptr context)
 	require(s,xrtRudpPeerSessionState(t->Peer[1],&state)==XRUDP_BACKPRESSURE,"pre-confirmation data snapshot exposed");
 	(void)xrtAtomic32FetchOr(&t->Dialed,1,XMEMORY_RELEASE);
 }
-static int run(xnetfamily family, unsigned int mode)
+static int run(xnetfamily family, unsigned int mode, bool batch)
 {
-	stream_case t; memset(&t,0,sizeof(t)); t.Mode=mode; t.Family=family;
+	stream_case t; memset(&t,0,sizeof(t)); t.Mode=mode; t.Family=family; t.Batch=batch;
 	xrtAtomic32Init(&t.Ready,0); xrtAtomic32Init(&t.Dialed,0); xrtAtomic32Init(&t.Confirmed,0); xrtAtomic32Init(&t.Complete,0);
 	xrtAtomic32Init(&t.PeerClosed,0); xrtAtomic32Init(&t.Closed,0); xrtAtomic32Init(&t.Failure,0);
 	for (size_t i=0;i<2;++i) {
@@ -166,6 +183,7 @@ static int run(xnetfamily family, unsigned int mode)
 	CHECK(wait_for(&t,&t.Ready,3)); CHECK(xrtNetEnginePost(t.Engine,1,dial,&t)); CHECK(wait_for(&t,&t.Dialed,1));
 	if (mode==0) {
 		CHECK(wait_for(&t,&t.Complete,3));
+		if (batch) CHECK(t.Side[0].BatchPackets>=2 && t.Side[1].BatchPackets>=2);
 		unsigned char byte=0; size_t n=42;
 		CHECK(xrtRudpPeerWrite(t.Peer[0],&byte,1,&n)==XRUDP_ARGUMENT && n==0); /* Wrong owner. */
 	} else if (mode==1) CHECK(wait_for(&t,&t.PeerClosed,3));
@@ -182,16 +200,17 @@ static int run(xnetfamily family, unsigned int mode)
 		}
 		xrtRudpPeerDestroy(t.Peer[i]); xrtRudpEndpointDestroy(t.Endpoint[i]);
 	}
-	printf("xrudp native byte stream: backend=%d family=%d mode=%u passed\n",(int)TEST_RUDP_BACKEND,(int)family,mode); return 0;
+	printf("xrudp native byte stream: backend=%d family=%d mode=%u batch=%u passed\n",(int)TEST_RUDP_BACKEND,(int)family,mode,(unsigned)batch); return 0;
 }
 int main(void)
 {
 #ifdef TEST_NATIVE_STREAM_MEMORY
-	CHECK(run(XNET_FAMILY_IPV4,0)==0); /* Warm global crypto/network facilities. */
+	CHECK(run(XNET_FAMILY_IPV4,0,false)==0); /* Warm global crypto/network facilities. */
 	xmemdebugsnapshot before,after; xrtMemDebugSnapshot(&before);
 #endif
-	CHECK(run(XNET_FAMILY_IPV4,0)==0); CHECK(run(XNET_FAMILY_IPV6,0)==0);
-	CHECK(run(XNET_FAMILY_IPV4,1)==0); CHECK(run(XNET_FAMILY_IPV4,2)==0);
+	CHECK(run(XNET_FAMILY_IPV4,0,false)==0); CHECK(run(XNET_FAMILY_IPV6,0,false)==0);
+	CHECK(run(XNET_FAMILY_IPV4,1,false)==0); CHECK(run(XNET_FAMILY_IPV4,2,false)==0);
+	CHECK(run(XNET_FAMILY_IPV4,0,true)==0); CHECK(run(XNET_FAMILY_IPV6,0,true)==0);
 #ifdef TEST_NATIVE_STREAM_MEMORY
 	xrtClearError(); xrtMemDebugSnapshot(&after);
 	CHECK(before.LiveCount==after.LiveCount && before.LiveBytes==after.LiveBytes);

@@ -4848,6 +4848,9 @@ typedef struct xrudpendpointconfig {
      * rudp_endpoint_future module. Reserved within MemoryLimit at Bind. */
     uint32_t AsyncOperations;
     size_t AsyncBytes;
+	/* Optional UDP sends grouped within one Session poll. 0 = immediate;
+	 * 2..XRUDP_SESSION_POLL_BURST = bounded batch, reserved in MemoryLimit. */
+	uint32_t SendBatch;
 } xrudpendpointconfig;
 
 typedef struct xrudpconnectconfig {
@@ -4866,6 +4869,7 @@ typedef struct xrudpendpointinfo {
 	uint64_t DiscoveryStarted, DiscoverySucceeded, DiscoveryFailed, DiscoveryBackpressure;
 	uint32_t Punches; /* Includes completed bursts waiting for their callback. */
 	uint64_t PunchStarted, PunchCompleted, PunchFailed, PunchBackpressure;
+	uint64_t SendBatches, BatchedPackets; /* Native submissions accepting multiple packets. */
 } xrudpendpointinfo;
 
 XRT_EXTERN_C_BEGIN

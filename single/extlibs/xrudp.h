@@ -2271,6 +2271,9 @@ typedef struct xrudpendpointconfig {
      * rudp_endpoint_future module. Reserved within MemoryLimit at Bind. */
     uint32_t AsyncOperations;
     size_t AsyncBytes;
+	/* Optional UDP sends grouped within one Session poll. 0 = immediate;
+	 * 2..XRUDP_SESSION_POLL_BURST = bounded batch, reserved in MemoryLimit. */
+	uint32_t SendBatch;
 } xrudpendpointconfig;
 
 typedef struct xrudpconnectconfig {
@@ -2289,6 +2292,7 @@ typedef struct xrudpendpointinfo {
 	uint64_t DiscoveryStarted, DiscoverySucceeded, DiscoveryFailed, DiscoveryBackpressure;
 	uint32_t Punches; /* Includes completed bursts waiting for their callback. */
 	uint64_t PunchStarted, PunchCompleted, PunchFailed, PunchBackpressure;
+	uint64_t SendBatches, BatchedPackets; /* Native submissions accepting multiple packets. */
 } xrudpendpointinfo;
 
 XRT_EXTERN_C_BEGIN
@@ -8383,6 +8387,12 @@ typedef struct xrudp__check {
 	bool Started;
 } xrudp__check;
 
+typedef struct xrudp__senditem {
+	xnetaddr Remote;
+	size_t Size;
+	unsigned char Packet[XRUDP_PACKET_MAX];
+} xrudp__senditem;
+
 struct xrudpendpoint {
 	xatomic32 References, State;
 	xatomic64 Reserved;
@@ -8397,6 +8407,9 @@ struct xrudpendpoint {
 	double Epoch;
 	uint32_t RateCount, Peers, HalfOpen, ServiceCursor, WaitingPeers;
 	bool UdpClosed, CloseNotified;
+	xrudp__senditem* SendBatch;
+	uint32_t SendBatchHead, SendBatchCount;
+	bool CollectingSends;
 	xrudpresult CloseReason;
 	xerror* LocalError;
 	xrudp__asyncstate* Async;
@@ -8584,8 +8597,53 @@ static bool xrudp__endpoint_rate(xrudpendpoint* e, const xrudpaddress* address, 
 	if (r->Count >= e->Config.AddressHandshakesPerSecond) return false;
 	++r->Count; ++e->RateCount; return true;
 }
+static xnetresult xrudp__endpoint_flush_sends(xrudpendpoint* e)
+{
+	if (e->SendBatchCount == 0) return XNET_RESULT_OK;
+	if (xrtRudpEndpointState(e) != XRUDP_ENDPOINT_OPEN) return XNET_RESULT_CLOSED;
+	xnetdgramsend batch[XRUDP_SESSION_POLL_BURST];
+	uint32_t capacity = e->Config.SendBatch;
+	for (uint32_t i = 0; i < e->SendBatchCount; ++i) {
+		const xrudp__senditem* item = &e->SendBatch[(e->SendBatchHead + i) % capacity];
+		batch[i].Remote = &item->Remote; batch[i].Data = item->Packet; batch[i].Size = item->Size;
+	}
+	size_t accepted = 0;
+	xnetresult result = xrtNetUdpSendBatch(e->Udp, batch, e->SendBatchCount, &accepted);
+	/* Only the accepted prefix was copied into XRT. Keep the sealed suffix
+	 * in order for the next capacity turn, with the original packet numbers. */
+	e->SendBatchHead = (e->SendBatchHead + (uint32_t)accepted) % capacity;
+	e->SendBatchCount -= (uint32_t)accepted;
+	e->Stats.Sent += accepted;
+	if (accepted > 1) { ++e->Stats.SendBatches; e->Stats.BatchedPackets += accepted; }
+	if (e->SendBatchCount == 0) return XNET_RESULT_OK;
+	if (result == XNET_RESULT_ERROR) {
+		const xerror* error = xrtGetError();
+		if (error != NULL && xrtErrorKind(error) == XERR_MEMORY) {
+			++e->Stats.CapacityDropped;
+			return XNET_RESULT_AGAIN;
+		}
+		/* The session has handed over these datagrams. A terminal native
+		 * admission failure must close the endpoint and settle its peers. */
+		++e->Stats.IoErrors; e->LocalError = xrtErrorRef(error);
+		(void)xrtRudpEndpointClose(e);
+		return result;
+	}
+	return result == XNET_RESULT_OK ? XNET_RESULT_AGAIN : result;
+}
+
 static xnetresult xrudp__endpoint_send(xrudpendpoint* e, const xnetaddr* address, const void* data, size_t size)
 {
+	if (e->CollectingSends) {
+		uint32_t capacity = e->Config.SendBatch;
+		if (e->SendBatchCount == capacity) return XNET_RESULT_AGAIN;
+		if (size > XRUDP_PACKET_MAX) return XNET_RESULT_ERROR;
+		xrudp__senditem* item = &e->SendBatch[(e->SendBatchHead + e->SendBatchCount) % capacity];
+		item->Remote = *address; item->Size = size;
+		memcpy(item->Packet, data, size); ++e->SendBatchCount;
+		return XNET_RESULT_OK;
+	}
+	xnetresult pending = xrudp__endpoint_flush_sends(e);
+	if (pending != XNET_RESULT_OK) return pending;
 	xnetresult result = xrtNetUdpSendTo(e->Udp, address, data, size);
 	if (result == XNET_RESULT_OK) ++e->Stats.Sent;
 	else if (result != XNET_RESULT_AGAIN && xrtRudpEndpointState(e) == XRUDP_ENDPOINT_OPEN) {
@@ -9033,7 +9091,13 @@ static void xrudp__peer_pump(xrudppeer* p, uint64_t now)
 	}
 	if (xrtRudpPeerState(p) == XRUDP_PEER_CONFIRMED) {
 		if (now >= p->SessionPoll) {
+			xnetresult pending = xrudp__endpoint_flush_sends(e);
+			if (xrtRudpEndpointState(e) != XRUDP_ENDPOINT_OPEN) return;
+			e->CollectingSends = e->SendBatch != NULL && pending == XNET_RESULT_OK;
 			xrudpresult result = xrtRudpSessionPoll(p->Session, now, &p->SessionPoll);
+			e->CollectingSends = false;
+			(void)xrudp__endpoint_flush_sends(e);
+			if (xrtRudpEndpointState(e) != XRUDP_ENDPOINT_OPEN || xrtRudpPeerState(p) == XRUDP_PEER_CLOSED) return;
 			if (result != XRUDP_OK) { xrudp__peer_close(p, result); return; }
 			xrudp__peer_capture(p);
 		}
@@ -9057,7 +9121,8 @@ static void xrudp__endpoint_timer(xnetworker* worker, uint64 id, xnetresult resu
 {
 	xrudpendpoint* e = (xrudpendpoint*)context; (void)worker;
 	if (e->Timer == id) { e->Timer = 0; e->TimerDue = 0; }
-	if (result == XNET_RESULT_OK && xrtRudpEndpointState(e) == XRUDP_ENDPOINT_OPEN) {
+	if (result == XNET_RESULT_OK && xrtRudpEndpointState(e) == XRUDP_ENDPOINT_OPEN &&
+		xrudp__endpoint_flush_sends(e) != XNET_RESULT_ERROR && xrtRudpEndpointState(e) == XRUDP_ENDPOINT_OPEN) {
 		uint64_t now = xrudp__endpoint_now(e);
 		/* A tiny auxiliary class must not repeatedly steal the only shared
 		 * queue slot, nor wait forever behind continuous peer output. Alternate
@@ -9084,8 +9149,9 @@ static void xrudp__endpoint_timer(xnetworker* worker, uint64 id, xnetresult resu
 }
 static void xrudp__endpoint_schedule(xrudpendpoint* e)
 {
-	if ((e->Peers == 0 && e->DiscoveryCount == 0 && e->PunchCount == 0 && !e->Check.State.Active) || xrtRudpEndpointState(e) != XRUDP_ENDPOINT_OPEN) return;
-	uint64_t now = xrudp__endpoint_now(e), due = UINT64_MAX;
+	if ((e->Peers == 0 && e->DiscoveryCount == 0 && e->PunchCount == 0 && !e->Check.State.Active &&
+		e->SendBatchCount == 0) || xrtRudpEndpointState(e) != XRUDP_ENDPOINT_OPEN) return;
+	uint64_t now = xrudp__endpoint_now(e), due = e->SendBatchCount != 0 ? now : UINT64_MAX;
 	if(e->Check.State.Active && e->Check.Next<due)due=e->Check.Next;
 	uint64_t asyncDue = xrudp__async_due(e); if (asyncDue < due) due = asyncDue;
 	for(uint32_t i=0;i<XRUDP_ENDPOINT_DISCOVERIES_MAX;++i)if(e->Discoveries[i].Used) {
@@ -9274,11 +9340,13 @@ xrudpresult xrtRudpEndpointBind(xnetworker* worker, const xnetaddr* local,
 		(config->Listen && config->PeerPublic == NULL && config->Trust == NULL) || config->MaxPeers == 0 || config->MaxPeers > XRUDP_ENDPOINT_PEERS_MAX ||
 		(config->ConnectivityChecks && (config->PeerPublic==NULL || config->ApplicationContext==NULL)) ||
 		config->ConnectivityTimeoutMs>10000 ||
+		config->SendBatch == 1 || config->SendBatch > XRUDP_SESSION_POLL_BURST ||
 		config->MaxHalfOpen == 0 || config->MaxHalfOpen > config->MaxPeers || config->HandshakesPerSecond == 0 || config->HandshakesPerSecond > 65536 ||
 		config->AddressHandshakesPerSecond == 0 || config->AddressHandshakesPerSecond > config->HandshakesPerSecond ||
 		config->MemoryLimit > 1024u * 1024u * 1024u || (config->HandshakeTimeoutUs != 0 && (config->HandshakeTimeoutUs < 1000000 || config->HandshakeTimeoutUs > XRUDP_HANDSHAKE_MAX_TIMEOUT_US)) ||
 		xrtRudpSessionAllocationSize(&session, &sessionBytes) != XRUDP_OK) return XRUDP_ARGUMENT;
-	size_t size = sizeof(xrudpendpoint) + config->MaxPeers * sizeof(xrudppeer*);
+	size_t slotsEnd = sizeof(xrudpendpoint) + config->MaxPeers * sizeof(xrudppeer*);
+	size_t size = slotsEnd + config->SendBatch * sizeof(xrudp__senditem);
 	size_t runtime = xrtRudpHandshakeAllocationSize() + sessionBytes - xrtRudpCipherAllocationSize();
 	size_t asyncBytes = xrudp__async_budget(config);
 	if (asyncBytes == SIZE_MAX || config->MemoryLimit < size + sizeof(xrudppeer) + runtime + asyncBytes) return XRUDP_ARGUMENT;
@@ -9286,6 +9354,7 @@ xrudpresult xrtRudpEndpointBind(xnetworker* worker, const xnetaddr* local,
 	if (e == NULL) return XRUDP_NO_MEMORY;
 	memset(e, 0, size); e->Allocation = size; e->Worker = worker; e->Engine = xrtNetWorkerEngine(worker);
 	e->Config = *config; e->Config.Session = session; e->PeerRuntime = runtime;
+	if (config->SendBatch != 0) e->SendBatch = (xrudp__senditem*)((unsigned char*)e + slotsEnd);
 	e->Context = context; e->Epoch = xrtTimer(); e->RateSecond = UINT64_MAX;
 	if (events != NULL) e->Events = *events;
 	xrtAtomic32Init(&e->References, 2); xrtAtomic32Init(&e->State, XRUDP_ENDPOINT_OPENING); xrtAtomic64Init(&e->Reserved, size + asyncBytes);
