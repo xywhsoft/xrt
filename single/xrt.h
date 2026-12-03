@@ -1014,6 +1014,19 @@
 #ifndef XRT_FEATURE_JSON_READ
 #define XRT_FEATURE_JSON_READ
 #endif
+#ifndef XRT_MODULE_JSON_SCAN
+#define XRT_MODULE_JSON_SCAN
+#endif
+#ifndef XRT_MODULE_VALUE_CONTAINER
+#define XRT_MODULE_VALUE_CONTAINER
+#endif
+#endif
+
+/* json_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_JSON_SCAN)
+#ifndef XRT_FEATURE_JSON_SCAN
+#define XRT_FEATURE_JSON_SCAN
+#endif
 #ifndef XRT_MODULE_JSON_CORE
 #define XRT_MODULE_JSON_CORE
 #endif
@@ -1028,9 +1041,6 @@
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE
-#endif
-#ifndef XRT_MODULE_VALUE_CONTAINER
-#define XRT_MODULE_VALUE_CONTAINER
 #endif
 #endif
 
@@ -14216,12 +14226,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_VALUE_CONTAINER)
-
-
-
-
-/* 通用迭代键区分数组索引、稀疏整数键、对象字符串键和无键集合。 */
+/* 事件与迭代共享键的表示；类型本身不要求启用 Value 容器。 */
 typedef enum xvaluekeytype {
 	XVALUE_KEY_NONE = 0,
 	XVALUE_KEY_INDEX,
@@ -14231,7 +14236,7 @@ typedef enum xvaluekeytype {
 
 
 
-/* 迭代键只在下一次推进或迭代结束前有效。 */
+/* 字符串键的借用范围由提供键的 API 定义。 */
 typedef struct xvaluekey {
 	xvaluekeytype Type;
 	union {
@@ -14240,6 +14245,11 @@ typedef struct xvaluekey {
 		xstrview String;
 	};
 } xvaluekey;
+
+
+
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+
 
 
 
@@ -39683,7 +39693,7 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_JSON requires XRT_FEATURE_JSON_FILE"
 #endif
 
-#if (defined(XRT_FEATURE_JSON_READ) || defined(XRT_FEATURE_JSON_WRITE)) && \
+#if (defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_JSON_WRITE)) && \
 	!defined(XRT_FEATURE_JSON_CORE)
 	#error "JSON read and write features require XRT_FEATURE_JSON_CORE"
 #endif
@@ -39697,24 +39707,25 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_JSON_WRITE requires XRT_FEATURE_JSON_ESCAPE"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_VALUE_CONTAINER)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_VALUE_CONTAINER"
+#if defined(XRT_FEATURE_JSON_READ) && \
+	(!defined(XRT_FEATURE_JSON_SCAN) || !defined(XRT_FEATURE_VALUE_CONTAINER))
+	#error "XRT_FEATURE_JSON_READ requires JSON_SCAN and VALUE_CONTAINER"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_BUFFER)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_BUFFER"
+#if defined(XRT_FEATURE_JSON_SCAN) && !defined(XRT_FEATURE_BUFFER)
+	#error "XRT_FEATURE_JSON_SCAN requires XRT_FEATURE_BUFFER"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_NUMBER_INTEGER)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_NUMBER_INTEGER"
+#if defined(XRT_FEATURE_JSON_SCAN) && !defined(XRT_FEATURE_NUMBER_INTEGER)
+	#error "XRT_FEATURE_JSON_SCAN requires XRT_FEATURE_NUMBER_INTEGER"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_NUMBER_FLOAT)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_NUMBER_FLOAT"
+#if defined(XRT_FEATURE_JSON_SCAN) && !defined(XRT_FEATURE_NUMBER_FLOAT)
+	#error "XRT_FEATURE_JSON_SCAN requires XRT_FEATURE_NUMBER_FLOAT"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_UNICODE)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_UNICODE"
+#if defined(XRT_FEATURE_JSON_SCAN) && !defined(XRT_FEATURE_UNICODE)
+	#error "XRT_FEATURE_JSON_SCAN requires XRT_FEATURE_UNICODE"
 #endif
 
 #if defined(XRT_FEATURE_JSON_WRITE) && !defined(XRT_FEATURE_VALUE_CONTAINER)
@@ -39748,7 +39759,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_JSON_READ) || \
+#if defined(XRT_FEATURE_JSON_SCAN) || \
 	defined(XRT_FEATURE_JSON_WRITE) || \
 	defined(XRT_FEATURE_JSON_ESCAPE)
 
@@ -39802,7 +39813,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_JSON_READ)
+#if defined(XRT_FEATURE_JSON_SCAN)
 
 /* 非标准读取能力默认全部关闭，只能由调用方逐项开启。 */
 typedef enum xjsonreadflag {
@@ -39948,6 +39959,7 @@ XRT_API void xrtJsonReadConfigInit(xjsonreadconfig* pConfig);
 
 
 
+#if defined(XRT_FEATURE_JSON_READ)
 /* 使用默认严格配置解析一个完整 JSON 文本。 */
 XRT_API xvalue* xrtJsonParse(xstrview Text);
 
@@ -39958,6 +39970,7 @@ XRT_API xvalue* xrtJsonRead(
 	xstrview Text,
 	const xjsonreadconfig* pConfig
 );
+#endif
 
 
 
@@ -64393,7 +64406,7 @@ typedef struct xslotentry {
 /* ========================================================================== */
 
 #if defined(XRT_FEATURE_JSON_CORE) || \
-	defined(XRT_FEATURE_JSON_READ) || \
+	defined(XRT_FEATURE_JSON_SCAN) || \
 	defined(XRT_FEATURE_JSON_WRITE) || \
 	defined(XRT_FEATURE_JSON_FILE) || \
 	defined(XRT_FEATURE_XLON_CORE) || \
@@ -64464,7 +64477,7 @@ bool __xrtTextValueFileWriteAll(
 
 
 
-#if defined(XRT_FEATURE_JSON_READ) || defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_XLON_READ)
 
 /* 文本值读取器支持严格 JSON，以及由 XLON 显式开启的类型标签。 */
 typedef enum xtextvaluedialect {
@@ -64820,11 +64833,13 @@ void __xrtJsonError(
 
 
 
-#if defined(XRT_FEATURE_JSON_READ)
+#if defined(XRT_FEATURE_JSON_SCAN)
 
 /* 验证读取配置已初始化且字段值完整有效。 */
 bool __xrtJsonReadConfigValid(const xjsonreadconfig* pConfig);
+#endif
 
+#if defined(XRT_FEATURE_JSON_READ)
 /* 逐行适配器共享 DOM/验证路径；验证成功返回可释放的 null 单例。 */
 xvalue* __xrtJsonReadBudget(
 	xstrview Text,
@@ -303609,14 +303624,14 @@ XRT_API bool xrtJsonQuoteWrite(
 /* source: src/data/text_value_read.c */
 /* ========================================================================== */
 
-#if defined(XRT_FEATURE_JSON_READ) || \
+#if defined(XRT_FEATURE_JSON_SCAN) || \
 	defined(XRT_FEATURE_XLON_READ)
 
 #include <math.h>
 
 
 
-#if defined(XRT_FEATURE_JSON_READ) || defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_XLON_READ)
 
 /* 单次解析持有显式长度游标、资源预算和两个互不覆盖的反转义缓冲。 */
 typedef struct xtextvalueparser {
@@ -305052,12 +305067,13 @@ xtextvaluevisitresult __xrtTextValueRead(
 /* source: src/data/json_read.c */
 /* ========================================================================== */
 
+#if defined(XRT_FEATURE_JSON_SCAN)
+
+
+
+#if defined(XRT_FEATURE_JSON_SCAN)
+
 #if defined(XRT_FEATURE_JSON_READ)
-
-
-
-#if defined(XRT_FEATURE_JSON_READ)
-
 /* DOM 栈帧借用已挂入父容器的值，只拥有 KEEP 策略丢弃的临时子树。 */
 typedef struct xjsondomframe {
 	xvalue* Value;
@@ -305072,6 +305088,7 @@ typedef struct xjsondombuilder {
 	xvalue* Root;
 	xjsondomframe Frames[XRT_VALUE_DEPTH_MAX];
 } xjsondombuilder;
+#endif
 
 
 
@@ -305199,6 +305216,7 @@ static xtextvaluereadconfig __xrtJsonReadTextConfig(
 
 
 
+#if defined(XRT_FEATURE_JSON_READ)
 /* 返回 DOM 事件应挂入的父容器。 */
 static xvalue* __xrtJsonDomParent(
 	xjsondombuilder* pBuilder,
@@ -305412,6 +305430,7 @@ static void __xrtJsonDomCleanup(xjsondombuilder* pBuilder)
 	xrtValueRelease(pBuilder->Root);
 	pBuilder->Root = NULL;
 }
+#endif
 
 
 
@@ -305548,6 +305567,7 @@ XRT_API void xrtJsonReadConfigInit(xjsonreadconfig* pConfig)
 
 
 
+#if defined(XRT_FEATURE_JSON_READ)
 /* 使用高级配置解析完整 JSON 文本。 */
 xvalue* __xrtJsonReadBudget(
 	xstrview Text,
@@ -305603,6 +305623,7 @@ XRT_API xvalue* xrtJsonParse(xstrview Text)
 	xrtJsonReadConfigInit(&Config);
 	return xrtJsonRead(Text, &Config);
 }
+#endif
 
 
 

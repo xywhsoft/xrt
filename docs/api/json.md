@@ -405,12 +405,13 @@ typedef bool (*xjsonwriteproc)(xbytesview Data, ptr pUserData);
 | 能力 | 公开选择宏 | 实现宏 | 主要依赖 |
 |---|---|---|---|
 | 公共错误与位置 | `XRT_MODULE_JSON_CORE` | `XRT_FEATURE_JSON_CORE` | `core` |
-| 校验、事件访问、DOM 解析 | `XRT_MODULE_JSON_READ` | `XRT_FEATURE_JSON_READ` | `json_core`, `buffer`, `number`, `unicode`, `value_container` |
+| 校验与事件访问 | `XRT_MODULE_JSON_SCAN` | `XRT_FEATURE_JSON_SCAN` | `json_core`, `buffer`, `number_integer`, `number_float`, `unicode` |
+| DOM 解析与校验 | `XRT_MODULE_JSON_READ` | `XRT_FEATURE_JSON_READ` | `json_scan`, `value_container` |
 | DOM 与增量写出 | `XRT_MODULE_JSON_WRITE` | `XRT_FEATURE_JSON_WRITE` | `json_core`, `buffer`, `number`, `unicode`, `value_container` |
 | JSON 文件读写 | `XRT_MODULE_JSON_FILE` | `XRT_FEATURE_JSON_FILE` | `json_read`, `json_write`, `file_whole` |
 | 完整 JSON | `XRT_MODULE_JSON` | `XRT_FEATURE_JSON` | `json_file` |
 
-只需要验证或访问事件时选择 `XRT_MODULE_JSON_READ`，只需要生成响应正文时选择 `XRT_MODULE_JSON_WRITE`。完整模块不会成为 HTTP 协议层的强制依赖；HTTP 调用方可以直接发送已有 JSON 字节，也可以按需使用这里的构建器。
+验证或访问事件时可选择 `XRT_MODULE_JSON_SCAN`，生成响应正文可选择 `XRT_MODULE_JSON_WRITE`。HTTP 调用方可以直接发送已有 JSON 字节，也可以按需使用这里的构建器。
 
 ## 稳定契约
 

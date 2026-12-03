@@ -3,8 +3,9 @@
 
 
 
-#if defined(XRT_FEATURE_JSON_READ)
+#if defined(XRT_FEATURE_JSON_SCAN)
 
+#if defined(XRT_FEATURE_JSON_READ)
 /* DOM 栈帧借用已挂入父容器的值，只拥有 KEEP 策略丢弃的临时子树。 */
 typedef struct xjsondomframe {
 	xvalue* Value;
@@ -19,6 +20,7 @@ typedef struct xjsondombuilder {
 	xvalue* Root;
 	xjsondomframe Frames[XRT_VALUE_DEPTH_MAX];
 } xjsondombuilder;
+#endif
 
 
 
@@ -146,6 +148,7 @@ static xtextvaluereadconfig __xrtJsonReadTextConfig(
 
 
 
+#if defined(XRT_FEATURE_JSON_READ)
 /* 返回 DOM 事件应挂入的父容器。 */
 static xvalue* __xrtJsonDomParent(
 	xjsondombuilder* pBuilder,
@@ -359,6 +362,7 @@ static void __xrtJsonDomCleanup(xjsondombuilder* pBuilder)
 	xrtValueRelease(pBuilder->Root);
 	pBuilder->Root = NULL;
 }
+#endif
 
 
 
@@ -495,6 +499,7 @@ XRT_API void xrtJsonReadConfigInit(xjsonreadconfig* pConfig)
 
 
 
+#if defined(XRT_FEATURE_JSON_READ)
 /* 使用高级配置解析完整 JSON 文本。 */
 xvalue* __xrtJsonReadBudget(
 	xstrview Text,
@@ -550,6 +555,7 @@ XRT_API xvalue* xrtJsonParse(xstrview Text)
 	xrtJsonReadConfigInit(&Config);
 	return xrtJsonRead(Text, &Config);
 }
+#endif
 
 
 

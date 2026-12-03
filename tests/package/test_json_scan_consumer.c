@@ -1,4 +1,4 @@
-#define XRT_MODULE_JSON_READ
+#define XRT_MODULE_JSON_SCAN
 #include <xrt.h>
 #include <string.h>
 
@@ -15,7 +15,7 @@ static xjsonvisitaction consumeScan(const xjsonscanevent* Event, ptr User)
 }
 
 /* Run as an ordinary public consumer and separately link this same source
- * against the independently produced static/shared JSON-read package. */
+ * against an independently produced static/shared package. */
 int main(void)
 {
 	xjsonreadconfig Config; xrtJsonReadConfigInit(&Config); scanconsumer Count = {0};

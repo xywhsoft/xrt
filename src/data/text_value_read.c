@@ -4,7 +4,7 @@
 
 
 
-#if defined(XRT_FEATURE_JSON_READ) || defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_XLON_READ)
 
 /* 单次解析持有显式长度游标、资源预算和两个互不覆盖的反转义缓冲。 */
 typedef struct xtextvalueparser {

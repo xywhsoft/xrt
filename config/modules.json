@@ -13908,16 +13908,15 @@
 			]
 		},
 		{
-			"name": "json_read",
+			"name": "json_scan",
 			"state": "implemented",
-			"feature": "XRT_FEATURE_JSON_READ",
+			"feature": "XRT_FEATURE_JSON_SCAN",
 			"depends": [
 				"json_core",
 				"buffer",
 				"number_integer",
 				"number_float",
-				"unicode",
-				"value_container"
+				"unicode"
 			],
 			"public_headers": [],
 			"internal_headers": [
@@ -13928,20 +13927,41 @@
 				"src/data/json_read.c"
 			],
 			"tests": [
-				"tests/json/test_json_read.c",
-				"tests/json/test_json_read_oom.c",
 				"tests/json/test_json_scan.c",
 				"tests/json/test_json_header.c",
 				"tests/package/test_json_scan_consumer.c"
 			],
 			"single_tests": [
-				"tests/single/test_single_json_read.c",
 				"tests/single/test_single_json_scan.c"
 			],
 			"examples": [],
 			"benchmarks": [
 				"dev/bench/json/bench_json_scan.c"
 			],
+			"docs": [
+				"docs/api/json.md",
+				"docs/design/json-xlon.md"
+			]
+		},
+		{
+			"name": "json_read",
+			"state": "implemented",
+			"feature": "XRT_FEATURE_JSON_READ",
+			"depends": [
+				"json_scan",
+				"value_container"
+			],
+			"public_headers": [],
+			"internal_headers": [],
+			"sources": [],
+			"tests": [
+				"tests/json/test_json_read.c",
+				"tests/json/test_json_read_oom.c"
+			],
+			"single_tests": [
+				"tests/single/test_single_json_read.c"
+			],
+			"examples": [],
 			"docs": [
 				"docs/api/json.md",
 				"docs/design/json-xlon.md"

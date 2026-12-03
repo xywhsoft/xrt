@@ -961,6 +961,19 @@
 #ifndef XRT_FEATURE_JSON_READ
 #define XRT_FEATURE_JSON_READ
 #endif
+#ifndef XRT_MODULE_JSON_SCAN
+#define XRT_MODULE_JSON_SCAN
+#endif
+#ifndef XRT_MODULE_VALUE_CONTAINER
+#define XRT_MODULE_VALUE_CONTAINER
+#endif
+#endif
+
+/* json_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_JSON_SCAN)
+#ifndef XRT_FEATURE_JSON_SCAN
+#define XRT_FEATURE_JSON_SCAN
+#endif
 #ifndef XRT_MODULE_JSON_CORE
 #define XRT_MODULE_JSON_CORE
 #endif
@@ -975,9 +988,6 @@
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE
-#endif
-#ifndef XRT_MODULE_VALUE_CONTAINER
-#define XRT_MODULE_VALUE_CONTAINER
 #endif
 #endif
 

@@ -582,15 +582,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_VALUE_CONTAINER)
-
-#include <xrt/array.h>
-#include <xrt/map.h>
-#include <xrt/set.h>
-
-
-
-/* 通用迭代键区分数组索引、稀疏整数键、对象字符串键和无键集合。 */
+/* 事件与迭代共享键的表示；类型本身不要求启用 Value 容器。 */
 typedef enum xvaluekeytype {
 	XVALUE_KEY_NONE = 0,
 	XVALUE_KEY_INDEX,
@@ -600,7 +592,7 @@ typedef enum xvaluekeytype {
 
 
 
-/* 迭代键只在下一次推进或迭代结束前有效。 */
+/* 字符串键的借用范围由提供键的 API 定义。 */
 typedef struct xvaluekey {
 	xvaluekeytype Type;
 	union {
@@ -609,6 +601,14 @@ typedef struct xvaluekey {
 		xstrview String;
 	};
 } xvaluekey;
+
+
+
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+
+#include <xrt/array.h>
+#include <xrt/map.h>
+#include <xrt/set.h>
 
 
 

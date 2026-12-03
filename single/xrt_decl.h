@@ -497,6 +497,9 @@
 #if !defined(XRT_FEATURE_JSON_READ)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_JSON_READ 1
 #endif
+#if !defined(XRT_FEATURE_JSON_SCAN)
+#define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_JSON_SCAN 1
+#endif
 #if !defined(XRT_FEATURE_JSON_WRITE)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_JSON_WRITE 1
 #endif
@@ -1720,6 +1723,9 @@
 #endif
 #if !defined(XRT_MODULE_JSON_READ)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_JSON_READ 1
+#endif
+#if !defined(XRT_MODULE_JSON_SCAN)
+#define XRT_DECLARATIONS_RESTORE_XRT_MODULE_JSON_SCAN 1
 #endif
 #if !defined(XRT_MODULE_JSON_WRITE)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_JSON_WRITE 1
@@ -3448,6 +3454,19 @@
 #ifndef XRT_FEATURE_JSON_READ
 #define XRT_FEATURE_JSON_READ
 #endif
+#ifndef XRT_MODULE_JSON_SCAN
+#define XRT_MODULE_JSON_SCAN
+#endif
+#ifndef XRT_MODULE_VALUE_CONTAINER
+#define XRT_MODULE_VALUE_CONTAINER
+#endif
+#endif
+
+/* json_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_JSON_SCAN)
+#ifndef XRT_FEATURE_JSON_SCAN
+#define XRT_FEATURE_JSON_SCAN
+#endif
 #ifndef XRT_MODULE_JSON_CORE
 #define XRT_MODULE_JSON_CORE
 #endif
@@ -3462,9 +3481,6 @@
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE
-#endif
-#ifndef XRT_MODULE_VALUE_CONTAINER
-#define XRT_MODULE_VALUE_CONTAINER
 #endif
 #endif
 
@@ -16650,12 +16666,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_VALUE_CONTAINER)
-
-
-
-
-/* 通用迭代键区分数组索引、稀疏整数键、对象字符串键和无键集合。 */
+/* 事件与迭代共享键的表示；类型本身不要求启用 Value 容器。 */
 typedef enum xvaluekeytype {
 	XVALUE_KEY_NONE = 0,
 	XVALUE_KEY_INDEX,
@@ -16665,7 +16676,7 @@ typedef enum xvaluekeytype {
 
 
 
-/* 迭代键只在下一次推进或迭代结束前有效。 */
+/* 字符串键的借用范围由提供键的 API 定义。 */
 typedef struct xvaluekey {
 	xvaluekeytype Type;
 	union {
@@ -16674,6 +16685,11 @@ typedef struct xvaluekey {
 		xstrview String;
 	};
 } xvaluekey;
+
+
+
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+
 
 
 
@@ -42117,7 +42133,7 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_JSON requires XRT_FEATURE_JSON_FILE"
 #endif
 
-#if (defined(XRT_FEATURE_JSON_READ) || defined(XRT_FEATURE_JSON_WRITE)) && \
+#if (defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_JSON_WRITE)) && \
 	!defined(XRT_FEATURE_JSON_CORE)
 	#error "JSON read and write features require XRT_FEATURE_JSON_CORE"
 #endif
@@ -42131,24 +42147,25 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_JSON_WRITE requires XRT_FEATURE_JSON_ESCAPE"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_VALUE_CONTAINER)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_VALUE_CONTAINER"
+#if defined(XRT_FEATURE_JSON_READ) && \
+	(!defined(XRT_FEATURE_JSON_SCAN) || !defined(XRT_FEATURE_VALUE_CONTAINER))
+	#error "XRT_FEATURE_JSON_READ requires JSON_SCAN and VALUE_CONTAINER"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_BUFFER)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_BUFFER"
+#if defined(XRT_FEATURE_JSON_SCAN) && !defined(XRT_FEATURE_BUFFER)
+	#error "XRT_FEATURE_JSON_SCAN requires XRT_FEATURE_BUFFER"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_NUMBER_INTEGER)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_NUMBER_INTEGER"
+#if defined(XRT_FEATURE_JSON_SCAN) && !defined(XRT_FEATURE_NUMBER_INTEGER)
+	#error "XRT_FEATURE_JSON_SCAN requires XRT_FEATURE_NUMBER_INTEGER"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_NUMBER_FLOAT)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_NUMBER_FLOAT"
+#if defined(XRT_FEATURE_JSON_SCAN) && !defined(XRT_FEATURE_NUMBER_FLOAT)
+	#error "XRT_FEATURE_JSON_SCAN requires XRT_FEATURE_NUMBER_FLOAT"
 #endif
 
-#if defined(XRT_FEATURE_JSON_READ) && !defined(XRT_FEATURE_UNICODE)
-	#error "XRT_FEATURE_JSON_READ requires XRT_FEATURE_UNICODE"
+#if defined(XRT_FEATURE_JSON_SCAN) && !defined(XRT_FEATURE_UNICODE)
+	#error "XRT_FEATURE_JSON_SCAN requires XRT_FEATURE_UNICODE"
 #endif
 
 #if defined(XRT_FEATURE_JSON_WRITE) && !defined(XRT_FEATURE_VALUE_CONTAINER)
@@ -42182,7 +42199,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_JSON_READ) || \
+#if defined(XRT_FEATURE_JSON_SCAN) || \
 	defined(XRT_FEATURE_JSON_WRITE) || \
 	defined(XRT_FEATURE_JSON_ESCAPE)
 
@@ -42236,7 +42253,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_JSON_READ)
+#if defined(XRT_FEATURE_JSON_SCAN)
 
 /* 非标准读取能力默认全部关闭，只能由调用方逐项开启。 */
 typedef enum xjsonreadflag {
@@ -42382,6 +42399,7 @@ XRT_API void xrtJsonReadConfigInit(xjsonreadconfig* pConfig);
 
 
 
+#if defined(XRT_FEATURE_JSON_READ)
 /* 使用默认严格配置解析一个完整 JSON 文本。 */
 XRT_API xvalue* xrtJsonParse(xstrview Text);
 
@@ -42392,6 +42410,7 @@ XRT_API xvalue* xrtJsonRead(
 	xstrview Text,
 	const xjsonreadconfig* pConfig
 );
+#endif
 
 
 
@@ -48862,6 +48881,10 @@ XRT_EXTERN_C_END
 #undef XRT_FEATURE_JSON_READ
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_JSON_READ
 #endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_JSON_SCAN)
+#undef XRT_FEATURE_JSON_SCAN
+#undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_JSON_SCAN
+#endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_JSON_WRITE)
 #undef XRT_FEATURE_JSON_WRITE
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_JSON_WRITE
@@ -50493,6 +50516,10 @@ XRT_EXTERN_C_END
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_JSON_READ)
 #undef XRT_MODULE_JSON_READ
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_JSON_READ
+#endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_JSON_SCAN)
+#undef XRT_MODULE_JSON_SCAN
+#undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_JSON_SCAN
 #endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_JSON_WRITE)
 #undef XRT_MODULE_JSON_WRITE
@@ -52472,6 +52499,19 @@ XRT_EXTERN_C_END
 #ifndef XRT_FEATURE_JSON_READ
 #define XRT_FEATURE_JSON_READ
 #endif
+#ifndef XRT_MODULE_JSON_SCAN
+#define XRT_MODULE_JSON_SCAN
+#endif
+#ifndef XRT_MODULE_VALUE_CONTAINER
+#define XRT_MODULE_VALUE_CONTAINER
+#endif
+#endif
+
+/* json_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_JSON_SCAN)
+#ifndef XRT_FEATURE_JSON_SCAN
+#define XRT_FEATURE_JSON_SCAN
+#endif
 #ifndef XRT_MODULE_JSON_CORE
 #define XRT_MODULE_JSON_CORE
 #endif
@@ -52486,9 +52526,6 @@ XRT_EXTERN_C_END
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE
-#endif
-#ifndef XRT_MODULE_VALUE_CONTAINER
-#define XRT_MODULE_VALUE_CONTAINER
 #endif
 #endif
 
