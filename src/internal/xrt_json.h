@@ -24,7 +24,9 @@ void __xrtJsonError(
 
 /* 验证读取配置已初始化且字段值完整有效。 */
 bool __xrtJsonReadConfigValid(const xjsonreadconfig* pConfig);
+#endif
 
+#if defined(XRT_FEATURE_JSONL_SCAN)
 /* pConfig 已验证或由默认初始化生成；可共享跨记录预算。 */
 bool __xrtJsonValidateBudget(
 	xstrview Text, const xjsonreadconfig* pConfig, xtextvaluebudget* pBudget

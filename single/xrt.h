@@ -64854,7 +64854,9 @@ void __xrtJsonError(
 
 /* 验证读取配置已初始化且字段值完整有效。 */
 bool __xrtJsonReadConfigValid(const xjsonreadconfig* pConfig);
+#endif
 
+#if defined(XRT_FEATURE_JSONL_SCAN)
 /* pConfig 已验证或由默认初始化生成；可共享跨记录预算。 */
 bool __xrtJsonValidateBudget(
 	xstrview Text, const xjsonreadconfig* pConfig, xtextvaluebudget* pBudget
@@ -305674,29 +305676,28 @@ XRT_API xvalue* xrtJsonParse(xstrview Text)
 
 
 
+#if defined(XRT_FEATURE_JSONL_SCAN)
 bool __xrtJsonValidateBudget(
 	xstrview Text, const xjsonreadconfig* pConfig, xtextvaluebudget* pBudget
 )
 {
 	xtextvaluereadconfig TextConfig = __xrtJsonReadTextConfig(pConfig);
 	TextConfig.Budget = pBudget;
-	return __xrtTextValueRead(
-		Text,
-		&TextConfig,
-		NULL,
-		NULL,
-		__xrtJsonReadError,
-		NULL,
-		false
-	) == XTEXT_VALUE_VISIT_DONE;
+	return __xrtTextValueRead(Text, &TextConfig, NULL, NULL,
+		__xrtJsonReadError, NULL, false) == XTEXT_VALUE_VISIT_DONE;
 }
+#endif
 
 /* 使用默认严格配置验证语法，不分配字符串或 DOM。 */
 XRT_API bool xrtJsonValid(xstrview Text)
 {
 	xjsonreadconfig Config;
+	xtextvaluereadconfig TextConfig;
+
 	xrtJsonReadConfigInit(&Config);
-	return __xrtJsonValidateBudget(Text, &Config, NULL);
+	TextConfig = __xrtJsonReadTextConfig(&Config);
+	return __xrtTextValueRead(Text, &TextConfig, NULL, NULL,
+		__xrtJsonReadError, NULL, false) == XTEXT_VALUE_VISIT_DONE;
 }
 
 
