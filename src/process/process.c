@@ -291,6 +291,11 @@ static int32 __xrtProcessWaiter(ptr pData)
 	#if defined(XRT_FEATURE_PROCESS_FUTURE)
 		__xrtProcessFutureComplete(pProcess);
 	#endif
+	#if (defined(_WIN32) || defined(_WIN64)) && defined(XRT_FEATURE_PROCESS_RUN) && defined(XRT_FEATURE_PROCESS_TERMINAL)
+		/* Publish direct exit before older ConPTY implementations wait for
+		 * the last output. The collector still joins this waiter. */
+		__xrtProcessCaptureTerminalRetire(pProcess);
+	#endif
 
 	__xrtProcessRelease(pProcess);
 	return bOk ? 0 : -1;
@@ -342,7 +347,7 @@ XRT_API bool xrtProcessShellConfigInit(
 
 
 /* 分配对象、启动平台进程并建立唯一后台等待者。 */
-static xprocess* __xrtOwnershipBody_ProcessSpawn(const xprocessconfig* pConfig)
+static xprocess* __xrtOwnershipBody_ProcessSpawn(const xprocessconfig* pConfig, bool bCaptureIo)
 {
 	xprocess* pProcess;
 	xprocessstatus Status;
@@ -362,6 +367,7 @@ static xprocess* __xrtOwnershipBody_ProcessSpawn(const xprocessconfig* pConfig)
 	pProcess->Status.Code = -1;
 	pProcess->NewGroup = pConfig->NewGroup;
 	pProcess->Terminal = pConfig->Terminal;
+	pProcess->CaptureIo = bCaptureIo;
 	#if defined(_WIN32) || defined(_WIN64)
 		#if defined(XRT_FEATURE_PROCESS_TERMINAL)
 			pProcess->TerminalHandle = NULL;
@@ -419,6 +425,9 @@ fail_running:
 	xerror* pFailure = xrtTakeError();
 	(void)__xrtProcessPlatformKillTree(pProcess);
 	(void)__xrtProcessPlatformKill(pProcess);
+	/* There is no reader on this failure path. Older ConPTY closes can
+	 * block on a full output pipe, so retire our read end before waiting. */
+	(void)__xrtProcessPlatformClose(pProcess, XPROCESS_STDOUT);
 	memset(&Status, 0, sizeof(Status));
 	(void)__xrtProcessPlatformWait(pProcess, &Status);
 	__xrtProcessPlatformUnit(pProcess);
@@ -433,8 +442,15 @@ fail_running:
 
 XRT_API xprocess* xrtProcessSpawn(const xprocessconfig* pConfig)
 {
-	XRT_OWNERSHIP_MUTATION_RETURN(xprocess*, NULL, __xrtOwnershipBody_ProcessSpawn(pConfig));
+	XRT_OWNERSHIP_MUTATION_RETURN(xprocess*, NULL, __xrtOwnershipBody_ProcessSpawn(pConfig, false));
 }
+
+#if defined(XRT_FEATURE_PROCESS_RUN)
+xprocess* __xrtProcessSpawnCapture(const xprocessconfig* pConfig)
+{
+	XRT_OWNERSHIP_MUTATION_RETURN(xprocess*, NULL, __xrtOwnershipBody_ProcessSpawn(pConfig, true));
+}
+#endif
 
 
 

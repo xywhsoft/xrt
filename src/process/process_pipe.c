@@ -4,15 +4,7 @@
 #if defined(XRT_FEATURE_PROCESS_PIPE)
 
 #if defined(_WIN32) || defined(_WIN64)
-#include <xrt/atomic.h>
-#include <stdio.h>
-#ifndef PIPE_REJECT_REMOTE_CLIENTS
-#define PIPE_REJECT_REMOTE_CLIENTS 0x00000008u
-#endif
-
-/* This API is present on the same Windows versions as CancelIoEx. */
 #if defined(__TINYC__)
-BOOL WINAPI GetNamedPipeClientProcessId(HANDLE Pipe,PULONG ProcessId);
 BOOL WINAPI CancelIoEx(HANDLE File,LPOVERLAPPED Operation);
 #endif
 
@@ -56,38 +48,6 @@ static void __xrtProcessPipeUnit(xprocesspipe* P)
     __xrtProcessPipeCloseWin(P->Wake);
 }
 
-static bool __xrtProcessPipePair(bool ParentReads,HANDLE* Read,HANDLE* Write)
-{
-    static xatomic32 Sequence=XRT_ATOMIC32_INIT(0);
-    char Name[96];
-    DWORD ProcessId=GetCurrentProcessId();
-    uint32 Number=xrtAtomic32FetchAdd(&Sequence,1,XMEMORY_RELAXED);
-    int Length=snprintf(Name,sizeof(Name),"\\\\.\\pipe\\xrt.process.%08lx.%08lx",
-        (unsigned long)ProcessId,(unsigned long)Number);
-    if(Length<0 || (size_t)Length>=sizeof(Name)){
-        SetLastError(ERROR_INVALID_NAME);
-        return false;
-    }
-    /* The parent owns the overlapped end. The child's CRT uses ordinary
-     * blocking handles. Neither end is inheritable until ProcessSpawn. */
-    DWORD Access=PIPE_ACCESS_INBOUND|FILE_FLAG_FIRST_PIPE_INSTANCE;
-    if(ParentReads)Access|=FILE_FLAG_OVERLAPPED;
-    *Read=CreateNamedPipeA(Name,Access,PIPE_TYPE_BYTE|PIPE_READMODE_BYTE|
-        PIPE_WAIT|PIPE_REJECT_REMOTE_CLIENTS,1,0,16384,0,NULL);
-    if(*Read==INVALID_HANDLE_VALUE)return false;
-    *Write=CreateFileA(Name,GENERIC_WRITE,0,NULL,OPEN_EXISTING,
-        ParentReads?0:FILE_FLAG_OVERLAPPED,NULL);
-    if(*Write==INVALID_HANDLE_VALUE)return false;
-
-    /* Opening the client endpoint connects the instance. Accept only the
-     * connection made by this parent, before any payload enters the pipe. */
-    ULONG Client;
-    if(!GetNamedPipeClientProcessId(*Read,&Client))return false;
-    if(Client==ProcessId)return true;
-    SetLastError(ERROR_ACCESS_DENIED);
-    return false;
-}
-
 static int __xrtProcessPipePrepare(xprocesspipe* P,intptr_t Child[2])
 {
     HANDLE In=NULL,Out=NULL;
@@ -97,8 +57,8 @@ static int __xrtProcessPipePrepare(xprocesspipe* P,intptr_t Child[2])
     if(!P->Read.Native.hEvent)return (int)GetLastError();
     P->Write.Native.hEvent=CreateEventW(NULL,TRUE,FALSE,NULL);
     if(!P->Write.Native.hEvent)return (int)GetLastError();
-    bool OK=__xrtProcessPipePair(false,&In,&P->Write.File) &&
-            __xrtProcessPipePair(true,&P->Read.File,&Out);
+    bool OK=__xrtProcessWinPipePair(false,&In,&P->Write.File) &&
+            __xrtProcessWinPipePair(true,&P->Read.File,&Out);
     Child[0]=(intptr_t)In;
     Child[1]=(intptr_t)Out;
     return OK?0:(int)GetLastError();

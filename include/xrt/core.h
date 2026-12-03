@@ -11,7 +11,7 @@
 #define XRT_VERSION_MAJOR	2
 #define XRT_VERSION_MINOR	0
 #define XRT_VERSION_PATCH	0
-#define XRT_VERSION_TEXT		"2.0.0-dev"
+#define XRT_VERSION_TEXT		"2.0.0"
 
 
 

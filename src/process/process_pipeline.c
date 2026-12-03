@@ -33,6 +33,9 @@ typedef struct xprocesspipelineinput {
 typedef struct xprocesspipelinestate {
 	xmutex Lock;
 	xcancel* Control;
+	xprocessruniowake Io;
+	double Deadline;
+	xwaitresult IoStop;
 	xprocesspipelineoptions Options;
 	xerror* Error;
 	bool Failed;
@@ -108,24 +111,22 @@ static int32 __xrtProcessPipelineOutput(ptr pData)
 		pPump->State->Options.StderrLimit;
 
 	while ( true ) {
-		int64 iRead = xrtProcessRead(
-			pPump->Process,
-			pPump->Stream,
-			pDataBuffer,
-			sizeof(pDataBuffer)
-		);
-		xbytesview Data;
-
-		if ( iRead == 0 ) {
+		size_t iRead;
+		xprocesspipelinestate* pState = pPump->State;
+		xwaitresult Status = __xrtProcessRunTransfer(pPump->Process, pPump->Stream,
+			pDataBuffer, NULL, sizeof(pDataBuffer), &iRead, &pState->Io, pState->Deadline);
+		if ( Status == XWAIT_ERROR ) {
+			__xrtProcessPipelineFail(pState, xrtTakeError());
 			break;
 		}
-		if ( iRead < 0 ) {
-			__xrtProcessPipelineFail(pPump->State, xrtTakeError());
-			break;
+		if ( Status == XWAIT_CLOSED || (Status == XWAIT_OK && !iRead) ) break;
+		if ( Status != XWAIT_OK ) {
+			pPump->Truncated = true;
+			__xrtProcessRunIoStopped(&pState->Lock, &pState->IoStop, pState->Control, Status);
+			if ( !iRead ) break;
 		}
-		Data.Data = pDataBuffer;
-		Data.Size = (size_t)iRead;
-		if ( (pPump->State->Options.Output != NULL) &&
+		xbytesview Data = {pDataBuffer, iRead};
+		if ( Status == XWAIT_OK && (pPump->State->Options.Output != NULL) &&
 			!pPump->State->Options.Output(
 				pPump->Stage,
 				pPump->Stream,
@@ -152,8 +153,11 @@ static int32 __xrtProcessPipelineOutput(ptr pData)
 			__xrtProcessPipelineFail(pPump->State, xrtTakeError());
 			break;
 		}
+		if ( Status != XWAIT_OK ) break;
 	}
-	(void)xrtProcessClose(pPump->Process, pPump->Stream);
+	if ( !xrtProcessClose(pPump->Process, pPump->Stream) ) {
+		__xrtProcessPipelineFail(pPump->State, xrtTakeError());
+	}
 	return __xrtProcessPipelineFailed(pPump->State) ? -1 : 0;
 }
 
@@ -164,20 +168,20 @@ static int32 __xrtProcessPipelineInput(ptr pData)
 {
 	xprocesspipelineinput* pInput = (xprocesspipelineinput*)pData;
 
+	xprocesspipelinestate* pState = pInput->State;
 	while ( pInput->Written < pInput->Input.Size ) {
-		int64 iWrite = xrtProcessWrite(
-			pInput->Process,
-			pInput->Input.Data + pInput->Written,
-			pInput->Input.Size - pInput->Written
-		);
-
-		if ( iWrite <= 0 ) {
-			xrtClearError();
-			break;
-		}
-		pInput->Written += (size_t)iWrite;
+		size_t iWrite;
+		xwaitresult Status = __xrtProcessRunTransfer(pInput->Process, XPROCESS_STDIN,
+			NULL, pInput->Input.Data + pInput->Written, pInput->Input.Size - pInput->Written,
+			&iWrite, &pState->Io, pState->Deadline);
+		pInput->Written += iWrite;
+		if ( Status == XWAIT_ERROR ) __xrtProcessPipelineFail(pState, xrtTakeError());
+		else __xrtProcessRunIoStopped(&pState->Lock, &pState->IoStop, pState->Control, Status);
+		if ( Status != XWAIT_OK ) break;
 	}
-	(void)xrtProcessClose(pInput->Process, XPROCESS_STDIN);
+	if ( !xrtProcessClose(pInput->Process, XPROCESS_STDIN) ) {
+		__xrtProcessPipelineFail(pState, xrtTakeError());
+	}
 	return 0;
 }
 
@@ -311,22 +315,9 @@ static bool __xrtProcessPipelineThreadsJoin(
 {
 	bool bOk = true;
 
-	if ( pInput->Thread != NULL ) {
-		if ( xrtThreadWait(pInput->Thread) != XWAIT_OK ) {
-			bOk = false;
-		}
-		xrtThreadDestroy(pInput->Thread);
-		pInput->Thread = NULL;
-	}
+	if ( !__xrtProcessRunJoinPump(&pInput->Thread) ) bOk = false;
 	for ( size_t i = 0u; i < iPumpCount; i++ ) {
-		if ( pPumps[i].Thread == NULL ) {
-			continue;
-		}
-		if ( xrtThreadWait(pPumps[i].Thread) != XWAIT_OK ) {
-			bOk = false;
-		}
-		xrtThreadDestroy(pPumps[i].Thread);
-		pPumps[i].Thread = NULL;
+		if ( !__xrtProcessRunJoinPump(&pPumps[i].Thread) ) bOk = false;
 	}
 	return bOk;
 }
@@ -476,12 +467,13 @@ XRT_API bool xrtProcessPipeline(
 	memset(&State, 0, sizeof(State));
 	memset(&Input, 0, sizeof(Input));
 	State.Options = Options;
+	State.Deadline = Limit;
 	if ( !xrtMutexInit(&State.Lock) ) {
 		goto cleanup;
 	}
 	bLockReady = true;
 	State.Control = xrtCancelChild(Options.Cancel);
-	if ( State.Control == NULL ) {
+	if ( State.Control == NULL || !__xrtProcessRunIoInit(&State.Io, State.Control) ) {
 		goto cleanup;
 	}
 	iPumpCount = iStageCount + 1u;
@@ -543,7 +535,7 @@ XRT_API bool xrtProcessPipeline(
 		if ( Config.Stderr.Mode != XPROCESS_IO_MERGE ) {
 			Config.Stderr.Mode = XPROCESS_IO_PIPE;
 		}
-		pProcesses[i] = xrtProcessSpawn(&Config);
+		pProcesses[i] = __xrtProcessSpawnCapture(&Config);
 		if ( pProcesses[i] == NULL ) {
 			__xrtProcessPipelineFail(&State, xrtTakeError());
 			goto stop_failed;
@@ -616,6 +608,7 @@ XRT_API bool xrtProcessPipeline(
 		}
 	}
 	if ( Wait != XWAIT_OK ) {
+		__xrtProcessRunIoStopped(&State.Lock, &State.IoStop, State.Control, Wait);
 		if ( !__xrtProcessPipelineStopAll(
 			pProcesses,
 			iStageCount,
@@ -654,13 +647,15 @@ XRT_API bool xrtProcessPipeline(
 		NULL
 	);
 	pResult->StdoutTruncated = pPumps[0].Truncated;
-	pResult->Wait = __xrtProcessPipelineFailed(&State) ? XWAIT_ERROR : Wait;
+	pResult->Wait = __xrtProcessPipelineFailed(&State) ? XWAIT_ERROR : State.IoStop;
 	pResult->Duration = __xrtWaitElapsedMs(iStart);
 	pStageResults = NULL;
 	bOk = !__xrtProcessPipelineFailed(&State);
 	goto cleanup;
 
 stop_failed:
+	/* No later stage can acquire these ends after a partial setup failure. */
+	for ( size_t i = 0u; i + 1u < iStageCount; ++i ) __xrtProcessPipeClose(&pPipes[i]);
 	(void)__xrtProcessPipelineStopAll(
 		pProcesses,
 		iStageCount,
@@ -696,7 +691,7 @@ cleanup:
 			/* Exit publication precedes the private waiter's last reference
 			 * and context retirement. A synchronous collector must join it,
 			 * just as ProcessRun does; public ProcessWait remains unchanged. */
-			if ( xrtThreadWait(pProcesses[i]->Waiter) != XWAIT_OK ) {
+			if ( !__xrtProcessRunWaitThread(pProcesses[i]->Waiter) ) {
 				if ( pFailure == NULL ) pFailure = xrtTakeError();
 				else xrtClearError();
 				bOk = false;
@@ -713,6 +708,7 @@ cleanup:
 	xrtFree(pPumps);
 	xrtFree(pProcesses);
 	xrtFree(pPipes);
+	__xrtProcessRunIoUnit(&State.Io);
 	xrtCancelDestroy(State.Control);
 	xrtErrorFree(State.Error);
 	if ( bLockReady ) {

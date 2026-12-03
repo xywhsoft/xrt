@@ -8,6 +8,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#if defined(XRT_FEATURE_PROCESS_RUN)
+	#include <poll.h>
+#endif
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -133,6 +136,25 @@ static bool __xrtProcessPipe(int pPipe[2])
 }
 
 
+
+#if defined(XRT_FEATURE_PROCESS_RUN)
+static bool __xrtProcessCaptureNonblocking(int iFd)
+{
+	if ( iFd < 0 ) return true;
+	int iFlags = fcntl(iFd, F_GETFL, 0);
+	return iFlags >= 0 && fcntl(iFd, F_SETFL, iFlags | O_NONBLOCK) == 0;
+}
+
+static bool __xrtProcessCapturePrepare(int iIn, int iOut, int iErr)
+{
+	if ( __xrtProcessCaptureNonblocking(iIn) &&
+		 __xrtProcessCaptureNonblocking(iOut) && __xrtProcessCaptureNonblocking(iErr) ) return true;
+	int iError = errno;
+	__xrtProcessErrorSet(__xrtSystemErrorKind(iError), XPROCESS_ERROR_PIPE,
+		"capture.pipe", "process capture endpoints could not be made nonblocking", iError);
+	return false;
+}
+#endif
 
 /* stdin 使用 socketpair，使写端可以通过 MSG_NOSIGNAL 避免终止父进程。 */
 static bool __xrtProcessInputPipe(int pPipe[2])
@@ -790,6 +812,10 @@ static bool __xrtProcessTerminalSpawnPosix(
 		);
 		goto cleanup;
 	}
+	#if defined(XRT_FEATURE_PROCESS_RUN)
+		/* The PTY slave is opened separately and remains blocking. */
+		if ( pProcess->CaptureIo && !__xrtProcessCapturePrepare(-1, iMaster, -1) ) goto cleanup;
+	#endif
 	/* 窗口尺寸只在 slave 上设置；Darwin 不接受 master 的 TIOCSWINSZ。 */
 	Size.ws_col = (unsigned short)pConfig->Columns;
 	Size.ws_row = (unsigned short)pConfig->Rows;
@@ -1030,6 +1056,9 @@ bool __xrtProcessPlatformSpawn(
 		);
 		goto cleanup;
 	}
+	#if defined(XRT_FEATURE_PROCESS_RUN)
+		if ( pProcess->CaptureIo && !__xrtProcessCapturePrepare(iParentIn, iParentOut, iParentErr) ) goto cleanup;
+	#endif
 	iPid = fork();
 	if ( iPid < 0 ) {
 		iError = errno;
@@ -1222,7 +1251,7 @@ bool __xrtProcessPlatformWait(
 
 /* Acquire an operation-owned close-on-exec fd under the slot lock. A
  * concurrent Close retires future operations, not this operation's endpoint. */
-static int __xrtProcessIoAcquire(xprocess* pProcess, xprocessstream Stream)
+static int __xrtProcessIoAcquire(xprocess* pProcess, xprocessstream Stream, bool* pClosed)
 {
 	int iSource, iCopy = -1, iError = 0;
 	bool bWrite = Stream == XPROCESS_STDIN;
@@ -1235,7 +1264,9 @@ static int __xrtProcessIoAcquire(xprocess* pProcess, xprocessstream Stream)
 		if (iCopy >= 0) (void)close(iCopy);
 		return -1;
 	}
-	if (iSource < 0) {
+	if (iSource < 0 && pClosed) {
+		*pClosed = true;
+	} else if (iSource < 0) {
 		__xrtProcessErrorSet(XERR_CLOSED,
 			bWrite ? XPROCESS_ERROR_WRITE : XPROCESS_ERROR_READ,
 			bWrite ? "write" : "read", "process pipe is closed", 0);
@@ -1269,7 +1300,7 @@ int64 __xrtProcessPlatformRead(
 	size_t iSize
 )
 {
-	int iFd = __xrtProcessIoAcquire(pProcess, Stream), iError;
+	int iFd = __xrtProcessIoAcquire(pProcess, Stream, NULL), iError;
 	ssize_t iRead;
 	bool bEof = false, bReleased;
 	size_t iChunk = iSize > (size_t)SSIZE_MAX ? (size_t)SSIZE_MAX : iSize;
@@ -1296,7 +1327,7 @@ int64 __xrtProcessPlatformWrite(
 	size_t iSize
 )
 {
-	int iFd = __xrtProcessIoAcquire(pProcess, XPROCESS_STDIN), iError;
+	int iFd = __xrtProcessIoAcquire(pProcess, XPROCESS_STDIN, NULL), iError;
 	ssize_t iWritten;
 	bool bReleased;
 	size_t iChunk = iSize > (size_t)SSIZE_MAX ? (size_t)SSIZE_MAX : iSize;
@@ -1325,6 +1356,102 @@ int64 __xrtProcessPlatformWrite(
 }
 
 
+
+#if defined(XRT_FEATURE_PROCESS_RUN)
+bool __xrtProcessRunIoWakeInit(xprocessruniowake* pWake)
+{
+	if ( __xrtProcessPipe(pWake->Fds) && __xrtProcessCaptureNonblocking(pWake->Fds[1]) ) return true;
+	int iError = errno;
+	__xrtProcessRunIoWakeUnit(pWake);
+	__xrtProcessErrorSet(__xrtSystemErrorKind(iError), XPROCESS_ERROR_PIPE,
+		"capture.wake", "process capture wake pipe could not be created", iError);
+	return false;
+}
+
+void __xrtProcessRunIoWakeSignal(xprocessruniowake* pWake)
+{
+	/* Never consume the byte: every current or later poll must see cancellation. */
+	int iSaved = errno;
+	unsigned char iByte = 1;
+	ssize_t iResult;
+	do { iResult = write(pWake->Fds[1], &iByte, 1); }
+	while ( iResult < 0 && errno == EINTR );
+	errno = iSaved;
+}
+
+void __xrtProcessRunIoWakeUnit(xprocessruniowake* pWake)
+{
+	__xrtProcessFdClose(&pWake->Fds[1]);
+	__xrtProcessFdClose(&pWake->Fds[0]);
+}
+
+xwaitresult __xrtProcessRunTransfer(xprocess* pProcess, xprocessstream Stream,
+	void* pRead, const void* pWrite, size_t iSize, size_t* pCount,
+	xprocessruniowake* pWake, double Deadline)
+{
+	int64 iRemaining;
+	xwaitresult Result = __xrtProcessRunIoBudget(pWake, Deadline, &iRemaining);
+	*pCount = 0;
+	if ( Result != XWAIT_OK ) return Result;
+
+	bool bClosed = false;
+	int iFd = __xrtProcessIoAcquire(pProcess, Stream, &bClosed);
+	if ( iFd < 0 ) return bClosed ? XWAIT_CLOSED : XWAIT_ERROR;
+	struct pollfd Fds[2] = {{pWake->Fds[0], POLLIN, 0}, {iFd, pRead ? POLLIN : POLLOUT, 0}};
+	/* Bound each operation as well as the poll; no borrowed buffer remains
+	 * in a kernel operation once the function returns. */
+	if ( iSize > 16384u ) iSize = 16384u;
+	for ( ;; ) {
+		Result = __xrtProcessRunIoBudget(pWake, Deadline, &iRemaining);
+		if ( Result != XWAIT_OK ) break;
+		/* Recheck the token periodically even if its notifier has not yet run. */
+		int iDelay = iRemaining < 0 || iRemaining > XRT_PROCESS_IO_TOKEN_CHECK_MS ?
+			XRT_PROCESS_IO_TOKEN_CHECK_MS : (int)iRemaining;
+		int iReady = poll(Fds, 2, iDelay);
+		if ( iReady == 0 || (iReady < 0 && errno == EINTR) ) continue;
+		int iError = iReady < 0 ? errno : 0;
+		if ( iReady > 0 && !(Fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) &&
+			 !(Fds[1].revents & POLLNVAL) ) {
+			Result = __xrtProcessRunIoBudget(pWake, Deadline, &iRemaining);
+			if ( Result != XWAIT_OK ) break;
+			if ( !Fds[1].revents ) continue;
+			ssize_t iDone;
+			if ( pRead ) iDone = read(iFd, pRead, iSize);
+			else if ( pProcess->Terminal ) iDone = write(iFd, pWrite, iSize);
+			else {
+				#if defined(MSG_NOSIGNAL)
+					iDone = send(iFd, pWrite, iSize, MSG_NOSIGNAL);
+				#else
+					iDone = send(iFd, pWrite, iSize, 0);
+				#endif
+			}
+			if ( iDone >= 0 ) {
+				*pCount = (size_t)iDone;
+				Result = !pRead && iDone == 0 ? XWAIT_CLOSED : XWAIT_OK;
+				break;
+			}
+			iError = errno;
+			if ( iError == EINTR || iError == EAGAIN || iError == EWOULDBLOCK ) continue;
+			if ( pProcess->Terminal && iError == EIO ) {
+				Result = pRead ? XWAIT_OK : XWAIT_CLOSED;
+				break;
+			}
+			if ( !pRead && (iError == EPIPE || iError == ECONNRESET) ) {
+				Result = XWAIT_CLOSED;
+				break;
+			}
+		} else if ( iReady > 0 ) iError = EBADF;
+		__xrtProcessErrorSet(__xrtSystemErrorKind(iError),
+			pRead ? XPROCESS_ERROR_READ : XPROCESS_ERROR_WRITE,
+			pRead ? "capture.read" : "capture.write", "process capture transfer failed", iError);
+		Result = XWAIT_ERROR;
+		break;
+	}
+	bool bReportRelease = Result != XWAIT_ERROR;
+	if ( !__xrtProcessIoRelease(iFd, bReportRelease) && bReportRelease ) return XWAIT_ERROR;
+	return Result;
+}
+#endif
 
 /* 在锁下取走 fd，再在锁外关闭。 */
 bool __xrtProcessPlatformClose(

@@ -7570,7 +7570,7 @@
 #define XRT_VERSION_MAJOR	2
 #define XRT_VERSION_MINOR	0
 #define XRT_VERSION_PATCH	0
-#define XRT_VERSION_TEXT		"2.0.0-dev"
+#define XRT_VERSION_TEXT		"2.0.0"
 
 
 
@@ -46264,7 +46264,8 @@ typedef bool (*xprocessoutputproc)(
 /*
 	Run 选项把等待控制、输入、捕获边界和流式观察集中在一个稳定结构中。
 	Timeout 为非负毫秒数或 XRT_WAIT_FOREVER；StopGrace 必须非负。
-	Cancel 只借用到 Run 返回。等待期限不包括后续分级停止和输出排空。
+	同一个截止时间和 Cancel 覆盖子进程等待、输入和输出排空。Cancel 只借用到 Run 返回。
+	StopGrace 的分级停止以及已经开始的用户回调可能延后返回。
 */
 typedef struct xprocessrunoptions {
 	xbytesview Input;

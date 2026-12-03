@@ -32,6 +32,9 @@ typedef struct xprocessrunstate {
 	xmutex Lock;
 	xprocess* Process;
 	xcancel* Control;
+	xprocessruniowake Io;
+	double Deadline;
+	xwaitresult IoStop;
 	xprocessrunoptions Options;
 	xerror* Error;
 	bool Failed;
@@ -96,6 +99,9 @@ XRT_API xwaitresult __xrtProcessWaitUntilCancel(
 			&pProcess->Lock,
 			iDeadline
 		);
+		if ( Result == XWAIT_TIMEOUT && pProcess->State == XPROCESS_EXITED ) {
+			Result = XWAIT_OK;
+		}
 		if ( Result != XWAIT_OK ) {
 			break;
 		}
@@ -115,6 +121,62 @@ XRT_API xwaitresult __xrtProcessWaitUntilCancel(
 }
 
 
+
+/* The callback only wakes native I/O. It never runs a pump or user callback. */
+static void __xrtProcessRunIoNotify(ptr pData)
+{
+	__xrtProcessRunIoWakeSignal((xprocessruniowake*)pData);
+}
+
+bool __xrtProcessRunIoInit(xprocessruniowake* pWake, xcancel* pCancel)
+{
+	if ( !__xrtProcessRunIoWakeInit(pWake) ) return false;
+	pWake->Cancel = pCancel;
+	pWake->Watch = xrtCancelWatch(pCancel, __xrtProcessRunIoNotify, pWake);
+	if ( pWake->Watch ) return true;
+	__xrtProcessRunIoWakeUnit(pWake);
+	return false;
+}
+
+void __xrtProcessRunIoUnit(xprocessruniowake* pWake)
+{
+	if ( !pWake->Watch ) return;
+	/* Storage is borrowed by the callback. A failed unwatch cannot authorize
+	 * release of the wake source or return of the containing stack frame. */
+	if ( !xrtCancelUnwatchChecked(pWake->Watch) ) abort();
+	pWake->Watch = NULL;
+	__xrtProcessRunIoWakeUnit(pWake);
+}
+
+void __xrtProcessRunIoStopped(xmutex* pLock, xwaitresult* pFirst,
+	xcancel* pCancel, xwaitresult Result)
+{
+	if ( Result != XWAIT_TIMEOUT && Result != XWAIT_CANCELLED ) return;
+	(void)xrtMutexLock(pLock);
+	if ( *pFirst == XWAIT_OK ) *pFirst = Result;
+	(void)xrtMutexUnlock(pLock);
+	(void)xrtCancelRequest(pCancel);
+}
+
+bool __xrtProcessRunWaitThread(xthread* pThread)
+{
+	bool bOk = xrtThreadWait(pThread) == XWAIT_OK;
+	/* A wait error does not prove the owner released the borrowed state. */
+	if ( !bOk ) {
+		while ( xrtThreadState(pThread) != XTHREAD_FINISHED ) xrtThreadYield();
+	}
+	return bOk;
+}
+
+bool __xrtProcessRunJoinPump(xthread** ppThread)
+{
+	xthread* pThread = *ppThread;
+	if ( !pThread ) return true;
+	bool bOk = __xrtProcessRunWaitThread(pThread);
+	xrtThreadDestroy(pThread);
+	*ppThread = NULL;
+	return bOk;
+}
 
 /* 初始化空 Result，并把退出码设为尚不可用。 */
 static void __xrtProcessResultInit(xprocessresult* pResult)
@@ -239,24 +301,24 @@ static int32 __xrtProcessRunOutput(ptr pData)
 	unsigned char pDataBuffer[16384];
 
 	while ( true ) {
-		int64 iRead = xrtProcessRead(
-			pPump->State->Process,
-			pPump->Stream,
-			pDataBuffer,
-			sizeof(pDataBuffer)
-		);
-		xbytesview Data;
-
-		if ( iRead == 0 ) {
+		size_t iRead;
+		xprocessrunstate* pState = pPump->State;
+		xwaitresult Status = __xrtProcessRunTransfer(pState->Process, pPump->Stream,
+			pDataBuffer, NULL, sizeof(pDataBuffer), &iRead, &pState->Io, pState->Deadline);
+		if ( Status == XWAIT_ERROR ) {
+			__xrtProcessRunFail(pState, xrtTakeError());
 			break;
 		}
-		if ( iRead < 0 ) {
-			__xrtProcessRunFail(pPump->State, xrtTakeError());
-			break;
+		if ( Status == XWAIT_CLOSED || (Status == XWAIT_OK && !iRead) ) break;
+		if ( Status != XWAIT_OK ) {
+			pPump->Truncated = true;
+			__xrtProcessRunIoStopped(&pState->Lock, &pState->IoStop, pState->Control, Status);
+			if ( !iRead ) break;
 		}
-		Data.Data = pDataBuffer;
-		Data.Size = (size_t)iRead;
-		if ( (pPump->State->Options.Output != NULL) &&
+		xbytesview Data = {pDataBuffer, iRead};
+		/* Preserve data completed by the OS while cancellation retired the
+		 * transfer, without initiating another callback for that late chunk. */
+		if ( Status == XWAIT_OK && (pPump->State->Options.Output != NULL) &&
 			!pPump->State->Options.Output(
 				pPump->Stream,
 				Data,
@@ -282,8 +344,11 @@ static int32 __xrtProcessRunOutput(ptr pData)
 			__xrtProcessRunFail(pPump->State, xrtTakeError());
 			break;
 		}
+		if ( Status != XWAIT_OK ) break;
 	}
-	(void)xrtProcessClose(pPump->State->Process, pPump->Stream);
+	if ( !xrtProcessClose(pPump->State->Process, pPump->Stream) ) {
+		__xrtProcessRunFail(pPump->State, xrtTakeError());
+	}
 	return __xrtProcessRunFailed(pPump->State) ? -1 : 0;
 }
 
@@ -316,24 +381,15 @@ static void __xrtProcessRunTerminalEof(xprocessruninput* pInput)
 		}
 	#endif
 	while ( iOffset < iEofSize ) {
-		int64 iWrite = xrtProcessWrite(
-			pInput->State->Process,
-			pEof + iOffset,
-			iEofSize - iOffset
-		);
-
-		if ( iWrite <= 0 ) {
-			xrtClearError();
-			break;
-		}
-		iOffset += (size_t)iWrite;
+		size_t iWrite;
+		xprocessrunstate* pState = pInput->State;
+		xwaitresult Status = __xrtProcessRunTransfer(pState->Process, XPROCESS_STDIN,
+			NULL, pEof + iOffset, iEofSize - iOffset, &iWrite, &pState->Io, pState->Deadline);
+		if ( Status == XWAIT_ERROR ) __xrtProcessRunFail(pState, xrtTakeError());
+		else __xrtProcessRunIoStopped(&pState->Lock, &pState->IoStop, pState->Control, Status);
+		if ( Status != XWAIT_OK ) break;
+		iOffset += iWrite;
 	}
-	#if !defined(_WIN32) && !defined(_WIN64)
-		(void)xrtProcessClose(
-			pInput->State->Process,
-			XPROCESS_STDIN
-		);
-	#endif
 }
 
 
@@ -343,23 +399,28 @@ static int32 __xrtProcessRunInput(ptr pData)
 {
 	xprocessruninput* pInput = (xprocessruninput*)pData;
 
+	xprocessrunstate* pState = pInput->State;
 	while ( pInput->Written < pInput->Input.Size ) {
-		int64 iWrite = xrtProcessWrite(
-			pInput->State->Process,
-			pInput->Input.Data + pInput->Written,
-			pInput->Input.Size - pInput->Written
-		);
-
-		if ( iWrite <= 0 ) {
-			xrtClearError();
-			break;
-		}
-		pInput->Written += (size_t)iWrite;
+		size_t iWrite;
+		xwaitresult Status = __xrtProcessRunTransfer(pState->Process, XPROCESS_STDIN,
+			NULL, pInput->Input.Data + pInput->Written, pInput->Input.Size - pInput->Written,
+			&iWrite, &pState->Io, pState->Deadline);
+		pInput->Written += iWrite;
+		if ( Status == XWAIT_ERROR ) __xrtProcessRunFail(pState, xrtTakeError());
+		else __xrtProcessRunIoStopped(&pState->Lock, &pState->IoStop, pState->Control, Status);
+		if ( Status != XWAIT_OK ) break;
 	}
-	if ( pInput->State->Terminal ) {
+	if ( pState->Terminal && !xrtCancelRequested(pState->Control) ) {
 		__xrtProcessRunTerminalEof(pInput);
-	} else {
-		(void)xrtProcessClose(pInput->State->Process, XPROCESS_STDIN);
+	}
+	/* On Windows leave a normal ConPTY input open for its waiter; on
+	 * cancellation there is no further console input to preserve. */
+	bool bClose = true;
+	#if defined(_WIN32) || defined(_WIN64)
+		bClose = !pState->Terminal || xrtCancelRequested(pState->Control);
+	#endif
+	if ( bClose && !xrtProcessClose(pState->Process, XPROCESS_STDIN) ) {
+		__xrtProcessRunFail(pState, xrtTakeError());
 	}
 	return 0;
 }
@@ -412,24 +473,9 @@ bool __xrtProcessRunStop(
 static bool __xrtProcessRunThreadsJoin(xprocessrunstate* pState)
 {
 	bool bOk = true;
-	xthread* pThreads[] = {
-		pState->Stdin.Thread,
-		pState->Stdout.Thread,
-		pState->Stderr.Thread
-	};
-
-	for ( size_t i = 0u; i < 3u; i++ ) {
-		if ( pThreads[i] == NULL ) {
-			continue;
-		}
-		if ( xrtThreadWait(pThreads[i]) != XWAIT_OK ) {
-			bOk = false;
-		}
-		xrtThreadDestroy(pThreads[i]);
-	}
-	pState->Stdin.Thread = NULL;
-	pState->Stdout.Thread = NULL;
-	pState->Stderr.Thread = NULL;
+	if ( !__xrtProcessRunJoinPump(&pState->Stdin.Thread) ) bOk = false;
+	if ( !__xrtProcessRunJoinPump(&pState->Stdout.Thread) ) bOk = false;
+	if ( !__xrtProcessRunJoinPump(&pState->Stderr.Thread) ) bOk = false;
 	return bOk;
 }
 
@@ -498,7 +544,7 @@ XRT_API bool xrtProcessRun(
 	bool bNeedInput;
 	bool bOk = false;
 	bool bLockReady = false;
-	bool bThreadsReady = false;
+
 
 	if ( pResult != NULL ) {
 		__xrtProcessResultInit(pResult);
@@ -542,6 +588,7 @@ XRT_API bool xrtProcessRun(
 	}
 	memset(&State, 0, sizeof(State));
 	State.Options = Options;
+	State.Deadline = Limit;
 	State.Stdout.State = &State;
 	State.Stdout.Stream = XPROCESS_STDOUT;
 	State.Stdout.Limit = Options.StdoutLimit;
@@ -557,7 +604,7 @@ XRT_API bool xrtProcessRun(
 	(void)xrtBufferInit(&State.Stdout.Buffer);
 	(void)xrtBufferInit(&State.Stderr.Buffer);
 	State.Control = xrtCancelChild(Options.Cancel);
-	if ( State.Control == NULL ) {
+	if ( State.Control == NULL || !__xrtProcessRunIoInit(&State.Io, State.Control) ) {
 		goto cleanup;
 	}
 	Config = *pConfig;
@@ -574,7 +621,7 @@ XRT_API bool xrtProcessRun(
 	if ( bNeedInput ) {
 		Config.Stdin.Mode = XPROCESS_IO_PIPE;
 	}
-	pProcess = xrtProcessSpawn(&Config);
+	pProcess = __xrtProcessSpawnCapture(&Config);
 	if ( pProcess == NULL ) {
 		goto cleanup;
 	}
@@ -608,7 +655,6 @@ XRT_API bool xrtProcessRun(
 			goto stop_failed;
 		}
 	}
-	bThreadsReady = true;
 	Wait = __xrtProcessWaitUntilCancel(
 		pProcess,
 		Limit,
@@ -618,6 +664,7 @@ XRT_API bool xrtProcessRun(
 		__xrtProcessRunFail(&State, xrtTakeError());
 	}
 	if ( Wait != XWAIT_OK ) {
+		__xrtProcessRunIoStopped(&State.Lock, &State.IoStop, State.Control, Wait);
 		if ( !__xrtProcessRunStop(pProcess, Options.StopGrace) ) {
 			__xrtProcessRunFail(&State, xrtTakeError());
 		}
@@ -628,7 +675,7 @@ XRT_API bool xrtProcessRun(
 	if ( !xrtProcessStatus(pProcess, &pResult->Status) ) {
 		__xrtProcessRunFail(&State, xrtTakeError());
 	}
-	pResult->Wait = __xrtProcessRunFailed(&State) ? XWAIT_ERROR : Wait;
+	pResult->Wait = __xrtProcessRunFailed(&State) ? XWAIT_ERROR : State.IoStop;
 	pResult->InputWritten = State.Stdin.Written;
 	pResult->Stdout = xrtBufferTake(
 		&State.Stdout.Buffer,
@@ -648,6 +695,8 @@ XRT_API bool xrtProcessRun(
 
 stop_failed:
 	__xrtProcessRunFail(&State, xrtTakeError());
+	/* ConPTY must not wait for a reader that was never started. */
+	if ( State.Stdout.Thread == NULL ) (void)xrtProcessClose(pProcess, XPROCESS_STDOUT);
 	(void)__xrtProcessRunStop(pProcess, Options.StopGrace);
 	(void)__xrtProcessRunThreadsJoin(&State);
 	goto cleanup;
@@ -667,16 +716,14 @@ cleanup:
 		/* ProcessWait publishes the exit status before the private waiter
 		 * retires its process reference and thread context. A synchronous Run
 		 * must join that owner too, not leave a detached cleanup tail. */
-		if ( xrtThreadWait(pProcess->Waiter) != XWAIT_OK ) {
+		if ( !__xrtProcessRunWaitThread(pProcess->Waiter) ) {
 			if ( pFailure == NULL ) pFailure = xrtTakeError();
 			else xrtClearError();
 			bOk = false;
 		}
 		xrtProcessDestroy(pProcess);
 	}
-	if ( !bThreadsReady ) {
-		(void)__xrtProcessRunThreadsJoin(&State);
-	}
+	__xrtProcessRunIoUnit(&State.Io);
 	xrtCancelDestroy(State.Control);
 	xrtBufferUnit(&State.Stdout.Buffer);
 	xrtBufferUnit(&State.Stderr.Buffer);

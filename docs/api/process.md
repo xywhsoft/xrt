@@ -355,8 +355,8 @@ typedef struct xprocessresult {
 | `StdoutSize` | `size_t` | StdoutSize |
 | `Stderr` | `bytes` | Stderr |
 | `StderrSize` | `size_t` | StderrSize |
-| `StdoutTruncated` | `bool` | StdoutTruncated |
-| `StderrTruncated` | `bool` | StderrTruncated |
+| `StdoutTruncated` | `bool` | stdout 超出捕获上限，或因取消/超时而未排空 |
+| `StderrTruncated` | `bool` | stderr 超出捕获上限，或因取消/超时而未排空 |
 | `Duration` | `uint64` | Duration |
 
 
@@ -409,7 +409,7 @@ typedef struct xprocessstageresult {
 | `Status` | `xprocessstatus` | 状态输出 |
 | `Stderr` | `bytes` | Stderr |
 | `StderrSize` | `size_t` | StderrSize |
-| `StderrTruncated` | `bool` | StderrTruncated |
+| `StderrTruncated` | `bool` | stderr 超出捕获上限，或因取消/超时而未排空 |
 
 
 ### `xprocesspipelineresult`
@@ -436,7 +436,7 @@ typedef struct xprocesspipelineresult {
 | `InputWritten` | `size_t` | InputWritten |
 | `Stdout` | `bytes` | Stdout |
 | `StdoutSize` | `size_t` | StdoutSize |
-| `StdoutTruncated` | `bool` | StdoutTruncated |
+| `StdoutTruncated` | `bool` | stdout 超出捕获上限，或因取消/超时而未排空 |
 | `Wait` | `xwaitresult` | Wait |
 | `Duration` | `uint64` | Duration |
 
@@ -605,7 +605,9 @@ if ( xrtProcessCapture("git", args, 1u, &result) ) {
 
 `Run` 和 `Pipeline` 的 `Timeout` 必须非负或为 `XRT_WAIT_FOREVER`，`StopGrace` 必须非负。非法 `Timeout` 返回 `xrt.wait` 参数错误；非法 `StopGrace` 返回 `xrt.process` / `XPROCESS_ERROR_CONFIG` 参数错误。两者均在启动前失败，结果保持为空。
 
-目前，`Timeout` 和 `Cancel` 控制直接子进程的等待，不保证整个调用的返回时间。分级停止会使用额外的宽限时间，之后的输出排空仍可能等待 EOF；如果其他进程仍持有管道写端，EOF 会推迟。同步调用还会等待已经开始的输出回调返回。
+`Timeout` 从启动前建立单调截止时间，与 `Cancel` 一起覆盖直接子进程等待、输入写入和输出排空。直接子进程已退出但其他进程仍持有输出写端时，排空也能因超时或取消结束。此时 `Wait` 是 `XWAIT_TIMEOUT` 或 `XWAIT_CANCELLED`，直接子进程的退出状态和已经捕获的输出仍保留，未排空的输出流标记为截断。底层 I/O 和泵均在返回前回收。
+
+这不是硬性的函数返回时间上限：平台启动、分级停止的 `StopGrace`、操作系统完成回收和已经开始的用户回调，都可能超出 I/O 等待期限。XRT 不强制中止用户回调；回调必须自行及时返回。`XRT_WAIT_FOREVER` 且没有请求取消时，仍按正常 EOF 排空。
 
 `xrtProcessWaitForCancel()` 在进程退出、绝对 Deadline 或取消令牌中等待第一个事件；进程退出与取消同时可见时，退出优先。超时与取消不会由该等待函数隐式停止进程。
 

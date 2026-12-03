@@ -7,6 +7,9 @@
 #include <xrt/process.h>
 #include <xrt/sync.h>
 #include <xrt/thread.h>
+#if defined(XRT_FEATURE_PROCESS_RUN)
+	#include <xrt/cancel.h>
+#endif
 
 #if !defined(_WIN32) && !defined(_WIN64)
 	#include <sys/types.h>
@@ -32,6 +35,7 @@ struct xprocess {
 	xerror* Error;
 	bool NewGroup;
 	bool Terminal;
+	bool CaptureIo; /* Private Run/Pipeline parent endpoints; never exposed to callers. */
 	#if defined(XRT_FEATURE_PROCESS_FUTURE)
 		xfuture* WaitFuture;
 		xpromise* WaitPromise;
@@ -69,6 +73,43 @@ void __xrtProcessErrorSet(
 
 
 #if defined(XRT_FEATURE_PROCESS_RUN)
+/* One level-triggered cancellation source for all pumps of a collector. It
+ * remains live until every transfer and the cancel registration have retired. */
+#define XRT_PROCESS_IO_TOKEN_CHECK_MS 100
+typedef struct xprocessruniowake {
+	xcancel* Cancel;
+	xcancelwatch* Watch;
+	#if defined(_WIN32) || defined(_WIN64)
+		HANDLE Event;
+	#else
+		int Fds[2];
+	#endif
+} xprocessruniowake;
+
+xprocess* __xrtProcessSpawnCapture(const xprocessconfig* pConfig);
+#if (defined(_WIN32) || defined(_WIN64)) && defined(XRT_FEATURE_PROCESS_TERMINAL)
+	void __xrtProcessCaptureTerminalRetire(xprocess* pProcess);
+#endif
+bool __xrtProcessRunIoWakeInit(xprocessruniowake* pWake);
+void __xrtProcessRunIoWakeSignal(xprocessruniowake* pWake);
+void __xrtProcessRunIoWakeUnit(xprocessruniowake* pWake);
+
+/* Both backends check the absolute deadline and cancel source while waiting.
+ * XWAIT_OK with zero count is EOF; stdin peer closure is XWAIT_CLOSED.
+ * Count can also report bytes completed concurrently with timeout/cancel. */
+xwaitresult __xrtProcessRunTransfer(xprocess* pProcess, xprocessstream Stream,
+	void* pRead, const void* pWrite, size_t iSize, size_t* pCount,
+	xprocessruniowake* pWake, double Deadline);
+
+static inline xwaitresult __xrtProcessRunIoBudget(xprocessruniowake* pWake,
+	double Deadline, int64* pRemaining)
+{
+	if ( xrtCancelRequested(pWake->Cancel) ) return XWAIT_CANCELLED;
+	*pRemaining = __xrtWaitRemaining(Deadline);
+	if ( *pRemaining < XRT_WAIT_FOREVER ) return XWAIT_ERROR;
+	return *pRemaining == 0 ? XWAIT_TIMEOUT : XWAIT_OK;
+}
+
 /* Validate before consulting cancellation or acquiring any resources. */
 static inline bool __xrtProcessRunValidateWait(int64 iTimeout, int64 iGrace, cstr sOp)
 {
@@ -104,6 +145,13 @@ static inline bool __xrtProcessRunDeadline(int64 iTimeout, double* pStart, doubl
 #endif
 
 
+
+#if (defined(_WIN32) || defined(_WIN64)) && \
+	(defined(XRT_FEATURE_PROCESS_RUN) || defined(XRT_FEATURE_PROCESS_PIPE))
+/* Parent end is overlapped; child/ConPTY end is synchronous. No inheritance
+ * until the spawn path explicitly opts the child end in. */
+bool __xrtProcessWinPipePair(bool bParentReads, HANDLE* pRead, HANDLE* pWrite);
+#endif
 
 /* 平台启动只在全部子进程资源就绪后把句柄提交给对象。 */
 bool __xrtProcessPlatformSpawn(

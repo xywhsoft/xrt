@@ -21,6 +21,15 @@ bool __xrtProcessCaptureAppend(
 
 
 
+/* Arm the collector's level-triggered I/O wake source. Unwatch before
+ * destroying it, after all pumps have retired. */
+bool __xrtProcessRunIoInit(xprocessruniowake* pWake, xcancel* pCancel);
+void __xrtProcessRunIoUnit(xprocessruniowake* pWake);
+void __xrtProcessRunIoStopped(xmutex* pLock, xwaitresult* pFirst,
+	xcancel* pCancel, xwaitresult Result);
+bool __xrtProcessRunWaitThread(xthread* pThread);
+bool __xrtProcessRunJoinPump(xthread** ppThread);
+
 /* 对单个仍在运行的进程执行 Interrupt、Terminate、KillTree 分级停止。 */
 bool __xrtProcessRunStop(
 	xprocess* pProcess,
