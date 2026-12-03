@@ -4,16 +4,26 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `0` 个函数、`79` 个常量或宏、
+当前登记 `42` 个函数、`82` 个常量或宏、
 `51` 个公共类型。
 
 ## `extlibs/xtp/include/xtp/codec.h`
 
 [查看带契约注释的公共头](../../include/xtp/codec.h)
 
-### 常量与宏 (2)
+### 函数 (8)
 
-- `XTP_API`
+- `xtpCodecConfigInit`
+- `xtpDecode`
+- `xtpEncode`
+- `xtpEncodeSize`
+- `xtpParamAt`
+- `xtpParamFind`
+- `xtpParamNext`
+- `xtpParams`
+
+### 常量与宏 (1)
+
 - `XTP_FEATURE_XTP_CODEC`
 
 ### 类型 (8)
@@ -27,9 +37,30 @@
 - `xtpparamsview`
 - `xtpresult`
 
+## `extlibs/xtp/include/xtp/export.h`
+
+[查看带契约注释的公共头](../../include/xtp/export.h)
+
+### 常量与宏 (2)
+
+- `XTP_BUILD_SHARED`
+- `XTP_USE_SHARED`
+
 ## `extlibs/xtp/include/xtp/reader.h`
 
 [查看带契约注释的公共头](../../include/xtp/reader.h)
+
+### 函数 (9)
+
+- `xtpReaderConfigInit`
+- `xtpReaderCreate`
+- `xtpReaderDestroy`
+- `xtpReaderDrive`
+- `xtpReaderEnd`
+- `xtpReaderInfo`
+- `xtpReaderInput`
+- `xtpReaderReset`
+- `xtpReaderResume`
 
 ### 常量与宏 (6)
 
@@ -54,6 +85,25 @@
 ## `extlibs/xtp/include/xtp/session.h`
 
 [查看带契约注释的公共头](../../include/xtp/session.h)
+
+### 函数 (16)
+
+- `xtpAdvance`
+- `xtpBind`
+- `xtpClose`
+- `xtpConfigInit`
+- `xtpCreate`
+- `xtpDestroy`
+- `xtpDrive`
+- `xtpEnd`
+- `xtpInfo`
+- `xtpInput`
+- `xtpOutput`
+- `xtpReply`
+- `xtpResume`
+- `xtpSubmit`
+- `xtpSubmitBatch`
+- `xtpUnbind`
 
 ### 常量与宏 (17)
 
@@ -103,9 +153,38 @@
 - `xtpsession`
 - `xtpsubmitoptions`
 
+## `extlibs/xtp/include/xtp/tcp.h`
+
+[查看带契约注释的公共头](../../include/xtp/tcp.h)
+
+### 函数 (1)
+
+- `xtpTcpWrite`
+
+### 常量与宏 (1)
+
+- `XTP_FEATURE_XTP_TCP`
+
+## `extlibs/xtp/include/xtp/tls.h`
+
+[查看带契约注释的公共头](../../include/xtp/tls.h)
+
+### 函数 (2)
+
+- `xtpTlsPolicyInit`
+- `xtpTlsWrite`
+
+### 常量与宏 (1)
+
+- `XTP_FEATURE_XTP_TLS`
+
 ## `extlibs/xtp/include/xtp/transport.h`
 
 [查看带契约注释的公共头](../../include/xtp/transport.h)
+
+### 函数 (1)
+
+- `xtpDrain`
 
 ### 常量与宏 (1)
 
@@ -187,6 +266,13 @@
 
 [查看带契约注释的公共头](../../include/xtp/ws.h)
 
+### 函数 (4)
+
+- `xtpWsBegin`
+- `xtpWsData`
+- `xtpWsEnd`
+- `xtpWsWrite`
+
 ### 常量与宏 (1)
 
 - `XTP_FEATURE_XTP_WS`
@@ -198,6 +284,10 @@
 ## `extlibs/xtp/include/xtp/xrudp.h`
 
 [查看带契约注释的公共头](../../include/xtp/xrudp.h)
+
+### 函数 (1)
+
+- `xtpXrudpWrite`
 
 ### 常量与宏 (1)
 

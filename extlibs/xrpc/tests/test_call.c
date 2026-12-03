@@ -182,8 +182,60 @@ static void testRpcBatchCall(void)
     }
     testRequire(Passed && Failed,"batch constructor allocation boundaries");xrpcResponsesRelease(Replies);
 }
+#if defined(XRPC_CALL_WHITEBOX)
+#include <float.h>
+#include "../src/internal/xrpc_call_internal.h"
+static void testRpcCallClock(void)
+{
+	rpccallcontext Context={0};xrpccallconfig K=rpcCallConfig();K.Timeout=100;K.Drop=rpcCallDrop;K.User=&Context;
+	xrpccall* const CallMark=(void*)(uintptr_t)1;xfuture* const FutureMark=(void*)(uintptr_t)1;
+	xrpccall* C=CallMark;xfuture* F=FutureMark;
+	const double Samples[]={NAN,INFINITY,-INFINITY,DBL_MAX};
+	for(size_t I=0;I<sizeof(Samples)/sizeof(*Samples);++I){
+		rpcClockControlled=true;rpcClockTime=Samples[I];
+		for(unsigned Batch=0;Batch<2;++Batch){
+			bool OK=Batch?xrpcBatchCallCreate(&K,2,&C,&F):xrpcCallCreate(&K,&C,&F);
+			const xerror* E=xrtGetError();
+			testRequire(!OK && C==CallMark && F==FutureMark && !Context.Drops && E &&
+				(I==3?xrtErrorKind(E)==XERR_RANGE:xrtErrorCode(E)==711),"invalid entry clock/deadline transferred ownership or changed diagnostic");
+			xrtClearError();
+		}
+	}
+	xrpcresultquota* Quota=NULL;size_t Blocks,Bytes;uint64 Rejected;bool Limited=true;
+	testRequire(xrpcResultQuotaCreate(1,4096,&Quota),"clock result quota create");
+	rpcClockTime=NAN;double Began=rpcCallTestTimer();const xerror* Diagnostic=xrtGetError();
+	testRequire(!xrpcCallCreateQuota(&K,2,&C,&F,Began,Quota,&Limited) && !Limited && C==CallMark && F==FutureMark &&
+		xrtGetError()==Diagnostic && !Context.Drops,"entered constructor lost clock diagnostic or transferred ownership");
+	xrpcResultQuotaInfo(Quota,&Blocks,&Bytes,&Rejected);
+	testRequire(!Blocks && !Bytes && !Rejected,"invalid clock changed result quota");xrtClearError();
+	K.Timeout=XRT_WAIT_FOREVER;rpcClockReads=0;
+	testRequire(xrpcCallCreate(&K,&C,&F) && xrpcCallDeadline(C)==INFINITY && xrpcCallPoll(C)==XRPC_CALL_PENDING &&
+		xrpcCallDestroy(C) && rpcCallResult(F)->Status==XRPC_CALL_CLOSED && !rpcClockReads && !xrtGetError(),"FOREVER depended on the clock");
+	xrtFutureDestroy(F);
+	K.Timeout=100;rpcClockTime=10;
+	testRequire(xrpcCallCreateQuota(&K,2,&C,&F,rpcClockTime,Quota,&Limited) && isfinite(xrpcCallDeadline(C)) &&
+		xrpcCallPoll(C)==XRPC_CALL_PENDING && xrtFutureCancel(F),"normal finite batch control");
+	xrtSetErrorInfo(XERR_VALUE,"xrt.test",712,"ambient");const xerror* Ambient=xrtGetError();
+	rpcClockTime=NAN;
+	testRequire(xrpcCallPoll(C)==XRPC_CALL_FINISHED && xrtGetError()==Ambient,"clock-loss poll left call pending or replaced ambient error");
+	const xrpcbatchcallresult* B=(const xrpcbatchcallresult*)rpcCallResult(F);
+	testRequire(B->Call.Status==XRPC_CALL_TIMEOUT && !B->Call.Cause && B->Count==2 && B->Indices[0]==SIZE_MAX && B->Indices[1]==SIZE_MAX &&
+		xrpcCallDestroy(C),"batch clock-loss result ownership");xrtFutureDestroy(F);xrtClearError();
+	xrpcResultQuotaInfo(Quota,&Blocks,&Bytes,&Rejected);testRequire(!Blocks && !Bytes && !Rejected,"finite batch did not refund quota");xrpcResultQuotaRelease(Quota);
+	rpcClockTime=20;testRequire(xrpcCallCreate(&K,&C,&F),"finite finish clock setup");
+	xrpcresponses* Responses=rpcCallReplies();rpcClockTime=-INFINITY;
+	testRequire(xrpcCallFinish(C,XRPC_CALL_OK,Responses,0,NULL)==XRPC_CALL_FINISHED,"clock-loss reply did not settle");
+	const xrpccallresult* R=rpcCallResult(F);
+	testRequire(R->Status==XRPC_CALL_TIMEOUT && R->Delivery==XRPC_REPLIED && !R->Responses && !R->Cause && !xrtGetError() &&
+		xrpcCallDestroy(C) && Context.Drops==3,"clock-loss reply retained payload or lost delivery knowledge");
+	xrpcResponsesRelease(Responses);xrtFutureDestroy(F);rpcClockControlled=false;
+}
+#endif
 int main(void)
 {
+	#if defined(XRPC_CALL_WHITEBOX)
+	testRpcCallClock();
+	#endif
 	testRpcCallOutcomes();testRpcCallStopAndCause();testRpcCallReentry();testRpcCallFailures();testRpcBatchCall();
 	#if defined(XRT_FEATURE_THREAD)
 	testRpcCallRetirement();

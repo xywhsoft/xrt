@@ -77,13 +77,26 @@ def _manifest_files(
 			"registered API documentation input is missing: " +
 			", ".join(str(path.relative_to(root)) for path in missing)
 		)
+	api_macro = _api_macro(data)
 	headers = [path for path in headers
-		if _is_public_api_header(path.read_text(encoding="utf-8"))]
-	return headers, docs, config
+		if _is_public_api_header(path.read_text(encoding="utf-8"), api_macro)]
+	return headers, docs, {**config, "api_macro": api_macro}
 
 
 
-def _header_code(text: str) -> str:
+def _api_macro(manifest: dict) -> str | None:
+	"""Use the declared export macro; older manifests use the legacy inventory."""
+
+	if "api_macro" not in manifest:
+		return None
+	macro = manifest["api_macro"]
+	if not isinstance(macro, str) or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", macro) is None:
+		raise ValueError("invalid manifest api_macro")
+	return macro
+
+
+
+def _header_code(text: str, api_macro: str | None = None) -> str:
 	"""掩去注释、字面量和 include 路径，保留真实声明的标识符。"""
 
 	# C 在识别 // 注释之前拼接反斜杠续行。
@@ -95,18 +108,20 @@ def _header_code(text: str) -> str:
 		text, flags=re.DOTALL)
 	text = re.sub(r"^[ \t]*#[ \t]*include(?:_next)?\b[^\n]*", "",
 		text, flags=re.MULTILINE)
+	if api_macro is not None:
+		return re.sub(r"\b" + re.escape(api_macro) + r"\b", "XRT_API", text)
 	return re.sub(r"\b(?:XHTTP(?:_(?:CLIENT|SERVER|POLICY))?|XWS(?:_(?:CLIENT|SERVER|GROUP))?|XRUDP|XREDIS|XRPC|XMQTT|XCRON)_API\b", "XRT_API", text)
 
 
 
-def _is_public_api_header(text: str) -> bool:
+def _is_public_api_header(text: str, api_macro: str | None = None) -> bool:
 	"""Include shared typedef/enum headers even without exported functions.
 
 	Feature selectors and comment-only exports remain outside the API inventory.
 	"""
 
-	code = _header_code(text)
-	return "XRT_API" in code or re.search(r"\btypedef\b", code) is not None
+	code = _header_code(text, api_macro)
+	return re.search(r"\b(?:XRT_API|typedef)\b", code) is not None
 
 
 
@@ -115,10 +130,11 @@ def _header_symbols(
 	function_prefix: str,
 	constant_prefix: str,
 	type_prefix: str,
+	api_macro: str | None = None,
 ) -> tuple[set[str], set[str], set[str]]:
 	"""提取导出函数以及家族前缀约束的常量和类型标识符。"""
 
-	text = _header_code(text)
+	text = _header_code(text, api_macro)
 	functions: set[str] = set()
 	for match in re.finditer(r"\bXRT_API\b([^;]+);", text, re.DOTALL):
 		declaration = match.group(1)
@@ -179,10 +195,12 @@ def main() -> int:
 	"""检查清单登记范围并输出稳定的门禁摘要。"""
 
 	arguments = _arguments()
+	api_macro = None
 	try:
 		if arguments.manifest is not None:
 			manifest = (ROOT / arguments.manifest).resolve()
 			headers, docs, config = _manifest_files(ROOT, manifest)
+			api_macro = config["api_macro"]
 			function_prefixes = config.get(
 				"function_prefixes",
 				[config["function_prefix"]],
@@ -229,11 +247,14 @@ def main() -> int:
 	constants: set[str] = set()
 	types: set[str] = set()
 	for prefix in function_prefixes:
-		functions.update(_header_symbols(header_text, prefix, "\0", "\0")[0])
+		functions.update(_header_symbols(header_text, prefix, "\0", "\0", api_macro)[0])
 	for prefix in constant_prefixes:
-		constants.update(_header_symbols(header_text, "\0", prefix, "\0")[1])
+		constants.update(_header_symbols(header_text, "\0", prefix, "\0", api_macro)[1])
 	for prefix in type_prefixes:
-		types.update(_header_symbols(header_text, "\0", "\0", prefix)[2])
+		types.update(_header_symbols(header_text, "\0", "\0", prefix, api_macro)[2])
+	if arguments.manifest is not None and not functions:
+		print(f"[docs-fail] {family}: no exported functions in registered public headers")
+		return 1
 	missing = {
 		"function": _missing(functions, documentation),
 		"constant": _missing(constants, documentation),

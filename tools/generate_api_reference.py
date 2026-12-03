@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 
-from check_api_docs import _header_symbols, _is_public_api_header
+from check_api_docs import _api_macro, _header_symbols, _is_public_api_header
 from xrt_text import write_utf8
 
 
@@ -105,6 +105,7 @@ def _symbol_groups(
 	function_prefix: str | list[str],
 	constant_prefix: str | list[str],
 	type_prefix: str | list[str],
+	api_macro: str | None = None,
 ) -> list[tuple[Path, list[str], list[str], list[str]]]:
 	"""按首次声明头文件归组，并消除家族内部重复引用。"""
 
@@ -125,11 +126,11 @@ def _symbol_groups(
 		constants: set[str] = set()
 		types: set[str] = set()
 		for prefix in function_prefixes:
-			functions.update(_header_symbols(text, prefix, "\0", "\0")[0])
+			functions.update(_header_symbols(text, prefix, "\0", "\0", api_macro)[0])
 		for prefix in constant_prefixes:
-			constants.update(_header_symbols(text, "\0", prefix, "\0")[1])
+			constants.update(_header_symbols(text, "\0", prefix, "\0", api_macro)[1])
 		for prefix in type_prefixes:
-			types.update(_header_symbols(text, "\0", "\0", prefix)[2])
+			types.update(_header_symbols(text, "\0", "\0", prefix, api_macro)[2])
 		functions -= seen_functions
 		constants -= seen_constants
 		types -= seen_types
@@ -238,9 +239,10 @@ def _generate_manifest(manifest_path: Path) -> tuple[Path, str]:
 			"registered public header is missing: " +
 			", ".join(str(path.relative_to(ROOT)) for path in missing)
 		)
+	api_macro = _api_macro(manifest)
 	headers = [
 		path for path in headers
-		if _is_public_api_header(path.read_text(encoding="utf-8"))
+		if _is_public_api_header(path.read_text(encoding="utf-8"), api_macro)
 	]
 	output = ROOT / config["output"]
 	groups = _symbol_groups(
@@ -248,7 +250,10 @@ def _generate_manifest(manifest_path: Path) -> tuple[Path, str]:
 		config.get("function_prefixes", config["function_prefix"]),
 		config.get("constant_prefixes", config["constant_prefix"]),
 		config.get("type_prefixes", config["type_prefix"]),
+		api_macro,
 	)
+	if not any(group[1] for group in groups):
+		raise ValueError(f"{config['title']}: no exported functions in registered public headers")
 	return output, _render(
 		ROOT,
 		output,

@@ -324,9 +324,6 @@ XRPC_API bool xrpcDuplexClose(xrpcduplex* D,xrpccallstatus Reason)
 }
 static void xrpcDuplexQueue(xrpcduplex* D,xrpcduplexoutput* O)
 {O->Linked=true;O->Prev=D->OutputTail;if(O->Prev)O->Prev->Next=O;else D->OutputHead=O;D->OutputTail=O;}
-/* The two reserved v1 methods describe a connection-local abandonment
- * extension. Legacy sessions never spend allocation or wire credit on it. */
-
 static void xrpcDuplexUnqueue(xrpcduplex* D,xrpcduplexoutput* O)
 {
     if(D->Selection==O){D->Selection=NULL;D->SelectedToken=0;}
@@ -432,11 +429,6 @@ static xstrview xrpcDuplexCorrelationId(const xrpcmessage* M,char* Text)
     if(!Value)return XRT_STR_LITERAL("null");
     return Raw.Size==Digits+2u?Raw:xrpcDuplexId(Value,Text);
 }
-
-typedef enum xrpcduplexcontrol {
-    XRPC_CONTROL_NONE=0,XRPC_CONTROL_CANCEL_OFFER,XRPC_CONTROL_ABANDON,
-    XRPC_CONTROL_DEADLINE_OFFER,XRPC_CONTROL_DEADLINE
-} xrpcduplexcontrol;
 
 static xrpcduplexadmission xrpcDuplexResponse(xrpcduplex* D,xstrview Input,const xrpcdocument* Decoded)
 {

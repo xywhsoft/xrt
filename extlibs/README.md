@@ -39,35 +39,40 @@ python tools/measure_size.py --config extlibs/xllm/config/size_profiles.json --k
 
 ## 当前扩展
 
-| 产品 | 主要能力 |
+| 产品（目录名） | 已实现的主要能力（含可选模块） |
 | --- | --- |
-| xruntime | 类型化运行时、动态值与语言运行时支撑 |
-| xhttp | HTTP 消息与字段编解码，无 IO |
-| xhttp-client | HTTP 客户端、可选 TLS/Future/连接池 |
-| xhttp-server | HTTP 服务器、可选路由/文件服务 |
-| xhttp-policy | CookieJar、缓存、认证会话、重试/重定向策略 |
-| xws | WebSocket 已建立连接运行时 |
-| xws-client | WebSocket 客户端握手 |
-| xws-server | WebSocket 服务端 Upgrade 与可选路由 |
-| xws-group | WebSocket 连接集合与广播 |
-| xmail | MIME 内容层与邮件传输基座 |
-| xsmtp | SMTP 客户端 |
-| xpop3 | POP3 客户端 |
-| ximap | IMAP 客户端 |
-| xssh | 分层 SSH 协议 |
-| xrudp | 可靠 UDP 会话、重传与拥塞控制 |
-| xacme | ACME 证书申请与管理 |
-| xjwt | JWT/JWS 签发、验证与 JWKS |
-| xoauth2 | OAuth2 客户端与 OIDC 应用组合支持 |
-| xllm | 单次模型调用、流式响应与提供方适配 |
-| xllm-session | 会话账本、预算、压缩与持久化 |
-| xwork | Agent 循环、工具执行与审批 |
-| xredis | Redis 客户端（开发中；已实现二进制命令编码与 RESP2/3 增量解析） |
-| xcron | 作业调度（开发中；已实现五字段/含秒六字段表达式编译） |
-| xrpc | JSON-RPC 客户端/服务端（开发中；已实现有界报文解码） |
-| xtp | XTP 3.0 二进制消息协议（Codec、无 IO Session、可选恢复投递及 TCP/TLS/WS/xrudp 适配；生产资格见库内验收记录） |
+| [xruntime](xruntime/README.md) | 类型化运行时、动态值与语言运行时支撑 |
+| [xhttp](xhttp/README.md) | HTTP 消息与字段编解码，无 I/O |
+| [xhttp-client](xhttp-client/README.md) | HTTP 客户端、可选 TLS/Future/连接池 |
+| [xhttp-server](xhttp-server/README.md) | HTTP 服务器、可选路由/文件服务 |
+| [xhttp-policy](xhttp-policy/README.md) | CookieJar、缓存、认证会话、重试/重定向策略 |
+| [xws](xws/README.md) | WebSocket 已建立连接运行时 |
+| [xws-client](xws-client/README.md) | WebSocket 客户端握手 |
+| [xws-server](xws-server/README.md) | WebSocket 服务端 Upgrade 与可选路由 |
+| [xws-group](xws-group/README.md) | WebSocket 连接集合与广播 |
+| [xmail](xmail/README.md) | MIME 内容层与邮件传输基座 |
+| [xsmtp](xsmtp/README.md) | SMTP 客户端 |
+| [xpop3](xpop3/README.md) | POP3 客户端 |
+| [ximap](ximap/README.md) | IMAP 客户端 |
+| [xssh](xssh/README.md) | 分层 SSH 协议 |
+| [xrudp](xrudp/README.md) | 可靠 UDP 会话、重传与拥塞控制 |
+| [xacme](xacme/README.md) | ACME 证书申请与管理 |
+| [xjwt](xjwt/README.md) | JWT/JWS 签发、验证与 JWKS |
+| [xoauth2](xoauth2/README.md) | OAuth2 客户端与 OIDC 应用组合支持 |
+| [xllm](xllm/README.md) | 单次模型调用、流式响应与提供方适配 |
+| [xllm-session](xllm-session/README.md) | 会话账本、预算、压缩与持久化 |
+| [xwork](xwork/README.md) | Agent 循环、工具执行与审批 |
+| [xredis](xredis/README.md) | 二进制命令编码、RESP2/3 增量解析、异步 TCP/TLS 客户端与共享连接池，可选 Sentinel 发现与 Cluster 拓扑刷新、路由 |
+| [xcron](xcron/README.md) | 五字段/含秒六字段表达式编译、日历匹配与搜索，可选由应用轮询或等待驱动的 UTC 作业调度 |
+| [xrpc](xrpc/README.md) | JSON-RPC 2.0 编解码、ID 匹配与分发；应用驱动的无 I/O 双工端点，支持 Future、通知、批量、本地截止和取消 |
+| [xmqtt](xmqtt/README.md) | MQTT 5.0（可选 3.1.1）客户端与独立可选的 broker；支持 QoS 0/1/2、订阅路由、保留消息和会话恢复 |
+| [xtp](xtp/README.md) | XTP 3.0 二进制消息协议（Codec、无 I/O Session、可选恢复投递及 TCP/TLS/WS/xrudp 适配） |
 
-`xllm-session` 的清单产品和模块标识是 `xllm_session`（C 标识符），目录和公共头仍为 `xllm-session`。依赖链为 `xwork → xllm-session → xllm → xrt`。`xoauth2` 与 `xjwt` 各自依赖核心，OIDC 示例与测试在应用层组合两者。
+### 生产验收
+
+上表只列已实现能力，不代表正式发布资格。`xcron`、`xredis`、`xrpc`、`xmqtt` 和 `xtp` 的清单仍含 `developing` 模块；以产品清单及 `tools/check_release_maturity.py --release --manifest <清单>` 为准。MQTT 另见[能力与负载验收计划](../docs/development/service-extensions-plan.md#mqtt-server-delivery)，XTP 另见[生产验收手册](xtp/docs/production-acceptance.md)。
+
+目录名与清单 `product` 标识不混用：带连字符的产品目录对应带下划线的清单标识，例如 `xllm-session` 对应 `xllm_session`；目录和公共头仍为 `xllm-session`。依赖链为 `xwork → xllm-session → xllm → xrt`。`xoauth2` 与 `xjwt` 各自依赖核心，OIDC 示例与测试在应用层组合两者。
 
 ## 单头发布布局
 

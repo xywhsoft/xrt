@@ -5,12 +5,21 @@
 #include <xredis/features.h>
 #define XRT_IMPLEMENTATION
 #include "../../../../single/xrt.h"
-/* Only this whitebox binary injects a caller-thread clock jump after parsing.
- * Native workers and all unarmed calls continue to use the real clock. */
+/* Control only the extension's caller-thread clock. Native workers and
+ * unarmed ordinary tests continue to use the real clock. */
+#include <math.h>
+static _Thread_local bool frClockFixed;
+static _Thread_local double frClockValue;
+static _Thread_local unsigned frClockReads;
 static _Thread_local unsigned frClockTicks;
 static _Thread_local double frClockAfter;
 static double frClock(void)
-{double Now=xrtTimer();if(frClockTicks && --frClockTicks==0)return frClockAfter;return Now;}
+{
+    if(frClockFixed)++frClockReads;
+    double Now=frClockTicks && --frClockTicks==0?frClockAfter:frClockFixed?frClockValue:xrtTimer();
+    if(!isfinite(Now))xrtSetErrorInfo(XERR_IO,"xrt.test.clock",611,"clock unavailable");
+    return Now;
+}
 #define xrtTimer frClock
 #define XREDIS_IMPLEMENTATION
 #include "../../../../single/extlibs/xredis.h"

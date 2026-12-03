@@ -60,7 +60,7 @@ XRPC_API bool xrpcCallConfigInit(xrpccallconfig* Config)
 	if(!Config || !xrtMemRangeValid(Config,sizeof(*Config)))return xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"invalid RPC call config output");
 	*Config=(xrpccallconfig){sizeof(*Config),5000,NULL,NULL,NULL};return true;
 }
-static bool xrpcCallConstruct(const xrpccallconfig* Config,xrpccall** Call,xfuture** Future,double Began,size_t Count,xrpcresultquota* Quota,bool* Limited)
+static bool xrpcCallConstruct(const xrpccallconfig* Config,xrpccall** Call,xfuture** Future,double Began,bool Sample,size_t Count,xrpcresultquota* Quota,bool* Limited)
 {
 	(void)Quota;(void)Limited;
 	if(!Call || !Future || !xrtMemRangeValid(Call,sizeof(*Call)) || !xrtMemRangeValid(Future,sizeof(*Future)) ||
@@ -71,6 +71,17 @@ static bool xrpcCallConstruct(const xrpccallconfig* Config,xrpccall** Call,xfutu
 	xrpccallconfig Limits;if(Config)Limits=*Config;else xrpcCallConfigInit(&Limits);
 	if(Limits.Size!=sizeof(Limits) || (Limits.Timeout<0 && Limits.Timeout!=XRT_WAIT_FOREVER))
 		return xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"invalid RPC call configuration");
+	double Deadline=INFINITY;
+	if(Limits.Timeout!=XRT_WAIT_FOREVER){
+		if(Sample)Began=xrtTimer();
+		if(!isfinite(Began)){
+			/* Preserve the entry clock's diagnostic, including for entered callers. */
+			if(!xrtGetError())xrpcCallReport(XERR_IO,XRPC_CALL_STATE,"RPC monotonic clock unavailable");
+			return false;
+		}
+		Deadline=Limits.Timeout==0?Began:nextafter(Began+(double)(Limits.Timeout/1000)+(double)(Limits.Timeout%1000)*.001,INFINITY);
+		if(!isfinite(Deadline))return xrpcCallReport(XERR_RANGE,XRPC_CALL_STATE,"RPC call deadline is not finite");
+	}
 	size_t ResultBytes=Count?sizeof(xrpcbatchcallresult)+Count*sizeof(size_t):sizeof(xrpccallresult);ptr Reserved=NULL;
 #if defined(XRPC_FEATURE_XRPC_RESULT_QUOTA)
 	if(Quota){Reserved=xrpcResultQuotaAlloc(Quota,ResultBytes,Limited);if(!Reserved)return false;}
@@ -81,8 +92,7 @@ static bool xrpcCallConstruct(const xrpccallconfig* Config,xrpccall** Call,xfutu
 #endif
 		return xrpcCallReport(XERR_MEMORY,XRPC_CALL_ALLOCATION,"RPC call allocation failed");}
 	*C=(xrpccall){0};xrtAtomic32Init(&C->References,2);C->Config=Limits;
-	C->Deadline=Limits.Timeout==XRT_WAIT_FOREVER?INFINITY:Limits.Timeout==0?Began:
-		nextafter(Began+(double)(Limits.Timeout/1000)+(double)(Limits.Timeout%1000)*.001,INFINITY);
+	C->Deadline=Deadline;
 	C->Batch=Count!=0;C->QuotaOwned=Quota!=NULL;
 	xfuture* Observer=NULL;C->Result=Reserved?Reserved:xrtMalloc(ResultBytes);
 	if(!C->Result)xrpcCallReport(XERR_MEMORY,XRPC_CALL_ALLOCATION,"RPC call result allocation failed");
@@ -104,26 +114,28 @@ static bool xrpcCallConstruct(const xrpccallconfig* Config,xrpccall** Call,xfutu
 	C->ContextOwned=true;*Call=C;*Future=Observer;return true;
 }
 bool xrpcCallCreateEntered(const xrpccallconfig* Config,xrpccall** Call,xfuture** Future,double Began)
-{return xrpcCallConstruct(Config,Call,Future,Began,0,NULL,NULL);}
-bool xrpcBatchCallCreateEntered(const xrpccallconfig* Config,size_t Count,xrpccall** Call,xfuture** Future,double Began)
+{return xrpcCallConstruct(Config,Call,Future,Began,false,0,NULL,NULL);}
+static bool xrpcBatchCallConstruct(const xrpccallconfig* Config,size_t Count,xrpccall** Call,xfuture** Future,double Began,bool Sample)
 {
 	if(!Count || Count>65536u || Count>(SIZE_MAX-sizeof(xrpcbatchcallresult))/sizeof(size_t))
 		return xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"invalid RPC batch item count");
-	return xrpcCallConstruct(Config,Call,Future,Began,Count,NULL,NULL);
+	return xrpcCallConstruct(Config,Call,Future,Began,Sample,Count,NULL,NULL);
 }
+bool xrpcBatchCallCreateEntered(const xrpccallconfig* Config,size_t Count,xrpccall** Call,xfuture** Future,double Began)
+{return xrpcBatchCallConstruct(Config,Count,Call,Future,Began,false);}
 #if defined(XRPC_FEATURE_XRPC_RESULT_QUOTA)
 bool xrpcCallCreateQuota(const xrpccallconfig* Config,size_t Count,xrpccall** Call,xfuture** Future,double Began,xrpcresultquota* Quota,bool* Limited)
 {
 	*Limited=false;
 	if(!Quota || Count>65536u || Count>(SIZE_MAX-sizeof(xrpcbatchcallresult))/sizeof(size_t))
 		return xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"invalid quota RPC constructor");
-	return xrpcCallConstruct(Config,Call,Future,Began,Count,Quota,Limited);
+	return xrpcCallConstruct(Config,Call,Future,Began,false,Count,Quota,Limited);
 }
 #endif
 XRPC_API bool xrpcCallCreate(const xrpccallconfig* Config,xrpccall** Call,xfuture** Future)
-{return xrpcCallCreateEntered(Config,Call,Future,xrtTimer());}
+{return xrpcCallConstruct(Config,Call,Future,0,true,0,NULL,NULL);}
 XRPC_API bool xrpcBatchCallCreate(const xrpccallconfig* Config,size_t Count,xrpccall** Call,xfuture** Future)
-{return xrpcBatchCallCreateEntered(Config,Count,Call,Future,xrtTimer());}
+{return xrpcBatchCallConstruct(Config,Count,Call,Future,0,true);}
 XRPC_API bool xrpcCallMarkSent(xrpccall* Call)
 {
 	if(!Call)return xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"RPC call is NULL");
@@ -134,14 +146,26 @@ XRPC_API double xrpcCallDeadline(const xrpccall* Call)
 {if(!Call){xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"RPC call is NULL");return NAN;}return Call->Deadline;}
 XRPC_API bool xrpcCallCancellationRequested(const xrpccall* Call)
 {if(!Call)return xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"RPC call is NULL");return xrtCancelRequested(Call->Cancel);}
-static xrpccallfinish xrpcCallPublish(xrpccall* C,xrpccallstatus Status,xrpcresponses* Responses,size_t Index,const xerror* Cause,bool Reply,const size_t* Indices)
+/* A finite call cannot prove that time remains if its clock is unavailable.
+ * Fail closed as TIMEOUT; this is not a Cause supplied by the transport. */
+static bool xrpcCallDue(const xrpccall* C,double Now)
+{return C->Deadline!=INFINITY && (!isfinite(Now) || Now>=C->Deadline);}
+static double xrpcCallNow(const xrpccall* C)
+{
+	if(C->Deadline==INFINITY)return 0;
+	xerror* Previous=xrtTakeError();double Now=xrtTimer();xerror* ClockError=NULL;
+	if(xrtTrySwapErrorTake(Previous,&ClockError))xrtErrorFree(ClockError);
+	else xrtSetErrorTake(Previous);
+	return Now;
+}
+static xrpccallfinish xrpcCallPublish(xrpccall* C,xrpccallstatus Status,xrpcresponses* Responses,size_t Index,const xerror* Cause,bool Reply,const size_t* Indices,bool Due)
 {
 	if(Responses && !xrpcResponsesRetain(Responses))return XRPC_CALL_FINISH_ERROR;
 	xerror* Held=Cause?xrtErrorRef(Cause):NULL;
 	if(Cause && !Held){xrpcResponsesRelease(Responses);return XRPC_CALL_FINISH_ERROR;}
 	if(!xrpcCallRefTry(C)){
 		xrpcResponsesRelease(Responses);xrtErrorFree(Held);xrpcCallReport(XERR_RANGE,XRPC_CALL_STATE,"RPC call references overflow");return XRPC_CALL_FINISH_ERROR;}
-	if(xrtTimer()>=C->Deadline)Status=XRPC_CALL_TIMEOUT;
+	if(Due || xrpcCallDue(C,xrpcCallNow(C)))Status=XRPC_CALL_TIMEOUT;
 	else if(xrtCancelRequested(C->Cancel))Status=XRPC_CALL_CANCELLED;
 	if(Status!=XRPC_CALL_OK && Status!=XRPC_CALL_REMOTE_ERROR && Status!=XRPC_CALL_BATCH_DONE){xrpcResponsesRelease(Responses);Responses=NULL;Index=0;}
 	xpromise* Promise=C->Promise;xrpccallresult* Result=C->Result;
@@ -167,7 +191,7 @@ XRPC_API xrpccallfinish xrpcCallFinish(xrpccall* C,xrpccallstatus Status,xrpcres
 	if(Reply){xrpcresponseinfo Info={0};Info.Size=sizeof(Info);
 		if(!xrpcResponsesInfo(Responses,&Info))return XRPC_CALL_FINISH_ERROR;
 		if(Index>=Info.Count || Info.Messages[Index].Kind!=(Status==XRPC_CALL_OK?XRPC_MESSAGE_RESULT:XRPC_MESSAGE_ERROR))goto Argument;}
-	return xrpcCallPublish(C,Status,Responses,Index,Cause,Reply,NULL);
+	return xrpcCallPublish(C,Status,Responses,Index,Cause,Reply,NULL,false);
 Argument:
 	xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"invalid RPC call terminal status/response/index");return XRPC_CALL_FINISH_ERROR;
 }
@@ -187,7 +211,7 @@ XRPC_API xrpccallfinish xrpcBatchCallFinish(xrpccall* C,xrpcresponses* Responses
 		if(V>=I.Count || (Seen[V/8u]&(1u<<(V%8u))))goto Argument;
 		Seen[V/8u]|=(unsigned char)(1u<<(V%8u));++Matched;}
 	if(Matched!=I.Count)goto Argument;
-	return xrpcCallPublish(C,XRPC_CALL_BATCH_DONE,Responses,SIZE_MAX,Cause,true,Indices);
+	return xrpcCallPublish(C,XRPC_CALL_BATCH_DONE,Responses,SIZE_MAX,Cause,true,Indices,false);
 Argument:
 	xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"invalid RPC batch completion/map");return XRPC_CALL_FINISH_ERROR;
 }
@@ -195,19 +219,19 @@ static xrpccallfinish xrpcCallPollStopped(xrpccall* C,double Now,bool Replied)
 {
 	if(!C){xrpcCallReport(XERR_ARGUMENT,XRPC_CALL_ARGUMENT,"RPC call is NULL");return XRPC_CALL_FINISH_ERROR;}
 	if(!C->Promise)return XRPC_CALL_ALREADY_DONE;
-	if(Now>=C->Deadline)return xrpcCallPublish(C,XRPC_CALL_TIMEOUT,NULL,0,NULL,Replied,NULL);
-	if(xrtCancelRequested(C->Cancel))return xrpcCallPublish(C,XRPC_CALL_CANCELLED,NULL,0,NULL,Replied,NULL);
+	if(xrpcCallDue(C,Now))return xrpcCallPublish(C,XRPC_CALL_TIMEOUT,NULL,0,NULL,Replied,NULL,true);
+	if(xrtCancelRequested(C->Cancel))return xrpcCallPublish(C,XRPC_CALL_CANCELLED,NULL,0,NULL,Replied,NULL,false);
 	return XRPC_CALL_PENDING;
 }
 xrpccallfinish xrpcCallPollAt(xrpccall* C,double Now)
 {return xrpcCallPollStopped(C,Now,false);}
 #if defined(XRPC_FEATURE_XRPC_DUPLEX)
 xrpccallfinish xrpcCallPollReplied(xrpccall* C)
-{return xrpcCallPollStopped(C,isfinite(C->Deadline)?xrtTimer():-INFINITY,true);}
+{return xrpcCallPollStopped(C,C && C->Promise?xrpcCallNow(C):0,true);}
 #endif
 XRPC_API xrpccallfinish xrpcCallPoll(xrpccall* C)
 {
-	return xrpcCallPollAt(C,C && C->Promise ? xrtTimer() : -INFINITY);
+	return xrpcCallPollAt(C,C && C->Promise?xrpcCallNow(C):0);
 }
 XRPC_API bool xrpcCallDestroy(xrpccall* C)
 {

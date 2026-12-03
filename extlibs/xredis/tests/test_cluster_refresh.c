@@ -98,6 +98,66 @@ static void frConstructorOOM(void)
 }
 #if defined(XREDIS_REFRESH_WHITEBOX)
 #include "support/cluster_topology_fixture.h"
+#include <float.h>
+static bool frClockAuthorize(const xredisclusteraddress* Address,ptr Data)
+{(void)Address;(void)Data;testRequire(false,"clock unit should not call authorization");return false;}
+static bool frClockConnect(const xredisclusteraddress* Address,xnetengine* Engine,size_t Slot,uint64 Attempt,int64 Timeout,ptr Data,xredisclient** Client)
+{(void)Address;(void)Engine;(void)Slot;(void)Attempt;(void)Timeout;(void)Data;(void)Client;testRequire(false,"clock unit should not connect");return false;}
+static void frClockUnit(void)
+{
+    /* No listener, client or network exchange. Saturate the existing lookup
+     * gate to produce a local WAIT and use an already-resolved topology reply. */
+    xnetengine* Engine=xrtNetEngineCreate(NULL);
+    xredisclusternodesconfig NC;testRequire(Engine && xrtNetEngineStart(Engine) && xredisClusterNodesConfigInit(&NC),"clock unit engine");
+    NC.MaxLookups=1;NC.Authorize=frClockAuthorize;NC.Connect=frClockConnect;
+    xredisclusternodes* Nodes=NULL;xredisclusterrefresh* C=NULL;xredisclusterrefreshconfig K;
+    xredisclusteraddress Seed={XRT_BYTES_LITERAL("unit.example"),6379,0,false,0};
+    testRequire(xredisClusterNodesCreate(Engine,0,&NC,&Nodes)==XREDIS_ADMISSION_ACCEPTED && xredisClusterRefreshConfigInit(&K),"clock unit nodes");
+    K.Format=XREDIS_CLUSTER_LEGACY_SLOTS;K.Limits.RequireFullCoverage=false;
+    testRequire(xredisClusterRefreshCreate(Nodes,&Seed,1,&K,&C)==XREDIS_ADMISSION_ACCEPTED,"clock unit refresh");
+    frClockFixed=true;frClockReads=0;frClockValue=NAN;
+    testRequire(xredisClusterRefreshStep(C)==XREDIS_REFRESH_IDLE && xredisClusterRefreshNextWake(C)==0 && !frClockReads,"idle refresh used clock");
+    xfuture* const Mark=(void*)(uintptr_t)1;xfuture* R=Mark;
+    testRequire(xredisClusterRefreshStart(C,false,&R)==XREDIS_ADMISSION_ERROR && R==Mark && !C->Info.Active && !C->Info.Busy && !C->Info.Started &&
+        xrtErrorCode(xrtGetError())==611,"clock admission error changed ownership or diagnostic");xrtClearError();
+    frClockValue=DBL_MAX;
+    testRequire(xredisClusterRefreshStart(C,false,&R)==XREDIS_ADMISSION_ERROR && R==Mark && xrtErrorKind(xrtGetError())==XERR_RANGE,"non-finite computed refresh deadline accepted");xrtClearError();
+    frClockValue=100;testRequire(xredisClusterRefreshStart(C,false,&R)==XREDIS_ADMISSION_ACCEPTED,"finite refresh admission");
+    double Deadline=C->Work->Deadline;
+    frClockValue=-INFINITY;frClockReads=0;xfuture* Joined=NULL;
+    testRequire(xredisClusterRefreshStart(C,true,&Joined)==XREDIS_ADMISSION_ACCEPTED && Joined==R && !frClockReads && !xrtGetError(),"coalescing read failed clock");xrtFutureDestroy(Joined);
+    testRequire(xredisClusterRefreshStep(C)==XREDIS_REFRESH_STEP_ERROR && !C->Info.Busy && !C->Work->Result.ProviderCalls &&
+        xrtFutureState(R)==XFUTURE_PENDING && xrtErrorCode(xrtGetError())==611,"step entry clock failure retained driver or entered provider");xrtClearError();
+    frClockValue=100;frClockAfter=NAN;xrtAtomic32Store(&Nodes->Admission,1,XMEMORY_RELEASE);
+    for(unsigned Boundary=3;Boundary<=4;++Boundary){
+        frClockTicks=Boundary;
+        testRequire(xredisClusterRefreshStep(C)==XREDIS_REFRESH_STEP_ERROR && !frClockTicks && xrtErrorCode(xrtGetError())==611 &&
+            !C->Info.Busy && C->Work->Phase==XRF_RESOLVE && C->Work->Deadline==Deadline && !C->Work->Result.Waits &&
+            C->Work->Result.ProviderCalls==Boundary-2 && C->Work->Result.Provider==XREDIS_CLUSTER_POOL_WAIT && xrtFutureState(R)==XFUTURE_PENDING,
+            "post-provider/backoff clock failure lost retry state");xrtClearError();
+    }
+    testRequire(xredisClusterRefreshStep(C)==XREDIS_REFRESH_WAIT && C->Work->Result.Waits==1 && C->Work->Due<Deadline,"finite backoff control");
+    xrtAtomic32Store(&Nodes->Admission,0,XMEMORY_RELEASE);
+    xredisreplyreader* Reader=NULL;xredisreply* Reply=NULL;size_t Used=0;
+    testRequire(xredisReplyReaderCreate(NULL,&Reader) && xredisReplyReaderFeed(Reader,XRT_BYTES_LITERAL(CT_SLOTS),&Used,&Reply)==XREDIS_REPLY_READY,"ordinary offline topology fixture");
+    xredisReplyReaderDestroy(Reader);
+    xredisrequestresult Query={0};Query.Status=XREDIS_REQUEST_OK;Query.Reply=Reply;
+    xpromise* Native=xrtPromiseCreate(&C->Work->Result.Native,NULL);
+    testRequire(Native && xrtPromiseResolve(Native,&Query),"pre-resolved local native result");xrtPromiseDestroy(Native);C->Work->Phase=XRF_NATIVE;
+    frClockTicks=2;
+    testRequire(xredisClusterRefreshStep(C)==XREDIS_REFRESH_STEP_ERROR && !C->Info.Busy && !C->Work->Done && !C->Work->Result.Map &&
+        !C->Info.Generation && xrtFutureState(R)==XFUTURE_PENDING && xrtErrorCode(xrtGetError())==611,"post-parse clock failure published a map");xrtClearError();
+    testRequire(xredisClusterRefreshStep(C)==XREDIS_REFRESH_DONE && C->Info.Generation==1 && !C->Info.Dirty,"clock recovery did not publish retained reply");
+    frClockReads=0;frClockValue=INFINITY;xfuture* Cached=NULL;xredisclustermap* Map=NULL;bool Stale=true;
+    testRequire(xredisClusterRefreshSnapshot(C,&Map,&Stale)==XREDIS_CLUSTER_VALUE && !Stale &&
+        xredisClusterRefreshStart(C,false,&Cached)==XREDIS_ADMISSION_ACCEPTED && Cached==R && !frClockReads && !xrtGetError(),"snapshot/cache hit depended on clock");
+    xfuture* Forced=Mark;testRequire(xredisClusterRefreshStart(C,true,&Forced)==XREDIS_ADMISSION_ERROR && Forced==Mark && C->Info.DesiredEpoch==1 &&
+        !C->Info.Dirty && C->Current==Map,"refused forced refresh disturbed current map or epoch");xrtClearError();
+    xredisClusterMapRelease(Map);xrtFutureDestroy(Cached);xrtFutureDestroy(R);frClockFixed=false;
+    testRequire(xredisClusterRefreshClose(C),"clock unit refresh close");xredisClusterRefreshRelease(C);xredisReplyRelease(Reply);
+    testRequire(xredisClusterNodesClose(Nodes),"clock unit nodes close");xredisClusterNodesRelease(Nodes);
+    testRequire(xrtNetEngineStop(Engine) && xrtNetEngineDestroy(Engine),"clock unit engine close");
+}
 static void frDiscoveryTransport(void)
 {
     const cstr Wire[]={CT_SHARDS2,CT_SLOTS};
@@ -159,6 +219,6 @@ static void frZeroWaitCursor(void)
 int main(void)
 {frValidate();frBasic();frColdSeeds();frInvalidation();frFailures();frSeedRetry();frStops();frConcurrent();frKeepOldAndOOM();frCloseProvider();frConstructorOOM();frDiscover();frCohortCursor();frZeroWaitCursor();
 #if defined(XREDIS_REFRESH_WHITEBOX)
-frDiscoveryTransport();frParseDeadline();frDeadlineExact();
+frClockUnit();frDiscoveryTransport();frParseDeadline();frDeadlineExact();
 #endif
 puts("[PASS] Cluster refresh: real metadata queries, coalesced futures, immutable generations, invalidation epochs, deadlines/close, seed failover and OOM");return 0;}
