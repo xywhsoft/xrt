@@ -612,6 +612,9 @@ bool xrtNumParse(
 
 ## 展示格式
 
+只需要一种展示格式时，可选 `XRT_MODULE_NUMBER_FORMAT_INTEGER`（有符号与无符号整数）
+或 `XRT_MODULE_NUMBER_FORMAT_FLOAT`（double）。`XRT_MODULE_NUMBER_FORMAT` 继续同时启用两组接口。
+
 `number_format` 复用整数写出和精确 double 底座，提供调用方缓冲区与一次分配两层 API：
 
 ```c

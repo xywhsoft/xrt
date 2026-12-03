@@ -6,7 +6,7 @@
 
 
 
-#if defined(XRT_FEATURE_NUMBER_FORMAT)
+#if defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER) || defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
 
 #define XRT_NUMBER_FORMAT_PRECISION_MAX 1000u
 #define XRT_NUMBER_FORMAT_CORE_CAPACITY 1408u
@@ -27,6 +27,12 @@ typedef struct xrt_number_format_options {
 } xrt_number_format_options;
 
 
+
+#endif
+
+
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
 
 /*
 	构造不带符号的浮点核心文本。

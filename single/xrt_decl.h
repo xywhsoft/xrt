@@ -704,6 +704,12 @@
 #if !defined(XRT_FEATURE_NUMBER_FORMAT)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_FORMAT 1
 #endif
+#if !defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
+#define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_FORMAT_FLOAT 1
+#endif
+#if !defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER)
+#define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_FORMAT_INTEGER 1
+#endif
 #if !defined(XRT_FEATURE_NUMBER_INTEGER)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_INTEGER 1
 #endif
@@ -1939,6 +1945,12 @@
 #endif
 #if !defined(XRT_MODULE_NUMBER_FORMAT)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_FORMAT 1
+#endif
+#if !defined(XRT_MODULE_NUMBER_FORMAT_FLOAT)
+#define XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_FORMAT_FLOAT 1
+#endif
+#if !defined(XRT_MODULE_NUMBER_FORMAT_INTEGER)
+#define XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_FORMAT_INTEGER 1
 #endif
 #if !defined(XRT_MODULE_NUMBER_INTEGER)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_INTEGER 1
@@ -6746,11 +6758,31 @@
 #ifndef XRT_FEATURE_NUMBER_FORMAT
 #define XRT_FEATURE_NUMBER_FORMAT
 #endif
-#ifndef XRT_MODULE_NUMBER_INTEGER
-#define XRT_MODULE_NUMBER_INTEGER
+#ifndef XRT_MODULE_NUMBER_FORMAT_INTEGER
+#define XRT_MODULE_NUMBER_FORMAT_INTEGER
+#endif
+#ifndef XRT_MODULE_NUMBER_FORMAT_FLOAT
+#define XRT_MODULE_NUMBER_FORMAT_FLOAT
+#endif
+#endif
+
+/* number_format_float 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_FORMAT_FLOAT)
+#ifndef XRT_FEATURE_NUMBER_FORMAT_FLOAT
+#define XRT_FEATURE_NUMBER_FORMAT_FLOAT
 #endif
 #ifndef XRT_MODULE_NUMBER_FLOAT
 #define XRT_MODULE_NUMBER_FLOAT
+#endif
+#endif
+
+/* number_format_integer 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_FORMAT_INTEGER)
+#ifndef XRT_FEATURE_NUMBER_FORMAT_INTEGER
+#define XRT_FEATURE_NUMBER_FORMAT_INTEGER
+#endif
+#ifndef XRT_MODULE_NUMBER_INTEGER
+#define XRT_MODULE_NUMBER_INTEGER
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE
@@ -22908,17 +22940,28 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_NUMBER_FORMAT) && \
-	(!defined(XRT_FEATURE_NUMBER_INTEGER) || \
-	 !defined(XRT_FEATURE_NUMBER_FLOAT) || \
-	 !defined(XRT_FEATURE_UNICODE))
-	#error "XRT number format requires integer, floating-point and Unicode features"
+#if defined(XRT_FEATURE_NUMBER_FORMAT)
+	#ifndef XRT_FEATURE_NUMBER_FORMAT_INTEGER
+		#define XRT_FEATURE_NUMBER_FORMAT_INTEGER
+	#endif
+	#ifndef XRT_FEATURE_NUMBER_FORMAT_FLOAT
+		#define XRT_FEATURE_NUMBER_FORMAT_FLOAT
+	#endif
+#endif
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER) && \
+	(!defined(XRT_FEATURE_NUMBER_INTEGER) || !defined(XRT_FEATURE_UNICODE))
+	#error "XRT integer format requires integer and Unicode features"
+#endif
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT) && !defined(XRT_FEATURE_NUMBER_FLOAT)
+	#error "XRT floating-point format requires the floating-point feature"
 #endif
 
 
 
 #if defined(XRT_FEATURE_NUMBER_INTEGER) || \
-	defined(XRT_FEATURE_NUMBER_FLOAT) || defined(XRT_FEATURE_NUMBER_FORMAT)
+	defined(XRT_FEATURE_NUMBER_FLOAT)
 
 /*
 	数值文本解析标志。
@@ -23083,7 +23126,7 @@ XRT_API bool xrtNumParse(
 
 
 
-#if defined(XRT_FEATURE_NUMBER_FORMAT)
+#if defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER)
 
 /*
 	格式语法固定为：
@@ -23107,12 +23150,6 @@ XRT_API bool xrtUIntFormatTo(uint64 iValue, xstrview Format,
 
 
 
-/* 按照展示格式写出 double，固定支持正确舍入、负零和特殊值。 */
-XRT_API bool xrtNumFormatTo(double fValue, xstrview Format,
-	char* sOutput, size_t iCapacity, size_t* pOutputSize);
-
-
-
 /* 格式化有符号整数并返回由 xrtFree 释放的零结尾字符串。 */
 XRT_API str xrtIntFormat(int64 iValue, xstrview Format);
 
@@ -23123,15 +23160,32 @@ XRT_API str xrtUIntFormat(uint64 iValue, xstrview Format);
 
 
 
-/* 格式化 double 并返回由 xrtFree 释放的零结尾字符串。 */
-XRT_API str xrtNumFormat(double fValue, xstrview Format);
-
 /* Exact-size owned results, including U+0000 for integer character format.
  * pOutputSize is required and must not overlap Format. Ordinary failure sets
  * it to zero; invalid output-slot aliasing leaves the input unchanged.
  * Successful Data is zero-terminated but Size excludes that terminator. */
 XRT_API str xrtIntFormatSized(int64 iValue, xstrview Format, size_t* pOutputSize);
 XRT_API str xrtUIntFormatSized(uint64 iValue, xstrview Format, size_t* pOutputSize);
+
+#endif
+
+
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
+
+/* 按照展示格式写出 double，固定支持正确舍入、负零和特殊值。 */
+XRT_API bool xrtNumFormatTo(double fValue, xstrview Format,
+	char* sOutput, size_t iCapacity, size_t* pOutputSize);
+
+
+
+/* 格式化 double 并返回由 xrtFree 释放的零结尾字符串。 */
+XRT_API str xrtNumFormat(double fValue, xstrview Format);
+
+/* Exact-size owned floating-point result.
+ * pOutputSize is required and must not overlap Format. Ordinary failure sets
+ * it to zero; invalid output-slot aliasing leaves the input unchanged.
+ * Successful Data is zero-terminated but Size excludes that terminator. */
 XRT_API str xrtNumFormatSized(double fValue, xstrview Format, size_t* pOutputSize);
 
 #endif
@@ -23139,7 +23193,7 @@ XRT_API str xrtNumFormatSized(double fValue, xstrview Format, size_t* pOutputSiz
 
 
 #if defined(XRT_FEATURE_NUMBER_INTEGER) || \
-	defined(XRT_FEATURE_NUMBER_FLOAT) || defined(XRT_FEATURE_NUMBER_FORMAT)
+	defined(XRT_FEATURE_NUMBER_FLOAT)
 
 XRT_EXTERN_C_END
 
@@ -49221,6 +49275,14 @@ XRT_EXTERN_C_END
 #undef XRT_FEATURE_NUMBER_FORMAT
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_FORMAT
 #endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_FORMAT_FLOAT)
+#undef XRT_FEATURE_NUMBER_FORMAT_FLOAT
+#undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_FORMAT_FLOAT
+#endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_FORMAT_INTEGER)
+#undef XRT_FEATURE_NUMBER_FORMAT_INTEGER
+#undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_FORMAT_INTEGER
+#endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_INTEGER)
 #undef XRT_FEATURE_NUMBER_INTEGER
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_NUMBER_INTEGER
@@ -50868,6 +50930,14 @@ XRT_EXTERN_C_END
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_FORMAT)
 #undef XRT_MODULE_NUMBER_FORMAT
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_FORMAT
+#endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_FORMAT_FLOAT)
+#undef XRT_MODULE_NUMBER_FORMAT_FLOAT
+#undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_FORMAT_FLOAT
+#endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_FORMAT_INTEGER)
+#undef XRT_MODULE_NUMBER_FORMAT_INTEGER
+#undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_FORMAT_INTEGER
 #endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_NUMBER_INTEGER)
 #undef XRT_MODULE_NUMBER_INTEGER
@@ -55861,11 +55931,31 @@ XRT_EXTERN_C_END
 #ifndef XRT_FEATURE_NUMBER_FORMAT
 #define XRT_FEATURE_NUMBER_FORMAT
 #endif
-#ifndef XRT_MODULE_NUMBER_INTEGER
-#define XRT_MODULE_NUMBER_INTEGER
+#ifndef XRT_MODULE_NUMBER_FORMAT_INTEGER
+#define XRT_MODULE_NUMBER_FORMAT_INTEGER
+#endif
+#ifndef XRT_MODULE_NUMBER_FORMAT_FLOAT
+#define XRT_MODULE_NUMBER_FORMAT_FLOAT
+#endif
+#endif
+
+/* number_format_float 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_FORMAT_FLOAT)
+#ifndef XRT_FEATURE_NUMBER_FORMAT_FLOAT
+#define XRT_FEATURE_NUMBER_FORMAT_FLOAT
 #endif
 #ifndef XRT_MODULE_NUMBER_FLOAT
 #define XRT_MODULE_NUMBER_FLOAT
+#endif
+#endif
+
+/* number_format_integer 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_NUMBER_FORMAT_INTEGER)
+#ifndef XRT_FEATURE_NUMBER_FORMAT_INTEGER
+#define XRT_FEATURE_NUMBER_FORMAT_INTEGER
+#endif
+#ifndef XRT_MODULE_NUMBER_INTEGER
+#define XRT_MODULE_NUMBER_INTEGER
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE

@@ -2,7 +2,7 @@
 
 
 
-#if defined(XRT_FEATURE_NUMBER_FORMAT)
+#if defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER) || defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
 
 /* 最终排版描述把符号、前缀、整数区和尾部明确分开。 */
 typedef struct xrt_number_format_layout {
@@ -144,6 +144,8 @@ static bool __xrtNumberFormatParse(xstrview Format,
 
 
 
+#if defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER)
+
 /* 校验整数专用的格式类型和分组选项。 */
 static bool __xrtNumberIntegerOptions(xrt_number_format_options* pOptions,
 	uint32* pBase, uint32* pFlags, size_t* pGroupWidth,
@@ -191,6 +193,12 @@ static bool __xrtNumberIntegerOptions(xrt_number_format_options* pOptions,
 
 
 
+#endif
+
+
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
+
 /* 校验浮点专用的格式类型。 */
 static bool __xrtNumberFloatOptions(xrt_number_format_options* pOptions,
 	cstr sOperation)
@@ -212,6 +220,10 @@ static bool __xrtNumberFloatOptions(xrt_number_format_options* pOptions,
 	}
 	return true;
 }
+
+
+
+#endif
 
 
 
@@ -374,6 +386,8 @@ static bool __xrtNumberFormatWriteLayout(
 
 
 
+#if defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER)
+
 /* 把整数解释为 Unicode 标量并按照字符格式写出 UTF-8。 */
 static bool __xrtNumberCharacterFormat(
 	uint64 iMagnitude,
@@ -458,6 +472,12 @@ static bool __xrtNumberIntegerFormat(
 
 
 
+#endif
+
+
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
+
 /* 返回核心文本中参与分组的整数数字数。 */
 static size_t __xrtNumberFormatIntegerSize(const char* sCore,
 	size_t iCoreSize, bool bSpecial)
@@ -516,16 +536,25 @@ static bool __xrtNumberFormatFloat(
 
 
 
+#endif
+
+
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER)
+
+static uint64 __xrtNumberSignedMagnitude(int64 iValue)
+{
+	return (iValue < 0) ? (uint64)(-(iValue + 1)) + UINT64_C(1) : (uint64)iValue;
+}
+
+
+
 /* 按展示格式写出有符号整数。 */
 XRT_API bool xrtIntFormatTo(int64 iValue, xstrview Format,
 	char* sOutput, size_t iCapacity, size_t* pOutputSize)
 {
-	bool bNegative = iValue < 0;
-	uint64 iMagnitude = bNegative ?
-		(uint64)(-(iValue + 1)) + UINT64_C(1) : (uint64)iValue;
-
 	return __xrtNumberIntegerFormat(
-		iMagnitude, bNegative, Format, sOutput,
+		__xrtNumberSignedMagnitude(iValue), iValue < 0, Format, sOutput,
 		iCapacity, pOutputSize, "int-format");
 }
 
@@ -542,6 +571,12 @@ XRT_API bool xrtUIntFormatTo(uint64 iValue, xstrview Format,
 
 
 
+#endif
+
+
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
+
 /* 按展示格式写出 double。 */
 XRT_API bool xrtNumFormatTo(double fValue, xstrview Format,
 	char* sOutput, size_t iCapacity, size_t* pOutputSize)
@@ -552,61 +587,64 @@ XRT_API bool xrtNumFormatTo(double fValue, xstrview Format,
 
 
 
-/* 统一分配三个数字展示便捷接口的结果。 */
-static str __xrtNumberFormatAllocate(
-	int iKind,
-	int64 iSigned,
-	uint64 iUnsigned,
-	double fValue,
-	xstrview Format,
-	size_t* pOutputSize
-)
-{
-	size_t iSize;
-	str sOutput;
-	bool bResult;
+#endif
 
+
+
+static bool __xrtNumberFormatOwnedTarget(xstrview Format, size_t* pOutputSize)
+{
 	if ( pOutputSize == NULL ||
 		 __xrtRangesOverlap(pOutputSize, sizeof(*pOutputSize), Format.Data, Format.Size) ) {
 		__xrtNumberError(XERR_ARGUMENT, XNUMBER_ERROR_CONFIG,
 			"format-sized", "invalid or overlapping output size");
-		return NULL;
+		return false;
 	}
 	*pOutputSize = 0;
+	return true;
+}
 
-	if ( iKind == 0 ) {
-		bResult = xrtIntFormatTo(
-			iSigned, Format, NULL, 0, &iSize);
-	} else if ( iKind == 1 ) {
-		bResult = xrtUIntFormatTo(
-			iUnsigned, Format, NULL, 0, &iSize);
-	} else {
-		bResult = xrtNumFormatTo(
-			fValue, Format, NULL, 0, &iSize);
-	}
-	if ( !bResult ) {
+
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER)
+
+static str __xrtNumberIntegerFormatSized(uint64 iMagnitude, bool bNegative,
+	xstrview Format, size_t* pOutputSize, cstr sOperation)
+{
+	size_t iSize;
+	str sOutput;
+
+	if ( !__xrtNumberFormatOwnedTarget(Format, pOutputSize) ||
+		 !__xrtNumberIntegerFormat(iMagnitude, bNegative, Format,
+			 NULL, 0, &iSize, sOperation) ) {
 		return NULL;
 	}
 	sOutput = (str)xrtMalloc(iSize + 1u);
 	if ( sOutput == NULL ) {
 		return NULL;
 	}
-	if ( iKind == 0 ) {
-		bResult = xrtIntFormatTo(
-			iSigned, Format, sOutput, iSize + 1u, &iSize);
-	} else if ( iKind == 1 ) {
-		bResult = xrtUIntFormatTo(
-			iUnsigned, Format, sOutput, iSize + 1u, &iSize);
-	} else {
-		bResult = xrtNumFormatTo(
-			fValue, Format, sOutput, iSize + 1u, &iSize);
-	}
-	if ( !bResult ) {
+	if ( !__xrtNumberIntegerFormat(iMagnitude, bNegative, Format,
+			sOutput, iSize + 1u, &iSize, sOperation) ) {
 		xrtFree(sOutput);
 		return NULL;
 	}
 	*pOutputSize = iSize;
 	return sOutput;
+}
+
+
+
+XRT_API str xrtIntFormatSized(int64 iValue, xstrview Format, size_t* pOutputSize)
+{
+	return __xrtNumberIntegerFormatSized(__xrtNumberSignedMagnitude(iValue),
+		iValue < 0, Format, pOutputSize, "int-format");
+}
+
+
+
+XRT_API str xrtUIntFormatSized(uint64 iValue, xstrview Format, size_t* pOutputSize)
+{
+	return __xrtNumberIntegerFormatSized(iValue, false,
+		Format, pOutputSize, "uint-format");
 }
 
 
@@ -627,6 +665,33 @@ XRT_API str xrtUIntFormat(uint64 iValue, xstrview Format)
 	return xrtUIntFormatSized(iValue, Format, &iSize);
 }
 
+#endif
+
+
+
+#if defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
+
+XRT_API str xrtNumFormatSized(double fValue, xstrview Format, size_t* pOutputSize)
+{
+	size_t iSize;
+	str sOutput;
+
+	if ( !__xrtNumberFormatOwnedTarget(Format, pOutputSize) ||
+		 !xrtNumFormatTo(fValue, Format, NULL, 0, &iSize) ) {
+		return NULL;
+	}
+	sOutput = (str)xrtMalloc(iSize + 1u);
+	if ( sOutput == NULL ) {
+		return NULL;
+	}
+	if ( !xrtNumFormatTo(fValue, Format, sOutput, iSize + 1u, &iSize) ) {
+		xrtFree(sOutput);
+		return NULL;
+	}
+	*pOutputSize = iSize;
+	return sOutput;
+}
+
 
 
 /* 格式化 double 并分配结果。 */
@@ -636,17 +701,6 @@ XRT_API str xrtNumFormat(double fValue, xstrview Format)
 	return xrtNumFormatSized(fValue, Format, &iSize);
 }
 
-XRT_API str xrtIntFormatSized(int64 iValue, xstrview Format, size_t* pOutputSize)
-{
-	return __xrtNumberFormatAllocate(0, iValue, 0, 0.0, Format, pOutputSize);
-}
-XRT_API str xrtUIntFormatSized(uint64 iValue, xstrview Format, size_t* pOutputSize)
-{
-	return __xrtNumberFormatAllocate(1, 0, iValue, 0.0, Format, pOutputSize);
-}
-XRT_API str xrtNumFormatSized(double fValue, xstrview Format, size_t* pOutputSize)
-{
-	return __xrtNumberFormatAllocate(2, 0, 0, fValue, Format, pOutputSize);
-}
+#endif
 
 #endif

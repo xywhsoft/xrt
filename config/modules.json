@@ -1445,13 +1445,38 @@
 			]
 		},
 		{
-			"name": "number_format",
+			"name": "number_format_integer",
 			"state": "implemented",
-			"feature": "XRT_FEATURE_NUMBER_FORMAT",
+			"feature": "XRT_FEATURE_NUMBER_FORMAT_INTEGER",
 			"depends": [
 				"number_integer",
-				"number_float",
 				"unicode"
+			],
+			"public_headers": [
+				"include/xrt/number.h"
+			],
+			"internal_headers": [
+				"src/internal/xrt_number.h",
+				"src/internal/xrt_number_format.h"
+			],
+			"sources": [
+				"src/text/number_format.c"
+			],
+			"tests": [],
+			"single_tests": [
+				"tests/single/test_single_number_format_integer.c"
+			],
+			"examples": [],
+			"docs": [
+				"docs/api/number.md"
+			]
+		},
+		{
+			"name": "number_format_float",
+			"state": "implemented",
+			"feature": "XRT_FEATURE_NUMBER_FORMAT_FLOAT",
+			"depends": [
+				"number_float"
 			],
 			"public_headers": [
 				"include/xrt/number.h"
@@ -1464,6 +1489,31 @@
 				"src/text/number_format.c",
 				"src/text/number_format_float.c"
 			],
+			"tests": [],
+			"single_tests": [
+				"tests/single/test_single_number_format_float.c"
+			],
+			"examples": [],
+			"docs": [
+				"docs/api/number.md"
+			]
+		},
+		{
+			"name": "number_format",
+			"state": "implemented",
+			"feature": "XRT_FEATURE_NUMBER_FORMAT",
+			"depends": [
+				"number_format_integer",
+				"number_format_float"
+			],
+			"public_headers": [
+				"include/xrt/number.h"
+			],
+			"internal_headers": [
+				"src/internal/xrt_number.h",
+				"src/internal/xrt_number_format.h"
+			],
+			"sources": [],
 			"tests": [
 				"tests/number/test_format.c",
 				"tests/number/test_format_property.c",
