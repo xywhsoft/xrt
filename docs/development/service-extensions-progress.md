@@ -44446,3 +44446,30 @@ Each profile still requires a passing terminal report and a full journal
 replay. Release maturity remains open for all four extensions. The
 pinned inputs, smoke controls and live checkpoints are under
 F:/CodexTestData/service-extensions-dec03-recovery/.
+
+## 2026-12-03 Current xcron and xrpc package and clock replay
+
+On Windows x64 and Ubuntu x64 QEMU/WHPX, the current XRT and extension
+inputs passed the xcron scheduler clock, xrpc call, and xredis Cluster
+refresh single-header suites. They cover wake and time bounds, typed
+calls and 4,096 allocation-failure prefixes, and Cluster refresh
+deadline, coalescing and retirement. Windows used the f57a241a archive
+with the ddc4603e MQTT implementation and tests overlaid. Ubuntu
+used the ddc4603e archive.
+
+Each host linked and ran independent consumers for the static and
+shared xcron scheduler, xcron with file_whole, and xrpc duplex
+packages. Replay checked all 12 package metadata receipts. The
+relocated xcron APP independently passed all four static/shared
+and host combinations. It recovered after forced process exit,
+preserved the committed checkpoint on a refused write, and covered
+bounded replay, clock rollback and corrupt checkpoints.
+
+After these checks the eight current endurance prefixes replayed
+between 767 and 1,238 awake seconds. They retain their original
+build and process identities. The 72-hour requirement, comparative
+performance and strict release checks remain open.
+
+The source archive, package logs, metadata and APP reports are under
+F:/CodexTestData/service-extensions-dec03-recovery/current-filter/
+and F:/CodexTestData/service-extensions-dec03-recovery/mainline-clock-ddc4603e/.
