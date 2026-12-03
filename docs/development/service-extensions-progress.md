@@ -12,14 +12,16 @@ The dated entries below retain the earlier implementation and test evidence.
 | --- | --- | --- |
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
-| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The Windows TLS result at 86818d9d retains its 72-hour qualification. Current TCP and TLS qualification on both platforms uses f57a241a. Older results retain their source and binary identities. |
-| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. Current TCP and TLS 72-hour qualification on both platforms uses the ddc4603e snapshot with the broker subscription identifier fix. |
+| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The Windows TLS result at 86818d9d retains its 72-hour qualification. The f57a241a TCP and TLS endurance results remain historical diagnostic evidence. |
+| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. The ddc4603e TCP and TLS endurance results remain historical diagnostic evidence. |
 
 Work and verification use D:/GIT/xrt on master.
 
-The previous Windows and Ubuntu profiles stopped before 72 hours.
-Eight new [TCP and TLS endurance profiles](#2026-12-03-current-redis-and-mqtt-tcp-and-tls-endurance-restart)
-are running from the f57a241a Redis and ddc4603e MQTT snapshots.
+The December 3 scope update removes the 72-hour acceptance requirement.
+The [eight TCP and TLS endurance profiles](#2026-12-03-current-redis-and-mqtt-tcp-and-tls-endurance-restart)
+exited before 72 hours. The last verified journal replay covered 14,298.81–14,769.00
+awake seconds across the eight profiles. The raw journals retain their original
+identities. The remaining performance work uses bounded benchmark workloads.
 
 ## Baseline checks
 

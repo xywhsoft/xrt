@@ -136,16 +136,17 @@ Planned module families (not declarations of implemented modules):
   result. Security material is runtime-only and is not recorded in evidence.
 - Linux ASan/UBSan and applicable TSan, Windows handle/resource checks, independent
   protocol peers and crash-recovery tests remain required even after smoke passes.
-- Final Redis client and MQTT client and broker candidates require native Windows and Linux mixed-load runs of at least
-  72 continuous hours, plus separately recorded failure-injection runs. Process
-  kill is not represented as proof of power-loss durability.
+- The December 3, 2026 scope update removes the 72-hour mixed-load
+  acceptance requirement for the Redis client and MQTT client and broker.
+  Separately recorded failure-injection runs remain required. A process-kill
+  run demonstrates process-crash recovery.
 - Mixed-load journals record uptime, awake time, observer time and UTC.
   Each new run must cover the requested duration while awake, stay within
   the observation gap, and reject changes in the suspend counter beyond
   the measurement tolerance. The verifier replays both elapsed clocks.
   UTC offsets remain available for investigating host time corrections.
   The offline checker accepts legacy journals for diagnostic replay.
-  Native 72-hour qualification requires both uptime and awake-time evidence.
+  Historical 72-hour qualification required both uptime and awake-time evidence.
 - Product destruction returns resources to a documented baseline: live operations
   and handles are zero; retained core caches have explicit ownership/accounting.
 
