@@ -780,11 +780,24 @@
 #ifndef XRT_FEATURE_JSONL_READ
 #define XRT_FEATURE_JSONL_READ
 #endif
-#ifndef XRT_MODULE_JSONL_CORE
-#define XRT_MODULE_JSONL_CORE
+#ifndef XRT_MODULE_JSONL_SCAN
+#define XRT_MODULE_JSONL_SCAN
 #endif
 #ifndef XRT_MODULE_JSON_READ
 #define XRT_MODULE_JSON_READ
+#endif
+#endif
+
+/* jsonl_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_JSONL_SCAN)
+#ifndef XRT_FEATURE_JSONL_SCAN
+#define XRT_FEATURE_JSONL_SCAN
+#endif
+#ifndef XRT_MODULE_JSONL_CORE
+#define XRT_MODULE_JSONL_CORE
+#endif
+#ifndef XRT_MODULE_JSON_SCAN
+#define XRT_MODULE_JSON_SCAN
 #endif
 #endif
 

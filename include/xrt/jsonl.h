@@ -7,8 +7,9 @@
 	#error "XRT_FEATURE_JSONL requires JSONL_FILE"
 #endif
 
-#if defined(XRT_FEATURE_JSONL_READ) && (!defined(XRT_FEATURE_JSONL_CORE))
-	#error "XRT_FEATURE_JSONL_READ requires JSONL_CORE"
+#if defined(XRT_FEATURE_JSONL_SCAN) && \
+	(!defined(XRT_FEATURE_JSONL_CORE) || !defined(XRT_FEATURE_JSON_SCAN))
+	#error "XRT_FEATURE_JSONL_SCAN requires JSONL_CORE and JSON_SCAN"
 #endif
 
 #if defined(XRT_FEATURE_JSONL_WRITE) && (!defined(XRT_FEATURE_JSONL_CORE))
@@ -19,8 +20,9 @@
 	#error "XRT_FEATURE_JSONL_FILE requires JSONL_READ and JSONL_WRITE"
 #endif
 
-#if defined(XRT_FEATURE_JSONL_READ) && !defined(XRT_FEATURE_JSON_READ)
-	#error "JSONL read requires JSON read"
+#if defined(XRT_FEATURE_JSONL_READ) && \
+	(!defined(XRT_FEATURE_JSONL_SCAN) || !defined(XRT_FEATURE_JSON_READ))
+	#error "XRT_FEATURE_JSONL_READ requires JSONL_SCAN and JSON_READ"
 #endif
 #if defined(XRT_FEATURE_JSONL_WRITE) && !defined(XRT_FEATURE_JSON_WRITE)
 	#error "JSONL write requires JSON write"
@@ -62,7 +64,7 @@ XRT_API bool xrtJsonlErrorLocation(
 XRT_EXTERN_C_END
 #endif
 
-#if defined(XRT_FEATURE_JSONL_READ)
+#if defined(XRT_FEATURE_JSONL_SCAN)
 
 /* 默认跳过空白行；此标志使空白行报告语法错误。 */
 typedef enum xjsonlreadflag {
@@ -87,6 +89,7 @@ XRT_API void xrtJsonlReadConfigInit(
 );
 
 
+#if defined(XRT_FEATURE_JSONL_READ)
 /* 使用默认配置解析记录序列；成功返回拥有的 Array，空输入返回空 Array。 */
 XRT_API xvalue* xrtJsonlParse(
 	xstrview Text
@@ -98,6 +101,7 @@ XRT_API xvalue* xrtJsonlRead(
 	xstrview Text,
 	const xjsonlreadconfig* pConfig
 );
+#endif
 
 
 /* 默认忽略空白行，验证逐行语法和累计预算，不构造 Value DOM；重复键策略不参与验证。 */

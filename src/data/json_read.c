@@ -504,8 +504,7 @@ XRT_API void xrtJsonReadConfigInit(xjsonreadconfig* pConfig)
 xvalue* __xrtJsonReadBudget(
 	xstrview Text,
 	const xjsonreadconfig* pConfig,
-	xtextvaluebudget* pBudget,
-	bool bValidate
+	xtextvaluebudget* pBudget
 )
 {
 	xjsondombuilder Builder;
@@ -522,11 +521,11 @@ xvalue* __xrtJsonReadBudget(
 	Result = __xrtTextValueRead(
 		Text,
 		&TextConfig,
-		bValidate ? NULL : __xrtJsonDomVisit,
+		__xrtJsonDomVisit,
 		&Builder,
 		__xrtJsonReadError,
 		NULL,
-		!bValidate
+		true
 	);
 	if ( Result != XTEXT_VALUE_VISIT_DONE ) {
 		xerror* pError = xrtTakeError();
@@ -534,7 +533,7 @@ xvalue* __xrtJsonReadBudget(
 		xrtSetErrorTake(pError);
 		return NULL;
 	}
-	return bValidate ? xrtValueNull() : Builder.Root;
+	return Builder.Root;
 }
 
 
@@ -542,7 +541,7 @@ xvalue* __xrtJsonReadBudget(
 /* 使用高级配置解析完整 JSON 文本。 */
 XRT_API xvalue* xrtJsonRead(xstrview Text, const xjsonreadconfig* pConfig)
 {
-	return __xrtJsonReadBudget(Text, pConfig, NULL, false);
+	return __xrtJsonReadBudget(Text, pConfig, NULL);
 }
 
 
@@ -559,14 +558,12 @@ XRT_API xvalue* xrtJsonParse(xstrview Text)
 
 
 
-/* 使用默认严格配置验证语法，不分配字符串或 DOM。 */
-XRT_API bool xrtJsonValid(xstrview Text)
+bool __xrtJsonValidateBudget(
+	xstrview Text, const xjsonreadconfig* pConfig, xtextvaluebudget* pBudget
+)
 {
-	xjsonreadconfig Config;
-	xtextvaluereadconfig TextConfig;
-
-	xrtJsonReadConfigInit(&Config);
-	TextConfig = __xrtJsonReadTextConfig(&Config);
+	xtextvaluereadconfig TextConfig = __xrtJsonReadTextConfig(pConfig);
+	TextConfig.Budget = pBudget;
 	return __xrtTextValueRead(
 		Text,
 		&TextConfig,
@@ -576,6 +573,14 @@ XRT_API bool xrtJsonValid(xstrview Text)
 		NULL,
 		false
 	) == XTEXT_VALUE_VISIT_DONE;
+}
+
+/* 使用默认严格配置验证语法，不分配字符串或 DOM。 */
+XRT_API bool xrtJsonValid(xstrview Text)
+{
+	xjsonreadconfig Config;
+	xrtJsonReadConfigInit(&Config);
+	return __xrtJsonValidateBudget(Text, &Config, NULL);
 }
 
 

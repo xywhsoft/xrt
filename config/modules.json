@@ -14269,12 +14269,12 @@
 			]
 		},
 		{
-			"name": "jsonl_read",
+			"name": "jsonl_scan",
 			"state": "implemented",
-			"feature": "XRT_FEATURE_JSONL_READ",
+			"feature": "XRT_FEATURE_JSONL_SCAN",
 			"depends": [
 				"jsonl_core",
-				"json_read"
+				"json_scan"
 			],
 			"public_headers": [],
 			"internal_headers": [],
@@ -14282,6 +14282,29 @@
 				"src/data/text_lines_read.c",
 				"src/data/jsonl_read.c"
 			],
+			"tests": [
+				"tests/jsonl/test_jsonl_scan.c"
+			],
+			"single_tests": [
+				"tests/single/test_single_jsonl_scan.c"
+			],
+			"examples": [],
+			"docs": [
+				"docs/api/jsonl.md",
+				"docs/design/json-xlon.md"
+			]
+		},
+		{
+			"name": "jsonl_read",
+			"state": "implemented",
+			"feature": "XRT_FEATURE_JSONL_READ",
+			"depends": [
+				"jsonl_scan",
+				"json_read"
+			],
+			"public_headers": [],
+			"internal_headers": [],
+			"sources": [],
 			"tests": [
 				"tests/jsonl/test_jsonl_read.c"
 			],

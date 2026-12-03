@@ -24,15 +24,19 @@ void __xrtJsonError(
 
 /* 验证读取配置已初始化且字段值完整有效。 */
 bool __xrtJsonReadConfigValid(const xjsonreadconfig* pConfig);
+
+/* pConfig 已验证或由默认初始化生成；可共享跨记录预算。 */
+bool __xrtJsonValidateBudget(
+	xstrview Text, const xjsonreadconfig* pConfig, xtextvaluebudget* pBudget
+);
 #endif
 
 #if defined(XRT_FEATURE_JSON_READ)
-/* 逐行适配器共享 DOM/验证路径；验证成功返回可释放的 null 单例。 */
+/* 逐行读取共享 DOM 构造与跨记录预算。 */
 xvalue* __xrtJsonReadBudget(
 	xstrview Text,
 	const xjsonreadconfig* pConfig,
-	xtextvaluebudget* pBudget,
-	bool bValidate
+	xtextvaluebudget* pBudget
 );
 
 #endif

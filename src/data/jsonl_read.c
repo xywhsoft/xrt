@@ -25,7 +25,9 @@ bool __xrtJsonlReadConfigValid(const xjsonlreadconfig* pConfig)
 	}
 	return true;
 }
+#endif
 
+#if defined(XRT_FEATURE_JSONL_SCAN)
 XRT_API void xrtJsonlReadConfigInit(xjsonlreadconfig* pConfig)
 {
 	if ( pConfig == NULL ) {
@@ -39,15 +41,48 @@ XRT_API void xrtJsonlReadConfigInit(xjsonlreadconfig* pConfig)
 	pConfig->MaxTotalValues = XJSON_VALUES_DEFAULT;
 }
 
-static xvalue* __xrtJsonlRecordRead(
-	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, bool bValidate
-)
+static xtextlinesreadconfig __xrtJsonlTextConfig(const xjsonlreadconfig* pConfig)
 {
-	return __xrtJsonReadBudget(Text, (const xjsonreadconfig*)pConfig, pBudget, bValidate);
+	return (xtextlinesreadconfig){
+		.RejectEmpty = (pConfig->Flags & XJSONL_READ_REJECT_EMPTY_LINES) != 0,
+		.MaxInputBytes = pConfig->MaxInputBytes,
+		.MaxLineBytes = pConfig->Record.MaxInputBytes,
+		.MaxRecords = pConfig->MaxRecords,
+		.MaxTotalValues = pConfig->MaxTotalValues,
+		.MaxTotalDecodedBytes = SIZE_MAX,
+		.Record = &pConfig->Record
+	};
 }
 
-static xvalue* __xrtJsonlRead(
-	xstrview Text, const xjsonlreadconfig* pConfig, bool bValidate
+static xtextlinesrecordresult __xrtJsonlRecordValidate(
+	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, ptr pState
+)
+{
+	(void)pState;
+	return __xrtJsonValidateBudget(Text, (const xjsonreadconfig*)pConfig, pBudget)
+		? XTEXT_LINES_RECORD_OK : XTEXT_LINES_RECORD_INVALID;
+}
+
+XRT_API bool xrtJsonlValid(xstrview Text)
+{
+	xjsonlreadconfig Config;
+	xrtJsonlReadConfigInit(&Config);
+	xtextlinesreadconfig Lines = __xrtJsonlTextConfig(&Config);
+	return __xrtTextLinesValidate(Text, &Lines, &__xrtJsonlFormat, __xrtJsonlRecordValidate);
+}
+#endif
+
+#if defined(XRT_FEATURE_JSONL_READ)
+static xtextlinesrecordresult __xrtJsonlRecordRead(
+	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, ptr pState
+)
+{
+	xvalue* pItem = __xrtJsonReadBudget(Text, (const xjsonreadconfig*)pConfig, pBudget);
+	return __xrtTextLinesAppend((xtextlinesdom*)pState, pItem);
+}
+
+XRT_API xvalue* xrtJsonlRead(
+	xstrview Text, const xjsonlreadconfig* pConfig
 )
 {
 	xjsonlreadconfig Snapshot;
@@ -56,21 +91,8 @@ static xvalue* __xrtJsonlRead(
 		return NULL;
 	}
 	Snapshot = *pConfig;
-	memset(&Config, 0, sizeof(Config));
-	Config.RejectEmpty = (Snapshot.Flags & XJSONL_READ_REJECT_EMPTY_LINES) != 0;
-	Config.MaxInputBytes = Snapshot.MaxInputBytes;
-	Config.MaxLineBytes = Snapshot.Record.MaxInputBytes;
-	Config.MaxRecords = Snapshot.MaxRecords;
-	Config.MaxTotalValues = Snapshot.MaxTotalValues;
-	Config.MaxTotalDecodedBytes = SIZE_MAX;
-	Config.Record = &Snapshot.Record;
-	Config.Read = __xrtJsonlRecordRead;
-	return __xrtTextLinesRead(Text, &Config, &__xrtJsonlFormat, bValidate);
-}
-
-XRT_API xvalue* xrtJsonlRead(xstrview Text, const xjsonlreadconfig* pConfig)
-{
-	return __xrtJsonlRead(Text, pConfig, false);
+	Config = __xrtJsonlTextConfig(&Snapshot);
+	return __xrtTextLinesRead(Text, &Config, &__xrtJsonlFormat, __xrtJsonlRecordRead);
 }
 
 XRT_API xvalue* xrtJsonlParse(xstrview Text)
@@ -80,14 +102,5 @@ XRT_API xvalue* xrtJsonlParse(xstrview Text)
 	return xrtJsonlRead(Text, &Config);
 }
 
-XRT_API bool xrtJsonlValid(xstrview Text)
-{
-	xjsonlreadconfig Config;
-	xvalue* pResult;
-	xrtJsonlReadConfigInit(&Config);
-	pResult = __xrtJsonlRead(Text, &Config, true);
-	xrtValueRelease(pResult);
-	return pResult != NULL;
-}
 #endif
 

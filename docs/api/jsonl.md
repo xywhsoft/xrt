@@ -7,7 +7,8 @@ JSONL 将逐行记录序列与 xvalue Array 相互转换，每个元素对应一
 | 公开选择宏 | 实现宏 | 直接依赖 |
 |---|---|---|
 | `XRT_MODULE_JSONL_CORE` | `XRT_FEATURE_JSONL_CORE` | core |
-| `XRT_MODULE_JSONL_READ` | `XRT_FEATURE_JSONL_READ` | jsonl_core、json_read |
+| `XRT_MODULE_JSONL_SCAN` | `XRT_FEATURE_JSONL_SCAN` | jsonl_core、json_scan |
+| `XRT_MODULE_JSONL_READ` | `XRT_FEATURE_JSONL_READ` | jsonl_scan、json_read |
 | `XRT_MODULE_JSONL_WRITE` | `XRT_FEATURE_JSONL_WRITE` | jsonl_core、json_write |
 | `XRT_MODULE_JSONL_FILE` | `XRT_FEATURE_JSONL_FILE` | jsonl_read、jsonl_write、file_whole |
 | `XRT_MODULE_JSONL` | `XRT_FEATURE_JSONL` | jsonl_file |

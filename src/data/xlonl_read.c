@@ -41,15 +41,42 @@ XRT_API void xrtXlonlReadConfigInit(xxlonlreadconfig* pConfig)
 	pConfig->MaxTotalDecodedBytes = XXLON_DECODED_DEFAULT;
 }
 
-static xvalue* __xrtXlonlRecordRead(
-	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, bool bValidate
-)
+static xtextlinesreadconfig __xrtXlonlTextConfig(const xxlonlreadconfig* pConfig)
 {
-	return __xrtXlonReadBudget(Text, (const xxlonreadconfig*)pConfig, pBudget, bValidate);
+	return (xtextlinesreadconfig){
+		.RejectEmpty = (pConfig->Flags & XXLONL_READ_REJECT_EMPTY_LINES) != 0,
+		.MaxInputBytes = pConfig->MaxInputBytes,
+		.MaxLineBytes = pConfig->Record.MaxInputBytes,
+		.MaxRecords = pConfig->MaxRecords,
+		.MaxTotalValues = pConfig->MaxTotalValues,
+		.MaxTotalDecodedBytes = pConfig->MaxTotalDecodedBytes,
+		.Record = &pConfig->Record
+	};
 }
 
-static xvalue* __xrtXlonlRead(
-	xstrview Text, const xxlonlreadconfig* pConfig, bool bValidate
+static xtextlinesrecordresult __xrtXlonlRecordValidate(
+	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, ptr pState
+)
+{
+	(void)pState;
+	xvalue* pResult = __xrtXlonReadBudget(Text, (const xxlonreadconfig*)pConfig, pBudget, true);
+	if ( pResult == NULL ) {
+		return XTEXT_LINES_RECORD_INVALID;
+	}
+	xrtValueRelease(pResult);
+	return XTEXT_LINES_RECORD_OK;
+}
+
+static xtextlinesrecordresult __xrtXlonlRecordRead(
+	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, ptr pState
+)
+{
+	xvalue* pItem = __xrtXlonReadBudget(Text, (const xxlonreadconfig*)pConfig, pBudget, false);
+	return __xrtTextLinesAppend((xtextlinesdom*)pState, pItem);
+}
+
+XRT_API xvalue* xrtXlonlRead(
+	xstrview Text, const xxlonlreadconfig* pConfig
 )
 {
 	xxlonlreadconfig Snapshot;
@@ -58,21 +85,8 @@ static xvalue* __xrtXlonlRead(
 		return NULL;
 	}
 	Snapshot = *pConfig;
-	memset(&Config, 0, sizeof(Config));
-	Config.RejectEmpty = (Snapshot.Flags & XXLONL_READ_REJECT_EMPTY_LINES) != 0;
-	Config.MaxInputBytes = Snapshot.MaxInputBytes;
-	Config.MaxLineBytes = Snapshot.Record.MaxInputBytes;
-	Config.MaxRecords = Snapshot.MaxRecords;
-	Config.MaxTotalValues = Snapshot.MaxTotalValues;
-	Config.MaxTotalDecodedBytes = Snapshot.MaxTotalDecodedBytes;
-	Config.Record = &Snapshot.Record;
-	Config.Read = __xrtXlonlRecordRead;
-	return __xrtTextLinesRead(Text, &Config, &__xrtXlonlFormat, bValidate);
-}
-
-XRT_API xvalue* xrtXlonlRead(xstrview Text, const xxlonlreadconfig* pConfig)
-{
-	return __xrtXlonlRead(Text, pConfig, false);
+	Config = __xrtXlonlTextConfig(&Snapshot);
+	return __xrtTextLinesRead(Text, &Config, &__xrtXlonlFormat, __xrtXlonlRecordRead);
 }
 
 XRT_API xvalue* xrtXlonlParse(xstrview Text)
@@ -85,10 +99,8 @@ XRT_API xvalue* xrtXlonlParse(xstrview Text)
 XRT_API bool xrtXlonlValid(xstrview Text)
 {
 	xxlonlreadconfig Config;
-	xvalue* pResult;
 	xrtXlonlReadConfigInit(&Config);
-	pResult = __xrtXlonlRead(Text, &Config, true);
-	xrtValueRelease(pResult);
-	return pResult != NULL;
+	xtextlinesreadconfig Lines = __xrtXlonlTextConfig(&Config);
+	return __xrtTextLinesValidate(Text, &Lines, &__xrtXlonlFormat, __xrtXlonlRecordValidate);
 }
 #endif

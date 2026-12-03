@@ -40,11 +40,16 @@ bool __xrtTextLinesErrorLocation(
 );
 #endif
 
-#if defined(XRT_FEATURE_JSONL_READ) || defined(XRT_FEATURE_XLONL_READ)
+#if defined(XRT_FEATURE_JSONL_SCAN) || defined(XRT_FEATURE_XLONL_READ)
 
-/* 验证路径成功返回 null 单例；读取路径返回拥有的单条值。 */
-typedef xvalue* (*xtextlinesreadproc)(
-	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, bool bValidate
+typedef enum xtextlinesrecordresult {
+	XTEXT_LINES_RECORD_OK,
+	XTEXT_LINES_RECORD_INVALID,
+	XTEXT_LINES_RECORD_APPEND_FAILED
+} xtextlinesrecordresult;
+
+typedef xtextlinesrecordresult (*xtextlinesrecordproc)(
+	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, ptr pState
 );
 typedef struct xtextlinesreadconfig {
 	bool RejectEmpty;
@@ -54,12 +59,34 @@ typedef struct xtextlinesreadconfig {
 	size_t MaxTotalValues;
 	size_t MaxTotalDecodedBytes;
 	const void* Record;
-	xtextlinesreadproc Read;
 } xtextlinesreadconfig;
+
+bool __xrtTextLinesValidate(
+	xstrview Text, const xtextlinesreadconfig* pConfig,
+	const xtextlinesformat* pFormat, xtextlinesrecordproc Visit
+);
+#endif
+
+#if defined(XRT_FEATURE_JSONL_READ) || defined(XRT_FEATURE_XLONL_READ)
+typedef struct xtextlinesdom {
+	xvalue* Array;
+	xvalue* Item;
+} xtextlinesdom;
+
+/* 追加失败时保留未交出的项，外层在建立错误原因链后释放。 */
+static inline xtextlinesrecordresult __xrtTextLinesAppend(xtextlinesdom* pDom, xvalue* pItem)
+{
+	pDom->Item = pItem;
+	if ( pItem == NULL ) {
+		return XTEXT_LINES_RECORD_INVALID;
+	}
+	return xrtValueArrayAppendTake(pDom->Array, &pDom->Item)
+		? XTEXT_LINES_RECORD_OK : XTEXT_LINES_RECORD_APPEND_FAILED;
+}
 
 xvalue* __xrtTextLinesRead(
 	xstrview Text, const xtextlinesreadconfig* pConfig,
-	const xtextlinesformat* pFormat, bool bValidate
+	const xtextlinesformat* pFormat, xtextlinesrecordproc Visit
 );
 #endif
 
