@@ -32,7 +32,7 @@ def main() -> int:
     if not out.is_absolute():
         out = ROOT / out
     out.mkdir(parents=True, exist_ok=True)
-    sources, _, _, _, defines, links, _, _, includes, headers = build._load_modules(
+    sources, _, _, _, defines, links, _, _, includes = build._load_modules(
         'xrpc_ws_http_tests', [ROOT / 'extlibs/xrpc/config/modules.json'])
     # The whitebox probe includes the actual production TU exactly once.
     sources.remove('extlibs/xrpc/src/ws/ws.c')
@@ -55,7 +55,7 @@ def main() -> int:
     for folder in includes:
         flags += ['-I', str(ROOT / folder)]
     arch = 'native' if os.name == 'nt' else 'x64'
-    objects = build._compile_objects(compiler, arch, sources, defines, out / 'obj', False, flags, headers)
+    objects = build._compile_objects(compiler, arch, sources, defines, out / 'obj', False, flags)
     binary = out / ('ws_http_scan.exe' if os.name == 'nt' else 'ws_http_scan')
     build._compile_program(compiler, arch, test, objects, defines, links, binary, flags)
     env = dict(os.environ)

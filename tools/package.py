@@ -41,6 +41,17 @@ def _compiler_family(compiler: str) -> str:
 
 
 
+def _package_root() -> Path:
+	return Path(os.environ.get("XRT_PACKAGE_OUT", str(ROOT / "release"))).resolve()
+
+
+def _output_label(path: Path) -> Path:
+	try:
+		return path.relative_to(ROOT)
+	except ValueError:
+		return path
+
+
 def _platform() -> str:
 	"""返回产物命名使用的宿主平台。"""
 
@@ -443,11 +454,11 @@ def _verify_gnu(
 			(diagnostic.stdout or ""),
 			encoding="utf-8",
 		)
-		print(f"[diagnostic] {log.relative_to(ROOT)}")
+		print(f"[diagnostic] {_output_label(log)}")
 		if diagnostic.stdout:
 			print(diagnostic.stdout)
 		raise
-	print(f"[verify] {output.relative_to(ROOT)}")
+	print(f"[verify] {_output_label(output)}")
 	subprocess.run([str(output)], cwd=artifact.parent, check=True)
 
 	# TCC 没有可移植的 whole-archive 参数，额外直链全部对象验证闭包。
@@ -466,7 +477,7 @@ def _verify_gnu(
 			closure_command,
 			closure_output.with_suffix(closure_output.suffix + ".rsp"),
 		)
-		print(f"[verify] {closure_output.relative_to(ROOT)}")
+		print(f"[verify] {_output_label(closure_output)}")
 		subprocess.run([str(closure_output)], cwd=artifact.parent, check=True)
 
 
@@ -544,11 +555,11 @@ def _verify_msvc(
 			(diagnostic.stdout or ""),
 			encoding="utf-8",
 		)
-		print(f"[diagnostic] {log.relative_to(ROOT)}")
+		print(f"[diagnostic] {_output_label(log)}")
 		if diagnostic.stdout:
 			print(diagnostic.stdout)
 		raise
-	print(f"[verify] {output.relative_to(ROOT)}")
+	print(f"[verify] {_output_label(output)}")
 	subprocess.run([str(output)], cwd=artifact.parent, check=True)
 
 
@@ -576,14 +587,14 @@ def _owned_source_groups(sources: list[str], manifests: list[dict]) -> list[tupl
 def _separate_packages(
 	args: argparse.Namespace, compiler: str, family: str,
 	sources: list[str], defines: list[str], links: list[str],
-	include_dirs: list[str], header_roots: list[str], overlays: list[Path],
+	include_dirs: list[str], overlays: list[Path],
 	product: str, consumer: str,
 ) -> None:
 	"""独立归档各产品；共享库链接依赖导入库，静态宿主只链接一份核心。"""
 	manifests = [load_manifest(ROOT / "config/modules.json")]
 	manifests.extend(load_manifest(path) for path in overlays)
 	groups = _owned_source_groups(sources, manifests)
-	base = ROOT / "release" / family / args.arch / xrt_build._suite_output_name(args.suite) / args.kind
+	base = _package_root() / family / args.arch / xrt_build._suite_output_name(args.suite) / args.kind
 	base.mkdir(parents=True, exist_ok=True)
 	artifacts: list[tuple[str, Path, Path | None, list[Path]]] = []
 	use_macros: list[str] = []
@@ -591,7 +602,7 @@ def _separate_packages(
 	for manifest, owned in groups:
 		name = manifest.get("product", "xrt")
 		api = manifest.get("api_macro", "XRT_API")
-		prefix = api.removesuffix("_API")
+		prefix = api[:-4] if api.endswith("_API") else api
 		group_defines = list(defines)
 		if args.kind == "shared":
 			group_defines += use_macros + [prefix + "_BUILD_SHARED"]
@@ -611,7 +622,7 @@ def _separate_packages(
 				if family == "gnu": flags.append("-fvisibility=hidden")
 			objects = xrt_build._compile_objects(
 				compiler, args.arch, owned, group_defines, objects_dir,
-				args.rebuild, flags, header_roots,
+				args.rebuild, flags,
 			)
 		main_name, import_name = _artifact_names(args.kind, _platform(), family, name)
 		artifact = base / main_name
@@ -633,7 +644,7 @@ def _separate_packages(
 		use_macros.append(prefix + "_USE_SHARED")
 		metadata.append({"product": name, "artifact": main_name, "sources": owned,
 			"shared_define": prefix + "_USE_SHARED" if args.kind == "shared" else None})
-		print(f"[pass] package={artifact.relative_to(ROOT)} owned_sources={len(owned)}")
+		print(f"[pass] package={_output_label(artifact)} owned_sources={len(owned)}")
 	(base / "packages.json").write_text(json.dumps({
 		"schema": 1, "suite": args.suite, "kind": args.kind,
 		"packages": list(reversed(metadata)), "system_libraries": links,
@@ -697,11 +708,11 @@ def main() -> int:
 	if family == "msvc":
 		_validate_msvc_arch(args.arch)
 	(
-		sources, _, _, _, defines, links, _, _, include_dirs, header_roots,
+		sources, _, _, _, defines, links, _, _, include_dirs,
 	) = xrt_build._load_modules(args.suite, overlays)
 	if product_manifest.get("package_ownership") == "separate":
 		_separate_packages(args, compiler, family, sources, defines, links,
-			include_dirs, header_roots, overlays, product, consumer)
+			include_dirs, overlays, product, consumer)
 		return 0
 	if args.kind == "shared":
 		defines = [*defines, *_shared_defines(overlays, True)]
@@ -720,7 +731,7 @@ def main() -> int:
 		product,
 	)
 	base = (
-		ROOT / "release" / family / args.arch /
+		_package_root() / family / args.arch /
 		xrt_build._suite_output_name(args.suite) / args.kind
 	)
 	base.mkdir(parents=True, exist_ok=True)
@@ -752,7 +763,6 @@ def main() -> int:
 			object_dir,
 			args.rebuild,
 			compile_flags,
-			header_roots,
 		)
 
 	if args.kind == "static":
@@ -792,11 +802,11 @@ def main() -> int:
 		)
 
 	print(
-		f"[pass] package={output.relative_to(ROOT)} "
+		f"[pass] package={_output_label(output)} "
 		f"compiler={args.compiler} arch={args.arch} suite={args.suite}"
 	)
 	if import_library is not None:
-		print(f"[pass] import={import_library.relative_to(ROOT)}")
+		print(f"[pass] import={_output_label(import_library)}")
 	if args.verify:
 		if family == "msvc":
 			_verify_msvc(

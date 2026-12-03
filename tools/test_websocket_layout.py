@@ -83,7 +83,7 @@ class WebSocketLayoutTests(unittest.TestCase):
                 results = []
                 for suite in suites:
                     overlays = expand_manifest_paths([Path(f'extlibs/{product}/config/modules.json')])
-                    _, _, _, _, defines, _, _, _, includes, _ = build._load_modules(suite, overlays)
+                    _, _, _, _, defines, _, _, _, includes = build._load_modules(suite, overlays)
                     types = ['xwsconnconfig']
                     if product != 'xws':
                         side = product.split('-')[1]
@@ -112,7 +112,7 @@ class WebSocketLayoutTests(unittest.TestCase):
             Path('extlibs/xws-server/config/modules.json'),
             Path('extlibs/xws-group/config/modules.json'),
         ])
-        sources, _, _, _, defines, links, _, _, _, _ = build._load_modules(
+        sources, _, _, _, defines, links, _, _, _ = build._load_modules(
             'websocket_client_future,websocket_server_future,websocket_group_future', overlays)
         manifests = [load_manifest(p) for p in overlays]
         products = ['xrt', *(p.parents[1].name for p in overlays)]

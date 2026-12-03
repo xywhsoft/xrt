@@ -232,7 +232,7 @@ def build_clients(directory: Path, compiler_name: str, sanitize: bool, layouts: 
     compiler = xrt_build._compiler(compiler_name)
     platform = 'windows' if os.name == 'nt' else 'linux'
     overlays = expand_manifest_paths([ROOT / 'extlibs/ximap/config/modules.json'])
-    sources, _, _, _, defines, links, _, _, includes, headers = xrt_build._load_modules(
+    sources, _, _, _, defines, links, _, _, includes = xrt_build._load_modules(
         'imap_client_example,imap_append', overlays, platform=platform)
     sanitizer = ['-fno-omit-frame-pointer', '-fsanitize=address,undefined'] if sanitize else []
     flags = ['-std=c11', '-D_GNU_SOURCE=', '-O1', '-g', *sanitizer]
@@ -243,7 +243,7 @@ def build_clients(directory: Path, compiler_name: str, sanitize: bool, layouts: 
         output = directory / layout / ('imap_compress_client' + ('.exe' if os.name == 'nt' else ''))
         output.parent.mkdir(parents=True, exist_ok=True)
         objects = xrt_build._compile_objects(compiler, 'native', sources, defines, output.parent / 'obj',
-                                            False, flags, headers, platform) if layout == 'modular' else []
+                                            False, flags, platform) if layout == 'modular' else []
         xrt_build._compile_program(compiler, 'native', PROBE, objects, defines if layout == 'modular' else [],
                                    links, output, flags + (['-DXRT_TEST_IMAP_SINGLE'] if layout == 'single' else []),
                                    sanitizer, platform)

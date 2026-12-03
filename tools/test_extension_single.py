@@ -89,7 +89,7 @@ class ExtensionSingleTest(unittest.TestCase):
             Path("extlibs/xhttp/config/modules.json"),
             Path("extlibs/xmail/config/modules.json"),
         ])
-        _, _, _, _, defines, links, _, _, _, _ = build._load_modules("cookie,mail_wire", overlays)
+        _, _, _, _, defines, links, _, _, _ = build._load_modules("cookie,mail_wire", overlays)
         core = (ROOT / "single/xrt.h").as_posix()
         cookie = (ROOT / "single/extlibs/xhttp.h").as_posix()
         wire = (ROOT / "single/extlibs/xmail.h").as_posix()

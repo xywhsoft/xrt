@@ -25,7 +25,7 @@ def main():
     platform = "windows" if os.name == "nt" else "linux" if sys.platform.startswith("linux") else "macos"
     manifests = expand_manifest_paths([ROOT / "extlibs/xredis/config/modules.json"])
     suite = "xredis_sentinel_events,xredis_tls_auth,tls_identity_rsa,pem"
-    sources, _, _, _, features, links, _, _, includes, headers = build._load_modules(
+    sources, _, _, _, features, links, _, _, includes = build._load_modules(
         suite, manifests, platform=platform
     )
     cflags = ["-DSPR_TLS", "-O2"]
@@ -39,7 +39,7 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     print(release_identity.tool_version(compiler, ROOT), flush=True)
     objects = build._compile_objects(compiler, options.arch, sources, features,
-                                    output.parent / (output.stem + "-obj"), False, cflags, headers, platform)
+                                    output.parent / (output.stem + "-obj"), False, cflags, platform=platform)
     probe = ROOT / "extlibs/xredis/tests/interop/redis_sentinel_pool.c"
     build._compile_program(compiler, options.arch, probe.relative_to(ROOT).as_posix(), objects, features,
                            links, output, cflags, ldflags, platform)

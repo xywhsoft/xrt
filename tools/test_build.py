@@ -227,7 +227,7 @@ class AggregateAssetTest(unittest.TestCase):
 		for platform in ("windows", "linux", "macos"):
 			with self.subTest(platform=platform):
 				plan = xrt_build._load_modules("xacme_tests", [manifest], platform=platform)
-				_, _, singles, _, _, _, owners, by_name, _, _ = plan
+				_, _, singles, _, _, _, owners, by_name, _ = plan
 				for component in ("acme_http", "acme_csr", "acme_obtain", "xacme"):
 					component_plan = xrt_build._load_modules(component, [manifest], platform=platform)
 					self.assertTrue(component_plan[2], component)
@@ -370,7 +370,7 @@ class AggregateAssetTest(unittest.TestCase):
 
 		(
 			sources, _tests, _single_tests, _examples, _defines, _links,
-			_test_modules, _by_name, _include_dirs, _header_roots,
+			_test_modules, _by_name, _include_dirs,
 		) = xrt_build._load_modules("net_engine", platform="android")
 
 		self.assertIn("src/network/port_epoll.c", sources)
@@ -657,7 +657,7 @@ class AmalgamateContractTest(unittest.TestCase):
 			"config" / "modules.json"
 		)
 		(
-			_, _, single_tests, _, _, _, test_modules, by_name, _, _,
+			_, _, single_tests, _, _, _, test_modules, by_name, _,
 		) = xrt_build._load_modules("xruntime", [manifest])
 		defines = xrt_build._single_test_defines(
 			single_tests,
@@ -893,17 +893,21 @@ class ObjectCacheTest(unittest.TestCase):
 	def compile(self, extra_cflags: list[str] | None = None) -> list[Path]:
 		"""记录编译命令并生成足以复用的占位对象。"""
 
-		def run(command: list[str], response: Path) -> None:
+		def run(command: list[str], response: Path, **kwargs) -> None:
 			self.assertIsInstance(response, Path)
-			self.commands.append(command)
-			source = Path(command[command.index("-c") + 1])
+			scan = "-M" in command
+			if not scan:
+				self.commands.append(command)
+			source = Path(command[-1] if scan else command[command.index("-c") + 1])
 			paths = [source]
 			if source.name == "a.c":
-				paths.append(self.root / "include/x.h")
+				shadow = self.root / "src/x.h"
+				paths.append(shadow if shadow.is_file() else self.root / "include/x.h")
 				if "-include" in command:
 					paths.append(self.forced)
-			Path(command[-1]).write_bytes(b"\n".join(path.read_bytes() for path in paths))
-			if self.fail_compile:
+			if not scan:
+				Path(command[-1]).write_bytes(b"\n".join(path.read_bytes() for path in paths))
+			if self.fail_compile and not scan:
 				raise subprocess.CalledProcessError(1, command)
 			if "-MF" in command:
 				words = [
@@ -913,6 +917,7 @@ class ObjectCacheTest(unittest.TestCase):
 				Path(command[command.index("-MF") + 1]).write_text(
 					"C:/object.o: " + " \\\n  ".join(words) + "\nignored.h:\n", encoding="utf-8",
 				)
+			return subprocess.CompletedProcess(command, 0)
 
 		with mock.patch.object(xrt_build, "ROOT", self.root), \
 			mock.patch.object(xrt_build, "_run_compiler", run):
@@ -946,6 +951,18 @@ class ObjectCacheTest(unittest.TestCase):
 		(self.root / "include/x.h").write_text("#define X 2\n", encoding="utf-8")
 		self.compile()
 		self.assertEqual(len(self.commands), 1)
+
+	def test_new_higher_priority_header_invalidates_cached_object(self) -> None:
+		before = self.compile()
+		self.commands.clear()
+		shadow = self.root / "src/x.h"
+		shadow.write_text("#define X 8\n", encoding="utf-8")
+		after = self.compile()
+		self.assertEqual(len(self.commands), 1)
+		self.assertNotEqual(before[0], after[0])
+		self.assertEqual(before[1], after[1])
+		shadow.unlink()
+		self.assertEqual(self.compile(), before)
 
 	def test_forced_include_invalidates_cached_object(self) -> None:
 		flags = ["-include", str(self.forced)]
@@ -1004,8 +1021,37 @@ class ObjectCacheTest(unittest.TestCase):
 
 
 
+class BuildPlanTest(unittest.TestCase):
+	def test_same_basename_does_not_alias_and_unique_name_is_preserved(self):
+		root = Path("build-products")
+		result = xrt_build._artifact_outputs(root, {
+			"test": ["tests/case.c", "tests/plain.c"],
+			"single": ["some/Case.c", "other/Case.c"],
+		}, "windows")
+		self.assertEqual(len({str(path).casefold() for path in result.values()}), 4)
+		self.assertEqual(result["test", "tests/plain.c"], root / "plain.exe")
+
+	def test_rejects_empty_after_exclusions(self):
+		with mock.patch.object(sys, "argv", ["build.py", "--suite", "core", "--no-single",
+				"--no-examples", "--exclude-test", "*"]), \
+			mock.patch.object(xrt_build, "_compiler", return_value="gcc"), \
+			mock.patch.object(xrt_build, "_compile_program") as compile_program, \
+			self.assertRaises(SystemExit) as raised:
+			xrt_build.main()
+		self.assertEqual(raised.exception.code, 2)
+		compile_program.assert_not_called()
+
+
 class TrimDependencyTest(unittest.TestCase):
 	"""验证裁剪依赖探针能够一次报告全部缺失守卫。"""
+
+	def test_unrelated_compiler_error_is_not_a_dependency_guard(self) -> None:
+		self.assertFalse(xrt_build._trim_guard_diagnostic(
+			'file.c:7: error: #error "UNRELATED compiler failure"', "FEATURE_A", "FEATURE_B"
+		))
+		self.assertTrue(xrt_build._trim_guard_diagnostic(
+			'file.c:7: error: #error "XRT_DEPENDENCY:FEATURE_A:FEATURE_B"', "FEATURE_A", "FEATURE_B"
+		))
 
 	def test_collects_all_missing_guards(self) -> None:
 		"""多个缺失直接依赖不能被首个失败提前遮蔽。"""

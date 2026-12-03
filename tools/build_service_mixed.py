@@ -21,8 +21,11 @@ PROBES = {
 
 
 def digest(path: Path) -> str:
+    value = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        for block in iter(lambda: stream.read(65536), b""):
+            value.update(block)
+    return value.hexdigest()
 
 
 def inputs(compile_command: list[str]) -> dict[str, str]:

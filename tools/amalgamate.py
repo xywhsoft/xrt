@@ -705,15 +705,20 @@ def _declaration_content(
 
 
 
-def _generate_features(overlays: list[Path] | None = None) -> None:
-	"""生成核心与全部扩展的模块选择头。"""
+def _write_generated(path: Path, content: str) -> None:
+	"""Write canonical UTF-8/LF only if the bytes differ."""
+
+	path.parent.mkdir(parents=True, exist_ok=True)
+	if not path.is_file() or path.read_bytes() != content.encode("utf-8"):
+		write_utf8(path, content)
+
+
+def _generate_features(manifests: list[Path]) -> None:
+	"""Generate each feature header once before consuming it."""
 
 	generate_features()
-	for manifest in expand_manifest_paths(overlays or []):
-		output, content = extension_features_content(manifest)
-		output.parent.mkdir(parents=True, exist_ok=True)
-		if not output.exists() or output.read_text(encoding="utf-8") != content:
-			write_utf8(output, content)
+	for manifest in manifests:
+		_write_generated(*extension_features_content(manifest))
 
 
 
@@ -724,31 +729,32 @@ def _check_features(overlays: list[Path] | None = None) -> bool:
 		return False
 	for manifest in expand_manifest_paths(overlays or []):
 		output, content = extension_features_content(manifest)
-		if not output.is_file() or output.read_text(encoding="utf-8") != content:
+		if not output.is_file() or output.read_bytes() != content.encode("utf-8"):
 			return False
 	return True
 
 
 
-def generate(overlays: list[Path] | None = None) -> Path:
-	"""生成特性头和单头文件，仅在内容变化时写入。"""
-
-	_generate_features(overlays)
-	if overlays:
-		generate()
-		for dependency in expand_manifest_paths(overlays)[:-1]:
-			generate([dependency])
+def _generate_product(overlays: list[Path] | None = None) -> Path:
 	output, content = _content(overlays)
-	declaration_output, declaration_content = _declaration_content(overlays)
-	for path, text in (
-		(output, content),
-		(declaration_output, declaration_content),
-	):
-		path.parent.mkdir(parents=True, exist_ok=True)
-		if not path.exists() or path.read_text(encoding="utf-8") != text:
-			write_utf8(path, text)
-
+	declaration = _declaration_content(overlays)
+	_write_generated(output, content)
+	_write_generated(*declaration)
 	return output
+
+
+def generate(overlays: list[Path] | None = None) -> Path:
+	"""Generate the core and each requested extension once in dependency order."""
+
+	manifests = expand_manifest_paths(overlays or [])
+	_generate_features(manifests)
+	if not manifests:
+		return _generate_product()
+	_generate_product()
+	for dependency in manifests[:-1]:
+		_generate_product([dependency])
+	# Preserve the explicit overlay context for the last product.
+	return _generate_product(overlays)
 
 
 
@@ -761,9 +767,9 @@ def check(overlays: list[Path] | None = None) -> bool:
 	declaration_output, declaration_content = _declaration_content(overlays)
 	return (
 		output.exists() and
-		output.read_text(encoding="utf-8") == content and
+		output.read_bytes() == content.encode("utf-8") and
 		declaration_output.exists() and
-		declaration_output.read_text(encoding="utf-8") == declaration_content
+		declaration_output.read_bytes() == declaration_content.encode("utf-8")
 	)
 
 
@@ -771,10 +777,12 @@ def check(overlays: list[Path] | None = None) -> bool:
 
 def generate_all() -> list[Path]:
 	"""按统一清单生成核心及全部扩展的独立单头。"""
-	outputs = [generate()]
-	for path in sorted((ROOT / "extlibs").glob("*/config/modules.json")):
-		outputs.append(generate([path]))
-	return outputs
+	products = sorted((ROOT / "extlibs").glob("*/config/modules.json"))
+	manifests = expand_manifest_paths(products)
+	_generate_features(manifests)
+	core = _generate_product()
+	outputs = {path: _generate_product([path]) for path in manifests}
+	return [core, *(outputs[path.resolve()] for path in products)]
 
 
 def check_all() -> bool:

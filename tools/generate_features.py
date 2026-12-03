@@ -168,7 +168,7 @@ def generate(output: Path = OUTPUT) -> Path:
 
 	content = _content().replace("\r\n", "\n")
 	output.parent.mkdir(parents=True, exist_ok=True)
-	if not output.exists() or output.read_text(encoding="utf-8") != content:
+	if not output.exists() or output.read_bytes() != content.encode("utf-8"):
 		write_utf8(output, content)
 	return output
 
@@ -177,7 +177,7 @@ def generate(output: Path = OUTPUT) -> Path:
 def check(output: Path = OUTPUT) -> bool:
 	"""检查已提交生成物是否与模块清单一致。"""
 
-	return output.exists() and output.read_text(encoding="utf-8") == _content()
+	return output.is_file() and output.read_bytes() == _content().encode("utf-8")
 
 
 

@@ -31,12 +31,12 @@ def main():
  args=parser.parse_args();os.chdir(ROOT)
  compiler=build._compiler(args.compiler);platform=build.platform_name()
  plan=build._load_modules('rudp_endpoint',[ROOT/'extlibs/xrudp/config/modules.json'],platform=platform)
- sources,_,_,_,defines,links,_,_,_,headers=plan
+ sources,_,_,_,defines,links,_,_,_=plan
  work=ROOT/'out'/'xrudp-discovery-interop'/Path(compiler).stem
  work.mkdir(parents=True,exist_ok=True)
  flags=['-O2','-I',str(ROOT/'extlibs/xrudp/include')]
  if args.sanitize:flags+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-fno-omit-frame-pointer']
- objects=build._compile_objects(compiler,'native',sources,defines,work/'obj',False,extra_cflags=flags,header_roots=headers,platform=platform)
+ objects=build._compile_objects(compiler,'native',sources,defines,work/'obj',False,extra_cflags=flags,platform=platform)
  binary=str(work/('client.exe' if platform=='windows' else 'client'))
  build._compile_program(compiler,'native','extlibs/xrudp/tests/test_discovery_interop_client.c',objects,defines,links,Path(binary),extra_cflags=flags,platform=platform)
  for family in [socket.AF_INET,socket.AF_INET6]:

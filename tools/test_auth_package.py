@@ -56,7 +56,7 @@ def build(compiler: str, archiver: str) -> dict:
     report_path.unlink(missing_ok=True)
     before = hashes(inputs())
     overlays = expand_manifest_paths([ROOT / f'extlibs/x{name}/config/modules.json' for name in LIBRARIES])
-    _, _, _, _, modules, _, _, _, _, _ = xrt_build._load_modules('xjwt,xoauth2', overlays)
+    _, _, _, _, modules, _, _, _, _ = xrt_build._load_modules('xjwt,xoauth2', overlays)
     config = output / 'modules.h'
     config.write_text(''.join('#define ' + module + '\n' for module in modules), encoding='utf-8')
     runtime = output / 'runtime.c'

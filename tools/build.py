@@ -115,7 +115,7 @@ def _load_modules(
 	platform: str | None = None,
 ) -> tuple[
 	list[str], list[str], list[str], list[str], list[str], list[str],
-	list[dict], dict[str, dict], list[str], list[str],
+	list[dict], dict[str, dict], list[str],
 ]:
 	"""读取核心与可选扩展清单，返回测试根模块的完整依赖闭包。"""
 
@@ -129,7 +129,6 @@ def _load_modules(
 		for module in manifest["modules"]
 	]
 	include_dirs: list[str] = []
-	header_roots: list[str] = []
 	for path in overlays or []:
 		overlay = load_manifest(path)
 		all_modules.extend({
@@ -137,7 +136,6 @@ def _load_modules(
 			"_module_prefix": overlay["module_prefix"],
 		} for module in overlay["modules"])
 		include_dirs.extend(overlay.get("include_dirs", []))
-		header_roots.extend(overlay.get("header_roots", []))
 	by_name = {module["name"]: module for module in all_modules}
 	if len(by_name) != len(all_modules):
 		raise SystemExit("core and extension manifests contain duplicate modules")
@@ -205,7 +203,6 @@ def _load_modules(
 		test_modules,
 		by_name,
 		list(dict.fromkeys(include_dirs)),
-		list(dict.fromkeys(header_roots)),
 	)
 
 
@@ -379,7 +376,7 @@ def _object_environment(compiler: str, options: list[str]) -> str:
 	compiler_path = Path(compiler).resolve()
 	compiler_stat = compiler_path.stat()
 	settings = [
-		"depfile-v1",
+		"depfile-v2",
 		sys.platform,
 		str(compiler_path),
 		str(compiler_stat.st_size),
@@ -468,6 +465,7 @@ def _run_compiler(
 	*,
 	check: bool = True,
 	capture: bool = False,
+	quiet: bool = False,
 ) -> subprocess.CompletedProcess[str]:
 	"""启动编译器，并用响应文件承载过长的编译参数。"""
 
@@ -486,8 +484,9 @@ def _run_compiler(
 				for item in command[1:]:
 					stream.write(_response_argument(item, msvc) + "\n")
 			actual = [command[0], "@" + str(response)]
-			print("[build]", *actual, f"arguments={len(command) - 1}")
-		else:
+			if not quiet:
+				print("[build]", *actual, f"arguments={len(command) - 1}")
+		elif not quiet:
 			print("[build]", " ".join(command))
 		return subprocess.run(
 			actual,
@@ -503,6 +502,34 @@ def _run_compiler(
 
 
 
+def _artifact_outputs(out_dir: Path, groups: dict[str, list[str]], platform: str) -> dict[tuple[str, str], Path]:
+	"""Keep existing unambiguous output names; isolate collisions across all asset kinds."""
+
+	entries = []
+	counts: dict[str, int] = {}
+	for kind, sources in groups.items():
+		for source in sources:
+			path = Path(source)
+			name = "_".join(path.with_suffix("").parts[-3:]) if kind == "example" else path.stem
+			counts[name.casefold()] = counts.get(name.casefold(), 0) + 1
+			entries.append((kind, source, name))
+	outputs = {}
+	used = set()
+	suffix = ".exe" if platform == "windows" else ""
+	for kind, source, name in entries:
+		if counts[name.casefold()] != 1:
+			digest = hashlib.sha256(Path(source).as_posix().encode("utf-8")).hexdigest()[:16]
+			path = out_dir / "by-source" / kind / (name[:32] + "-" + digest + suffix)
+		else:
+			path = out_dir / (name + suffix)
+		key = str(path).casefold()
+		if key in used:
+			raise ValueError(f"duplicate build output: {path}")
+		used.add(key)
+		outputs[kind, source] = path
+	return outputs
+
+
 def _compile_objects(
 	compiler: str,
 	arch: str,
@@ -511,7 +538,6 @@ def _compile_objects(
 	object_dir: Path,
 	rebuild: bool,
 	extra_cflags: list[str] | None = None,
-	header_roots: list[str] | None = None,
 	platform: str | None = None,
 ) -> list[Path]:
 	"""按编译器报告的依赖复用已完成的对象。"""
@@ -520,6 +546,25 @@ def _compile_objects(
 		compiler, arch, defines, extra_cflags, platform,
 	)
 	return _compile_dependency_objects(compiler, options, sources, object_dir, rebuild)
+
+
+def _scan_dependencies(
+	compiler: str, options: list[str], source: Path, cache: Path,
+) -> set[Path] | None:
+	"""Re-resolve includes before reuse; a depfile from yesterday cannot detect shadowing."""
+
+	with tempfile.TemporaryDirectory(prefix=".scan-", dir=cache) as scratch:
+		depfile = Path(scratch) / "unit.d"
+		result = _run_compiler(
+			[compiler, *options, "-M", "-MT", "xrt-deps", "-MF", str(depfile), str(source)],
+			depfile.with_suffix(".rsp"), check=False, capture=True, quiet=True,
+		)
+		if result.returncode == 0:
+			try:
+				return set(_dependency_paths(depfile))
+			except (OSError, ValueError, IndexError):
+				pass
+	return None
 
 
 def _compile_dependency_objects(
@@ -549,10 +594,16 @@ def _compile_dependency_objects(
 	objects = []
 	memo: dict[Path, tuple[tuple[int, ...], str]] = {}
 	compiled = 0
-	cacheable = not any(option.startswith("@") for option in options)
+	# Reuse requires a supported dependency-only invocation. Other drivers
+	# still compile normally, but stale depfiles cannot authorize reuse.
+	cacheable = not msvc and "tcc" not in driver and not any(
+		option.startswith("@") for option in options
+	)
 	for source in sources:
 		source_path = ROOT / source
-		name = source_path.stem[:24] + "-" + hashlib.sha256(os.fsencode(source_path)).hexdigest()[:16]
+		# The old checkout-path digest leaked into the static archive member name.
+		source_id = Path(source).as_posix()
+		name = source_path.stem[:24] + "-" + hashlib.sha256(source_id.encode("utf-8")).hexdigest()[:16]
 		stamp_path = cache / (name + ".json")
 		if cacheable and not rebuild:
 			try:
@@ -561,7 +612,7 @@ def _compile_dependency_objects(
 				if str(source_path) in dependencies and output.is_file() and all(
 					_dependency_hash(Path(path), memo) == digest
 					for path, digest in dependencies.items()
-				):
+				) and _scan_dependencies(compiler, options, source_path, cache) == set(map(Path, dependencies)):
 					objects.append(output)
 					continue
 			except (OSError, ValueError, TypeError, AttributeError):
@@ -642,6 +693,7 @@ def _compile_program(
 	command.extend(extra_ldflags or [])
 	command.extend(["-o", str(output)])
 
+	output.parent.mkdir(parents=True, exist_ok=True)
 	_run_compiler(command, output.with_suffix(output.suffix + ".rsp"))
 
 
@@ -649,7 +701,11 @@ def _compile_program(
 def _run(path: Path, runner: list[str] | None = None) -> None:
 	"""运行一个测试程序。"""
 
-	print("[test]", path.relative_to(ROOT))
+	try:
+		label = path.relative_to(ROOT)
+	except ValueError:
+		label = path
+	print("[test]", label)
 	command = [str(path)] if not runner else [*runner, str(path)]
 	subprocess.run(command, cwd=ROOT, check=True)
 
@@ -673,6 +729,25 @@ def _module_features(
 
 
 
+def _trim_guard_diagnostic(diagnostics: str, feature: str, dependency: str) -> bool:
+	"""Accept direct markers and legacy explicit dependency #error diagnostics."""
+
+	marker = f"XRT_DEPENDENCY:{feature}:{dependency}"
+	for line in diagnostics.splitlines():
+		if not re.search(r"\berror(?:\s+C\d+)?\s*:", line, re.IGNORECASE):
+			continue
+		if marker in line:
+			return True
+		# Legacy headers name concepts rather than feature macros. Never accept
+		# implicit declarations, syntax errors, a fatal include error, etc.
+		if re.search(
+			r'\berror\s*:\s*(?:#error\s+)?["\'].*\b(?:requires?|needs?|depends?|dependencies)\b',
+			line, re.IGNORECASE,
+		):
+			return True
+	return False
+
+
 def _check_trim_dependencies(
 	compiler: str,
 	arch: str,
@@ -691,6 +766,8 @@ def _check_trim_dependencies(
 		f"-DXRT_TRIM_PROBE_HEADER=<{probe_header}>"
 	)
 	missing_guards: list[str] = []
+	bad_diagnostics: list[str] = []
+	checked = 0
 	output_dir.mkdir(parents=True, exist_ok=True)
 	for module in modules:
 		feature = module.get("feature")
@@ -711,8 +788,9 @@ def _check_trim_dependencies(
 			),
 			"-c", str(probe), "-o", str(positive),
 		]
-		print(f"[trim-pass] module={module['name']}")
 		_run_compiler(command, positive.with_suffix(".o.rsp"))
+		checked += 1
+		print(f"[trim-pass] module={module['name']}")
 
 		for dependency in module_dependencies(module, platform=platform):
 			dependency_feature = by_name[dependency].get("feature")
@@ -744,14 +822,19 @@ def _check_trim_dependencies(
 					f"dependency={dependency}"
 				)
 				continue
-			print(
-				f"[trim-reject] module={module['name']} missing={dependency}"
-			)
-	if missing_guards:
-		raise SystemExit(
-			"trim dependency guards missing:\n" +
-			"\n".join(f"  {item}" for item in missing_guards)
-		)
+			if not _trim_guard_diagnostic(result.stdout or "", feature, dependency_feature):
+				bad_diagnostics.append(f"{module['name']} -> {dependency}:\n{(result.stdout or '')[:1800]}")
+				continue
+			print(f"[trim-reject] module={module['name']} missing={dependency}")
+	if not checked:
+		raise SystemExit("trim: no selectable modules to check")
+	if missing_guards or bad_diagnostics:
+		messages = []
+		if missing_guards:
+			messages.append("trim dependency guards missing:\n" + "\n".join(missing_guards))
+		if bad_diagnostics:
+			messages.append("trim negative probe failed without a dependency guard:\n" + "\n".join(bad_diagnostics))
+		raise SystemExit("\n".join(messages))
 
 
 
@@ -867,8 +950,9 @@ def main() -> int:
 		parser.error(str(error))
 	(
 		sources, tests, single_tests, examples, defines, links,
-		test_modules, by_name, include_dirs, header_roots,
+		test_modules, by_name, include_dirs,
 	) = _load_modules(args.suite, overlays, platform=target_platform)
+	available_tests, available_single, available_examples = tests, single_tests, examples
 	extra_cflags = list(args.cflag)
 	for path in include_dirs:
 		extra_cflags.extend(["-I", str(ROOT / path)])
@@ -882,24 +966,27 @@ def main() -> int:
 	single_tests = _exclude_tests(single_tests, args.exclude_single_test)
 	if args.no_examples:
 		examples = []
-	single_defines = _single_test_defines(
-		single_tests, test_modules, by_name, platform=target_platform,
-	)
-	if args.test is not None:
+	if args.no_single:
+		single_tests = []
+	if module_selected:
 		single_tests = []
 		examples = []
-	if (args.single_test is not None) or (args.start_single_test is not None):
+	if single_selected:
 		tests = []
 		examples = []
+	planned = tests if module_selected else single_tests if single_selected else tests or single_tests or examples
+	if not args.trim_only and not planned:
+		parser.error("no build targets remain after selection and exclusions")
+	single_defines = {} if args.trim_only else _single_test_defines(
+		single_tests, test_modules, by_name, platform=target_platform,
+	)
 	compiler_name = Path(compiler).stem.lower()
 	output_arch = (
 		args.arch if args.target_platform is None
 		else f"{args.arch}-{target_platform}"
 	)
-	out_dir = (
-		ROOT / "out" / compiler_name / output_arch /
-		_suite_output_name(args.suite)
-	)
+	output_base = Path(os.environ.get("XRT_BUILD_OUT", str(ROOT / "out"))).resolve()
+	out_dir = output_base / compiler_name / output_arch / _suite_output_name(args.suite)
 	out_dir.mkdir(parents=True, exist_ok=True)
 	if args.trim_only:
 		product_manifest = load_manifest(overlays[-1]) if overlays else {}
@@ -943,6 +1030,9 @@ def main() -> int:
 			f"suite={args.suite} trim=dependencies"
 		)
 		return 0
+	outputs = _artifact_outputs(out_dir, {
+		"test": available_tests, "single": available_single, "example": available_examples,
+	}, target_platform)
 	objects: list[Path] = []
 	if tests or examples:
 		objects = _compile_objects(
@@ -953,14 +1043,11 @@ def main() -> int:
 			out_dir / "obj",
 			args.rebuild,
 			extra_cflags,
-			header_roots,
 			target_platform,
 		)
 
 	for test in tests:
-		output = out_dir / (
-			Path(test).stem + (".exe" if target_platform == "windows" else "")
-		)
+		output = outputs["test", test]
 		_compile_program(
 			compiler, args.arch, test, objects, defines, links, output,
 			extra_cflags, args.ldflag, target_platform,
@@ -969,10 +1056,7 @@ def main() -> int:
 			_run(output, args.runner)
 
 	for example in examples:
-		name = "_".join(Path(example).with_suffix("").parts[-3:])
-		output = out_dir / (
-			name + (".exe" if target_platform == "windows" else "")
-		)
+		output = outputs["example", example]
 		_compile_program(
 			compiler, args.arch, example, objects, defines, links, output,
 			extra_cflags, args.ldflag, target_platform,
@@ -980,15 +1064,9 @@ def main() -> int:
 		if not args.no_run:
 			_run(output, args.runner)
 
-	if not args.no_single:
+	if single_tests:
 		generate(overlays)
-		single_outputs = [
-			out_dir / (
-				Path(test).stem +
-				(".exe" if target_platform == "windows" else "")
-			)
-			for test in single_tests
-		]
+		single_outputs = [outputs["single", test] for test in single_tests]
 		if args.jobs == 1:
 			for test, output in zip(single_tests, single_outputs):
 				_compile_program(
@@ -1021,9 +1099,11 @@ def main() -> int:
 			if not args.no_run:
 				_run(output, args.runner)
 
+	count = len(tests) + len(single_tests) + len(examples)
 	print(
 		f"[pass] compiler={args.compiler} arch={args.arch} "
-		f"platform={target_platform} suite={args.suite}"
+		f"platform={target_platform} suite={args.suite} "
+		f"compiled={count} executed={0 if args.no_run else count} no_run={args.no_run}"
 	)
 	return 0
 

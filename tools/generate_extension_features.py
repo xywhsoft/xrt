@@ -141,13 +141,14 @@ def main() -> int:
 	manifest = (ROOT / args.manifest).resolve()
 	output, content = _content(manifest)
 	if args.check:
-		if not output.is_file() or output.read_text(encoding="utf-8") != content:
+		if not output.is_file() or output.read_bytes() != content.encode("utf-8"):
 			print(f"{output.relative_to(ROOT)} is stale")
 			return 1
 		print(f"{output.relative_to(ROOT)} is current")
 		return 0
 	output.parent.mkdir(parents=True, exist_ok=True)
-	write_utf8(output, content)
+	if not output.is_file() or output.read_bytes() != content.encode("utf-8"):
+		write_utf8(output, content)
 	print(output.relative_to(ROOT))
 	return 0
 

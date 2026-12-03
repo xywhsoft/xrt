@@ -15,7 +15,7 @@ python tools/check_release_maturity.py --release
 
 XRT 使用模块清单驱动测试、裁剪、单头生成和库产物，避免在不同平台脚本中重复维护
 源码列表、依赖、链接库和测试名称。
-仓库工具支持 Python 3.8 及以上版本，便于在长期支持发行版上直接生成单头和执行门禁。
+核心构建、打包与单头生成工具支持 Python 3.8 及以上版本。专项互通和性能诊断按各自工作流中的工具版本运行。
 
 ## 局部验证
 
@@ -42,7 +42,7 @@ python tools/build.py --compiler clang --suite net --no-single
 `--start-test`、`--single-test` 和 `--start-single-test` 可以缩小或续接回归范围；
 `--exclude-test` 与 `--exclude-single-test` 可重复使用 glob，透明排除目标机缺失的运行时
 能力测试；排除项只能用于兼容性分层，不能作为对应能力的发布证据。`--no-examples` 可在
-完整测试门禁中跳过示例，`--trim-only` 只执行裁剪依赖门禁。
+完整测试门禁中跳过示例，`--trim-only` 只执行裁剪依赖门禁。筛选后没有可执行目标时构建器会报错；`--no-run` 只提供编译证据。可设 `XRT_BUILD_OUT` 将输出隔离到另一个目录；同名入口使用独立产物路径。
 
 交叉编译使用 `--target-platform` 覆盖宿主平台的依赖和测试资产选择，使用 `--runner`
 把生成的测试交给外部执行器。runner 命令会收到本地可执行文件路径作为最后一个参数；
@@ -213,7 +213,7 @@ python tools/clean.py --apply
 默认模式只处理构建目录、工具缓存和已知测试输出。`--history` 会额外处理维护目录中的
 可再生产物；它不会删除受版本控制保护的源码、测试、文档或脚本。
 
-库按工具链、架构、模块组合和种类隔离到 `release/`。模块化库只包含 `--suite`
+库按工具链、架构、模块组合和种类隔离到 `release/`；可用 `XRT_PACKAGE_OUT` 指定独立、干净的构建输出目录。模块化库只包含 `--suite`
 闭包；使用方包含头文件时必须选择同一组或更窄的根模块，不能调用未编入库的符号。
 Windows 动态库使用方还应定义 `XRT_USE_SHARED`，构建器本身会为动态库对象定义
 `XRT_BUILD_SHARED`。静态库不需要这两个宏。

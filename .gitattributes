@@ -1,1 +1,4 @@
 *.sh text eol=lf
+/single/**/*.h text eol=lf
+/include/xrt/features.h text eol=lf
+/extlibs/*/include/*/features.h text eol=lf

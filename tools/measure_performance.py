@@ -511,7 +511,7 @@ def _compile_benchmark(
 	if not source.is_file():
 		raise SystemExit(f"performance source is missing: {benchmark['source']}")
 	(
-		sources, _, _, _, defines, links, _, _, include_dirs, header_roots,
+		sources, _, _, _, defines, links, _, _, include_dirs,
 	) = xrt_build._load_modules(benchmark["suite"], list(overlays))
 	if overlays:
 		extra_cflags = list(defaults["cflags"])
@@ -525,7 +525,6 @@ def _compile_benchmark(
 			output.parent / (output.stem + "_obj"),
 			False,
 			extra_cflags,
-			header_roots,
 		)
 		xrt_build._compile_program(
 			compiler,

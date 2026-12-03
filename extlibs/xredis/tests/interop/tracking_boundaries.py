@@ -93,13 +93,13 @@ def main():
  parser=argparse.ArgumentParser();parser.add_argument('--compiler',default='gcc');parser.add_argument('--out',type=Path,required=True);parser.add_argument('--sanitize');args=parser.parse_args()
  sys.path.insert(0,str(ROOT/'tools'));import build
  out=args.out.absolute();out.mkdir(parents=True,exist_ok=True);arch='native' if os.name=='nt' else 'x64'
- sources,_,_,_,defines,links,_,_,includes,headers=build._load_modules('xredis_tracking,memory_stats,time',[ROOT/'extlibs/xredis/config/modules.json'])
+ sources,_,_,_,defines,links,_,_,includes=build._load_modules('xredis_tracking,memory_stats,time',[ROOT/'extlibs/xredis/config/modules.json'])
  flags=['-O2']
  for name in includes:flags+=['-I',str(ROOT/name)]
  if args.sanitize:
   flags+=['-g','-fno-omit-frame-pointer','-fsanitize='+args.sanitize]
   if args.sanitize=='thread':flags+=['-Wno-error=tsan']
- objects=build._compile_objects(args.compiler,arch,sources,defines,out/'obj',False,flags,headers)
+ objects=build._compile_objects(args.compiler,arch,sources,defines,out/'obj',False,flags)
  source=ROOT/'extlibs/xredis/src/client/client.c';unit=ROOT/'extlibs/xredis/tests/test_tracking.c';sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();before=sha(source)
  driver=out/'driver.c';driver.write_text(DRIVER.replace('@CLIENT@',source.as_posix()).replace('@TEST@',unit.as_posix()),encoding='utf-8')
  binary=out/('driver.exe' if os.name=='nt' else 'driver');objs=[o for s,o in zip(sources,objects) if s!='extlibs/xredis/src/client/client.c']
