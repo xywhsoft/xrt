@@ -44473,3 +44473,38 @@ performance and strict release checks remain open.
 The source archive, package logs, metadata and APP reports are under
 F:/CodexTestData/service-extensions-dec03-recovery/current-filter/
 and F:/CodexTestData/service-extensions-dec03-recovery/mainline-clock-ddc4603e/.
+
+## 2026-12-03 Current xredis mutual TLS on native Windows and Ubuntu
+
+The 186fb094 archive built modular xredis clients with GCC O2 on native
+Windows x64 and Ubuntu x64 QEMU/WHPX. Both used the pinned Redis 8.0.5
+peer binary. The Windows client reached the disposable WSL Redis over
+Windows loopback. The runner required a native Windows TLS/PING check
+of the peer before each case. The Ubuntu result used its own native
+Linux client and guest-local peer.
+
+Each client passed all 24 TLS 1.2/1.3, RSA/P-256/P-384/Ed25519 and
+no-password/password/ACL combinations. They exercise RESP2, RESP3,
+AUTO, all three TLS-auth factories, binary pipelines and rejection of
+incorrect peer or client identities. The failure assertions check that
+rejected connections never publish ready status or deliver queued
+requests. Independent replay checked every case, the signing and
+identity retirement counts, the client and Redis binary hashes, and
+500 build input hashes per platform.
+
+The standalone single-header RSA example passed initialization and
+PONG for both TLS versions on both clients. The first Windows example
+build omitted the RSA signer by selecting the aggregate build suite
+as a macro. Its failure and the WSL mounted-drive observer error are
+retained. The successful Windows rerun explicitly selected the RSA
+signer and kept disposable Redis logs on the WSL Linux filesystem.
+The Ubuntu example used the same explicit module selection.
+
+Ordinary xredis maturity passed. The strict gate still reports 29
+developing modules. Identity-bound ticket resumption and comparative
+performance remain open. Replay also verified all eight continuous
+endurance jobs between 2,043 and 2,520 awake seconds.
+
+Frozen sources, compiler receipts, raw matrix and examples, and
+independent replay are under
+F:/CodexTestData/service-extensions-dec03-recovery/xredis-windows-tls-auth-186fb094/.

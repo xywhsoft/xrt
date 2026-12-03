@@ -50,6 +50,11 @@ deep-copies those inputs. With no arguments it prints usage without contacting
 a service. After admission it immediately drops its own identity/verifier
 references, then requires successful managed initialization and PONG.
 
+For a single-header build of the RSA example, select
+`XREDIS_MODULE_XREDIS_TLS_AUTH`, `XRT_MODULE_TLS_IDENTITY_RSA`, and
+`XRT_MODULE_PEM`. The registered example suite includes the RSA signer
+and PEM decoder.
+
 The disposable real Redis runner sets `tls-auth-clients yes`, uses separate
 server/client CAs and checks RSA/P-256/P-384/Ed25519, both versions, no-password/
 password/ACL setup, RESP2/RESP3/auto, all three factories and binary pipeline
