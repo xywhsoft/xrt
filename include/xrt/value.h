@@ -41,6 +41,8 @@
 
 #define XRT_VALUE_DEPTH_MAX 256u
 
+/* Opaque in declarations even when the Value implementation is omitted. */
+typedef struct xvalue xvalue;
 
 
 #if defined(XRT_FEATURE_VALUE)
@@ -71,9 +73,6 @@ typedef enum xvaluetype {
 } xvaluetype;
 
 
-
-/* 动态值结构保持不透明，所有权通过 Retain、Release 和 Take 系列表达。 */
-typedef struct xvalue xvalue;
 
 /* Physical shell/backing identities for quiescent ownership inspection.
  * Returning a reference does not retain the value. A shell owns one backing

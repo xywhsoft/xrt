@@ -7,8 +7,9 @@
 	#error "XRT_FEATURE_XLONL requires XLONL_FILE"
 #endif
 
-#if defined(XRT_FEATURE_XLONL_READ) && (!defined(XRT_FEATURE_XLONL_CORE))
-	#error "XRT_FEATURE_XLONL_READ requires XLONL_CORE"
+#if defined(XRT_FEATURE_XLONL_SCAN) && \
+	(!defined(XRT_FEATURE_XLONL_CORE) || !defined(XRT_FEATURE_XLON_SCAN))
+	#error "XRT_FEATURE_XLONL_SCAN requires XLONL_CORE and XLON_SCAN"
 #endif
 
 #if defined(XRT_FEATURE_XLONL_WRITE) && (!defined(XRT_FEATURE_XLONL_CORE))
@@ -19,8 +20,9 @@
 	#error "XRT_FEATURE_XLONL_FILE requires XLONL_READ and XLONL_WRITE"
 #endif
 
-#if defined(XRT_FEATURE_XLONL_READ) && !defined(XRT_FEATURE_XLON_READ)
-	#error "XLONL read requires XLON read"
+#if defined(XRT_FEATURE_XLONL_READ) && \
+	(!defined(XRT_FEATURE_XLONL_SCAN) || !defined(XRT_FEATURE_XLON_READ))
+	#error "XRT_FEATURE_XLONL_READ requires XLONL_SCAN and XLON_READ"
 #endif
 #if defined(XRT_FEATURE_XLONL_WRITE) && !defined(XRT_FEATURE_XLON_WRITE)
 	#error "XLONL write requires XLON write"
@@ -62,7 +64,7 @@ XRT_API bool xrtXlonlErrorLocation(
 XRT_EXTERN_C_END
 #endif
 
-#if defined(XRT_FEATURE_XLONL_READ)
+#if defined(XRT_FEATURE_XLONL_SCAN)
 
 /* 默认跳过空白行；此标志使空白行报告语法错误。 */
 typedef enum xxlonlreadflag {
@@ -88,6 +90,7 @@ XRT_API void xrtXlonlReadConfigInit(
 );
 
 
+#if defined(XRT_FEATURE_XLONL_READ)
 /* 使用默认配置解析记录序列；成功返回拥有的 Array，空输入返回空 Array。 */
 XRT_API xvalue* xrtXlonlParse(
 	xstrview Text
@@ -99,6 +102,7 @@ XRT_API xvalue* xrtXlonlRead(
 	xstrview Text,
 	const xxlonlreadconfig* pConfig
 );
+#endif
 
 
 /* 默认忽略空白行，验证逐行语法和累计预算，不构造 Value DOM；重复键策略不参与验证。 */

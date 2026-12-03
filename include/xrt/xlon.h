@@ -9,47 +9,48 @@
 	#error "XRT_FEATURE_XLON requires XRT_FEATURE_XLON_FILE"
 #endif
 
-#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+#if (defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)) && \
 	!defined(XRT_FEATURE_XLON_CORE)
 	#error "XLON read and write features require XRT_FEATURE_XLON_CORE"
 #endif
 
-#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+#if (defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)) && \
 	!defined(XRT_FEATURE_CURRENCY)
 	#error "XLON read and write features require XRT_FEATURE_CURRENCY"
 #endif
 
-#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+#if (defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)) && \
 	!defined(XRT_FEATURE_LONG_CURRENCY)
 	#error "XLON read and write features require XRT_FEATURE_LONG_CURRENCY"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_VALUE_CONTAINER)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_VALUE_CONTAINER"
+#if defined(XRT_FEATURE_XLON_READ) && \
+	(!defined(XRT_FEATURE_XLON_SCAN) || !defined(XRT_FEATURE_VALUE_CONTAINER))
+	#error "XRT_FEATURE_XLON_READ requires XLON_SCAN and VALUE_CONTAINER"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_BUFFER)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_BUFFER"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_BUFFER)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_BUFFER"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_CODEC_BASE64)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_CODEC_BASE64"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_CODEC_BASE64)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_CODEC_BASE64"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_TIME_TEXT)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_TIME_TEXT"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_TIME_TEXT)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_TIME_TEXT"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_NUMBER_INTEGER)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_NUMBER_INTEGER"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_NUMBER_INTEGER)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_NUMBER_INTEGER"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_NUMBER_FLOAT)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_NUMBER_FLOAT"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_NUMBER_FLOAT)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_NUMBER_FLOAT"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_UNICODE)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_UNICODE"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_UNICODE)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_UNICODE"
 #endif
 
 #if defined(XRT_FEATURE_XLON_WRITE) && !defined(XRT_FEATURE_VALUE_CONTAINER)
@@ -95,7 +96,7 @@
 
 
 
-#if defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)
+#if defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)
 
 #define XXLON_DEPTH_DEFAULT 256u
 #define XXLON_INPUT_DEFAULT (64u * 1024u * 1024u)
@@ -149,7 +150,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_XLON_SCAN)
 
 /* 非标准空白扩展和自定义标签默认全部关闭。 */
 typedef enum xxlonreadflag {
@@ -302,6 +303,7 @@ XRT_API void xrtXlonReadConfigInit(xxlonreadconfig* pConfig);
 
 
 
+#if defined(XRT_FEATURE_XLON_READ)
 /* 使用默认严格配置解析一个完整 XLON 文本。 */
 XRT_API xvalue* xrtXlonParse(xstrview Text);
 
@@ -312,6 +314,7 @@ XRT_API xvalue* xrtXlonRead(
 	xstrview Text,
 	const xxlonreadconfig* pConfig
 );
+#endif
 
 
 

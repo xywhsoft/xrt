@@ -721,11 +721,24 @@
 #ifndef XRT_FEATURE_XLONL_READ
 #define XRT_FEATURE_XLONL_READ
 #endif
-#ifndef XRT_MODULE_XLONL_CORE
-#define XRT_MODULE_XLONL_CORE
+#ifndef XRT_MODULE_XLONL_SCAN
+#define XRT_MODULE_XLONL_SCAN
 #endif
 #ifndef XRT_MODULE_XLON_READ
 #define XRT_MODULE_XLON_READ
+#endif
+#endif
+
+/* xlonl_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_XLONL_SCAN)
+#ifndef XRT_FEATURE_XLONL_SCAN
+#define XRT_FEATURE_XLONL_SCAN
+#endif
+#ifndef XRT_MODULE_XLONL_CORE
+#define XRT_MODULE_XLONL_CORE
+#endif
+#ifndef XRT_MODULE_XLON_SCAN
+#define XRT_MODULE_XLON_SCAN
 #endif
 #endif
 
@@ -879,6 +892,19 @@
 #ifndef XRT_FEATURE_XLON_READ
 #define XRT_FEATURE_XLON_READ
 #endif
+#ifndef XRT_MODULE_XLON_SCAN
+#define XRT_MODULE_XLON_SCAN
+#endif
+#ifndef XRT_MODULE_VALUE_CONTAINER
+#define XRT_MODULE_VALUE_CONTAINER
+#endif
+#endif
+
+/* xlon_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_XLON_SCAN)
+#ifndef XRT_FEATURE_XLON_SCAN
+#define XRT_FEATURE_XLON_SCAN
+#endif
 #ifndef XRT_MODULE_XLON_CORE
 #define XRT_MODULE_XLON_CORE
 #endif
@@ -905,9 +931,6 @@
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE
-#endif
-#ifndef XRT_MODULE_VALUE_CONTAINER
-#define XRT_MODULE_VALUE_CONTAINER
 #endif
 #endif
 

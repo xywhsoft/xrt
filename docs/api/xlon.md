@@ -433,13 +433,14 @@ typedef bool (*xxlonwriteproc)(xbytesview Data, ptr pUserData);
 | 能力 | 公开选择宏 | 实现宏 | 主要依赖 |
 |---|---|---|---|
 | 公共错误与位置 | `XRT_MODULE_XLON_CORE` | `XRT_FEATURE_XLON_CORE` | `core` |
-| 校验、事件访问、DOM 解析 | `XRT_MODULE_XLON_READ` | `XRT_FEATURE_XLON_READ` | `xlon_core`, `buffer`, `base64`, `time_text`, `number`, `unicode`, `value_container` |
+| 校验与事件访问 | `XRT_MODULE_XLON_SCAN` | `XRT_FEATURE_XLON_SCAN` | `xlon_core`, `buffer`, `codec_base64`, `time_text`, `currency`, `long_currency`, `number_integer`, `number_float`, `unicode` |
+| DOM 解析与校验 | `XRT_MODULE_XLON_READ` | `XRT_FEATURE_XLON_READ` | `xlon_scan`, `value_container` |
 | DOM 与增量写出 | `XRT_MODULE_XLON_WRITE` | `XRT_FEATURE_XLON_WRITE` | `xlon_core`, `buffer`, `base64`, `time_text`, `number`, `unicode`, `value_container` |
 | XLON 文件读写 | `XRT_MODULE_XLON_FILE` | `XRT_FEATURE_XLON_FILE` | `xlon_read`, `xlon_write`, `file_whole` |
 | 完整 XLON | `XRT_MODULE_XLON` | `XRT_FEATURE_XLON` | `xlon_file` |
 
-读、写和文件层可独立裁剪。只访问事件时不需要文件层，只生成内部快照时不需要
-读取层。
+校验和事件访问可选择 `XRT_MODULE_XLON_SCAN`。该模块包含内建标签的解码与检查，
+可以直接访问自定义标签的名称与载荷。DOM 读取负责调用自定义标签解码器。
 
 ## 语法
 

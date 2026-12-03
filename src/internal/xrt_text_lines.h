@@ -40,7 +40,7 @@ bool __xrtTextLinesErrorLocation(
 );
 #endif
 
-#if defined(XRT_FEATURE_JSONL_SCAN) || defined(XRT_FEATURE_XLONL_READ)
+#if defined(XRT_FEATURE_JSONL_SCAN) || defined(XRT_FEATURE_XLONL_SCAN)
 
 typedef enum xtextlinesrecordresult {
 	XTEXT_LINES_RECORD_OK,

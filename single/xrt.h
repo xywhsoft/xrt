@@ -774,11 +774,24 @@
 #ifndef XRT_FEATURE_XLONL_READ
 #define XRT_FEATURE_XLONL_READ
 #endif
-#ifndef XRT_MODULE_XLONL_CORE
-#define XRT_MODULE_XLONL_CORE
+#ifndef XRT_MODULE_XLONL_SCAN
+#define XRT_MODULE_XLONL_SCAN
 #endif
 #ifndef XRT_MODULE_XLON_READ
 #define XRT_MODULE_XLON_READ
+#endif
+#endif
+
+/* xlonl_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_XLONL_SCAN)
+#ifndef XRT_FEATURE_XLONL_SCAN
+#define XRT_FEATURE_XLONL_SCAN
+#endif
+#ifndef XRT_MODULE_XLONL_CORE
+#define XRT_MODULE_XLONL_CORE
+#endif
+#ifndef XRT_MODULE_XLON_SCAN
+#define XRT_MODULE_XLON_SCAN
 #endif
 #endif
 
@@ -932,6 +945,19 @@
 #ifndef XRT_FEATURE_XLON_READ
 #define XRT_FEATURE_XLON_READ
 #endif
+#ifndef XRT_MODULE_XLON_SCAN
+#define XRT_MODULE_XLON_SCAN
+#endif
+#ifndef XRT_MODULE_VALUE_CONTAINER
+#define XRT_MODULE_VALUE_CONTAINER
+#endif
+#endif
+
+/* xlon_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_XLON_SCAN)
+#ifndef XRT_FEATURE_XLON_SCAN
+#define XRT_FEATURE_XLON_SCAN
+#endif
 #ifndef XRT_MODULE_XLON_CORE
 #define XRT_MODULE_XLON_CORE
 #endif
@@ -958,9 +984,6 @@
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE
-#endif
-#ifndef XRT_MODULE_VALUE_CONTAINER
-#define XRT_MODULE_VALUE_CONTAINER
 #endif
 #endif
 
@@ -13698,6 +13721,8 @@ XRT_EXTERN_C_END
 
 #define XRT_VALUE_DEPTH_MAX 256u
 
+/* Opaque in declarations even when the Value implementation is omitted. */
+typedef struct xvalue xvalue;
 
 
 #if defined(XRT_FEATURE_VALUE)
@@ -13728,9 +13753,6 @@ typedef enum xvaluetype {
 } xvaluetype;
 
 
-
-/* 动态值结构保持不透明，所有权通过 Retain、Release 和 Take 系列表达。 */
-typedef struct xvalue xvalue;
 
 /* Physical shell/backing identities for quiescent ownership inspection.
  * Returning a reference does not retain the value. A shell owns one backing
@@ -40292,47 +40314,48 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_XLON requires XRT_FEATURE_XLON_FILE"
 #endif
 
-#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+#if (defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)) && \
 	!defined(XRT_FEATURE_XLON_CORE)
 	#error "XLON read and write features require XRT_FEATURE_XLON_CORE"
 #endif
 
-#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+#if (defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)) && \
 	!defined(XRT_FEATURE_CURRENCY)
 	#error "XLON read and write features require XRT_FEATURE_CURRENCY"
 #endif
 
-#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+#if (defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)) && \
 	!defined(XRT_FEATURE_LONG_CURRENCY)
 	#error "XLON read and write features require XRT_FEATURE_LONG_CURRENCY"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_VALUE_CONTAINER)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_VALUE_CONTAINER"
+#if defined(XRT_FEATURE_XLON_READ) && \
+	(!defined(XRT_FEATURE_XLON_SCAN) || !defined(XRT_FEATURE_VALUE_CONTAINER))
+	#error "XRT_FEATURE_XLON_READ requires XLON_SCAN and VALUE_CONTAINER"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_BUFFER)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_BUFFER"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_BUFFER)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_BUFFER"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_CODEC_BASE64)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_CODEC_BASE64"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_CODEC_BASE64)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_CODEC_BASE64"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_TIME_TEXT)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_TIME_TEXT"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_TIME_TEXT)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_TIME_TEXT"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_NUMBER_INTEGER)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_NUMBER_INTEGER"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_NUMBER_INTEGER)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_NUMBER_INTEGER"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_NUMBER_FLOAT)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_NUMBER_FLOAT"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_NUMBER_FLOAT)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_NUMBER_FLOAT"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_UNICODE)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_UNICODE"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_UNICODE)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_UNICODE"
 #endif
 
 #if defined(XRT_FEATURE_XLON_WRITE) && !defined(XRT_FEATURE_VALUE_CONTAINER)
@@ -40378,7 +40401,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)
+#if defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)
 
 #define XXLON_DEPTH_DEFAULT 256u
 #define XXLON_INPUT_DEFAULT (64u * 1024u * 1024u)
@@ -40432,7 +40455,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_XLON_SCAN)
 
 /* 非标准空白扩展和自定义标签默认全部关闭。 */
 typedef enum xxlonreadflag {
@@ -40585,6 +40608,7 @@ XRT_API void xrtXlonReadConfigInit(xxlonreadconfig* pConfig);
 
 
 
+#if defined(XRT_FEATURE_XLON_READ)
 /* 使用默认严格配置解析一个完整 XLON 文本。 */
 XRT_API xvalue* xrtXlonParse(xstrview Text);
 
@@ -40595,6 +40619,7 @@ XRT_API xvalue* xrtXlonRead(
 	xstrview Text,
 	const xxlonreadconfig* pConfig
 );
+#endif
 
 
 
@@ -41099,8 +41124,9 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_XLONL requires XLONL_FILE"
 #endif
 
-#if defined(XRT_FEATURE_XLONL_READ) && (!defined(XRT_FEATURE_XLONL_CORE))
-	#error "XRT_FEATURE_XLONL_READ requires XLONL_CORE"
+#if defined(XRT_FEATURE_XLONL_SCAN) && \
+	(!defined(XRT_FEATURE_XLONL_CORE) || !defined(XRT_FEATURE_XLON_SCAN))
+	#error "XRT_FEATURE_XLONL_SCAN requires XLONL_CORE and XLON_SCAN"
 #endif
 
 #if defined(XRT_FEATURE_XLONL_WRITE) && (!defined(XRT_FEATURE_XLONL_CORE))
@@ -41111,8 +41137,9 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_XLONL_FILE requires XLONL_READ and XLONL_WRITE"
 #endif
 
-#if defined(XRT_FEATURE_XLONL_READ) && !defined(XRT_FEATURE_XLON_READ)
-	#error "XLONL read requires XLON read"
+#if defined(XRT_FEATURE_XLONL_READ) && \
+	(!defined(XRT_FEATURE_XLONL_SCAN) || !defined(XRT_FEATURE_XLON_READ))
+	#error "XRT_FEATURE_XLONL_READ requires XLONL_SCAN and XLON_READ"
 #endif
 #if defined(XRT_FEATURE_XLONL_WRITE) && !defined(XRT_FEATURE_XLON_WRITE)
 	#error "XLONL write requires XLON write"
@@ -41154,7 +41181,7 @@ XRT_API bool xrtXlonlErrorLocation(
 XRT_EXTERN_C_END
 #endif
 
-#if defined(XRT_FEATURE_XLONL_READ)
+#if defined(XRT_FEATURE_XLONL_SCAN)
 
 /* 默认跳过空白行；此标志使空白行报告语法错误。 */
 typedef enum xxlonlreadflag {
@@ -41180,6 +41207,7 @@ XRT_API void xrtXlonlReadConfigInit(
 );
 
 
+#if defined(XRT_FEATURE_XLONL_READ)
 /* 使用默认配置解析记录序列；成功返回拥有的 Array，空输入返回空 Array。 */
 XRT_API xvalue* xrtXlonlParse(
 	xstrview Text
@@ -41191,6 +41219,7 @@ XRT_API xvalue* xrtXlonlRead(
 	xstrview Text,
 	const xxlonlreadconfig* pConfig
 );
+#endif
 
 
 /* 默认忽略空白行，验证逐行语法和累计预算，不构造 Value DOM；重复键策略不参与验证。 */
@@ -64427,7 +64456,7 @@ typedef struct xslotentry {
 	defined(XRT_FEATURE_JSON_WRITE) || \
 	defined(XRT_FEATURE_JSON_FILE) || \
 	defined(XRT_FEATURE_XLON_CORE) || \
-	defined(XRT_FEATURE_XLON_READ) || \
+	defined(XRT_FEATURE_XLON_SCAN) || \
 	defined(XRT_FEATURE_XLON_WRITE) || \
 	defined(XRT_FEATURE_XLON_FILE)
 #ifndef XRT_INTERNAL_TEXT_VALUE_H
@@ -64494,7 +64523,7 @@ bool __xrtTextValueFileWriteAll(
 
 
 
-#if defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_XLON_SCAN)
 
 /* 文本值读取器支持严格 JSON，以及由 XLON 显式开启的类型标签。 */
 typedef enum xtextvaluedialect {
@@ -64955,17 +64984,23 @@ void __xrtXlonError(
 
 
 
-#if defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_XLON_SCAN)
 
 /* 验证读取配置已初始化且所有保留字段为零。 */
 bool __xrtXlonReadConfigValid(const xxlonreadconfig* pConfig);
 
-/* 逐行适配器共享 DOM/验证路径；验证成功返回可释放的 null 单例。 */
+/* 校验内建标签并消耗可选的跨记录预算。 */
+bool __xrtXlonValidateBudget(
+	xstrview Text, const xxlonreadconfig* pConfig, xtextvaluebudget* pBudget
+);
+#endif
+
+#if defined(XRT_FEATURE_XLON_READ)
+/* 逐行读取共享 DOM 构造与跨记录预算。 */
 xvalue* __xrtXlonReadBudget(
 	xstrview Text,
 	const xxlonreadconfig* pConfig,
-	xtextvaluebudget* pBudget,
-	bool bValidate
+	xtextvaluebudget* pBudget
 );
 
 #endif
@@ -65030,7 +65065,7 @@ bool __xrtTextLinesErrorLocation(
 );
 #endif
 
-#if defined(XRT_FEATURE_JSONL_SCAN) || defined(XRT_FEATURE_XLONL_READ)
+#if defined(XRT_FEATURE_JSONL_SCAN) || defined(XRT_FEATURE_XLONL_SCAN)
 
 typedef enum xtextlinesrecordresult {
 	XTEXT_LINES_RECORD_OK,
@@ -303675,13 +303710,13 @@ XRT_API bool xrtJsonQuoteWrite(
 /* ========================================================================== */
 
 #if defined(XRT_FEATURE_JSON_SCAN) || \
-	defined(XRT_FEATURE_XLON_READ)
+	defined(XRT_FEATURE_XLON_SCAN)
 
 #include <math.h>
 
 
 
-#if defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_XLON_SCAN)
 
 /* 单次解析持有显式长度游标、资源预算和两个互不覆盖的反转义缓冲。 */
 typedef struct xtextvalueparser {
@@ -307978,14 +308013,15 @@ XRT_API bool xrtXlonErrorLocation(
 /* source: src/data/xlon_read.c */
 /* ========================================================================== */
 
-#if defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_XLON_SCAN)
 
 #include <math.h>
 
 
 
-#if defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_XLON_SCAN)
 
+#if defined(XRT_FEATURE_XLON_READ)
 /* DOM 栈帧只拥有因 KEEP 策略未挂入父容器的临时子树。 */
 typedef struct xlondomframe {
 	xvalue* Value;
@@ -307998,17 +308034,18 @@ typedef struct xlondomframe {
 typedef struct xlondombuilder {
 	xxlonreadconfig Config;
 	xtextvaluebudget* Budget;
-	bool Validate;
 	xvalue* Root;
 	xlondomframe Frames[XRT_VALUE_DEPTH_MAX];
 	xbuffer Bytes;
 } xlondombuilder;
+#endif
 
 
 
 /* 公开访问器适配器复用一个二进制缓冲，事件返回后即可覆盖。 */
 typedef struct xlonvisitadapter {
 	const xxlonreadconfig* Config;
+	xtextvaluebudget* Budget;
 	xxlonvisitproc Visitor;
 	ptr UserData;
 	xbuffer Bytes;
@@ -308403,6 +308440,7 @@ static xtextvaluereadconfig __xrtXlonReadTextConfig(
 
 
 
+#if defined(XRT_FEATURE_XLON_READ)
 /* 返回当前 DOM 事件的父容器。 */
 static xvalue* __xrtXlonDomParent(
 	xlondombuilder* pBuilder,
@@ -308623,9 +308661,6 @@ static xtextvaluevisitaction __xrtXlonDomVisit(
 	) ) {
 		return XTEXT_VALUE_VISIT_FAIL;
 	}
-	if ( pBuilder->Validate ) {
-		return XTEXT_VALUE_VISIT_NEXT;
-	}
 	bBegin =
 		(Event.Type == XXLON_EVENT_ARRAY_BEGIN) ||
 		(Event.Type == XXLON_EVENT_INT_MAP_BEGIN) ||
@@ -308702,6 +308737,7 @@ static void __xrtXlonDomCleanup(xlondombuilder* pBuilder)
 	pBuilder->Root = NULL;
 	xrtBufferUnit(&pBuilder->Bytes);
 }
+#endif
 
 
 
@@ -308730,15 +308766,16 @@ static xtextvaluevisitaction __xrtXlonVisitAdapter(
 
 
 
-/* 验证路径只消费事件，内建标签仍会完成严格语义校验。 */
-static xxlonvisitaction __xrtXlonValidateVisit(
-	const xxlonevent* pEvent,
+/* 只验证事件语义，保留标签解码与累计预算的处理。 */
+static xtextvaluevisitaction __xrtXlonValidateEvent(
+	const xtextvalueevent* pSource,
 	ptr pUserData
 )
 {
-	(void)pEvent;
-	(void)pUserData;
-	return XXLON_VISIT_NEXT;
+	xlonvisitadapter* pAdapter = (xlonvisitadapter*)pUserData;
+	xxlonevent Event;
+	return __xrtXlonMakeEvent(pSource, pAdapter->Config, pAdapter->Budget, &pAdapter->Bytes, &Event)
+		? XTEXT_VALUE_VISIT_NEXT : XTEXT_VALUE_VISIT_FAIL;
 }
 
 
@@ -308763,12 +308800,12 @@ XRT_API void xrtXlonReadConfigInit(xxlonreadconfig* pConfig)
 
 
 
+#if defined(XRT_FEATURE_XLON_READ)
 /* 使用高级配置解析完整 XLON 文本。 */
 xvalue* __xrtXlonReadBudget(
 	xstrview Text,
 	const xxlonreadconfig* pConfig,
-	xtextvaluebudget* pBudget,
-	bool bValidate
+	xtextvaluebudget* pBudget
 )
 {
 	xlondombuilder Builder;
@@ -308781,7 +308818,6 @@ xvalue* __xrtXlonReadBudget(
 	memset(&Builder, 0, sizeof(Builder));
 	Builder.Config = *pConfig;
 	Builder.Budget = pBudget;
-	Builder.Validate = bValidate;
 	if ( !xrtBufferInit(&Builder.Bytes) ) {
 		return NULL;
 	}
@@ -308803,7 +308839,7 @@ xvalue* __xrtXlonReadBudget(
 		return NULL;
 	}
 	xrtBufferUnit(&Builder.Bytes);
-	return bValidate ? xrtValueNull() : Builder.Root;
+	return Builder.Root;
 }
 
 
@@ -308811,7 +308847,7 @@ xvalue* __xrtXlonReadBudget(
 /* 使用高级配置解析完整 XLON 文本。 */
 XRT_API xvalue* xrtXlonRead(xstrview Text, const xxlonreadconfig* pConfig)
 {
-	return __xrtXlonReadBudget(Text, pConfig, NULL, false);
+	return __xrtXlonReadBudget(Text, pConfig, NULL);
 }
 
 
@@ -308824,6 +308860,31 @@ XRT_API xvalue* xrtXlonParse(xstrview Text)
 	xrtXlonReadConfigInit(&Config);
 	return xrtXlonRead(Text, &Config);
 }
+#endif
+
+
+
+static xtextvaluevisitresult __xrtXlonWalk(
+	xstrview Text, xlonvisitadapter* pAdapter, xtextvaluevisitproc Visit
+)
+{
+	if ( !xrtBufferInit(&pAdapter->Bytes) ) {
+		return XTEXT_VALUE_VISIT_ERROR;
+	}
+	xtextvaluereadconfig TextConfig = __xrtXlonReadTextConfig(pAdapter->Config);
+	TextConfig.Budget = pAdapter->Budget;
+	xtextvaluevisitresult Result = __xrtTextValueRead(Text, &TextConfig, Visit, pAdapter,
+		__xrtXlonReadError, NULL, true);
+	xrtBufferUnit(&pAdapter->Bytes);
+	return Result;
+}
+
+bool __xrtXlonValidateBudget(xstrview Text, const xxlonreadconfig* pConfig, xtextvaluebudget* pBudget)
+{
+	xlonvisitadapter Adapter = { .Config = pConfig, .Budget = pBudget };
+	return __xrtXlonReadConfigValid(pConfig) &&
+		__xrtXlonWalk(Text, &Adapter, __xrtXlonValidateEvent) == XTEXT_VALUE_VISIT_DONE;
+}
 
 
 
@@ -308833,12 +308894,7 @@ XRT_API bool xrtXlonValid(xstrview Text)
 	xxlonreadconfig Config;
 
 	xrtXlonReadConfigInit(&Config);
-	return xrtXlonVisit(
-		Text,
-		&Config,
-		__xrtXlonValidateVisit,
-		NULL
-	) == XXLON_VISIT_DONE;
+	return __xrtXlonValidateBudget(Text, &Config, NULL);
 }
 
 
@@ -308851,35 +308907,14 @@ XRT_API xxlonvisitresult xrtXlonVisit(
 	ptr pUserData
 )
 {
-	xlonvisitadapter Adapter;
-	xtextvaluereadconfig TextConfig;
-	xtextvaluevisitresult Result;
-
 	if ( (pVisitor == NULL) || !__xrtXlonReadConfigValid(pConfig) ) {
 		if ( pVisitor == NULL ) {
 			__xrtErrorSetInvalidArgument();
 		}
 		return XXLON_VISIT_ERROR;
 	}
-	memset(&Adapter, 0, sizeof(Adapter));
-	Adapter.Config = pConfig;
-	Adapter.Visitor = pVisitor;
-	Adapter.UserData = pUserData;
-	if ( !xrtBufferInit(&Adapter.Bytes) ) {
-		return XXLON_VISIT_ERROR;
-	}
-	TextConfig = __xrtXlonReadTextConfig(pConfig);
-	Result = __xrtTextValueRead(
-		Text,
-		&TextConfig,
-		__xrtXlonVisitAdapter,
-		&Adapter,
-		__xrtXlonReadError,
-		NULL,
-		true
-	);
-	xrtBufferUnit(&Adapter.Bytes);
-	return (xxlonvisitresult)Result;
+	xlonvisitadapter Adapter = { .Config = pConfig, .Visitor = pVisitor, .UserData = pUserData };
+	return (xxlonvisitresult)__xrtXlonWalk(Text, &Adapter, __xrtXlonVisitAdapter);
 }
 
 #endif
@@ -310280,9 +310315,9 @@ XRT_API bool xrtJsonlErrorLocation(const xerror* pError, xjsonllocation* pLocati
 /* ========================================================================== */
 
 #if defined(XRT_FEATURE_JSONL_SCAN) || \
-	defined(XRT_FEATURE_XLONL_READ)
+	defined(XRT_FEATURE_XLONL_SCAN)
 
-#if defined(XRT_FEATURE_JSONL_SCAN) || defined(XRT_FEATURE_XLONL_READ)
+#if defined(XRT_FEATURE_JSONL_SCAN) || defined(XRT_FEATURE_XLONL_SCAN)
 
 /* 分隔符由扫描器处理；空白只接受 JSON 的 ASCII 空格、Tab、CR。 */
 static bool __xrtTextLinesBlank(xstrview Text)
@@ -310861,7 +310896,7 @@ XRT_API bool xrtXlonlErrorLocation(const xerror* pError, xxlonllocation* pLocati
 /* source: src/data/xlonl_read.c */
 /* ========================================================================== */
 
-#if defined(XRT_FEATURE_XLONL_READ)
+#if defined(XRT_FEATURE_XLONL_SCAN)
 
 #if defined(XRT_FEATURE_XLONL_READ)
 
@@ -310889,7 +310924,9 @@ bool __xrtXlonlReadConfigValid(const xxlonlreadconfig* pConfig)
 	}
 	return true;
 }
+#endif
 
+#if defined(XRT_FEATURE_XLONL_SCAN)
 XRT_API void xrtXlonlReadConfigInit(xxlonlreadconfig* pConfig)
 {
 	if ( pConfig == NULL ) {
@@ -310922,19 +310959,25 @@ static xtextlinesrecordresult __xrtXlonlRecordValidate(
 )
 {
 	(void)pState;
-	xvalue* pResult = __xrtXlonReadBudget(Text, (const xxlonreadconfig*)pConfig, pBudget, true);
-	if ( pResult == NULL ) {
-		return XTEXT_LINES_RECORD_INVALID;
-	}
-	xrtValueRelease(pResult);
-	return XTEXT_LINES_RECORD_OK;
+	return __xrtXlonValidateBudget(Text, (const xxlonreadconfig*)pConfig, pBudget)
+		? XTEXT_LINES_RECORD_OK : XTEXT_LINES_RECORD_INVALID;
 }
 
+XRT_API bool xrtXlonlValid(xstrview Text)
+{
+	xxlonlreadconfig Config;
+	xrtXlonlReadConfigInit(&Config);
+	xtextlinesreadconfig Lines = __xrtXlonlTextConfig(&Config);
+	return __xrtTextLinesValidate(Text, &Lines, &__xrtXlonlFormat, __xrtXlonlRecordValidate);
+}
+#endif
+
+#if defined(XRT_FEATURE_XLONL_READ)
 static xtextlinesrecordresult __xrtXlonlRecordRead(
 	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, ptr pState
 )
 {
-	xvalue* pItem = __xrtXlonReadBudget(Text, (const xxlonreadconfig*)pConfig, pBudget, false);
+	xvalue* pItem = __xrtXlonReadBudget(Text, (const xxlonreadconfig*)pConfig, pBudget);
 	return __xrtTextLinesAppend((xtextlinesdom*)pState, pItem);
 }
 
@@ -310959,13 +311002,6 @@ XRT_API xvalue* xrtXlonlParse(xstrview Text)
 	return xrtXlonlRead(Text, &Config);
 }
 
-XRT_API bool xrtXlonlValid(xstrview Text)
-{
-	xxlonlreadconfig Config;
-	xrtXlonlReadConfigInit(&Config);
-	xtextlinesreadconfig Lines = __xrtXlonlTextConfig(&Config);
-	return __xrtTextLinesValidate(Text, &Lines, &__xrtXlonlFormat, __xrtXlonlRecordValidate);
-}
 #endif
 #endif
 

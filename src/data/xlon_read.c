@@ -6,8 +6,9 @@
 
 
 
-#if defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_XLON_SCAN)
 
+#if defined(XRT_FEATURE_XLON_READ)
 /* DOM 栈帧只拥有因 KEEP 策略未挂入父容器的临时子树。 */
 typedef struct xlondomframe {
 	xvalue* Value;
@@ -20,17 +21,18 @@ typedef struct xlondomframe {
 typedef struct xlondombuilder {
 	xxlonreadconfig Config;
 	xtextvaluebudget* Budget;
-	bool Validate;
 	xvalue* Root;
 	xlondomframe Frames[XRT_VALUE_DEPTH_MAX];
 	xbuffer Bytes;
 } xlondombuilder;
+#endif
 
 
 
 /* 公开访问器适配器复用一个二进制缓冲，事件返回后即可覆盖。 */
 typedef struct xlonvisitadapter {
 	const xxlonreadconfig* Config;
+	xtextvaluebudget* Budget;
 	xxlonvisitproc Visitor;
 	ptr UserData;
 	xbuffer Bytes;
@@ -425,6 +427,7 @@ static xtextvaluereadconfig __xrtXlonReadTextConfig(
 
 
 
+#if defined(XRT_FEATURE_XLON_READ)
 /* 返回当前 DOM 事件的父容器。 */
 static xvalue* __xrtXlonDomParent(
 	xlondombuilder* pBuilder,
@@ -645,9 +648,6 @@ static xtextvaluevisitaction __xrtXlonDomVisit(
 	) ) {
 		return XTEXT_VALUE_VISIT_FAIL;
 	}
-	if ( pBuilder->Validate ) {
-		return XTEXT_VALUE_VISIT_NEXT;
-	}
 	bBegin =
 		(Event.Type == XXLON_EVENT_ARRAY_BEGIN) ||
 		(Event.Type == XXLON_EVENT_INT_MAP_BEGIN) ||
@@ -724,6 +724,7 @@ static void __xrtXlonDomCleanup(xlondombuilder* pBuilder)
 	pBuilder->Root = NULL;
 	xrtBufferUnit(&pBuilder->Bytes);
 }
+#endif
 
 
 
@@ -752,15 +753,16 @@ static xtextvaluevisitaction __xrtXlonVisitAdapter(
 
 
 
-/* 验证路径只消费事件，内建标签仍会完成严格语义校验。 */
-static xxlonvisitaction __xrtXlonValidateVisit(
-	const xxlonevent* pEvent,
+/* 只验证事件语义，保留标签解码与累计预算的处理。 */
+static xtextvaluevisitaction __xrtXlonValidateEvent(
+	const xtextvalueevent* pSource,
 	ptr pUserData
 )
 {
-	(void)pEvent;
-	(void)pUserData;
-	return XXLON_VISIT_NEXT;
+	xlonvisitadapter* pAdapter = (xlonvisitadapter*)pUserData;
+	xxlonevent Event;
+	return __xrtXlonMakeEvent(pSource, pAdapter->Config, pAdapter->Budget, &pAdapter->Bytes, &Event)
+		? XTEXT_VALUE_VISIT_NEXT : XTEXT_VALUE_VISIT_FAIL;
 }
 
 
@@ -785,12 +787,12 @@ XRT_API void xrtXlonReadConfigInit(xxlonreadconfig* pConfig)
 
 
 
+#if defined(XRT_FEATURE_XLON_READ)
 /* 使用高级配置解析完整 XLON 文本。 */
 xvalue* __xrtXlonReadBudget(
 	xstrview Text,
 	const xxlonreadconfig* pConfig,
-	xtextvaluebudget* pBudget,
-	bool bValidate
+	xtextvaluebudget* pBudget
 )
 {
 	xlondombuilder Builder;
@@ -803,7 +805,6 @@ xvalue* __xrtXlonReadBudget(
 	memset(&Builder, 0, sizeof(Builder));
 	Builder.Config = *pConfig;
 	Builder.Budget = pBudget;
-	Builder.Validate = bValidate;
 	if ( !xrtBufferInit(&Builder.Bytes) ) {
 		return NULL;
 	}
@@ -825,7 +826,7 @@ xvalue* __xrtXlonReadBudget(
 		return NULL;
 	}
 	xrtBufferUnit(&Builder.Bytes);
-	return bValidate ? xrtValueNull() : Builder.Root;
+	return Builder.Root;
 }
 
 
@@ -833,7 +834,7 @@ xvalue* __xrtXlonReadBudget(
 /* 使用高级配置解析完整 XLON 文本。 */
 XRT_API xvalue* xrtXlonRead(xstrview Text, const xxlonreadconfig* pConfig)
 {
-	return __xrtXlonReadBudget(Text, pConfig, NULL, false);
+	return __xrtXlonReadBudget(Text, pConfig, NULL);
 }
 
 
@@ -846,6 +847,31 @@ XRT_API xvalue* xrtXlonParse(xstrview Text)
 	xrtXlonReadConfigInit(&Config);
 	return xrtXlonRead(Text, &Config);
 }
+#endif
+
+
+
+static xtextvaluevisitresult __xrtXlonWalk(
+	xstrview Text, xlonvisitadapter* pAdapter, xtextvaluevisitproc Visit
+)
+{
+	if ( !xrtBufferInit(&pAdapter->Bytes) ) {
+		return XTEXT_VALUE_VISIT_ERROR;
+	}
+	xtextvaluereadconfig TextConfig = __xrtXlonReadTextConfig(pAdapter->Config);
+	TextConfig.Budget = pAdapter->Budget;
+	xtextvaluevisitresult Result = __xrtTextValueRead(Text, &TextConfig, Visit, pAdapter,
+		__xrtXlonReadError, NULL, true);
+	xrtBufferUnit(&pAdapter->Bytes);
+	return Result;
+}
+
+bool __xrtXlonValidateBudget(xstrview Text, const xxlonreadconfig* pConfig, xtextvaluebudget* pBudget)
+{
+	xlonvisitadapter Adapter = { .Config = pConfig, .Budget = pBudget };
+	return __xrtXlonReadConfigValid(pConfig) &&
+		__xrtXlonWalk(Text, &Adapter, __xrtXlonValidateEvent) == XTEXT_VALUE_VISIT_DONE;
+}
 
 
 
@@ -855,12 +881,7 @@ XRT_API bool xrtXlonValid(xstrview Text)
 	xxlonreadconfig Config;
 
 	xrtXlonReadConfigInit(&Config);
-	return xrtXlonVisit(
-		Text,
-		&Config,
-		__xrtXlonValidateVisit,
-		NULL
-	) == XXLON_VISIT_DONE;
+	return __xrtXlonValidateBudget(Text, &Config, NULL);
 }
 
 
@@ -873,35 +894,14 @@ XRT_API xxlonvisitresult xrtXlonVisit(
 	ptr pUserData
 )
 {
-	xlonvisitadapter Adapter;
-	xtextvaluereadconfig TextConfig;
-	xtextvaluevisitresult Result;
-
 	if ( (pVisitor == NULL) || !__xrtXlonReadConfigValid(pConfig) ) {
 		if ( pVisitor == NULL ) {
 			__xrtErrorSetInvalidArgument();
 		}
 		return XXLON_VISIT_ERROR;
 	}
-	memset(&Adapter, 0, sizeof(Adapter));
-	Adapter.Config = pConfig;
-	Adapter.Visitor = pVisitor;
-	Adapter.UserData = pUserData;
-	if ( !xrtBufferInit(&Adapter.Bytes) ) {
-		return XXLON_VISIT_ERROR;
-	}
-	TextConfig = __xrtXlonReadTextConfig(pConfig);
-	Result = __xrtTextValueRead(
-		Text,
-		&TextConfig,
-		__xrtXlonVisitAdapter,
-		&Adapter,
-		__xrtXlonReadError,
-		NULL,
-		true
-	);
-	xrtBufferUnit(&Adapter.Bytes);
-	return (xxlonvisitresult)Result;
+	xlonvisitadapter Adapter = { .Config = pConfig, .Visitor = pVisitor, .UserData = pUserData };
+	return (xxlonvisitresult)__xrtXlonWalk(Text, &Adapter, __xrtXlonVisitAdapter);
 }
 
 #endif

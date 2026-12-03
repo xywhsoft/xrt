@@ -20,17 +20,23 @@ void __xrtXlonError(
 
 
 
-#if defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_XLON_SCAN)
 
 /* 验证读取配置已初始化且所有保留字段为零。 */
 bool __xrtXlonReadConfigValid(const xxlonreadconfig* pConfig);
 
-/* 逐行适配器共享 DOM/验证路径；验证成功返回可释放的 null 单例。 */
+/* 校验内建标签并消耗可选的跨记录预算。 */
+bool __xrtXlonValidateBudget(
+	xstrview Text, const xxlonreadconfig* pConfig, xtextvaluebudget* pBudget
+);
+#endif
+
+#if defined(XRT_FEATURE_XLON_READ)
+/* 逐行读取共享 DOM 构造与跨记录预算。 */
 xvalue* __xrtXlonReadBudget(
 	xstrview Text,
 	const xxlonreadconfig* pConfig,
-	xtextvaluebudget* pBudget,
-	bool bValidate
+	xtextvaluebudget* pBudget
 );
 
 #endif

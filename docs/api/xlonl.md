@@ -7,7 +7,8 @@ XLONL（XLang Object Notation Lines）将逐行记录序列与 xvalue Array 相�
 | 公开选择宏 | 实现宏 | 直接依赖 |
 |---|---|---|
 | `XRT_MODULE_XLONL_CORE` | `XRT_FEATURE_XLONL_CORE` | core |
-| `XRT_MODULE_XLONL_READ` | `XRT_FEATURE_XLONL_READ` | xlonl_core、xlon_read |
+| `XRT_MODULE_XLONL_SCAN` | `XRT_FEATURE_XLONL_SCAN` | xlonl_core、xlon_scan |
+| `XRT_MODULE_XLONL_READ` | `XRT_FEATURE_XLONL_READ` | xlonl_scan、xlon_read |
 | `XRT_MODULE_XLONL_WRITE` | `XRT_FEATURE_XLONL_WRITE` | xlonl_core、xlon_write |
 | `XRT_MODULE_XLONL_FILE` | `XRT_FEATURE_XLONL_FILE` | xlonl_read、xlonl_write、file_whole |
 | `XRT_MODULE_XLONL` | `XRT_FEATURE_XLONL` | xlonl_file |

@@ -1238,6 +1238,9 @@
 #if !defined(XRT_FEATURE_XLONL_READ)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLONL_READ 1
 #endif
+#if !defined(XRT_FEATURE_XLONL_SCAN)
+#define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLONL_SCAN 1
+#endif
 #if !defined(XRT_FEATURE_XLONL_WRITE)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLONL_WRITE 1
 #endif
@@ -1249,6 +1252,9 @@
 #endif
 #if !defined(XRT_FEATURE_XLON_READ)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_READ 1
+#endif
+#if !defined(XRT_FEATURE_XLON_SCAN)
+#define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_SCAN 1
 #endif
 #if !defined(XRT_FEATURE_XLON_WRITE)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_WRITE 1
@@ -2468,6 +2474,9 @@
 #if !defined(XRT_MODULE_XLONL_READ)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLONL_READ 1
 #endif
+#if !defined(XRT_MODULE_XLONL_SCAN)
+#define XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLONL_SCAN 1
+#endif
 #if !defined(XRT_MODULE_XLONL_WRITE)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLONL_WRITE 1
 #endif
@@ -2479,6 +2488,9 @@
 #endif
 #if !defined(XRT_MODULE_XLON_READ)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLON_READ 1
+#endif
+#if !defined(XRT_MODULE_XLON_SCAN)
+#define XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLON_SCAN 1
 #endif
 #if !defined(XRT_MODULE_XLON_WRITE)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLON_WRITE 1
@@ -3220,11 +3232,24 @@
 #ifndef XRT_FEATURE_XLONL_READ
 #define XRT_FEATURE_XLONL_READ
 #endif
-#ifndef XRT_MODULE_XLONL_CORE
-#define XRT_MODULE_XLONL_CORE
+#ifndef XRT_MODULE_XLONL_SCAN
+#define XRT_MODULE_XLONL_SCAN
 #endif
 #ifndef XRT_MODULE_XLON_READ
 #define XRT_MODULE_XLON_READ
+#endif
+#endif
+
+/* xlonl_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_XLONL_SCAN)
+#ifndef XRT_FEATURE_XLONL_SCAN
+#define XRT_FEATURE_XLONL_SCAN
+#endif
+#ifndef XRT_MODULE_XLONL_CORE
+#define XRT_MODULE_XLONL_CORE
+#endif
+#ifndef XRT_MODULE_XLON_SCAN
+#define XRT_MODULE_XLON_SCAN
 #endif
 #endif
 
@@ -3378,6 +3403,19 @@
 #ifndef XRT_FEATURE_XLON_READ
 #define XRT_FEATURE_XLON_READ
 #endif
+#ifndef XRT_MODULE_XLON_SCAN
+#define XRT_MODULE_XLON_SCAN
+#endif
+#ifndef XRT_MODULE_VALUE_CONTAINER
+#define XRT_MODULE_VALUE_CONTAINER
+#endif
+#endif
+
+/* xlon_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_XLON_SCAN)
+#ifndef XRT_FEATURE_XLON_SCAN
+#define XRT_FEATURE_XLON_SCAN
+#endif
 #ifndef XRT_MODULE_XLON_CORE
 #define XRT_MODULE_XLON_CORE
 #endif
@@ -3404,9 +3442,6 @@
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE
-#endif
-#ifndef XRT_MODULE_VALUE_CONTAINER
-#define XRT_MODULE_VALUE_CONTAINER
 #endif
 #endif
 
@@ -16144,6 +16179,8 @@ XRT_EXTERN_C_END
 
 #define XRT_VALUE_DEPTH_MAX 256u
 
+/* Opaque in declarations even when the Value implementation is omitted. */
+typedef struct xvalue xvalue;
 
 
 #if defined(XRT_FEATURE_VALUE)
@@ -16174,9 +16211,6 @@ typedef enum xvaluetype {
 } xvaluetype;
 
 
-
-/* 动态值结构保持不透明，所有权通过 Retain、Release 和 Take 系列表达。 */
-typedef struct xvalue xvalue;
 
 /* Physical shell/backing identities for quiescent ownership inspection.
  * Returning a reference does not retain the value. A shell owns one backing
@@ -42738,47 +42772,48 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_XLON requires XRT_FEATURE_XLON_FILE"
 #endif
 
-#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+#if (defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)) && \
 	!defined(XRT_FEATURE_XLON_CORE)
 	#error "XLON read and write features require XRT_FEATURE_XLON_CORE"
 #endif
 
-#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+#if (defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)) && \
 	!defined(XRT_FEATURE_CURRENCY)
 	#error "XLON read and write features require XRT_FEATURE_CURRENCY"
 #endif
 
-#if (defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)) && \
+#if (defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)) && \
 	!defined(XRT_FEATURE_LONG_CURRENCY)
 	#error "XLON read and write features require XRT_FEATURE_LONG_CURRENCY"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_VALUE_CONTAINER)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_VALUE_CONTAINER"
+#if defined(XRT_FEATURE_XLON_READ) && \
+	(!defined(XRT_FEATURE_XLON_SCAN) || !defined(XRT_FEATURE_VALUE_CONTAINER))
+	#error "XRT_FEATURE_XLON_READ requires XLON_SCAN and VALUE_CONTAINER"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_BUFFER)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_BUFFER"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_BUFFER)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_BUFFER"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_CODEC_BASE64)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_CODEC_BASE64"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_CODEC_BASE64)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_CODEC_BASE64"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_TIME_TEXT)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_TIME_TEXT"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_TIME_TEXT)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_TIME_TEXT"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_NUMBER_INTEGER)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_NUMBER_INTEGER"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_NUMBER_INTEGER)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_NUMBER_INTEGER"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_NUMBER_FLOAT)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_NUMBER_FLOAT"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_NUMBER_FLOAT)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_NUMBER_FLOAT"
 #endif
 
-#if defined(XRT_FEATURE_XLON_READ) && !defined(XRT_FEATURE_UNICODE)
-	#error "XRT_FEATURE_XLON_READ requires XRT_FEATURE_UNICODE"
+#if defined(XRT_FEATURE_XLON_SCAN) && !defined(XRT_FEATURE_UNICODE)
+	#error "XRT_FEATURE_XLON_SCAN requires XRT_FEATURE_UNICODE"
 #endif
 
 #if defined(XRT_FEATURE_XLON_WRITE) && !defined(XRT_FEATURE_VALUE_CONTAINER)
@@ -42824,7 +42859,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_XLON_READ) || defined(XRT_FEATURE_XLON_WRITE)
+#if defined(XRT_FEATURE_XLON_SCAN) || defined(XRT_FEATURE_XLON_WRITE)
 
 #define XXLON_DEPTH_DEFAULT 256u
 #define XXLON_INPUT_DEFAULT (64u * 1024u * 1024u)
@@ -42878,7 +42913,7 @@ XRT_EXTERN_C_END
 
 
 
-#if defined(XRT_FEATURE_XLON_READ)
+#if defined(XRT_FEATURE_XLON_SCAN)
 
 /* 非标准空白扩展和自定义标签默认全部关闭。 */
 typedef enum xxlonreadflag {
@@ -43031,6 +43066,7 @@ XRT_API void xrtXlonReadConfigInit(xxlonreadconfig* pConfig);
 
 
 
+#if defined(XRT_FEATURE_XLON_READ)
 /* 使用默认严格配置解析一个完整 XLON 文本。 */
 XRT_API xvalue* xrtXlonParse(xstrview Text);
 
@@ -43041,6 +43077,7 @@ XRT_API xvalue* xrtXlonRead(
 	xstrview Text,
 	const xxlonreadconfig* pConfig
 );
+#endif
 
 
 
@@ -43545,8 +43582,9 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_XLONL requires XLONL_FILE"
 #endif
 
-#if defined(XRT_FEATURE_XLONL_READ) && (!defined(XRT_FEATURE_XLONL_CORE))
-	#error "XRT_FEATURE_XLONL_READ requires XLONL_CORE"
+#if defined(XRT_FEATURE_XLONL_SCAN) && \
+	(!defined(XRT_FEATURE_XLONL_CORE) || !defined(XRT_FEATURE_XLON_SCAN))
+	#error "XRT_FEATURE_XLONL_SCAN requires XLONL_CORE and XLON_SCAN"
 #endif
 
 #if defined(XRT_FEATURE_XLONL_WRITE) && (!defined(XRT_FEATURE_XLONL_CORE))
@@ -43557,8 +43595,9 @@ XRT_EXTERN_C_END
 	#error "XRT_FEATURE_XLONL_FILE requires XLONL_READ and XLONL_WRITE"
 #endif
 
-#if defined(XRT_FEATURE_XLONL_READ) && !defined(XRT_FEATURE_XLON_READ)
-	#error "XLONL read requires XLON read"
+#if defined(XRT_FEATURE_XLONL_READ) && \
+	(!defined(XRT_FEATURE_XLONL_SCAN) || !defined(XRT_FEATURE_XLON_READ))
+	#error "XRT_FEATURE_XLONL_READ requires XLONL_SCAN and XLON_READ"
 #endif
 #if defined(XRT_FEATURE_XLONL_WRITE) && !defined(XRT_FEATURE_XLON_WRITE)
 	#error "XLONL write requires XLON write"
@@ -43600,7 +43639,7 @@ XRT_API bool xrtXlonlErrorLocation(
 XRT_EXTERN_C_END
 #endif
 
-#if defined(XRT_FEATURE_XLONL_READ)
+#if defined(XRT_FEATURE_XLONL_SCAN)
 
 /* 默认跳过空白行；此标志使空白行报告语法错误。 */
 typedef enum xxlonlreadflag {
@@ -43626,6 +43665,7 @@ XRT_API void xrtXlonlReadConfigInit(
 );
 
 
+#if defined(XRT_FEATURE_XLONL_READ)
 /* 使用默认配置解析记录序列；成功返回拥有的 Array，空输入返回空 Array。 */
 XRT_API xvalue* xrtXlonlParse(
 	xstrview Text
@@ -43637,6 +43677,7 @@ XRT_API xvalue* xrtXlonlRead(
 	xstrview Text,
 	const xxlonlreadconfig* pConfig
 );
+#endif
 
 
 /* 默认忽略空白行，验证逐行语法和累计预算，不构造 Value DOM；重复键策略不参与验证。 */
@@ -49892,6 +49933,10 @@ XRT_EXTERN_C_END
 #undef XRT_FEATURE_XLONL_READ
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLONL_READ
 #endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLONL_SCAN)
+#undef XRT_FEATURE_XLONL_SCAN
+#undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLONL_SCAN
+#endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLONL_WRITE)
 #undef XRT_FEATURE_XLONL_WRITE
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLONL_WRITE
@@ -49907,6 +49952,10 @@ XRT_EXTERN_C_END
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_READ)
 #undef XRT_FEATURE_XLON_READ
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_READ
+#endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_SCAN)
+#undef XRT_FEATURE_XLON_SCAN
+#undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_SCAN
 #endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_WRITE)
 #undef XRT_FEATURE_XLON_WRITE
@@ -51532,6 +51581,10 @@ XRT_EXTERN_C_END
 #undef XRT_MODULE_XLONL_READ
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLONL_READ
 #endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLONL_SCAN)
+#undef XRT_MODULE_XLONL_SCAN
+#undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLONL_SCAN
+#endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLONL_WRITE)
 #undef XRT_MODULE_XLONL_WRITE
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLONL_WRITE
@@ -51547,6 +51600,10 @@ XRT_EXTERN_C_END
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLON_READ)
 #undef XRT_MODULE_XLON_READ
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLON_READ
+#endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLON_SCAN)
+#undef XRT_MODULE_XLON_SCAN
+#undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLON_SCAN
 #endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_XLON_WRITE)
 #undef XRT_MODULE_XLON_WRITE
@@ -52290,11 +52347,24 @@ XRT_EXTERN_C_END
 #ifndef XRT_FEATURE_XLONL_READ
 #define XRT_FEATURE_XLONL_READ
 #endif
-#ifndef XRT_MODULE_XLONL_CORE
-#define XRT_MODULE_XLONL_CORE
+#ifndef XRT_MODULE_XLONL_SCAN
+#define XRT_MODULE_XLONL_SCAN
 #endif
 #ifndef XRT_MODULE_XLON_READ
 #define XRT_MODULE_XLON_READ
+#endif
+#endif
+
+/* xlonl_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_XLONL_SCAN)
+#ifndef XRT_FEATURE_XLONL_SCAN
+#define XRT_FEATURE_XLONL_SCAN
+#endif
+#ifndef XRT_MODULE_XLONL_CORE
+#define XRT_MODULE_XLONL_CORE
+#endif
+#ifndef XRT_MODULE_XLON_SCAN
+#define XRT_MODULE_XLON_SCAN
 #endif
 #endif
 
@@ -52448,6 +52518,19 @@ XRT_EXTERN_C_END
 #ifndef XRT_FEATURE_XLON_READ
 #define XRT_FEATURE_XLON_READ
 #endif
+#ifndef XRT_MODULE_XLON_SCAN
+#define XRT_MODULE_XLON_SCAN
+#endif
+#ifndef XRT_MODULE_VALUE_CONTAINER
+#define XRT_MODULE_VALUE_CONTAINER
+#endif
+#endif
+
+/* xlon_scan 及其直接依赖。 */
+#if defined(XRT_MODULE_ALL) || defined(XRT_MODULE_XLON_SCAN)
+#ifndef XRT_FEATURE_XLON_SCAN
+#define XRT_FEATURE_XLON_SCAN
+#endif
 #ifndef XRT_MODULE_XLON_CORE
 #define XRT_MODULE_XLON_CORE
 #endif
@@ -52474,9 +52557,6 @@ XRT_EXTERN_C_END
 #endif
 #ifndef XRT_MODULE_UNICODE
 #define XRT_MODULE_UNICODE
-#endif
-#ifndef XRT_MODULE_VALUE_CONTAINER
-#define XRT_MODULE_VALUE_CONTAINER
 #endif
 #endif
 

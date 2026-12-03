@@ -26,7 +26,9 @@ bool __xrtXlonlReadConfigValid(const xxlonlreadconfig* pConfig)
 	}
 	return true;
 }
+#endif
 
+#if defined(XRT_FEATURE_XLONL_SCAN)
 XRT_API void xrtXlonlReadConfigInit(xxlonlreadconfig* pConfig)
 {
 	if ( pConfig == NULL ) {
@@ -59,19 +61,25 @@ static xtextlinesrecordresult __xrtXlonlRecordValidate(
 )
 {
 	(void)pState;
-	xvalue* pResult = __xrtXlonReadBudget(Text, (const xxlonreadconfig*)pConfig, pBudget, true);
-	if ( pResult == NULL ) {
-		return XTEXT_LINES_RECORD_INVALID;
-	}
-	xrtValueRelease(pResult);
-	return XTEXT_LINES_RECORD_OK;
+	return __xrtXlonValidateBudget(Text, (const xxlonreadconfig*)pConfig, pBudget)
+		? XTEXT_LINES_RECORD_OK : XTEXT_LINES_RECORD_INVALID;
 }
 
+XRT_API bool xrtXlonlValid(xstrview Text)
+{
+	xxlonlreadconfig Config;
+	xrtXlonlReadConfigInit(&Config);
+	xtextlinesreadconfig Lines = __xrtXlonlTextConfig(&Config);
+	return __xrtTextLinesValidate(Text, &Lines, &__xrtXlonlFormat, __xrtXlonlRecordValidate);
+}
+#endif
+
+#if defined(XRT_FEATURE_XLONL_READ)
 static xtextlinesrecordresult __xrtXlonlRecordRead(
 	xstrview Text, const void* pConfig, xtextvaluebudget* pBudget, ptr pState
 )
 {
-	xvalue* pItem = __xrtXlonReadBudget(Text, (const xxlonreadconfig*)pConfig, pBudget, false);
+	xvalue* pItem = __xrtXlonReadBudget(Text, (const xxlonreadconfig*)pConfig, pBudget);
 	return __xrtTextLinesAppend((xtextlinesdom*)pState, pItem);
 }
 
@@ -96,11 +104,4 @@ XRT_API xvalue* xrtXlonlParse(xstrview Text)
 	return xrtXlonlRead(Text, &Config);
 }
 
-XRT_API bool xrtXlonlValid(xstrview Text)
-{
-	xxlonlreadconfig Config;
-	xrtXlonlReadConfigInit(&Config);
-	xtextlinesreadconfig Lines = __xrtXlonlTextConfig(&Config);
-	return __xrtTextLinesValidate(Text, &Lines, &__xrtXlonlFormat, __xrtXlonlRecordValidate);
-}
 #endif

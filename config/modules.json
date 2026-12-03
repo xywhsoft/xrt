@@ -14099,9 +14099,9 @@
 			]
 		},
 		{
-			"name": "xlon_read",
+			"name": "xlon_scan",
 			"state": "implemented",
-			"feature": "XRT_FEATURE_XLON_READ",
+			"feature": "XRT_FEATURE_XLON_SCAN",
 			"depends": [
 				"xlon_core",
 				"buffer",
@@ -14111,8 +14111,7 @@
 				"long_currency",
 				"number_integer",
 				"number_float",
-				"unicode",
-				"value_container"
+				"unicode"
 			],
 			"public_headers": [],
 			"internal_headers": [
@@ -14122,6 +14121,29 @@
 				"src/data/text_value_read.c",
 				"src/data/xlon_read.c"
 			],
+			"tests": [
+				"tests/xlon/test_xlon_scan.c"
+			],
+			"single_tests": [
+				"tests/single/test_single_xlon_scan.c"
+			],
+			"examples": [],
+			"docs": [
+				"docs/api/xlon.md",
+				"docs/design/json-xlon.md"
+			]
+		},
+		{
+			"name": "xlon_read",
+			"state": "implemented",
+			"feature": "XRT_FEATURE_XLON_READ",
+			"depends": [
+				"xlon_scan",
+				"value_container"
+			],
+			"public_headers": [],
+			"internal_headers": [],
+			"sources": [],
 			"tests": [
 				"tests/xlon/test_xlon_read.c",
 				"tests/xlon/test_xlon_read_oom.c"
@@ -14431,12 +14453,12 @@
 			]
 		},
 		{
-			"name": "xlonl_read",
+			"name": "xlonl_scan",
 			"state": "implemented",
-			"feature": "XRT_FEATURE_XLONL_READ",
+			"feature": "XRT_FEATURE_XLONL_SCAN",
 			"depends": [
 				"xlonl_core",
-				"xlon_read"
+				"xlon_scan"
 			],
 			"public_headers": [],
 			"internal_headers": [],
@@ -14444,6 +14466,29 @@
 				"src/data/text_lines_read.c",
 				"src/data/xlonl_read.c"
 			],
+			"tests": [
+				"tests/xlonl/test_xlonl_scan.c"
+			],
+			"single_tests": [
+				"tests/single/test_single_xlonl_scan.c"
+			],
+			"examples": [],
+			"docs": [
+				"docs/api/xlonl.md",
+				"docs/design/json-xlon.md"
+			]
+		},
+		{
+			"name": "xlonl_read",
+			"state": "implemented",
+			"feature": "XRT_FEATURE_XLONL_READ",
+			"depends": [
+				"xlonl_scan",
+				"xlon_read"
+			],
+			"public_headers": [],
+			"internal_headers": [],
+			"sources": [],
 			"tests": [
 				"tests/xlonl/test_xlonl_read.c"
 			],
