@@ -4311,6 +4311,7 @@ typedef struct xrudp__sentpacket {
 
 struct xrudpsentwindow {
 	uint64_t LargestSent, LargestAcked, InFlight, LastNow;
+	uint64_t RetiredRecords, LargestAckedRecord;
 	uint32_t NormalCapacity, Capacity, Head, Count, Pending;
 	bool Stopped;
 	xrudp__sentpacket Packets[];
@@ -4338,6 +4339,7 @@ static void xrudp__sent_trim(xrudpsentwindow* w)
 		memset(xrudp__sent_at(w, 0), 0, sizeof(xrudp__sentpacket));
 		w->Head = (w->Head + 1) % w->Capacity;
 		--w->Count;
+		++w->RetiredRecords;
 	}
 }
 
@@ -4526,6 +4528,11 @@ xrudpresult xrtRudpSentAcknowledge(xrudpsentwindow* w, const xrudpack* ack,
 	if (result != XRUDP_OK) return result;
 	if (needed > capacity) return XRUDP_BACKPRESSURE;
 	/* Validation, event capacity and timing checks are complete. */
+	size_t largest = xrudp__sent_lower(w, ack->Ranges[0].Last);
+	if (largest < w->Count && xrudp__sent_at(w, largest)->Number == ack->Ranges[0].Last) {
+		uint64_t record = w->RetiredRecords + largest + 1;
+		if (record > w->LargestAckedRecord) w->LargestAckedRecord = record;
+	}
 	for (size_t i = 0; i < ack->Count; ++i) {
 		size_t lower = xrudp__sent_lower(w, ack->Ranges[i].First);
 		size_t upper = xrudp__sent_lower(w, ack->Ranges[i].Last + 1);
@@ -4541,13 +4548,17 @@ xrudpresult xrtRudpSentAcknowledge(xrudpsentwindow* w, const xrudpack* ack,
 }
 
 static uint32_t xrudp__sent_loss_kind(const xrudpsentwindow* w,
-	const xrudp__sentpacket* p, uint64_t lossDelay, uint64_t ackOnlyAge, uint64_t now)
+	size_t index, uint64_t lossDelay, uint64_t ackOnlyAge, uint64_t now)
 {
+	const xrudp__sentpacket* p = xrudp__sent_at(w, index);
 	if (p->Status != 0) return 0;
 	if ((p->Flags & (XRUDP_SENT_ACK_ELICITING | XRUDP_SENT_PADDING)) == 0)
 		return now - p->AtUs >= ackOnlyAge ? XRUDP_SENT_EXPIRED : 0;
-	if (p->Number >= w->LargestAcked) return 0;
-	return w->LargestAcked - p->Number >= 3 || now - p->AtUs >= lossDelay ? XRUDP_SENT_LOST : 0;
+	/* Sealing can consume a packet number even when local UDP admission
+	 * fails. Only successfully recorded sends contribute to packet distance. */
+	uint64_t record = w->RetiredRecords + index + 1;
+	if (record >= w->LargestAckedRecord) return 0;
+	return w->LargestAckedRecord - record >= 3 || now - p->AtUs >= lossDelay ? XRUDP_SENT_LOST : 0;
 }
 
 xrudpresult xrtRudpSentDetectLoss(xrudpsentwindow* w,
@@ -4560,12 +4571,12 @@ xrudpresult xrtRudpSentDetectLoss(xrudpsentwindow* w,
 		lossDelay < 1000 || ackOnlyAge < 1000 || now < w->LastNow) return XRUDP_ARGUMENT;
 	if (w->Stopped) return XRUDP_CLOSED;
 	for (size_t i = 0; i < w->Count; ++i)
-		if (xrudp__sent_loss_kind(w, xrudp__sent_at(w, i), lossDelay, ackOnlyAge, now) != 0) ++needed;
+		if (xrudp__sent_loss_kind(w, i, lossDelay, ackOnlyAge, now) != 0) ++needed;
 	if (needed > capacity) return XRUDP_BACKPRESSURE;
 	if (needed == 0) return XRUDP_DONE;
 	for (size_t i = 0; i < w->Count; ++i) {
 		xrudp__sentpacket* p = xrudp__sent_at(w, i);
-		uint32_t kind = xrudp__sent_loss_kind(w, p, lossDelay, ackOnlyAge, now);
+		uint32_t kind = xrudp__sent_loss_kind(w, i, lossDelay, ackOnlyAge, now);
 		if (kind != 0) xrudp__sent_finish(w, p, kind, &events[written++]);
 	}
 	w->LastNow = now;

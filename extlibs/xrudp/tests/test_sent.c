@@ -261,8 +261,34 @@ static int discard_path(void)
 	CHECK(xrtRudpSentAbort(w, events, 4, &count) == XRUDP_OK && xrtRudpSentDiscardPath(w, 800, events, 4, &count) == XRUDP_CLOSED && count == 0);
 	xrtRudpSentDestroy(w); return 0;
 }
+static int packet_number_gaps_do_not_count_as_sends(void)
+{
+	xrudpsentwindow* w = NULL;
+	xrudpsentevent events[4];
+	xrudpackchange change;
+	size_t count;
+	CHECK(xrtRudpSentCreate(8, &w) == XRUDP_OK);
+	CHECK(xrtRudpSentRecord(w, 1, 100, 100, XRUDP_SENT_ACK_ELICITING, 1) == XRUDP_OK);
+	CHECK(xrtRudpSentRecord(w, 70, 101, 100, XRUDP_SENT_ACK_ELICITING, 2) == XRUDP_OK);
+	xrudpack ack = one_ack(70, 70);
+	CHECK(xrtRudpSentAcknowledge(w, &ack, 102, events, 4, &count, &change) == XRUDP_OK && count == 1);
+	CHECK(xrtRudpSentDetectLoss(w, 1000, 1000, 102, events, 4, &count) == XRUDP_DONE && count == 0);
+	CHECK(xrtRudpSentRecord(w, 90, 104, 100, XRUDP_SENT_ACK_ELICITING, 3) == XRUDP_OK);
+	CHECK(xrtRudpSentRecord(w, 100, 105, 100, XRUDP_SENT_ACK_ELICITING, 4) == XRUDP_OK);
+	ack = one_ack(100, 100);
+	CHECK(xrtRudpSentAcknowledge(w, &ack, 106, events, 4, &count, &change) == XRUDP_OK && count == 1);
+	CHECK(xrtRudpSentDetectLoss(w, 1000, 1000, 106, events, 4, &count) == XRUDP_OK && count == 1);
+	CHECK(events[0].PacketNumber == 1 && events[0].Kind == XRUDP_SENT_LOST);
+	/* The time threshold remains valid with only one later admitted packet. */
+	CHECK(xrtRudpSentDetectLoss(w, 1000, 1000, 1104, events, 4, &count) == XRUDP_OK && count == 1);
+	CHECK(events[0].PacketNumber == 90 && events[0].Kind == XRUDP_SENT_LOST);
+	xrtRudpSentDestroy(w);
+	return 0;
+}
+
 int main(void)
 {
+	CHECK(packet_number_gaps_do_not_count_as_sends() == 0);
 	CHECK(boundaries() == 0);
 	CHECK(loss_and_reserve() == 0);
 	CHECK(model() == 0);
