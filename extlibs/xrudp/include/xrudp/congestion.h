@@ -12,6 +12,11 @@
 #define XRUDP_CC_MAXIMUM_LIMIT (64u * 1024u * 1024u)
 #define XRUDP_CC_BURST_BYTES (2u * XRUDP_PACKET_MAX)
 
+typedef enum xrudpcongestionalgorithm {
+	XRUDP_CC_NEW_RENO = 0,
+	XRUDP_CC_CUBIC = 1
+} xrudpcongestionalgorithm;
+
 /* One owner; initialize before use. Read-only snapshots are ordinary copies.
  * This is local sender policy, never populated from peer-provided state. */
 typedef struct xrudpcongestion {
@@ -24,6 +29,11 @@ typedef struct xrudpcongestion {
 	uint64_t AvoidanceCredit;
 	uint64_t PacerNextUs;
 	uint64_t LastNowUs;
+	xrudpcongestionalgorithm Algorithm;
+	bool CubicEpochActive, CubicPaused;
+	uint64_t CubicEpochUs, CubicPauseUs, CubicRttUs;
+	uint64_t CubicPriorWindow, CubicOrigin;
+	double CubicK, CubicRenoWindow, CubicFraction;
 } xrudpcongestion;
 
 XRT_EXTERN_C_BEGIN
@@ -31,6 +41,9 @@ XRT_EXTERN_C_BEGIN
 /* Maximum=0 defaults to 4MiB; allowed range is initial window..64MiB.
  * Fixed datagram ceiling 1200, initial window=10 datagrams, minimum=2. */
 XRUDP_API xrudpresult xrtRudpCongestionInit(xrudpcongestion* pState, uint64_t iMaximumWindow);
+/* Local-only opt-in. Both policies use the same pacing and hard flight limits. */
+XRUDP_API xrudpresult xrtRudpCongestionInitAlgorithm(xrudpcongestion* pState,
+	uint64_t iMaximumWindow, xrudpcongestionalgorithm eAlgorithm);
 /* A pure admission query. BACKPRESSURE: cwnd/hard flight budget; TIMEOUT: wait
  * until *pDueUs for pacing; OK: admitted now. Due is unchanged on other errors.
  * ACK-only bypasses cwnd/pacing; endpoint still must bound control traffic.

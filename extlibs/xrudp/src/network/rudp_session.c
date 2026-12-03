@@ -245,7 +245,7 @@ static xrudpresult xrudp__session_sizes(const xrudpsessionconfig* c, size_t* own
 		xrtRudpTransmitAllocationSize(c->TransmitCapacity, &tx) != XRUDP_OK ||
 		c->Local.StreamCredit > (c->ReceiveCapacity ? c->ReceiveCapacity : XRUDP_RECEIVE_CAPACITY_DEFAULT) ||
 		xrtRudpSentAllocationSize(c->PacketCapacity, &sent) != XRUDP_OK ||
-		xrtRudpCongestionInit(&cc, c->MaximumWindow) != XRUDP_OK ||
+		xrtRudpCongestionInitAlgorithm(&cc, c->MaximumWindow, c->CongestionAlgorithm) != XRUDP_OK ||
 		xrtRudpRttInit(&rtt, c->InitialRttUs, c->Peer.MaxAckDelayUs) != XRUDP_OK) return XRUDP_ARGUMENT;
 	if (c->Local.MaxMessageSize != 0 && xrtRudpMessageAllocationSize(c->Local.MaxMessageSize, &message) != XRUDP_OK) return XRUDP_ARGUMENT;
 	if (c->Datagrams.Channels != 0) {
@@ -295,7 +295,7 @@ xrudpresult xrtRudpSessionCreate(const xrudpsessionconfig* c, xrudpcipher* ciphe
 		xrtRudpSentDestroy(s->Sent);
 		xrtSecureZero(s, own); xrtFree(s); return result;
 	}
-	(void)xrtRudpCongestionInit(&s->Cc, c->MaximumWindow); s->Cc.LargestSent = 1;
+	(void)xrtRudpCongestionInitAlgorithm(&s->Cc, c->MaximumWindow, c->CongestionAlgorithm); s->Cc.LargestSent = 1;
 	(void)xrtRudpRttInit(&s->Rtt, c->InitialRttUs, c->Peer.MaxAckDelayUs);
 	xrtRudpAckSetInit(&s->Ack); (void)xrtRudpAckSetRecord(&s->Ack, 1, now);
 	xrudp__stream_activate(s, 0, 1, true, c->Local.StreamCredit, 1, 1, XRUDP_STREAM_BYTES); s->Streams[0].OpenSent = true;
@@ -1245,7 +1245,8 @@ static xrudpresult xrudp__session_migrate(xrudpsession* s)
 	if (r != XRUDP_OK && r != XRUDP_DONE) return XRUDP_IO_ERROR;
 	if (xrtRudpCongestionApply(&s->Cc, s->Events, count, s->Now, true) != XRUDP_OK || xrudp__session_feedback(s, count, false) != XRUDP_OK) return XRUDP_IO_ERROR;
 	xrudpsentstate sent; (void)xrtRudpSentState(s->Sent, &sent);
-	(void)xrtRudpCongestionInit(&s->Cc, s->Config.MaximumWindow); s->Cc.LargestSent = sent.LargestSent; s->Cc.LastNowUs = s->Now;
+	(void)xrtRudpCongestionInitAlgorithm(&s->Cc, s->Config.MaximumWindow, s->Config.CongestionAlgorithm);
+	s->Cc.LargestSent = sent.LargestSent; s->Cc.LastNowUs = s->Now;
 	(void)xrtRudpRttInit(&s->Rtt, s->Config.InitialRttUs, s->Config.Peer.MaxAckDelayUs);
 	xrudp__loss_restart(&s->Loss);
 	s->PtoAt = 0; s->PtoCount = s->Probes = 0; s->GrantRetry = s->StreamsRetry = s->Now; s->Progress = s->Now;

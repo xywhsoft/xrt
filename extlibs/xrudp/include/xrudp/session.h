@@ -78,6 +78,7 @@ typedef struct xrudpsessionconfig {
 	 * no application progress, extra allocation or new probe reserve. Suspended
 	 * while business work, PTO or graceful shutdown already drives the session. */
 	uint64_t KeepAliveUs;
+	xrudpcongestionalgorithm CongestionAlgorithm; /* Local, defaults to NewReno. */
 } xrudpsessionconfig;
 
 typedef struct xrudpshutdownstate {

@@ -6,6 +6,7 @@ static bool xrudp__cc_valid(const xrudpcongestion* s)
 	return s != NULL && s->MaximumWindow >= XRUDP_CC_INITIAL_WINDOW &&
 		s->MaximumWindow <= XRUDP_CC_MAXIMUM_LIMIT && s->Window >= XRUDP_CC_MINIMUM_WINDOW &&
 		s->Window <= s->MaximumWindow && s->SlowStartThreshold >= XRUDP_CC_MINIMUM_WINDOW &&
+		(s->Algorithm == XRUDP_CC_NEW_RENO || s->Algorithm == XRUDP_CC_CUBIC) &&
 		s->RecoveryThrough <= s->LargestSent && s->AvoidanceCredit < s->Window &&
 		s->BytesInFlight <= s->MaximumWindow + XRUDP_SENT_PROBE_RESERVE * XRUDP_PACKET_MAX;
 }
@@ -41,13 +42,21 @@ static uint64_t xrudp__cc_interval(uint64_t rtt, uint32_t bytes, uint64_t window
 
 xrudpresult xrtRudpCongestionInit(xrudpcongestion* s, uint64_t maximum)
 {
+	return xrtRudpCongestionInitAlgorithm(s, maximum, XRUDP_CC_NEW_RENO);
+}
+
+xrudpresult xrtRudpCongestionInitAlgorithm(xrudpcongestion* s, uint64_t maximum,
+	xrudpcongestionalgorithm algorithm)
+{
 	xrudpcongestion next;
 	if (maximum == 0) maximum = XRUDP_CC_DEFAULT_MAXIMUM;
-	if (s == NULL || maximum < XRUDP_CC_INITIAL_WINDOW || maximum > XRUDP_CC_MAXIMUM_LIMIT)
+	if (s == NULL || maximum < XRUDP_CC_INITIAL_WINDOW || maximum > XRUDP_CC_MAXIMUM_LIMIT ||
+		(algorithm != XRUDP_CC_NEW_RENO && algorithm != XRUDP_CC_CUBIC))
 		return XRUDP_ARGUMENT;
 	memset(&next, 0, sizeof(next));
 	next.Window = XRUDP_CC_INITIAL_WINDOW; next.MaximumWindow = maximum;
 	next.SlowStartThreshold = UINT64_MAX;
+	next.Algorithm = algorithm;
 	*s = next;
 	return XRUDP_OK;
 }
@@ -83,9 +92,63 @@ xrudpresult xrtRudpCongestionOnSent(xrudpcongestion* s,
 		if (interval == 0) interval = 1;
 		s->PacerNextUs = xrudp__cc_add(s->PacerNextUs > now ? s->PacerNextUs : now, interval);
 		s->BytesInFlight += bytes;
+		if (s->Algorithm == XRUDP_CC_CUBIC) s->CubicRttUs = rtt;
 	}
 	s->LargestSent = number; s->LastNowUs = now;
 	return XRUDP_OK;
+}
+
+static void xrudp__cc_cubic_epoch(xrudpcongestion* s, uint64_t now)
+{
+	if (s->CubicOrigin < s->Window) s->CubicOrigin = s->Window;
+	double difference = (double)(s->CubicOrigin - s->Window) / (0.4 * XRUDP_PACKET_MAX);
+	/* With the 64 MiB window cap, K is below 64 seconds. Compute it only
+	 * when starting an epoch, without a platform math-library dependency. */
+	double low = 0, high = difference > 0 ? 64 : 0;
+	for (unsigned i = 0; i < 24; ++i) {
+		double middle = (low + high) / 2;
+		if (middle * middle * middle < difference) low = middle;
+		else high = middle;
+	}
+	s->CubicK = (low + high) / 2;
+	s->CubicRenoWindow = (double)s->Window;
+	s->CubicFraction = 0;
+	s->CubicEpochUs = now; s->CubicEpochActive = true; s->CubicPaused = false;
+}
+
+static double xrudp__cc_cubic_window(const xrudpcongestion* s, double seconds)
+{
+	double distance = seconds - s->CubicK;
+	return (double)s->CubicOrigin + 0.4 * XRUDP_PACKET_MAX * distance * distance * distance;
+}
+
+static void xrudp__cc_cubic_acked(xrudpcongestion* s, uint64_t now, uint32_t bytes)
+{
+	if (!s->CubicEpochActive) xrudp__cc_cubic_epoch(s, now);
+	if (s->CubicPaused) {
+		s->CubicEpochUs += now - s->CubicPauseUs;
+		s->CubicPaused = false;
+	}
+	double window = (double)s->Window;
+	double maximum = (double)s->MaximumWindow;
+	double elapsed = (double)(now - s->CubicEpochUs) / 1000000.0;
+	double rtt = (double)s->CubicRttUs / 1000000.0;
+	/* RFC 9438 byte-counted Reno-friendly growth and bounded next-RTT target. */
+	double alpha = s->CubicRenoWindow < (double)s->CubicPriorWindow ? 9.0 / 17.0 : 1.0;
+	s->CubicRenoWindow += alpha * XRUDP_PACKET_MAX * bytes / window;
+	if (s->CubicRenoWindow > maximum) s->CubicRenoWindow = maximum;
+	if (xrudp__cc_cubic_window(s, elapsed) < s->CubicRenoWindow) {
+		if (s->CubicRenoWindow > window) s->Window = (uint64_t)s->CubicRenoWindow;
+		s->CubicFraction = 0;
+		return;
+	}
+	double target = xrudp__cc_cubic_window(s, elapsed + rtt);
+	if (target > window * 1.5) target = window * 1.5;
+	if (target <= window) return;
+	double credit = s->CubicFraction + (target - window) * bytes / window;
+	uint64_t increase = (uint64_t)credit;
+	s->CubicFraction = credit - (double)increase;
+	s->Window += increase;
 }
 
 xrudpresult xrtRudpCongestionApply(xrudpcongestion* s, const xrudpsentevent* events,
@@ -111,9 +174,17 @@ xrudpresult xrtRudpCongestionApply(xrudpcongestion* s, const xrudpsentevent* eve
 	next = *s; next.BytesInFlight -= removed; next.LastNowUs = now;
 	if (newestLoss > next.RecoveryThrough) {
 		next.RecoveryThrough = next.LargestSent;
-		next.Window /= 2;
+		if (next.Algorithm == XRUDP_CC_CUBIC) {
+			next.CubicPriorWindow = next.Window;
+			next.CubicOrigin = next.Window < next.CubicOrigin ? next.Window * 17 / 20 : next.Window;
+			next.CubicEpochActive = next.CubicPaused = false;
+			next.Window = next.Window * 7 / 10;
+		} else next.Window /= 2;
 		if (next.Window < XRUDP_CC_MINIMUM_WINDOW) next.Window = XRUDP_CC_MINIMUM_WINDOW;
 		next.SlowStartThreshold = next.Window; next.AvoidanceCredit = 0;
+	}
+	if (limited && next.CubicEpochActive && !next.CubicPaused) {
+		next.CubicPaused = true; next.CubicPauseUs = now;
 	}
 	for (size_t i = 0; i < count; ++i) {
 		const xrudpsentevent* p = &events[i];
@@ -121,6 +192,8 @@ xrudpresult xrtRudpCongestionApply(xrudpcongestion* s, const xrudpsentevent* eve
 			p->PacketNumber <= next.RecoveryThrough || next.Window == next.MaximumWindow) continue;
 		if (next.Window < next.SlowStartThreshold) {
 			next.Window += p->Bytes;
+		} else if (next.Algorithm == XRUDP_CC_CUBIC) {
+			xrudp__cc_cubic_acked(&next, now, p->Bytes);
 		} else {
 			next.AvoidanceCredit += p->Bytes;
 			if (next.AvoidanceCredit >= next.Window) {
@@ -139,7 +212,12 @@ xrudpresult xrtRudpCongestionApply(xrudpcongestion* s, const xrudpsentevent* eve
 xrudpresult xrtRudpCongestionCollapse(xrudpcongestion* s, uint64_t now)
 {
 	if (!xrudp__cc_valid(s) || s->LargestSent == 0 || now < s->LastNowUs) return XRUDP_ARGUMENT;
-	s->SlowStartThreshold = s->Window / 2;
+	if (s->Algorithm == XRUDP_CC_CUBIC) {
+		s->CubicPriorWindow = s->Window;
+		s->CubicOrigin = 0;
+		s->CubicEpochActive = s->CubicPaused = false;
+		s->SlowStartThreshold = s->Window * 7 / 10;
+	} else s->SlowStartThreshold = s->Window / 2;
 	if (s->SlowStartThreshold < XRUDP_CC_MINIMUM_WINDOW) s->SlowStartThreshold = XRUDP_CC_MINIMUM_WINDOW;
 	s->Window = XRUDP_CC_MINIMUM_WINDOW; s->AvoidanceCredit = 0;
 	s->RecoveryThrough = s->LargestSent; s->LastNowUs = now;

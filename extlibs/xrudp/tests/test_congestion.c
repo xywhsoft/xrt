@@ -74,6 +74,43 @@ static int growth_and_recovery(void)
 	return 0;
 }
 
+static int cubic_recovery_and_idle(void)
+{
+	xrudpcongestion cubic, paused;
+	xrudpsentevent event;
+	uint64_t now = 0, idle;
+	CHECK(xrtRudpCongestionInitAlgorithm(&cubic, 24000, (xrudpcongestionalgorithm)2) == XRUDP_ARGUMENT);
+	CHECK(xrtRudpCongestionInitAlgorithm(&cubic, 24000, XRUDP_CC_CUBIC) == XRUDP_OK);
+	CHECK(send_packet(&cubic, &now, 1200, XRUDP_SENT_ACK_ELICITING, &event) == 0);
+	event.Kind = XRUDP_SENT_LOST;
+	CHECK(xrtRudpCongestionApply(&cubic, &event, 1, now, false) == XRUDP_OK);
+	CHECK(cubic.Window == 8400 && cubic.SlowStartThreshold == 8400);
+	now += 100000;
+	CHECK(send_packet(&cubic, &now, 1200, XRUDP_SENT_ACK_ELICITING, &event) == 0);
+	event.Kind = XRUDP_SENT_ACKED;
+	CHECK(xrtRudpCongestionApply(&cubic, &event, 1, now, false) == XRUDP_OK);
+	CHECK(cubic.CubicEpochActive && cubic.Window > 8400 && cubic.Window <= 9600);
+	paused = cubic;
+	idle = now;
+	CHECK(xrtRudpCongestionApply(&paused, NULL, 0, idle, true) == XRUDP_OK);
+	idle += UINT64_C(60000000);
+	for (unsigned i = 0; i < 100; ++i) {
+		now += 100000; idle += 100000;
+		CHECK(send_packet(&cubic, &now, 1200, XRUDP_SENT_ACK_ELICITING, &event) == 0);
+		event.Kind = XRUDP_SENT_ACKED;
+		CHECK(xrtRudpCongestionApply(&cubic, &event, 1, now, false) == XRUDP_OK);
+		CHECK(send_packet(&paused, &idle, 1200, XRUDP_SENT_ACK_ELICITING, &event) == 0);
+		event.Kind = XRUDP_SENT_ACKED;
+		CHECK(xrtRudpCongestionApply(&paused, &event, 1, idle, false) == XRUDP_OK);
+		if (i == 0) CHECK(paused.Window <= cubic.Window && paused.Window <= 9600);
+		CHECK(cubic.Window <= 24000 && paused.Window <= 24000);
+	}
+	CHECK(cubic.Window == 24000 && paused.Window == 24000);
+	CHECK(xrtRudpCongestionCollapse(&cubic, now) == XRUDP_OK);
+	CHECK(cubic.Window == XRUDP_CC_MINIMUM_WINDOW && cubic.SlowStartThreshold == 16800 && !cubic.CubicEpochActive);
+	return 0;
+}
+
 static int pacing_and_bounds(void)
 {
 	xrudpcongestion s, saved, invalid = {0};
@@ -180,6 +217,7 @@ static int ledger_integration(void)
 
 int main(void)
 {
+	CHECK(cubic_recovery_and_idle() == 0);
 	CHECK(growth_and_recovery() == 0);
 	CHECK(pacing_and_bounds() == 0);
 	CHECK(ledger_integration() == 0);
