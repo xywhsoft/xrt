@@ -12,14 +12,14 @@ The dated entries below retain the earlier implementation and test evidence.
 | --- | --- | --- |
 | xcron | Cron expression and recurrence calculation. The optional scheduler registers callbacks with their context and supports polling or blocking. The APP examples own restart catch-up, checkpoint storage, time zones, and execution policy. | Windows and hosted Linux completed the current same-deadline campaign. Repeatable scheduler P99/P99.9 and strict release remain open. |
 | xrpc | Bounded JSON-RPC 2.0 message processing, dispatch and call correlation. The APP examples own TCP and stdio framing, connection lifetime, and the XRT executor. | Repeatable TCP concurrency P99/P99.9 and strict release. Hosted native Windows and Linux workload evidence is recorded below. |
-| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The Windows TLS result at 86818d9d retains its 72-hour qualification. Current TCP and TLS qualification on both platforms uses 91300e13. Older results retain their source and binary identities. |
-| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. Current TCP and TLS 72-hour qualification on both platforms uses the 97e03342 snapshot with the PUBREL replay fix and timeout diagnostics. |
+| xredis | RESP2/3 client over TCP/TLS, binary calls and pipelines, pools, Pub/Sub, Tracking, fixed Sentinel seeds with primary failover, and explicit Cluster key/slot routing. APP examples cover command lookup, automatic key extraction, and replica policy. | Matched performance and strict release acceptance. The Windows TLS result at 86818d9d retains its 72-hour qualification. Current TCP and TLS qualification on both platforms uses f57a241a. Older results retain their source and binary identities. |
+| xmqtt | MQTT 5.0 client and single-node broker, with optional 3.1.1 support. Protocol state may use optional persistence. APP examples own deployment, business Inbox, and application acknowledgement policy. | Matched client and broker performance, including repeatable tails under QoS 2 saturation. Current TCP and TLS 72-hour qualification on both platforms uses the ddc4603e snapshot with the broker subscription identifier fix. |
 
 Work and verification use D:/GIT/xrt on master.
 
-The previous Windows and Ubuntu profiles stopped before 72 hours. See
-the [December 3 replay](#2026-12-03-mqtt-rejects-subscription-requests-using-a-pending-qos-2-identifier)
-for the independently verified interrupted runs.
+The previous Windows and Ubuntu profiles stopped before 72 hours.
+Eight new [TCP and TLS endurance profiles](#2026-12-03-current-redis-and-mqtt-tcp-and-tls-endurance-restart)
+are running from the f57a241a Redis and ddc4603e MQTT snapshots.
 
 ## Baseline checks
 
@@ -44410,4 +44410,39 @@ receipts. Each fresh qualification needs the full continuous duration.
 
 Build and replay evidence is under
 C:/XRT-results/service-extensions/xmqtt-filter-id-dec03-frozen/ and
+F:/CodexTestData/service-extensions-dec03-recovery/.
+
+## 2026-12-03 Current Redis and MQTT TCP and TLS endurance restart
+
+The eight profiles start new 259,200-second awake intervals from
+committed snapshots. Redis uses f57a241a, which includes the current
+managed setup and runtime changes. MQTT uses ddc4603e, which includes
+the broker subscription identifier correction. Windows uses the native
+IOCP builds. The independently booted Ubuntu guest uses epoll and a
+copy-on-write overlay on F:. The original guest and interrupted
+journals are preserved. The Windows Redis clients use the pinned
+Redis 8.0.5 peer through private Windows loopback ports. Ubuntu Redis
+uses local isolated peers, and the TLS probes verify the RSA fixture.
+
+Each profile passed the 13-second live smoke before launch. The initial
+MQTT build archive missed the benchmark header. A new archive includes
+the committed dev/bench inputs. The first Windows Redis TCP smoke
+recorded a bad file descriptor during shutdown, and the first Windows
+MQTT TLS smoke recorded an initial observation gap. Retrying the same
+binaries passed, with the original failure logs retained.
+
+Independent replay checked the process ancestry, CPU masks, exact
+binary hash and recorded source revision, complete journal windows,
+and requested duration for each live profile.
+
+| Profile | Windows awake seconds / rounds | Ubuntu awake seconds / rounds |
+| --- | ---: | ---: |
+| xredis TCP | 259.10 / 4,587 | 500.80 / 49,113 |
+| xredis TLS | 284.29 / 5,814 | 491.63 / 43,235 |
+| xmqtt TCP | 61.11 / 714 | 130.46 / 7,952 |
+| xmqtt TLS | 30.57 / 249 | 125.92 / 6,267 |
+
+Each profile still requires a passing terminal report and a full journal
+replay. Release maturity remains open for all four extensions. The
+pinned inputs, smoke controls and live checkpoints are under
 F:/CodexTestData/service-extensions-dec03-recovery/.
