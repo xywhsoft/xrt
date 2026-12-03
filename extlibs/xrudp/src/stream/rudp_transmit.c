@@ -1,4 +1,4 @@
-#include <xrudp/transmit.h>
+#include "../internal/xrudp_transmit.h"
 #include <xrt/memory.h>
 #include <string.h>
 
@@ -28,28 +28,63 @@ static size_t xrudp__transmit_slot(const xrudptransmit* t, uint64_t offset)
 	return (size_t)(offset & (t->Capacity - 1));
 }
 
-static bool xrudp__transmit_bit(const unsigned char* bits, size_t slot)
+static size_t xrudp__transmit_span(size_t slot, uint64_t remaining)
 {
-	return (bits[slot / 8] & (1u << (slot % 8))) != 0;
+	size_t width = 8 - slot % 8;
+	return remaining < width ? (size_t)remaining : width;
 }
 
-static void xrudp__transmit_set(unsigned char* bits, size_t slot, bool set)
+static unsigned char xrudp__transmit_mask(size_t slot, size_t width)
 {
-	unsigned char mask = (unsigned char)(1u << (slot % 8));
-	if (set) bits[slot / 8] |= mask;
-	else bits[slot / 8] &= (unsigned char)~mask;
+	return (unsigned char)(((1u << width) - 1u) << (slot % 8));
 }
 
-static void xrudp__transmit_ready(xrudptransmit* t, size_t slot, bool ready)
+static size_t xrudp__transmit_first_bit(unsigned int bits)
+{
+	size_t bit = 0;
+	while ((bits & (1u << bit)) == 0) ++bit;
+	return bit;
+}
+
+/* A parent bit changes only when its child byte crosses zero. */
+static void xrudp__transmit_ready(xrudptransmit* t, size_t byte, unsigned char value)
 {
 	for (size_t level = 0; level < t->Levels; ++level) {
-		size_t byte = slot / 8;
-		bool before = t->Ready[level][byte] != 0;
-		xrudp__transmit_set(t->Ready[level], slot, ready);
-		ready = t->Ready[level][byte] != 0;
-		if (ready == before) break;
-		slot = byte;
+		unsigned char before = t->Ready[level][byte];
+		t->Ready[level][byte] = value;
+		if ((value == 0) == (before == 0) || level + 1 == t->Levels) break;
+		unsigned char mask = (unsigned char)(1u << (byte % 8));
+		byte /= 8;
+		unsigned char parent = t->Ready[level + 1][byte];
+		value = value != 0 ? (unsigned char)(parent | mask) : (unsigned char)(parent & ~mask);
 	}
+}
+
+static size_t xrudp__transmit_run(const xrudptransmit* t, const unsigned char* bits,
+	uint64_t offset, size_t size, bool set)
+{
+	size_t run = 0;
+	while (run < size) {
+		size_t slot = xrudp__transmit_slot(t, offset + run);
+		if (slot % 8 == 0 && size - run >= 64 && t->Capacity - slot >= 64) {
+			uint64_t word;
+			memcpy(&word, bits + slot / 8, sizeof(word));
+			if (word == (set ? UINT64_MAX : 0u)) { run += 64; continue; }
+		}
+		size_t width = xrudp__transmit_span(slot, size - run);
+		unsigned int byte = bits[slot / 8];
+		unsigned int mismatch = (set ? ~byte : byte) & xrudp__transmit_mask(slot, width);
+		if (mismatch != 0) return run + xrudp__transmit_first_bit(mismatch) - slot % 8;
+		run += width;
+	}
+	return run;
+}
+
+static size_t xrudp__transmit_count(unsigned int byte)
+{
+	byte -= (byte >> 1) & 0x55u;
+	byte = (byte & 0x33u) + ((byte >> 2) & 0x33u);
+	return (byte + (byte >> 4)) & 0x0fu;
 }
 
 /* Hierarchical readiness avoids scanning a MiB of unrelated in-flight bytes
@@ -57,7 +92,7 @@ static void xrudp__transmit_ready(xrudptransmit* t, size_t slot, bool ready)
 static bool xrudp__transmit_find(const xrudptransmit* t, size_t level,
 	size_t start, size_t* output)
 {
-	size_t byte = start / 8, bit = 0;
+	size_t byte = start / 8;
 	unsigned int available;
 	if (byte >= t->LevelBytes[level]) return false;
 	available = t->Ready[level][byte] & (0xffu << (start % 8));
@@ -65,8 +100,7 @@ static bool xrudp__transmit_find(const xrudptransmit* t, size_t level,
 		if (level + 1 >= t->Levels || !xrudp__transmit_find(t, level + 1, byte + 1, &byte)) return false;
 		available = t->Ready[level][byte];
 	}
-	while ((available & (1u << bit)) == 0) ++bit;
-	*output = byte * 8 + bit;
+	*output = byte * 8 + xrudp__transmit_first_bit(available);
 	return true;
 }
 
@@ -133,10 +167,19 @@ xrudpresult xrtRudpTransmitWrite(xrudptransmit* t, const void* data, size_t size
 	if (count > size) count = size;
 	if (size != 0 && count == 0) return XRUDP_BACKPRESSURE;
 	if (count > UINT64_MAX - t->End) return XRUDP_LIMIT;
-	for (size_t i = 0; i < count; ++i) {
+	if (count != 0) {
+		size_t slot = xrudp__transmit_slot(t, t->End);
+		size_t first = t->Capacity - slot;
+		if (first > count) first = count;
+		memcpy(t->Data + slot, data, first);
+		if (count > first) memcpy(t->Data, (const unsigned char*)data + first, count - first);
+	}
+	for (size_t i = 0; i < count;) {
 		size_t slot = xrudp__transmit_slot(t, t->End + i);
-		t->Data[slot] = ((const unsigned char*)data)[i];
-		xrudp__transmit_ready(t, slot, true);
+		size_t width = xrudp__transmit_span(slot, count - i);
+		size_t byte = slot / 8;
+		xrudp__transmit_ready(t, byte, t->Ready[0][byte] | xrudp__transmit_mask(slot, width));
+		i += width;
 	}
 	t->End += count; t->Pending += count; *written = count;
 	return XRUDP_OK;
@@ -189,14 +232,14 @@ xrudpresult xrtRudpTransmitSetLimit(xrudptransmit* t, uint64_t limit)
 	return XRUDP_OK;
 }
 
-xrudpresult xrtRudpTransmitPeek(const xrudptransmit* t, bool probe,
-	void* output, size_t capacity, xrudptransmitframe* frame)
+xrudpresult xrudp__transmit_describe(const xrudptransmit* t, bool probe,
+	size_t capacity, xrudptransmitframe* frame)
 {
 	xrudptransmitframe next;
 	size_t slot = 0;
 	bool found = false;
 	uint64_t end;
-	if (t == NULL || output == NULL || capacity == 0 || frame == NULL) return XRUDP_ARGUMENT;
+	if (t == NULL || capacity == 0 || frame == NULL) return XRUDP_ARGUMENT;
 	if (t->Cancelled) return XRUDP_CLOSED;
 	memset(&next, 0, sizeof(next));
 	if (probe && t->Base < t->End) { next.Offset = t->Base; found = true; }
@@ -207,11 +250,10 @@ xrudpresult xrtRudpTransmitPeek(const xrudptransmit* t, bool probe,
 	}
 	if (capacity > XRUDP_STREAM_CHUNK_MAX) capacity = XRUDP_STREAM_CHUNK_MAX;
 	if (found && next.Offset < t->Limit) {
-		while (next.Size < capacity && next.Offset + next.Size < t->End && next.Offset + next.Size < t->Limit) {
-			slot = xrudp__transmit_slot(t, next.Offset + next.Size);
-			if (xrudp__transmit_bit(t->Acked, slot) || (!probe && !xrudp__transmit_bit(t->Ready[0], slot))) break;
-			++next.Size;
-		}
+		uint64_t available = (t->End < t->Limit ? t->End : t->Limit) - next.Offset;
+		if (capacity > available) capacity = (size_t)available;
+		/* Acknowledging a range clears its readiness before it can be read again. */
+		next.Size = (uint32_t)xrudp__transmit_run(t, probe ? t->Acked : t->Ready[0], next.Offset, capacity, !probe);
 	}
 	end = next.Offset + next.Size;
 	if (t->FinQueued && !t->FinAcked && (probe || t->FinReady) && t->End <= t->Limit) {
@@ -220,7 +262,28 @@ xrudpresult xrtRudpTransmitPeek(const xrudptransmit* t, bool probe,
 	}
 	if (next.Size == 0 && !next.Fin) return XRUDP_BACKPRESSURE;
 	next.HighestDelta = end > t->Highest ? end - t->Highest : 0;
-	for (size_t i = 0; i < next.Size; ++i) ((unsigned char*)output)[i] = t->Data[xrudp__transmit_slot(t, next.Offset + i)];
+	*frame = next;
+	return XRUDP_OK;
+}
+
+void xrudp__transmit_copy(const xrudptransmit* t, uint64_t offset, void* output, size_t size)
+{
+	if (size == 0) return;
+	size_t slot = xrudp__transmit_slot(t, offset), first = t->Capacity - slot;
+	if (first > size) first = size;
+	memcpy(output, t->Data + slot, first);
+	if (size > first) memcpy((unsigned char*)output + first, t->Data, size - first);
+}
+
+xrudpresult xrtRudpTransmitPeek(const xrudptransmit* t, bool probe,
+	void* output, size_t capacity, xrudptransmitframe* frame)
+{
+	if (output == NULL) return XRUDP_ARGUMENT;
+	xrudptransmitframe next;
+	if (frame == NULL) return XRUDP_ARGUMENT;
+	xrudpresult result = xrudp__transmit_describe(t, probe, capacity, &next);
+	if (result != XRUDP_OK) return result;
+	xrudp__transmit_copy(t, next.Offset, output, next.Size);
 	*frame = next;
 	return XRUDP_OK;
 }
@@ -247,10 +310,16 @@ xrudpresult xrtRudpTransmitMarkSent(xrudptransmit* t, uint64_t offset,
 	if (end > t->Limit) return XRUDP_BACKPRESSURE;
 	memset(&next, 0, sizeof(next));
 	next.HighestDelta = end > t->Highest ? end - t->Highest : 0;
-	for (uint64_t i = offset > t->Base ? offset : t->Base; i < end; ++i) {
+	for (uint64_t i = offset > t->Base ? offset : t->Base; i < end;) {
 		size_t slot = xrudp__transmit_slot(t, i);
-		if (xrudp__transmit_bit(t->Acked, slot)) continue;
-		xrudp__transmit_set(t->Sent, slot, true); xrudp__transmit_ready(t, slot, false); pending = true;
+		size_t width = xrudp__transmit_span(slot, end - i), byte = slot / 8;
+		unsigned char active = xrudp__transmit_mask(slot, width) & (unsigned char)~t->Acked[byte];
+		if (active != 0) {
+			t->Sent[byte] |= active;
+			xrudp__transmit_ready(t, byte, t->Ready[0][byte] & (unsigned char)~active);
+			pending = true;
+		}
+		i += width;
 	}
 	if (fin && !t->FinAcked) { t->FinSent = true; t->FinReady = false; pending = true; }
 	t->Highest += next.HighestDelta; *change = next;
@@ -269,30 +338,48 @@ xrudpresult xrtRudpTransmitResolve(xrudptransmit* t, uint64_t offset,
 	if (result != XRUDP_OK) return result;
 	end = offset + size; start = offset > t->Base ? offset : t->Base;
 	if (end > t->Highest || (fin && !t->FinSent)) return XRUDP_ARGUMENT;
-	for (uint64_t i = start; i < end; ++i)
-		if (!xrudp__transmit_bit(t->Sent, xrudp__transmit_slot(t, i))) return XRUDP_ARGUMENT;
+	if (start < end && xrudp__transmit_run(t, t->Sent, start, (size_t)(end - start), true) != end - start)
+		return XRUDP_ARGUMENT;
 	memset(&next, 0, sizeof(next));
-	for (uint64_t i = start; i < end; ++i) {
+	for (uint64_t i = start; i < end;) {
 		size_t slot = xrudp__transmit_slot(t, i);
-		if (xrudp__transmit_bit(t->Acked, slot)) continue;
-		if (ack) {
-			xrudp__transmit_set(t->Acked, slot, true); xrudp__transmit_ready(t, slot, false);
-			++next.NewlyAckedBytes; --t->Pending; progress = true;
-		} else {
-			if (!xrudp__transmit_bit(t->Ready[0], slot)) progress = true;
-			xrudp__transmit_ready(t, slot, true);
+		size_t width = xrudp__transmit_span(slot, end - i), byte = slot / 8;
+		unsigned char active = xrudp__transmit_mask(slot, width) & (unsigned char)~t->Acked[byte];
+		unsigned char ready = t->Ready[0][byte];
+		if (active != 0) {
+			if (ack) {
+				t->Acked[byte] |= active;
+				xrudp__transmit_ready(t, byte, ready & (unsigned char)~active);
+				next.NewlyAckedBytes += xrudp__transmit_count(active);
+			} else if ((ready & active) != active) {
+				xrudp__transmit_ready(t, byte, ready | active);
+				progress = true;
+			}
 		}
+		i += width;
 	}
+	progress |= next.NewlyAckedBytes != 0;
+	t->Pending -= next.NewlyAckedBytes;
 	if (fin && !t->FinAcked) {
 		if (ack) { t->FinAcked = true; t->FinReady = false; next.NewFinAcknowledged = 1; progress = true; }
 		else { if (!t->FinReady) progress = true; t->FinReady = true; }
 	}
-	while (t->Base < t->End) {
-		size_t slot = xrudp__transmit_slot(t, t->Base);
-		if (!xrudp__transmit_bit(t->Acked, slot)) break;
-		t->Data[slot] = 0; xrudp__transmit_set(t->Acked, slot, false); xrudp__transmit_set(t->Sent, slot, false);
-		++t->Base; ++next.ReleasedBytes;
+	size_t release = xrudp__transmit_run(t, t->Acked, t->Base, (size_t)(t->End - t->Base), true);
+	if (release != 0) {
+		size_t slot = xrudp__transmit_slot(t, t->Base), first = t->Capacity - slot;
+		if (first > release) first = release;
+		memset(t->Data + slot, 0, first);
+		if (release > first) memset(t->Data, 0, release - first);
 	}
+	for (size_t i = 0; i < release;) {
+		size_t slot = xrudp__transmit_slot(t, t->Base + i);
+		size_t width = xrudp__transmit_span(slot, release - i);
+		unsigned char keep = (unsigned char)~xrudp__transmit_mask(slot, width);
+		t->Acked[slot / 8] &= keep;
+		t->Sent[slot / 8] &= keep;
+		i += width;
+	}
+	t->Base += release; next.ReleasedBytes = release;
 	*change = next;
 	return progress ? XRUDP_OK : XRUDP_DUPLICATE;
 }

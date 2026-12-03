@@ -26,6 +26,61 @@ static bool xrudp__receive_has(const xrudpreceive* r, size_t slot)
 	return (r->Data[r->Capacity + slot / 8] & (1u << (slot % 8))) != 0;
 }
 
+/* Change one non-wrapping interval while preserving its neighbours. */
+static void xrudp__receive_mark(xrudpreceive* r, size_t slot, size_t size, bool present)
+{
+	unsigned char* bits = r->Data + r->Capacity + slot / 8;
+	size_t bit = slot % 8;
+	if (bit != 0 && size != 0) {
+		size_t width = 8 - bit;
+		if (width > size) width = size;
+		unsigned char mask = (unsigned char)(((1u << width) - 1u) << bit);
+		*bits = present ? (unsigned char)(*bits | mask) : (unsigned char)(*bits & ~mask);
+		++bits; size -= width;
+	}
+	size_t aligned = size / 8;
+	if (aligned) memset(bits, present ? 0xff : 0, aligned);
+	if (size % 8 != 0) {
+		unsigned char mask = (unsigned char)((1u << (size % 8)) - 1u);
+		bits[aligned] = present ? (unsigned char)(bits[aligned] | mask) : (unsigned char)(bits[aligned] & ~mask);
+	}
+}
+
+static size_t xrudp__receive_run(const xrudpreceive* r, uint64_t offset, size_t capacity)
+{
+	if (offset >= r->HighestOffset) return 0;
+	uint64_t available = r->HighestOffset - offset;
+	if (capacity > available) capacity = (size_t)available;
+	const unsigned char* bits = r->Data + r->Capacity;
+	size_t count = 0;
+	while (count < capacity) {
+		size_t slot = xrudp__receive_slot(r, offset + count), bit = slot % 8;
+		if (bit == 0 && capacity - count >= 64 && r->Capacity - slot >= 64) {
+			uint64_t word;
+			memcpy(&word, bits + slot / 8, sizeof(word));
+			if (word == UINT64_MAX) { count += 64; continue; }
+		}
+		size_t width = 8 - bit;
+		if (width > capacity - count) width = capacity - count;
+		unsigned int byte = bits[slot / 8] >> bit;
+		unsigned int mask = (1u << width) - 1u;
+		if ((byte & mask) != mask) {
+			while ((byte & 1u) != 0) { ++count; byte >>= 1; }
+			break;
+		}
+		count += width;
+	}
+	return count;
+}
+
+static void xrudp__receive_copy(const xrudpreceive* r, uint64_t offset, void* output, size_t count)
+{
+	size_t slot = xrudp__receive_slot(r, offset), first = r->Capacity - slot;
+	if (first > count) first = count;
+	memcpy(output, r->Data + slot, first);
+	if (count > first) memcpy((unsigned char*)output + first, r->Data, count - first);
+}
+
 xrudpresult xrtRudpReceiveAllocationSize(uint32_t capacity, size_t* output)
 {
 	capacity = xrudp__receive_capacity(capacity);
@@ -106,13 +161,15 @@ xrudpresult xrtRudpReceiveCheck(const xrudpreceive* r, uint64_t offset,
 		next.ConsumedDelta = next.HighestDelta; *change = next;
 		return next.HighestDelta || next.NewFinal ? XRUDP_OK : XRUDP_DUPLICATE;
 	}
-	for (size_t i = 0; i < size; ++i) {
-		size_t slot;
-		if (offset + i < r->ReadOffset) continue;
-		slot = xrudp__receive_slot(r, offset + i);
-		if (xrudp__receive_has(r, slot)) {
-			if (r->Data[slot] != bytes[i]) return XRUDP_MALFORMED;
-		} else ++next.NewBytes;
+	if (offset >= r->HighestOffset) next.NewBytes = size;
+	else {
+		for (size_t i = 0; i < size; ++i) {
+			if (offset + i < r->ReadOffset) continue;
+			size_t slot = xrudp__receive_slot(r, offset + i);
+			if (xrudp__receive_has(r, slot)) {
+				if (r->Data[slot] != bytes[i]) return XRUDP_MALFORMED;
+			} else ++next.NewBytes;
+		}
 	}
 	*change = next;
 	return next.HighestDelta != 0 || next.NewBytes != 0 || next.NewFinal != 0 ? XRUDP_OK : XRUDP_DUPLICATE;
@@ -127,13 +184,24 @@ static void xrudp__receive_commit(xrudpreceive* r, uint64_t offset,
 		if (fin) { r->HasFinal = true; r->FinalOffset = offset + size; }
 		return;
 	}
-	for (size_t i = 0; i < size; ++i) {
-		size_t slot;
-		if (offset + i < r->ReadOffset) continue;
-		slot = xrudp__receive_slot(r, offset + i);
-		if (!xrudp__receive_has(r, slot)) ++r->Buffered;
-		r->Data[slot] = ((const unsigned char*)data)[i];
-		r->Data[r->Capacity + slot / 8] |= (unsigned char)(1u << (slot % 8));
+	if (offset >= r->HighestOffset && size != 0) {
+		size_t slot = xrudp__receive_slot(r, offset), first = r->Capacity - slot;
+		if (first > size) first = size;
+		memcpy(r->Data + slot, data, first);
+		xrudp__receive_mark(r, slot, first, true);
+		if (size > first) {
+			memcpy(r->Data, (const unsigned char*)data + first, size - first);
+			xrudp__receive_mark(r, 0, size - first, true);
+		}
+		r->Buffered += size;
+	} else {
+		for (size_t i = 0; i < size; ++i) {
+			if (offset + i < r->ReadOffset) continue;
+			size_t slot = xrudp__receive_slot(r, offset + i);
+			if (!xrudp__receive_has(r, slot)) ++r->Buffered;
+			r->Data[slot] = ((const unsigned char*)data)[i];
+			r->Data[r->Capacity + slot / 8] |= (unsigned char)(1u << (slot % 8));
+		}
 	}
 	if (offset + size > r->HighestOffset) r->HighestOffset = offset + size;
 	if (fin) { r->HasFinal = true; r->FinalOffset = offset + size; }
@@ -182,16 +250,21 @@ xrudpresult xrtRudpReceiveCheckBatch(const xrudpreceiveframe* frames,
 		}
 		if (end > plans[p].Highest) plans[p].Highest = end;
 		if (r->Reset || r->Stopped) continue;
+		bool overlaps = false;
 		for (size_t j = 0; j < i; ++j) {
 			const xrudpreceiveframe* old = &frames[j];
 			if (old->Receive != r) continue;
 			uint64_t first = f->Offset > old->Offset ? f->Offset : old->Offset;
 			uint64_t last = end < old->Offset + old->Size ? end : old->Offset + old->Size;
 			if (first < r->ReadOffset) first = r->ReadOffset;
-			if (first < last && memcmp((const unsigned char*)f->Data + (size_t)(first - f->Offset),
-				(const unsigned char*)old->Data + (size_t)(first - old->Offset), (size_t)(last - first)) != 0)
-				return XRUDP_MALFORMED;
+			if (first < last) {
+				if (memcmp((const unsigned char*)f->Data + (size_t)(first - f->Offset),
+					(const unsigned char*)old->Data + (size_t)(first - old->Offset), (size_t)(last - first)) != 0)
+					return XRUDP_MALFORMED;
+				overlaps = true;
+			}
 		}
+		if (!overlaps) { next.NewBytes += single.NewBytes; continue; }
 		for (size_t k = 0; k < f->Size; ++k) {
 			uint64_t position = f->Offset + k;
 			bool covered = false;
@@ -235,29 +308,30 @@ xrudpresult xrtRudpReceivePeek(const xrudpreceive* r, uint64_t offset, void* out
 		(r->HasFinal && offset > r->FinalOffset)) return XRUDP_ARGUMENT;
 	if (r->Reset || r->Stopped) return XRUDP_CANCELLED;
 	if (r->HasFinal && offset == r->FinalOffset) return XRUDP_DONE;
-	size_t count = 0;
-	while (count < capacity && offset < r->Limit) {
-		size_t slot = xrudp__receive_slot(r, offset);
-		if (!xrudp__receive_has(r, slot)) break;
-		((unsigned char*)output)[count++] = r->Data[slot]; ++offset;
-	}
+	size_t count = xrudp__receive_run(r, offset, capacity);
+	if (count != 0) xrudp__receive_copy(r, offset, output, count);
 	*read = count; return count != 0 ? XRUDP_OK : XRUDP_BACKPRESSURE;
 }
 
 xrudpresult xrtRudpReceiveRead(xrudpreceive* r, void* output, size_t capacity, size_t* read)
 {
-	unsigned char* bytes = (unsigned char*)output;
-	size_t count = 0;
 	if (read != NULL) *read = 0;
 	if (r == NULL || output == NULL || capacity == 0 || read == NULL) return XRUDP_ARGUMENT;
 	if (r->Reset || r->Stopped) return XRUDP_CANCELLED;
 	if (r->HasFinal && r->ReadOffset == r->FinalOffset) return XRUDP_DONE;
-	while (count < capacity && r->Buffered != 0) {
-		size_t slot = xrudp__receive_slot(r, r->ReadOffset);
-		if (!xrudp__receive_has(r, slot)) break;
-		bytes[count++] = r->Data[slot]; r->Data[slot] = 0;
-		r->Data[r->Capacity + slot / 8] &= (unsigned char)~(1u << (slot % 8));
-		++r->ReadOffset; --r->Buffered;
+	if (capacity > r->Buffered) capacity = (size_t)r->Buffered;
+	size_t count = xrudp__receive_run(r, r->ReadOffset, capacity);
+	if (count != 0) {
+		xrudp__receive_copy(r, r->ReadOffset, output, count);
+		size_t slot = xrudp__receive_slot(r, r->ReadOffset), first = r->Capacity - slot;
+		if (first > count) first = count;
+		memset(r->Data + slot, 0, first);
+		xrudp__receive_mark(r, slot, first, false);
+		if (count > first) {
+			memset(r->Data, 0, count - first);
+			xrudp__receive_mark(r, 0, count - first, false);
+		}
+		r->ReadOffset += count; r->Buffered -= count;
 	}
 	*read = count;
 	return count != 0 ? XRUDP_OK : XRUDP_BACKPRESSURE;

@@ -488,7 +488,9 @@
       "public_headers": [
         "extlibs/xrudp/include/xrudp/transmit.h"
       ],
-      "internal_headers": [],
+      "internal_headers": [
+        "extlibs/xrudp/src/internal/xrudp_transmit.h"
+      ],
       "sources": [
         "extlibs/xrudp/src/stream/rudp_transmit.c"
       ],

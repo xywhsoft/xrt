@@ -4,6 +4,7 @@
 #include <xrt/memory.h>
 #include <string.h>
 #include "../internal/xrudp_loss.h"
+#include "../internal/xrudp_transmit.h"
 
 typedef struct xrudp__sessionref {
 	uint64_t Number, At, Offset, ConnectionGrant, StreamGrant;
@@ -1337,8 +1338,8 @@ static bool xrudp__stream_control(xrudpsession* s, xrudp__sessionstream* m, bool
 static bool xrudp__stream_data(xrudpsession* s, xrudp__sessionstream* m, bool probe)
 {
 	if (m->ResetQueued) return false;
-	unsigned char byte; xrudptransmitframe frame;
-	return xrtRudpTransmitPeek(m->Tx, probe, &byte, 1, &frame) == XRUDP_OK &&
+	xrudptransmitframe frame;
+	return xrudp__transmit_describe(m->Tx, probe, 1, &frame) == XRUDP_OK &&
 		frame.HighestDelta <= s->PeerLimit - s->ConnectionSent;
 }
 static uint32_t xrudp__session_select(xrudpsession* s, bool probe)
@@ -1470,7 +1471,7 @@ static xrudpresult xrudp__session_send_inner(xrudpsession* s, uint64_t* due, boo
 		uint32_t overhead = (uint32_t)(used + 24 + XRUDP_HEADER_SIZE + XRUDP_TAG_SIZE);
 		size_t service = deficit > overhead ? deficit - overhead : 1;
 		if (chunk > service) chunk = service;
-		xrudpresult peek = xrtRudpTransmitPeek(m->Tx, probe, body + 12, chunk, &frame);
+		xrudpresult peek = xrudp__transmit_describe(m->Tx, probe, chunk, &frame);
 		if (peek == XRUDP_OK) {
 			uint64_t remaining = s->PeerLimit - s->ConnectionSent;
 			if (frame.HighestDelta > remaining) {
@@ -1478,25 +1479,20 @@ static xrudpresult xrudp__session_send_inner(xrudpsession* s, uint64_t* due, boo
 				if (trim >= frame.Size) { frame.Size = 0; frame.Fin = 0; }
 				else { frame.Size -= (uint32_t)trim; frame.Fin = 0; }
 			}
-			if (frame.Size || frame.Fin) {
-				xrudp__session_put32(body, m->Id); xrudp__session_put64(body + 4, frame.Offset);
-				if (!xrudp__session_append(plain, limit, &used, XRUDP_FRAME_STREAM, frame.Fin ? XRUDP_STREAM_FIN : 0, body, frame.Size + 12)) return XRUDP_IO_ERROR;
-				data = eliciting = true;
-			}
+			if (frame.Size || frame.Fin) data = eliciting = true;
 		} else if (peek != XRUDP_BACKPRESSURE && peek != XRUDP_DONE) return XRUDP_IO_ERROR;
 	}
 	if (eliciting && !data && !open && !reset && !stop && !streamGrant && !grant && !streamsGrant && !shutdown && !drained)
 		if (!xrudp__session_append(plain, limit, &used, XRUDP_FRAME_PING, 0, NULL, 0)) return XRUDP_IO_ERROR;
-	if (used == 0) return XRUDP_DONE;
-	if (eliciting) {
-		xrudp__session_put32(body, cipher.ReceiveEpoch);
-		if (!xrudp__session_append(plain, limit, &used, XRUDP_FRAME_KEY_CONFIRM, 0, body, 4)) return XRUDP_IO_ERROR;
-	}
+	if (used == 0 && !data) return XRUDP_DONE;
+	size_t sendSize = used + (data ? XRUDP_FRAME_HEADER_SIZE + 12u + frame.Size : 0u) +
+		(eliciting ? XRUDP_FRAME_HEADER_SIZE + 4u : 0u);
+	if (sendSize > limit) return XRUDP_IO_ERROR;
 	uint32_t flags = eliciting ? XRUDP_SENT_ACK_ELICITING : XRUDP_SENT_ACK_ONLY;
 	if (probe) flags |= XRUDP_SENT_PROBE;
 	uint64_t at = s->Now;
 	xrudpresult admission = xrtRudpCongestionCanSend(&s->Cc, s->Now, s->Rtt.SmoothedUs,
-		(uint32_t)(used + XRUDP_HEADER_SIZE + XRUDP_TAG_SIZE), flags, &at);
+		(uint32_t)(sendSize + XRUDP_HEADER_SIZE + XRUDP_TAG_SIZE), flags, &at);
 	if (!(eliciting ? xrtRudpSentCanRecord(s->Sent, probe) : xrtRudpSentCanRecordAck(s->Sent))) admission = XRUDP_BACKPRESSURE;
 	if (admission != XRUDP_OK) {
 		if (admission == XRUDP_TIMEOUT && at < *due) *due = at;
@@ -1507,6 +1503,15 @@ static xrudpresult xrudp__session_send_inner(xrudpsession* s, uint64_t* due, boo
 	if (!eliciting) {
 		at = s->AckAt > s->ControlAt ? s->AckAt : s->ControlAt;
 		if (s->Now < at) { if (at < *due) *due = at; return XRUDP_DONE; }
+	}
+	if (data) {
+		xrudp__session_put32(body, m->Id); xrudp__session_put64(body + 4, frame.Offset);
+		xrudp__transmit_copy(m->Tx, frame.Offset, body + 12, frame.Size);
+		if (!xrudp__session_append(plain, limit, &used, XRUDP_FRAME_STREAM, frame.Fin ? XRUDP_STREAM_FIN : 0, body, frame.Size + 12)) return XRUDP_IO_ERROR;
+	}
+	if (eliciting) {
+		xrudp__session_put32(body, cipher.ReceiveEpoch);
+		if (!xrudp__session_append(plain, limit, &used, XRUDP_FRAME_KEY_CONFIRM, 0, body, 4)) return XRUDP_IO_ERROR;
 	}
 	xrudp__sessionref* ref; xrudpresult result = xrudp__session_emit(s, plain, used, flags, packet, due, &size, NULL, NULL, &ref);
 	if (result == XRUDP_BACKPRESSURE) return XRUDP_DONE;
