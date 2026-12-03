@@ -681,6 +681,7 @@ def verify_same_id_qos2_will_restart(program, directory):
     mode = "restore-online-will"
     client = b"same-identifier"
     incoming, outgoing, will_topic = (b"same-id/in", b"same-id/out", b"same-id/will")
+    new_filter, unused_filter = b"same-id/new", b"same-id/unused"
     will_payload = b"old-owner"
     will_delay = 30
     will = b"\x05\x18" + will_delay.to_bytes(4, "big") + topic(will_topic) + topic(will_payload)
@@ -732,6 +733,16 @@ def verify_same_id_qos2_will_restart(program, directory):
                 owner = sockets.enter_context(persistent(address, client, False, True))
                 assert receive(owner) == (0x62, identifier)
                 assert sorted(row[0] for row in obligations(image)) == [3, 5]
+                before_conflict = image.read_bytes()
+                owner.sendall(frame(0x82, identifier + b"\0" + topic(new_filter) + b"\0" +
+                                    topic(unused_filter) + b"\0"))
+                reply = receive(owner)
+                assert reply == (0x90, identifier + b"\0\x91\x91"), ("restored QoS 2 SUBACK", reply)
+                owner.sendall(frame(0xa2, identifier + b"\0" + topic(outgoing) + topic(unused_filter)))
+                reply = receive(owner)
+                assert reply == (0xb0, identifier + b"\0\x91\x91"), ("restored QoS 2 UNSUBACK", reply)
+                barrier(owner)
+                assert image.read_bytes() == before_conflict, "conflicting filter requests changed the checkpoint"
                 owner.sendall(frame(0x70, identifier) + frame(0x3c, publication))
                 assert receive(owner) == (0x50, identifier)
                 owner.sendall(frame(0x62, identifier))
@@ -739,14 +750,20 @@ def verify_same_id_qos2_will_restart(program, directory):
                 barrier(owner)
                 barrier(observer)
                 assert obligations(image) == []
+                subscribe(owner, new_filter, int.from_bytes(identifier, "big"), 0)
 
     with broker(program, mode, image, crash=True) as address:
-        with persistent(address, client, False, True) as owner:
-            barrier(owner)
-            owner.sendall(frame(0x62, identifier))
-            assert receive(owner) == (0x70, identifier + b"\x92")
         observer, _ = connect(address, 5, b"same-id-observer")
         with observer:
+            with persistent(address, client, False, True) as owner:
+                barrier(owner)
+                owner.sendall(frame(0x62, identifier))
+                assert receive(owner) == (0x70, identifier + b"\x92")
+                for name in (outgoing, new_filter):
+                    delivery = topic(name) + b"\0after-restart"
+                    observer.sendall(frame(0x30, delivery) + PING)
+                    assert receive(observer) == PONG
+                    assert receive(owner) == (0x30, delivery)
             subscribe(observer, will_topic, 1, 0)
             barrier(observer)
 
@@ -780,6 +797,7 @@ def verify_same_id_qos2_will_restart(program, directory):
             barrier(observer)
 
     return {"restored_same_id_bidirectional_qos2": True,
+            "restored_qos2_filter_conflicts_preserve_checkpoint": True,
             "restored_will_cancelled_before_resume": True,
             "restored_clean_start_publishes_prior_will": True}
 

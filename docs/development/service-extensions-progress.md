@@ -44508,3 +44508,32 @@ endurance jobs between 2,043 and 2,520 awake seconds.
 Frozen sources, compiler receipts, raw matrix and examples, and
 independent replay are under
 F:/CodexTestData/service-extensions-dec03-recovery/xredis-windows-tls-auth-186fb094/.
+
+## 2026-12-03 MQTT rejects restored QoS 2 filter conflicts before durable edits
+
+The existing bidirectional QoS 2 and Will crash scenario now sends a
+two-filter SUBSCRIBE and UNSUBSCRIBE with the recovered incoming
+identifier. Each filter receives reason 0x91, and the persisted
+checkpoint stays byte identical. Both QoS 2 directions then complete.
+The same identifier can be used for a valid edit after PUBCOMP.
+Another process restart proves delivery on both the preserved filter
+and the newly committed filter.
+
+Windows x64 and Ubuntu x64 QEMU/WHPX each reproduced the incorrect
+SUBACK on the f57a241a MQTT single header and passed the final fixture
+with the 8d375cff MQTT header. The 82-field complete suite also passed
+on Ubuntu, and the targeted Ubuntu run passed ASan and UBSan.
+The first Windows complete suite passed 82 fields before a test
+ordering adjustment preserved the original post-disconnect Will
+check. The Windows replay of the final targeted fixture passed.
+Its complete replay stopped in the separate first-send-expiry test.
+The existing one-second message expired early enough that the fresh
+message received identifier 1. The isolated expiry retry reproduced
+that premise failure. The original rejection and both Windows logs
+are retained.
+
+Ordinary MQTT maturity passed and strict maturity remains open.
+Independent replay verified all eight continuous profiles between
+3,157 and 3,637 awake seconds during this stage. The frozen inputs,
+standalone binaries and case reports are under
+F:/CodexTestData/service-extensions-dec03-recovery/xmqtt-durable-filter-8d375cff/.
