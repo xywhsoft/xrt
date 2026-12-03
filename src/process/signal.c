@@ -10,6 +10,15 @@ xsignalstate __xrtSignalState;
 
 static xonce __xrtSignalOnce = XRT_ONCE_INIT;
 
+/* Protected by Lock. The admission gate stays closed through restoration and
+ * teardown; Stopping only tells the dispatcher to exit after restoration. */
+static enum {
+	XRT_SIGNAL_SHUTDOWN_OPEN,
+	XRT_SIGNAL_SHUTDOWN_DRAINING,
+	XRT_SIGNAL_SHUTDOWN_RETRY
+} __xrtSignalShutdownPhase;
+static uint64 __xrtSignalShutdownGeneration;
+
 
 
 /* 返回跨平台信号表中的槽下标。 */
@@ -292,21 +301,35 @@ static bool __xrtSignalRestoreUnusedLocked(int iSlot);
 
 
 
+/* Reject new watches and native disposition changes while shutdown owns
+ * them, or while a failed shutdown still needs to be retried. */
+static bool __xrtSignalAdmissionLocked(cstr sOperation)
+{
+	if ( __xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_OPEN ) {
+		return true;
+	}
+	__xrtSignalSetError(
+		XERR_STATE,
+		XSIGNAL_ERROR_STATE,
+		sOperation,
+		__xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_DRAINING ?
+			"signal shutdown is in progress" :
+			"signal shutdown must be retried"
+	);
+	return false;
+}
+
+
+
 /* 在持锁状态下惰性创建平台唤醒资源与唯一调度线程。 */
 static bool __xrtSignalStartLocked(void)
 {
+	if ( !__xrtSignalAdmissionLocked("start") ) {
+		return false;
+	}
 	if ( __xrtSignalState.Running &&
 		!__xrtSignalState.DispatchFailed ) {
 		return true;
-	}
-	if ( __xrtSignalState.Stopping ) {
-		__xrtSignalSetError(
-			XERR_STATE,
-			XSIGNAL_ERROR_STATE,
-			"start",
-			"signal dispatcher is stopping"
-		);
-		return false;
 	}
 	if ( __xrtSignalState.DispatchFailed ) {
 		__xrtSignalSetSystemError(
@@ -555,6 +578,9 @@ static int32 __xrtSignalDispatchThread(ptr pData)
 				bReport = true;
 				__xrtSignalState.DispatchFailed = true;
 				__xrtSignalState.DispatchSystemCode = iSystemCode;
+			}
+			if ( bReport &&
+				__xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_OPEN ) {
 				pRelease = __xrtSignalDetachLocked(XSIGNAL_NONE);
 				for ( uint32 i = 0; i < XRT_SIGNAL_SLOT_COUNT; i++ ) {
 					int iRestoreCode = 0;
@@ -850,7 +876,7 @@ XRT_API bool xrtSignalOff(xsignalwatch* pWatch)
 	while ( pWatch->CallbackActive && !bSelf ) {
 		(void)xrtCondWait(&__xrtSignalState.Idle, &__xrtSignalState.Lock);
 	}
-	if ( iSlot >= 0 ) {
+	if ( iSlot >= 0 && __xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_OPEN ) {
 		bResult = __xrtSignalRestoreUnusedLocked(iSlot);
 	}
 	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
@@ -936,16 +962,33 @@ static bool __xrtSignalSetMode(xsignal Code, xsignalslotmode Mode)
 	bool bResult;
 	int iSystemCode = 0;
 	int iSlot = __xrtSignalRequire(Code, true);
+	cstr sOperation = Mode == XRT_SIGNAL_SLOT_IGNORE ? "ignore" : "restore";
+	uint64 iGeneration;
 
 	if ( iSlot < 0 ) {
 		return false;
 	}
 	pSlot = &__xrtSignalState.Slots[iSlot];
 	(void)xrtMutexLock(&__xrtSignalState.Lock);
+	if ( !__xrtSignalAdmissionLocked(sOperation) ) {
+		(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+		return false;
+	}
+	iGeneration = __xrtSignalShutdownGeneration;
 	pRelease = __xrtSignalDetachLocked(Code);
 	bSelf = __xrtSignalIsDispatcherLocked();
 	while ( __xrtSignalHasCallbackLocked(Code) && !bSelf ) {
 		(void)xrtCondWait(&__xrtSignalState.Idle, &__xrtSignalState.Lock);
+	}
+	/* Shutdown may have taken admission, even completed and restarted,
+	 * while the callback wait released Lock. Do not alter the new state. */
+	if ( __xrtSignalShutdownPhase != XRT_SIGNAL_SHUTDOWN_OPEN ||
+		iGeneration != __xrtSignalShutdownGeneration ) {
+		(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+		__xrtSignalReleaseList(pRelease);
+		__xrtSignalSetError(XERR_STATE, XSIGNAL_ERROR_STATE, sOperation,
+			"signal disposition change interrupted by shutdown");
+		return false;
 	}
 	if ( Mode == XRT_SIGNAL_SLOT_DEFAULT ) {
 		bResult = __xrtSignalPlatformRestore((uint32)iSlot, &iSystemCode);
@@ -959,7 +1002,7 @@ static bool __xrtSignalSetMode(xsignal Code, xsignalslotmode Mode)
 	__xrtSignalReleaseList(pRelease);
 	if ( !bResult ) {
 		__xrtSignalSetSystemError(
-			Mode == XRT_SIGNAL_SLOT_IGNORE ? "ignore" : "restore",
+			sOperation,
 			iSystemCode,
 			Mode == XRT_SIGNAL_SLOT_IGNORE ?
 				"native signal ignore failed" :
@@ -1153,9 +1196,20 @@ XRT_API bool xrtSignalShutdown(void)
 		);
 		return false;
 	}
+	/* Other shutdown callers (including cleanup reentry) must not wait on
+	 * or take ownership from the caller already draining. */
+	if ( __xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_DRAINING ) {
+		(void)__xrtSignalAdmissionLocked("shutdown");
+		(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+		return false;
+	}
+	__xrtSignalShutdownPhase = XRT_SIGNAL_SHUTDOWN_DRAINING;
 	pRelease = __xrtSignalDetachLocked(XSIGNAL_NONE);
 	while ( __xrtSignalHasCallbackLocked(XSIGNAL_NONE) ) {
-		(void)xrtCondWait(&__xrtSignalState.Idle, &__xrtSignalState.Lock);
+		if ( xrtCondWait(&__xrtSignalState.Idle, &__xrtSignalState.Lock) != XWAIT_OK ) {
+			pFirst = xrtTakeError();
+			goto RetryLocked;
+		}
 	}
 	for ( uint32 i = 0; i < XRT_SIGNAL_SLOT_COUNT; i++ ) {
 		int iSystemCode = 0;
@@ -1184,13 +1238,7 @@ XRT_API bool xrtSignalShutdown(void)
 		}
 	}
 	if ( !bRestore ) {
-		(void)xrtMutexUnlock(&__xrtSignalState.Lock);
-		__xrtSignalReleaseList(pRelease);
-		if ( pFirst != NULL ) {
-			xrtSetError(pFirst);
-			xrtErrorFree(pFirst);
-		}
-		return false;
+		goto RetryLocked;
 	}
 	__xrtSignalState.Stopping = true;
 	pDispatcher = __xrtSignalState.Dispatcher;
@@ -1199,9 +1247,14 @@ XRT_API bool xrtSignalShutdown(void)
 	}
 	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
 	__xrtSignalReleaseList(pRelease);
+	pRelease = NULL;
 
 	if ( pDispatcher != NULL ) {
-		(void)xrtThreadWait(pDispatcher);
+		if ( xrtThreadWait(pDispatcher) != XWAIT_OK ) {
+			pFirst = xrtTakeError();
+			(void)xrtMutexLock(&__xrtSignalState.Lock);
+			goto RetryLocked;
+		}
 		xrtThreadDestroy(pDispatcher);
 	}
 	while ( xrtAtomic32Load(
@@ -1230,9 +1283,24 @@ XRT_API bool xrtSignalShutdown(void)
 			XMEMORY_ACQ_REL
 		);
 	}
+	++__xrtSignalShutdownGeneration;
+	__xrtSignalShutdownPhase = XRT_SIGNAL_SHUTDOWN_OPEN;
 	(void)xrtCondBroadcast(&__xrtSignalState.Idle);
 	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
 	return true;
+
+RetryLocked:
+	/* Keep native resources live and admission closed on failure. Let a
+	 * later shutdown retry restoration or join from the retained state. */
+	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+	__xrtSignalReleaseList(pRelease);
+	(void)xrtMutexLock(&__xrtSignalState.Lock);
+	__xrtSignalShutdownPhase = XRT_SIGNAL_SHUTDOWN_RETRY;
+	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+	if ( pFirst != NULL ) {
+		xrtSetErrorTake(pFirst);
+	}
+	return false;
 }
 
 #endif

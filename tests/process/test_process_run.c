@@ -215,6 +215,42 @@ int main(int argc, char** argv)
 
 	testProcessRunSelf(&Config, argv[0], "echo");
 	testRequire(xrtProcessRunOptionsInit(&Options), "run options init failed");
+	#if defined(XRT_FEATURE_MEMORY_DEBUG)
+		xmemdebugsnapshot Before, After;
+		xrtMemDebugSnapshot(&Before);
+	#endif
+	Options.Timeout = -2;
+	testRequire(!xrtProcessRun(&Config, &Options, &Result), "invalid run timeout accepted");
+	pError = xrtGetError();
+	testRequire(pError != NULL && xrtErrorKind(pError) == XERR_ARGUMENT &&
+		strcmp(xrtErrorDomain(pError), "xrt.wait") == 0, "invalid run timeout diagnosis");
+	testRequire(Result.Wait == XWAIT_ERROR && Result.Status.Kind == XPROCESS_EXIT_NONE &&
+		Result.Stdout == NULL && Result.Stderr == NULL, "invalid run timeout published a result");
+	xrtClearError();
+	Options.Timeout = XRT_WAIT_FOREVER;
+	Options.StopGrace = -1;
+	testRequire(!xrtProcessRun(&Config, &Options, &Result), "negative run stop grace accepted");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
+		xrtErrorCode(xrtGetError()) == XPROCESS_ERROR_CONFIG, "invalid run stop grace diagnosis");
+	testRequire(Result.Wait == XWAIT_ERROR && Result.Status.Kind == XPROCESS_EXIT_NONE &&
+		Result.Stdout == NULL && Result.Stderr == NULL, "invalid run grace published a result");
+	xrtClearError();
+	testRequire(xrtProcessRunOptionsInit(&Options), "reset run options failed");
+	#if defined(XRT_FEATURE_MEMORY_DEBUG)
+		xrtMemDebugSnapshot(&After);
+		testRequire(Before.LiveCount == After.LiveCount && Before.LiveBytes == After.LiveBytes,
+			"bad run wait options leaked allocations");
+		testRequire(xrtMemDebugFailAfter(0), "arm run allocation fault failed");
+		testRequire(!xrtProcessRun(&Config, &Options, &Result) && xrtMemDebugFailTriggered() &&
+			xrtErrorKind(xrtGetError()) == XERR_MEMORY, "run setup allocation fault diagnosis");
+		xrtMemDebugFailClear();
+		xrtClearError();
+		testRequire(Result.Wait == XWAIT_ERROR && Result.Status.Kind == XPROCESS_EXIT_NONE &&
+			Result.Stdout == NULL && Result.Stderr == NULL, "failed run setup published a result");
+		xrtMemDebugSnapshot(&After);
+		testRequire(Before.LiveCount == After.LiveCount && Before.LiveBytes == After.LiveBytes,
+			"failed run setup leaked allocations");
+	#endif
 	Options.Input.Data = pInput;
 	Options.Input.Size = sizeof(pInput) - 1u;
 	testRequire(xrtProcessRun(&Config, &Options, &Result), "input run failed");

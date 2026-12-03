@@ -406,7 +406,8 @@ typedef bool (*xprocessoutputproc)(
 
 /*
 	Run 选项把等待控制、输入、捕获边界和流式观察集中在一个稳定结构中。
-	Timeout 为 XRT_WAIT_FOREVER 时不超时；Cancel 只借用到 Run 返回。
+	Timeout 为非负毫秒数或 XRT_WAIT_FOREVER；StopGrace 必须非负。
+	Cancel 只借用到 Run 返回。等待期限不包括后续分级停止和输出排空。
 */
 typedef struct xprocessrunoptions {
 	xbytesview Input;
@@ -514,7 +515,8 @@ typedef bool (*xprocesspipelineoutputproc)(
 
 
 
-/* Pipeline 选项独立表达首段输入、共享等待控制和逐流捕获边界。 */
+/* Pipeline 选项独立表达首段输入、共享等待控制和逐流捕获边界。
+ * Timeout 与 StopGrace 的取值和等待范围与 Run 相同。 */
 typedef struct xprocesspipelineoptions {
 	xbytesview Input;
 	int64 Timeout;

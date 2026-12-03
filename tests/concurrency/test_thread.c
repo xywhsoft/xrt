@@ -67,6 +67,26 @@ static int32 testThreadDetached(ptr pData)
 
 
 
+static void testThreadInvalidWait(xthread* pThread)
+{
+	const xerror* pError;
+
+	xrtClearError();
+	testRequire(xrtThreadWaitFor(pThread, -2) == XWAIT_ERROR,
+		"invalid thread timeout did not return an error");
+	pError = xrtGetError();
+	testRequire(pError != NULL && xrtErrorKind(pError) == XERR_ARGUMENT &&
+		strcmp(xrtErrorDomain(pError), "xrt.wait") == 0,
+		"invalid thread timeout diagnosis mismatch");
+	xrtClearError();
+	testRequire(__xrtThreadWaitUntil(pThread, NAN) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT,
+		"invalid absolute thread deadline was accepted");
+	xrtClearError();
+}
+
+
+
 /* 验证线程生命周期、超时、停止和多等待者契约。 */
 int main(void)
 {
@@ -101,7 +121,9 @@ int main(void)
 	testRequire(xrtThreadExitCode(pThread) == 0, "running thread returned an exit code");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "running exit code error mismatch");
 	xrtClearError();
+	testThreadInvalidWait(pThread);
 	testRequire(xrtThreadWaitFor(pThread, 0) == XWAIT_TIMEOUT, "zero timeout did not time out");
+	testRequire(xrtGetError() == NULL, "valid poll left an error");
 	iExpired = xrtTimer();
 	if ( iExpired != 0 ) {
 		iExpired--;
@@ -120,6 +142,9 @@ int main(void)
 	testRequire(xrtThreadWait(pThread) == XWAIT_OK, "repeated thread wait failed");
 	testRequire(xrtThreadExitCode(pThread) == 17, "thread exit code mismatch");
 	testRequire(xrtThreadState(pThread) == XTHREAD_FINISHED, "finished thread state mismatch");
+	testThreadInvalidWait(pThread);
+	testRequire(xrtThreadWaitFor(pThread, 0) == XWAIT_OK && xrtGetError() == NULL,
+		"finished thread did not win a valid poll");
 	testRequire(xrtThreadId(pThread) == iWorkerId, "current and object thread id mismatch");
 	xrtThreadDestroy(pThread);
 

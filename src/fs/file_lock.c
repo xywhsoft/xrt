@@ -2,8 +2,14 @@
 	#define _GNU_SOURCE
 #endif
 
-#if !defined(_WIN32) && !defined(_WIN64) && !defined(_POSIX_C_SOURCE)
-	#define _POSIX_C_SOURCE 200809L
+#if !defined(_WIN32) && !defined(_WIN64)
+	#if !defined(_POSIX_C_SOURCE)
+		#define _POSIX_C_SOURCE 200809L
+	#endif
+	/* 与 file.c 一致，在系统头之前选择大文件 ABI。 */
+	#if !defined(_FILE_OFFSET_BITS)
+		#define _FILE_OFFSET_BITS 64
+	#endif
 #endif
 
 #include "../internal/xrt_file.h"
@@ -60,6 +66,28 @@ static void __xrtFileLockBusy(cstr sOperation, int iCode)
 
 
 #if !defined(_WIN32) && !defined(_WIN64)
+/* 公共范围检查已防止求和溢出；这里防止窄 off_t 截断。 */
+static bool __xrtFileLockPosixRange(struct flock* pLock,
+	uint64 iOffset, uint64 iSize)
+{
+	/* 长度为零保留 fcntl 的从起点到 EOF 语义。 */
+	uint64 iLast = (iSize == 0u) ? iOffset : iOffset + (iSize - 1u);
+	off_t iNativeLast = (off_t)iLast;
+
+	pLock->l_start = (off_t)iOffset;
+	pLock->l_len = (off_t)iSize;
+	if ( (pLock->l_start < 0) || ((uint64)pLock->l_start != iOffset) ||
+		 (pLock->l_len < 0) || ((uint64)pLock->l_len != iSize) ||
+		 (iNativeLast < 0) || ((uint64)iNativeLast != iLast) ) {
+		__xrtFileError(XERR_RANGE, XFILE_ERROR_LOCK, "lock-range",
+			"the file lock range exceeds the native file offset range");
+		return false;
+	}
+	return true;
+}
+
+
+
 static bool __xrtFileLockPosix(intptr_t hFile, xfilelock Mode,
 	uint64 iOffset, uint64 iSize, int iCommand, bool bWait)
 {
@@ -69,8 +97,9 @@ static bool __xrtFileLockPosix(intptr_t hFile, xfilelock Mode,
 	memset(&Lock, 0, sizeof(Lock));
 	Lock.l_type = (Mode == XFILE_LOCK_SHARED) ? F_RDLCK : F_WRLCK;
 	Lock.l_whence = SEEK_SET;
-	Lock.l_start = (off_t)iOffset;
-	Lock.l_len = (off_t)iSize;
+	if ( !__xrtFileLockPosixRange(&Lock, iOffset, iSize) ) {
+		return false;
+	}
 	do {
 		iResult = fcntl((int)hFile, iCommand, &Lock);
 	} while ( bWait && (iResult != 0) && (errno == EINTR) );
@@ -191,8 +220,9 @@ XRT_API bool xrtFileUnlockRange(xfile File,
 			memset(&Lock, 0, sizeof(Lock));
 			Lock.l_type = F_UNLCK;
 			Lock.l_whence = SEEK_SET;
-			Lock.l_start = (off_t)iOffset;
-			Lock.l_len = (off_t)iSize;
+			if ( !__xrtFileLockPosixRange(&Lock, iOffset, iSize) ) {
+				return false;
+			}
 			do {
 				iResult = fcntl((int)hFile, F_SETLK, &Lock);
 			} while ( (iResult != 0) && (errno == EINTR) );

@@ -244,7 +244,12 @@ XRT_API xwaitresult __xrtEventWaitUntil(xevent* pEvent, double iDeadline)
 					struct timespec tDeadline;
 
 					double Now = xrtTimer();
-					if ( !isfinite(Now) || Now >= iDeadline ) {
+					if ( !isfinite(Now) ) {
+						/* Keep the clock diagnostic from xrtTimer(). */
+						(void)pthread_mutex_unlock(&pImpl->Lock);
+						return XWAIT_ERROR;
+					}
+					if ( Now >= iDeadline ) {
 						(void)pthread_mutex_unlock(&pImpl->Lock);
 						return XWAIT_TIMEOUT;
 					}

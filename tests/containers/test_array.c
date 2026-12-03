@@ -362,6 +362,21 @@ static void testArrayResize(void)
 	testRequire(!xrtArrayReserve(&tArray, SIZE_MAX), "overflow reserve should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_RANGE, "overflow reserve error mismatch");
 	testRequire((tArray.Count == 2) && (tArray.Capacity == 2), "overflow changed array state");
+	xrtClearError();
+	testRequire(!xrtArrayAppend(&tArray, NULL, SIZE_MAX) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT,
+		"null append source should fail before copy-size overflow");
+	xrtClearError();
+	testRequire(!xrtArrayInsert(&tArray, 1u, NULL, SIZE_MAX) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT,
+		"null insert source should fail before copy-size overflow");
+	xrtClearError();
+	testRequire(!xrtArrayInsert(&tArray, 1u, &iValue, SIZE_MAX) &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE,
+		"insert copy-size overflow should still fail");
+	xrtClearError();
+	testRequire((tArray.Count == 2) && (tArray.Capacity == 2),
+		"invalid copy changed array state");
 	xrtArrayUnit(&tArray);
 }
 

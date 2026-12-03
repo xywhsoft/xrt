@@ -15,7 +15,7 @@
 struct xlinereader {
 	xreader* Reader;
 	xbuffer Buffer;
-	size_t Offset;
+	size_t Offset; /* 未消费区间为 [Offset, Buffer.Size)。 */
 	size_t MaxLine;
 	bool Own;
 	bool SourceEnd;
@@ -85,31 +85,6 @@ static xlinereader* __xrtLineReaderCreate(
 
 
 
-/* 下一次迭代开始时丢弃上一条借用视图之前的字节。 */
-static void __xrtLineReaderCompact(xlinereader* pLines)
-{
-	size_t iRemain;
-
-	if ( pLines->Offset == 0u ) {
-		return;
-	}
-	if ( pLines->Offset >= pLines->Buffer.Size ) {
-		xrtBufferClear(&pLines->Buffer);
-		pLines->Offset = 0u;
-		return;
-	}
-	iRemain = pLines->Buffer.Size - pLines->Offset;
-	memmove(
-		pLines->Buffer.Data,
-		pLines->Buffer.Data + pLines->Offset,
-		iRemain
-	);
-	pLines->Buffer.Size = iRemain;
-	pLines->Offset = 0u;
-}
-
-
-
 /* 设置超限错误并把不可恢复的流式迭代标记为失败。 */
 static xlinenext __xrtLineReaderLimit(xlinereader* pLines)
 {
@@ -132,17 +107,17 @@ static xlinenext __xrtLineReaderPublishLf(
 	xlineview* pLine
 )
 {
-	size_t iSize = iLf;
+	size_t iSize = iLf - pLines->Offset;
 	xlineend End = XLINE_END_LF;
 
-	if ( (iSize != 0u) && (pLines->Buffer.Data[iSize - 1u] == '\r') ) {
+	if ( (iSize != 0u) && (pLines->Buffer.Data[iLf - 1u] == '\r') ) {
 		iSize--;
 		End = XLINE_END_CRLF;
 	}
 	if ( iSize > pLines->MaxLine ) {
 		return __xrtLineReaderLimit(pLines);
 	}
-	pLine->Text.Data = (cstr)pLines->Buffer.Data;
+	pLine->Text.Data = (cstr)(pLines->Buffer.Data + pLines->Offset);
 	pLine->Text.Size = iSize;
 	pLine->End = End;
 	pLines->Offset = iLf + 1u;
@@ -204,7 +179,8 @@ XRT_API xlinenext xrtLineReaderNext(
 )
 {
 	const void* pFound;
-	size_t iCapacity;
+	size_t iRemain;
+	size_t iScan;
 	size_t iRead;
 	size_t iRequest;
 
@@ -215,51 +191,63 @@ XRT_API xlinenext xrtLineReaderNext(
 		__xrtErrorSetInvalidState();
 		return XLINE_NEXT_ERROR;
 	}
-	__xrtLineReaderCompact(pLines);
+	if ( pLines->Offset == pLines->Buffer.Size ) {
+		pLines->Buffer.Size = 0u;
+		pLines->Offset = 0u;
+	}
+	iScan = pLines->Offset;
 
 	for ( ;; ) {
-		/* 优先从已经缓冲的字节发布完整行。 */
-		pFound = pLines->Buffer.Size != 0u ?
-			memchr(pLines->Buffer.Data, '\n', pLines->Buffer.Size) : NULL;
+		/* 优先扫描缓冲数据；补读后跳过已经检查过的前缀。 */
+		pFound = iScan < pLines->Buffer.Size ?
+			memchr(pLines->Buffer.Data + iScan, '\n',
+				pLines->Buffer.Size - iScan) : NULL;
 		if ( pFound != NULL ) {
 			return __xrtLineReaderPublishLf(
 				pLines,
-				(size_t)((cbytes)pFound - pLines->Buffer.Data),
+				iScan + (size_t)((cbytes)pFound - (pLines->Buffer.Data + iScan)),
 				pLine
 			);
 		}
 
+		iRemain = pLines->Buffer.Size - pLines->Offset;
 		/* 输入结束时，剩余字节构成唯一一条无终止符末行。 */
 		if ( pLines->SourceEnd ) {
-			if ( pLines->Buffer.Size == 0u ) {
+			if ( iRemain == 0u ) {
 				return XLINE_NEXT_END;
 			}
-			if ( pLines->Buffer.Size > pLines->MaxLine ) {
+			if ( iRemain > pLines->MaxLine ) {
 				return __xrtLineReaderLimit(pLines);
 			}
-			pLine->Text.Data = (cstr)pLines->Buffer.Data;
-			pLine->Text.Size = pLines->Buffer.Size;
+			pLine->Text.Data = (cstr)(pLines->Buffer.Data + pLines->Offset);
+			pLine->Text.Size = iRemain;
 			pLine->End = XLINE_END_NONE;
 			pLines->Offset = pLines->Buffer.Size;
 			return XLINE_NEXT_LINE;
 		}
 
 		/* 只有内容上限后的单个 CR 仍可能与下一字节组成合法 CRLF。 */
-		if ( (pLines->Buffer.Size > pLines->MaxLine) &&
-			 ((pLines->Buffer.Size != (pLines->MaxLine + 1u)) ||
+		if ( (iRemain > pLines->MaxLine) &&
+			 ((iRemain != (pLines->MaxLine + 1u)) ||
 			  (pLines->Buffer.Data[pLines->Buffer.Size - 1u] != '\r')) ) {
 			return __xrtLineReaderLimit(pLines);
 		}
 
-		/* 扩容成功后再消费底层输入，避免 OOM 丢失尚未缓冲的字节。 */
-		iCapacity = pLines->MaxLine + 2u;
-		iRequest = iCapacity - pLines->Buffer.Size;
+		/* 此处至多剩余 MaxLine+1 字节，按未消费长度限制补读。 */
+		iRequest = pLines->MaxLine + 2u - iRemain;
 		if ( iRequest > XRT_IO_LINE_READ_CHUNK ) {
 			iRequest = XRT_IO_LINE_READ_CHUNK;
 		}
-		if ( iRequest == 0u ) {
-			return __xrtLineReaderLimit(pLines);
+		/* 仅在补读且尾部空间不足时回收已消费的前缀。 */
+		if ( (pLines->Offset != 0u) &&
+			 (iRequest > (pLines->Buffer.Capacity - pLines->Buffer.Size)) ) {
+			memmove(pLines->Buffer.Data,
+				pLines->Buffer.Data + pLines->Offset, iRemain);
+			pLines->Buffer.Size = iRemain;
+			pLines->Offset = 0u;
 		}
+		iScan = pLines->Buffer.Size;
+		/* 扩容成功后再消费底层输入，避免 OOM 丢失尚未缓冲的字节。 */
 		if ( !xrtBufferReserve(
 			&pLines->Buffer,
 			pLines->Buffer.Size + iRequest

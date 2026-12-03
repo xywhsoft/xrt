@@ -1540,9 +1540,10 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 	xnetportevent* pEvents, size_t iCapacity,
 	double iDeadline, size_t* pCount)
 {
+	if ( !__xrtWaitValid(iDeadline) ) {
+		return XNET_RESULT_ERROR;
+	}
 	if ( pCount != NULL ) {
-    if ( !__xrtWaitValid(iDeadline) ) { return XNET_RESULT_ERROR; }
-
 		*pCount = 0;
 	}
 	if ( (pPort == NULL) || (pPort->Driver == NULL) ||
@@ -1561,7 +1562,6 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 	}
 
 	for ( ;; ) {
-		xnetresult Result;
 		size_t iCount = 0;
 		size_t iPosts = 0;
 		size_t iReady = 0;
@@ -1588,8 +1588,11 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 		}
 		iTimeout = ((iCount != 0) || bBackendFirst) ?
 			0 : __xrtWaitRemaining(iDeadline);
+		if ( iTimeout < XRT_WAIT_FOREVER ) {
+			return XNET_RESULT_ERROR;
+		}
 		if ( iCount < iCapacity ) {
-			Result = pPort->Driver->Wait(pPort,
+			xnetresult Result = pPort->Driver->Wait(pPort,
 				pEvents + iCount, iCapacity - iCount,
 				iTimeout, &iReady);
 			if ( Result == XNET_RESULT_ERROR ) {
@@ -1601,8 +1604,6 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 				return Result;
 			}
 			iCount += iReady;
-		} else {
-			Result = XNET_RESULT_OK;
 		}
 		if ( iCount < iCapacity ) {
 			if ( !__xrtNetPortDrainPosts(
@@ -1625,9 +1626,17 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 			*pCount = iCount;
 			return XNET_RESULT_OK;
 		}
-		if ( (Result == XNET_RESULT_TIMEOUT) ||
-			__xrtWaitExpired(iDeadline) ) {
-			return XNET_RESULT_TIMEOUT;
+		/* An empty native wait can end at a backend-specific interval limit.
+		 * Only the original monotonic deadline ends the caller's wait. */
+		if ( iDeadline != INFINITY ) {
+			double Now = xrtTimer();
+
+			if ( !isfinite(Now) ) {
+				return XNET_RESULT_ERROR;
+			}
+			if ( Now >= iDeadline ) {
+				return XNET_RESULT_TIMEOUT;
+			}
 		}
 	}
 }
@@ -1639,6 +1648,11 @@ XRT_API xnetresult xrtNetPortWait(xnetport* pPort,
 	xnetportevent* pEvents, size_t iCapacity,
 	int64 iTimeout, size_t* pCount)
 {
-    return __xrtNetPortWait(pPort, pEvents, iCapacity, __xrtWaitAfter(iTimeout), pCount);
+	double iDeadline = __xrtWaitAfter(iTimeout);
+
+	if ( isnan(iDeadline) ) {
+		return XNET_RESULT_ERROR;
+	}
+	return __xrtNetPortWait(pPort, pEvents, iCapacity, iDeadline, pCount);
 }
 #endif

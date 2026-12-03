@@ -6670,9 +6670,7 @@
 				"src/internal/xrt_wait.h",
 				"include/xrt/detail/wait.h"
 			],
-			"sources": [
-				"src/concurrency/wait.c"
-			],
+			"sources": [],
 			"tests": [
 				"tests/concurrency/test_wait.c"
 			],
@@ -11840,11 +11838,7 @@
 				"tests/single/test_single_file.c"
 			],
 			"examples": [
-				"examples/file/basic/main.c",
-				"examples/file/io_tour/main.c",
-				"examples/file/dir_tour/main.c",
-				"examples/file/link_tour/main.c",
-				"examples/file/root_tour/main.c"
+				"examples/file/basic/main.c"
 			],
 			"benchmarks": [
 				"dev/bench/bench_common.h",
@@ -12159,6 +12153,27 @@
 			],
 			"examples": [
 				"examples/file/whole/main.c"
+			],
+			"docs": [
+				"docs/api/file.md"
+			]
+		},
+		{
+			"name": "file_io_tour_example",
+			"state": "implemented",
+			"feature": null,
+			"depends": [
+				"file_whole",
+				"file_lock",
+				"file_map"
+			],
+			"public_headers": [],
+			"internal_headers": [],
+			"sources": [],
+			"tests": [],
+			"single_tests": [],
+			"examples": [
+				"examples/file/io_tour/main.c"
 			],
 			"docs": [
 				"docs/api/file.md"
@@ -12827,6 +12842,26 @@
 			]
 		},
 		{
+			"name": "file_link_tour_example",
+			"state": "implemented",
+			"feature": null,
+			"depends": [
+				"file_link",
+				"file_whole"
+			],
+			"public_headers": [],
+			"internal_headers": [],
+			"sources": [],
+			"tests": [],
+			"single_tests": [],
+			"examples": [
+				"examples/file/link_tour/main.c"
+			],
+			"docs": [
+				"docs/api/file.md"
+			]
+		},
+		{
 			"name": "file_root",
 			"state": "implemented",
 			"feature": "XRT_FEATURE_FILE_ROOT",
@@ -12856,6 +12891,26 @@
 			],
 			"examples": [
 				"examples/file/root/main.c"
+			],
+			"docs": [
+				"docs/api/file.md"
+			]
+		},
+		{
+			"name": "file_root_tour_example",
+			"state": "implemented",
+			"feature": null,
+			"depends": [
+				"file_root",
+				"file_whole"
+			],
+			"public_headers": [],
+			"internal_headers": [],
+			"sources": [],
+			"tests": [],
+			"single_tests": [],
+			"examples": [
+				"examples/file/root_tour/main.c"
 			],
 			"docs": [
 				"docs/api/file.md"
@@ -12906,7 +12961,8 @@
 				"tests/single/test_single_file_tree.c"
 			],
 			"examples": [
-				"examples/file/tree/main.c"
+				"examples/file/tree/main.c",
+				"examples/file/dir_tour/main.c"
 			],
 			"docs": [
 				"docs/api/file.md"

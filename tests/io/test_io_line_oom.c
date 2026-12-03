@@ -2,6 +2,43 @@
 
 
 
+/* 验证已有缓冲前缀后扩容失败不继续消费底层输入。 */
+static void testLineRefillOom(void)
+{
+	uint8 Data[8192u];
+	xreader* pReader;
+	xlinereader* pLines;
+	xlineview Line;
+	xlineview Saved;
+	uint64 iBefore;
+	uint64 iAfter;
+
+	memset(Data, 'a', sizeof(Data));
+	Data[2] = '\n';
+	pReader = xrtReaderFromMemory((xbytesview){ Data, sizeof(Data) });
+	pLines = xrtLineReaderCreate(pReader, sizeof(Data));
+	testRequire(pLines != NULL &&
+		xrtLineReaderNext(pLines, &Line) == XLINE_NEXT_LINE &&
+		xrtReaderTell(pReader, &iBefore) && iBefore == 4096u,
+		"Line Reader refill OOM setup failed");
+	Line.Text = XRT_STR_LITERAL("unchanged");
+	Line.End = XLINE_END_NONE;
+	Saved = Line;
+	testRequire(xrtMemDebugFailAfter(0u), "Line Reader refill failure setup failed");
+	testRequire(xrtLineReaderNext(pLines, &Line) == XLINE_NEXT_ERROR &&
+		xrtMemDebugFailTriggered() && xrtErrorKind(xrtGetError()) == XERR_MEMORY &&
+		memcmp(&Line, &Saved, sizeof(Line)) == 0,
+		"Line Reader refill OOM published output");
+	xrtMemDebugFailClear();
+	xrtClearError();
+	testRequire(xrtReaderTell(pReader, &iAfter) && iAfter == iBefore,
+		"Line Reader refill OOM advanced the underlying reader");
+	testRequire(xrtLineReaderDestroy(pLines) && xrtReaderDestroy(pReader),
+		"Line Reader refill OOM cleanup failed");
+}
+
+
+
 /* 验证构造和首次动态缓冲扩展的 OOM 所有权契约。 */
 int main(void)
 {
@@ -62,6 +99,7 @@ int main(void)
 	xrtClearError();
 	xrtLineReaderDestroy(pLines);
 
+	testLineRefillOom();
 	testMemoryDebugDrain("IO Line Reader OOM test leaked memory");
 	printf("[PASS] IO line reader OOM\n");
 	return 0;

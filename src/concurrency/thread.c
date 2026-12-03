@@ -162,12 +162,10 @@ static void __xrtThreadCurrentSet(xthread* pThread)
 
 #if !defined(_WIN32) && !defined(_WIN64)
 /* 把 XRT 截止时间转换为线程条件变量实际使用的绝对时钟。 */
-static bool __xrtThreadDeadlineTime(const xthread* pThread, double iDeadline, struct timespec* pTime)
+static bool __xrtThreadDeadlineTime(const xthread* pThread, int64 Remaining, struct timespec* pTime)
 {
-    int64 Remaining = __xrtWaitRemaining(iDeadline);
     int64 Seconds, Nanoseconds;
     time_t NativeSeconds;
-    if ( Remaining < 0 ) { return false; }
     if ( clock_gettime(pThread->ConditionMonotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, pTime) != 0 ) {
         __xrtThreadSetSystemError("timer", errno, "condition clock is unavailable"); return false;
     }
@@ -345,12 +343,13 @@ static xwaitresult __xrtThreadWaitDeadline(xthread* pThread, double iDeadline)
 			iResult = pthread_cond_wait(&pThread->Condition, &pThread->Lock);
 		} else {
 			struct timespec tDeadline;
+			int64 iRemaining = __xrtWaitRemaining(iDeadline);
 
-			if ( __xrtWaitExpired(iDeadline) ) {
+			if ( iRemaining <= 0 ) {
 				(void)pthread_mutex_unlock(&pThread->Lock);
-				return XWAIT_TIMEOUT;
+				return iRemaining == 0 ? XWAIT_TIMEOUT : XWAIT_ERROR;
 			}
-			if ( !__xrtThreadDeadlineTime(pThread, iDeadline, &tDeadline) ) {
+			if ( !__xrtThreadDeadlineTime(pThread, iRemaining, &tDeadline) ) {
 				(void)pthread_mutex_unlock(&pThread->Lock);
 				return XWAIT_ERROR;
 			}
@@ -531,7 +530,11 @@ XRT_API xwaitresult xrtThreadWait(xthread* pThread)
 /* 在相对毫秒数内等待线程完成。 */
 XRT_API xwaitresult xrtThreadWaitFor(xthread* pThread, int64 iTimeout)
 {
-	return __xrtThreadWaitUntil(pThread, __xrtWaitAfter(iTimeout));
+	double iDeadline = __xrtWaitAfter(iTimeout);
+
+	/* Conversion already reported an invalid timeout or a clock failure. */
+	return isnan(iDeadline) ? XWAIT_ERROR :
+		__xrtThreadWaitUntil(pThread, iDeadline);
 }
 
 
@@ -539,9 +542,10 @@ XRT_API xwaitresult xrtThreadWaitFor(xthread* pThread, int64 iTimeout)
 /* 等待线程完成到指定截止时间。 */
 XRT_API xwaitresult __xrtThreadWaitUntil(xthread* pThread, double iDeadline)
 {
+	if ( !__xrtWaitValid(iDeadline) ) {
+		return XWAIT_ERROR;
+	}
 	if ( pThread == NULL ) {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
-
 		__xrtErrorSetInvalidArgument();
 		return XWAIT_ERROR;
 	}

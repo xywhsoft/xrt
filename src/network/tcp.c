@@ -4280,6 +4280,24 @@ xnetresult __xrtNetStreamSendBufferAccepted(xnetstream* stream, xnetbuf* buffer)
 
 #if defined(XRT_FEATURE_NET_TCP_FILE)
 
+/* Match the dispatch choice: completion requires the probed capability;
+ * supported readiness platforms use their own sendfile path. */
+static bool __xrtNetStreamCanSendFile(const xnetstream* pStream)
+{
+	uint32 iCapabilities = xrtNetPortCapabilities(pStream->Worker->Port);
+
+	if ( (iCapabilities & XNET_PORT_CAP_COMPLETION) != 0 ) {
+		return (iCapabilities & XNET_PORT_CAP_SEND_FILE) != 0;
+	}
+	#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+		return (iCapabilities & XNET_PORT_CAP_READINESS) != 0;
+	#else
+		return false;
+	#endif
+}
+
+
+
 /* 有界受理文件区间并按现有发送队列顺序执行内核文件发送。 */
 XRT_API xnetresult xrtNetStreamSendFile(
 	xnetstream* pStream,
@@ -4300,17 +4318,16 @@ XRT_API xnetresult xrtNetStreamSendFile(
 	if ( iSize == 0 ) {
 		return XNET_RESULT_OK;
 	}
-	#if defined(_WIN32) || defined(_WIN64)
-		/* Readiness sockets have no Windows nonblocking kernel-file path.
-		 * Reject before reserving/duplicating/enqueuing anything; discovering
-		 * this in the Worker would turn a capability error into stream abort. */
-		if ( (xrtNetPortCapabilities(pStream->Worker->Port) &
-			  XNET_PORT_CAP_SEND_FILE) == 0 ) {
-			__xrtNetStreamSetError(XERR_UNSUPPORTED, XNET_ERROR_STREAM_WRITE,
-				"send-stream-file", "selected backend has no kernel file send path");
-			return XNET_RESULT_ERROR;
-		}
-	#endif
+	if ( !__xrtNetStreamBeginSend(pStream) ) {
+		return XNET_RESULT_CLOSED;
+	}
+	/* Inspect the live port before reserving bytes, duplicating or enqueuing. */
+	if ( !__xrtNetStreamCanSendFile(pStream) ) {
+		__xrtNetStreamEndSend(pStream);
+		__xrtNetStreamSetError(XERR_UNSUPPORTED, XNET_ERROR_STREAM_WRITE,
+			"send-stream-file", "selected backend has no kernel file send path");
+		return XNET_RESULT_ERROR;
+	}
 	if ( (iOffset > UINT64_MAX - (uint64)iSize) ||
 		!xrtFileSize(File, &iFileSize) ||
 		(iOffset > iFileSize) || ((uint64)iSize > (iFileSize - iOffset)) ) {
@@ -4322,10 +4339,8 @@ XRT_API xnetresult xrtNetStreamSendFile(
 				"file send range exceeds the current file size"
 			);
 		}
+		__xrtNetStreamEndSend(pStream);
 		return XNET_RESULT_ERROR;
-	}
-	if ( !__xrtNetStreamBeginSend(pStream) ) {
-		return XNET_RESULT_CLOSED;
 	}
 	if ( !__xrtNetStreamReserveSend(pStream, iSize) ) {
 		__xrtNetStreamEndSend(pStream);

@@ -26,19 +26,6 @@ static inline void __xrtWsUpgradeFieldRead(
 
 
 
-/* 按大小写敏感规则比较协议文本。 */
-static inline bool __xrtWsUpgradeTextEqual(
-	xstrview Left,
-	xstrview Right
-)
-{
-	return (Left.Size == Right.Size) &&
-		((Left.Size == 0) ||
-		 (memcmp(Left.Data, Right.Data, Left.Size) == 0));
-}
-
-
-
 #if defined(XRT_FEATURE_WEBSOCKET_UPGRADE_DEFLATE)
 
 /* 服务端从重复扩展字段中协商唯一的 permessage-deflate。 */

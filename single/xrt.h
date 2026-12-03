@@ -25907,6 +25907,10 @@ XRT_EXTERN_C_END
 	#error "XRT TCP support requires network engine support"
 #endif
 
+#if defined(XRT_FEATURE_NET_TCP_WRITE_PROGRESS) && !defined(XRT_FEATURE_NET_TCP)
+	#error "XRT_DEPENDENCY:XRT_FEATURE_NET_TCP_WRITE_PROGRESS:XRT_FEATURE_NET_TCP"
+#endif
+
 #if defined(XRT_FEATURE_NET_TCP_RETIRE) && \
 	(!defined(XRT_FEATURE_NET_TCP) || !defined(XRT_FEATURE_COND))
 	#error "XRT TCP retirement waiting requires TCP and condition variables"
@@ -32854,6 +32858,10 @@ XRT_EXTERN_C_END
 
 
 
+#if defined(XRT_FEATURE_TLS_STREAM_RETIRE) && !defined(XRT_FEATURE_TLS_STREAM)
+	#error "XRT_DEPENDENCY:XRT_FEATURE_TLS_STREAM_RETIRE:XRT_FEATURE_TLS_STREAM"
+#endif
+
 #if defined(XRT_FEATURE_TLS_STREAM_EVENT_EXCHANGE) && !defined(XRT_FEATURE_TLS_STREAM)
 	#error "TLS event exchange requires TLS Stream"
 #endif
@@ -33816,6 +33824,10 @@ XRT_EXTERN_C_END
 #ifndef XRT_WEBSOCKET_STREAM_H
 #define XRT_WEBSOCKET_STREAM_H
 
+
+#if defined(XRT_FEATURE_WEBSOCKET_STREAM_WRITE_PROGRESS) && !defined(XRT_FEATURE_WEBSOCKET_STREAM)
+	#error "XRT_DEPENDENCY:XRT_FEATURE_WEBSOCKET_STREAM_WRITE_PROGRESS:XRT_FEATURE_WEBSOCKET_STREAM"
+#endif
 
 #if defined(XRT_FEATURE_WEBSOCKET_STREAM_TLS)
 #endif
@@ -43817,7 +43829,8 @@ typedef bool (*xprocessoutputproc)(
 
 /*
 	Run 选项把等待控制、输入、捕获边界和流式观察集中在一个稳定结构中。
-	Timeout 为 XRT_WAIT_FOREVER 时不超时；Cancel 只借用到 Run 返回。
+	Timeout 为非负毫秒数或 XRT_WAIT_FOREVER；StopGrace 必须非负。
+	Cancel 只借用到 Run 返回。等待期限不包括后续分级停止和输出排空。
 */
 typedef struct xprocessrunoptions {
 	xbytesview Input;
@@ -43925,7 +43938,8 @@ typedef bool (*xprocesspipelineoutputproc)(
 
 
 
-/* Pipeline 选项独立表达首段输入、共享等待控制和逐流捕获边界。 */
+/* Pipeline 选项独立表达首段输入、共享等待控制和逐流捕获边界。
+ * Timeout 与 StopGrace 的取值和等待范围与 Run 相同。 */
 typedef struct xprocesspipelineoptions {
 	xbytesview Input;
 	int64 Timeout;
@@ -61737,19 +61751,6 @@ static inline void __xrtWsUpgradeFieldRead(
 
 
 
-/* 按大小写敏感规则比较协议文本。 */
-static inline bool __xrtWsUpgradeTextEqual(
-	xstrview Left,
-	xstrview Right
-)
-{
-	return (Left.Size == Right.Size) &&
-		((Left.Size == 0) ||
-		 (memcmp(Left.Data, Right.Data, Left.Size) == 0));
-}
-
-
-
 #if defined(XRT_FEATURE_WEBSOCKET_UPGRADE_DEFLATE)
 
 /* 服务端从重复扩展字段中协商唯一的 permessage-deflate。 */
@@ -66027,6 +66028,43 @@ void __xrtProcessErrorSet(
 	cstr sMessage,
 	int iSystemCode
 );
+
+
+
+#if defined(XRT_FEATURE_PROCESS_RUN)
+/* Validate before consulting cancellation or acquiring any resources. */
+static inline bool __xrtProcessRunValidateWait(int64 iTimeout, int64 iGrace, cstr sOp)
+{
+	if ( iTimeout < XRT_WAIT_FOREVER ) {
+		__xrtWaitInvalid();
+		return false;
+	}
+	if ( iGrace < 0 ) {
+		__xrtProcessErrorSet(XERR_ARGUMENT, XPROCESS_ERROR_CONFIG, sOp,
+			"process stop grace must be nonnegative", 0);
+		return false;
+	}
+	return true;
+}
+
+/* Use one monotonic sample for both the deadline and the reported duration. */
+static inline bool __xrtProcessRunDeadline(int64 iTimeout, double* pStart, double* pLimit)
+{
+	*pStart = xrtTimer();
+	if ( !isfinite(*pStart) ) {
+		return false; /* Preserve xrtTimer's error. */
+	}
+	if ( iTimeout == XRT_WAIT_FOREVER ) {
+		*pLimit = INFINITY;
+	} else if ( iTimeout == 0 ) {
+		*pLimit = *pStart;
+	} else {
+		double iSeconds = (double)(iTimeout / 1000) + (double)(iTimeout % 1000) * 0.001;
+		*pLimit = nextafter(*pStart + iSeconds, INFINITY);
+	}
+	return true;
+}
+#endif
 
 
 
@@ -78872,15 +78910,6 @@ XRT_API bool xrtISOWeek(xtime iTime, int64* pWeekYear, int* pWeek, int* pWeekday
 
 
 /* ========================================================================== */
-/* source: src/concurrency/wait.c */
-/* ========================================================================== */
-
-#if defined(XRT_FEATURE_WAIT)
-
-#endif
-
-
-/* ========================================================================== */
 /* source: src/concurrency/sync.c */
 /* ========================================================================== */
 
@@ -80777,9 +80806,10 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 	xnetportevent* pEvents, size_t iCapacity,
 	double iDeadline, size_t* pCount)
 {
+	if ( !__xrtWaitValid(iDeadline) ) {
+		return XNET_RESULT_ERROR;
+	}
 	if ( pCount != NULL ) {
-    if ( !__xrtWaitValid(iDeadline) ) { return XNET_RESULT_ERROR; }
-
 		*pCount = 0;
 	}
 	if ( (pPort == NULL) || (pPort->Driver == NULL) ||
@@ -80798,7 +80828,6 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 	}
 
 	for ( ;; ) {
-		xnetresult Result;
 		size_t iCount = 0;
 		size_t iPosts = 0;
 		size_t iReady = 0;
@@ -80825,8 +80854,11 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 		}
 		iTimeout = ((iCount != 0) || bBackendFirst) ?
 			0 : __xrtWaitRemaining(iDeadline);
+		if ( iTimeout < XRT_WAIT_FOREVER ) {
+			return XNET_RESULT_ERROR;
+		}
 		if ( iCount < iCapacity ) {
-			Result = pPort->Driver->Wait(pPort,
+			xnetresult Result = pPort->Driver->Wait(pPort,
 				pEvents + iCount, iCapacity - iCount,
 				iTimeout, &iReady);
 			if ( Result == XNET_RESULT_ERROR ) {
@@ -80838,8 +80870,6 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 				return Result;
 			}
 			iCount += iReady;
-		} else {
-			Result = XNET_RESULT_OK;
 		}
 		if ( iCount < iCapacity ) {
 			if ( !__xrtNetPortDrainPosts(
@@ -80862,9 +80892,17 @@ XRT_API xnetresult __xrtNetPortWait(xnetport* pPort,
 			*pCount = iCount;
 			return XNET_RESULT_OK;
 		}
-		if ( (Result == XNET_RESULT_TIMEOUT) ||
-			__xrtWaitExpired(iDeadline) ) {
-			return XNET_RESULT_TIMEOUT;
+		/* An empty native wait can end at a backend-specific interval limit.
+		 * Only the original monotonic deadline ends the caller's wait. */
+		if ( iDeadline != INFINITY ) {
+			double Now = xrtTimer();
+
+			if ( !isfinite(Now) ) {
+				return XNET_RESULT_ERROR;
+			}
+			if ( Now >= iDeadline ) {
+				return XNET_RESULT_TIMEOUT;
+			}
 		}
 	}
 }
@@ -80876,7 +80914,12 @@ XRT_API xnetresult xrtNetPortWait(xnetport* pPort,
 	xnetportevent* pEvents, size_t iCapacity,
 	int64 iTimeout, size_t* pCount)
 {
-    return __xrtNetPortWait(pPort, pEvents, iCapacity, __xrtWaitAfter(iTimeout), pCount);
+	double iDeadline = __xrtWaitAfter(iTimeout);
+
+	if ( isnan(iDeadline) ) {
+		return XNET_RESULT_ERROR;
+	}
+	return __xrtNetPortWait(pPort, pEvents, iCapacity, iDeadline, pCount);
 }
 #endif
 #endif
@@ -82695,12 +82738,10 @@ static void __xrtThreadCurrentSet(xthread* pThread)
 
 #if !defined(_WIN32) && !defined(_WIN64)
 /* 把 XRT 截止时间转换为线程条件变量实际使用的绝对时钟。 */
-static bool __xrtThreadDeadlineTime(const xthread* pThread, double iDeadline, struct timespec* pTime)
+static bool __xrtThreadDeadlineTime(const xthread* pThread, int64 Remaining, struct timespec* pTime)
 {
-    int64 Remaining = __xrtWaitRemaining(iDeadline);
     int64 Seconds, Nanoseconds;
     time_t NativeSeconds;
-    if ( Remaining < 0 ) { return false; }
     if ( clock_gettime(pThread->ConditionMonotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, pTime) != 0 ) {
         __xrtThreadSetSystemError("timer", errno, "condition clock is unavailable"); return false;
     }
@@ -82878,12 +82919,13 @@ static xwaitresult __xrtThreadWaitDeadline(xthread* pThread, double iDeadline)
 			iResult = pthread_cond_wait(&pThread->Condition, &pThread->Lock);
 		} else {
 			struct timespec tDeadline;
+			int64 iRemaining = __xrtWaitRemaining(iDeadline);
 
-			if ( __xrtWaitExpired(iDeadline) ) {
+			if ( iRemaining <= 0 ) {
 				(void)pthread_mutex_unlock(&pThread->Lock);
-				return XWAIT_TIMEOUT;
+				return iRemaining == 0 ? XWAIT_TIMEOUT : XWAIT_ERROR;
 			}
-			if ( !__xrtThreadDeadlineTime(pThread, iDeadline, &tDeadline) ) {
+			if ( !__xrtThreadDeadlineTime(pThread, iRemaining, &tDeadline) ) {
 				(void)pthread_mutex_unlock(&pThread->Lock);
 				return XWAIT_ERROR;
 			}
@@ -83064,7 +83106,11 @@ XRT_API xwaitresult xrtThreadWait(xthread* pThread)
 /* 在相对毫秒数内等待线程完成。 */
 XRT_API xwaitresult xrtThreadWaitFor(xthread* pThread, int64 iTimeout)
 {
-	return __xrtThreadWaitUntil(pThread, __xrtWaitAfter(iTimeout));
+	double iDeadline = __xrtWaitAfter(iTimeout);
+
+	/* Conversion already reported an invalid timeout or a clock failure. */
+	return isnan(iDeadline) ? XWAIT_ERROR :
+		__xrtThreadWaitUntil(pThread, iDeadline);
 }
 
 
@@ -83072,9 +83118,10 @@ XRT_API xwaitresult xrtThreadWaitFor(xthread* pThread, int64 iTimeout)
 /* 等待线程完成到指定截止时间。 */
 XRT_API xwaitresult __xrtThreadWaitUntil(xthread* pThread, double iDeadline)
 {
+	if ( !__xrtWaitValid(iDeadline) ) {
+		return XWAIT_ERROR;
+	}
 	if ( pThread == NULL ) {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
-
 		__xrtErrorSetInvalidArgument();
 		return XWAIT_ERROR;
 	}
@@ -91380,6 +91427,10 @@ static uint64 __xrtNetEngineScheduleImpl(
 	uint64 Id;
 	bool bCurrent;
 
+	/* Every timer must have a finite, ordered deadline before admission. */
+	if ( !__xrtWaitValid(iDeadline) ) {
+		return 0;
+	}
 	if ( (pEngine == NULL) || (pProc == NULL) ||
 		 (iDeadline == INFINITY) ) {
 		__xrtErrorSetInvalidArgument();
@@ -91515,8 +91566,6 @@ static uint64 __xrtNetEngineScheduleImpl(
 XRT_API uint64 __xrtNetEngineSchedule(xnetengine* pEngine, uint64 iAffinity,
 	double iDeadline, xnettimerproc pProc, ptr pData)
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return 0; }
-
 	return __xrtNetEngineScheduleImpl(pEngine, iAffinity, iDeadline, 0, pProc, pData, NULL);
 }
 XRT_API uint64 __xrtNetEngineScheduleOwnedV1(xnetengine* pEngine, uint64 iAffinity,
@@ -91524,9 +91573,8 @@ XRT_API uint64 __xrtNetEngineScheduleOwnedV1(xnetengine* pEngine, uint64 iAffini
 {
 	if (!pData || !pPolicy || pPolicy->size != sizeof(*pPolicy) || !pPolicy->Proc ||
 		!pPolicy->Drop || !pPolicy->Ops || !pPolicy->Ops->Count || !pPolicy->Ops->Trace) {
-    if ( !__xrtWaitValid(iDeadline) ) { return 0; }
-
-		__xrtErrorSetInvalidArgument(); return 0;
+		__xrtErrorSetInvalidArgument();
+		return 0;
 	}
 	return __xrtNetEngineScheduleImpl(pEngine, iAffinity, iDeadline, 0, pPolicy->Proc, pData, pPolicy);
 }
@@ -91542,13 +91590,13 @@ XRT_API uint64 xrtNetEngineAfter(
 	ptr pData
 )
 {
-	return __xrtNetEngineSchedule(
-		pEngine,
-		iAffinity,
-		__xrtWaitAfter(iTimeout),
-		pProc,
-		pData
-	);
+	double iDeadline = __xrtWaitAfter(iTimeout);
+
+	/* Conversion already supplied the timeout or clock diagnostic. */
+	if ( isnan(iDeadline) ) {
+		return 0;
+	}
+	return __xrtNetEngineSchedule(pEngine, iAffinity, iDeadline, pProc, pData);
 }
 
 
@@ -91567,7 +91615,9 @@ XRT_API uint64 xrtNetEngineEvery(
 		return 0;
 	}
 	double iDeadline = __xrtWaitAfter(iPeriod);
-	if ( !__xrtWaitValid(iDeadline) ) return 0;
+	if ( isnan(iDeadline) ) {
+		return 0;
+	}
 	return __xrtNetEngineScheduleImpl(pEngine, iAffinity, iDeadline,
 		(uint32)iPeriod, pProc, pData, NULL);
 }
@@ -92197,7 +92247,12 @@ XRT_API const xrtownershipadapterv1* xrtNetEngineOwnershipAdapterV1(xrtownership
 XRT_API uint64 xrtNetEngineScheduleOwnedV1(xnetengine* pEngine, uint64 iAffinity,
 	int64 iTimeout, ptr pData, const xnettimerownershipv1* pPolicy)
 {
-    return __xrtNetEngineScheduleOwnedV1(pEngine, iAffinity, __xrtWaitAfter(iTimeout), pData, pPolicy);
+	double iDeadline = __xrtWaitAfter(iTimeout);
+
+	if ( isnan(iDeadline) ) {
+		return 0;
+	}
+	return __xrtNetEngineScheduleOwnedV1(pEngine, iAffinity, iDeadline, pData, pPolicy);
 }
 #endif
 
@@ -92206,7 +92261,7 @@ XRT_API uint64 xrtNetEngineSchedule(xnetengine* pEngine,
 	uint64 iAffinity, int64 iTimeout,
 	xnettimerproc pProc, ptr pData)
 {
-    return __xrtNetEngineSchedule(pEngine, iAffinity, __xrtWaitAfter(iTimeout), pProc, pData);
+	return xrtNetEngineAfter(pEngine, iAffinity, iTimeout, pProc, pData);
 }
 #endif
 #endif
@@ -103543,13 +103598,14 @@ static bool __xrtArraySetCapacity(xarray* pArray, size_t iCapacity)
 
 
 
-/* 判断复制来源是否与数组存储重叠，并返回有效来源偏移。 */
+/* 验证复制来源，并返回别名偏移和可选的复制字节数。 */
 static bool __xrtArraySource(
 	const xarray* pArray,
 	const void* pItems,
 	size_t iCount,
 	bool* pAlias,
-	size_t* pOffset
+	size_t* pOffset,
+	size_t* pBytes
 )
 {
 	size_t iCopyBytes;
@@ -103575,6 +103631,9 @@ static bool __xrtArraySource(
 		!__xrtArrayBytes(pArray, pArray->Capacity, &iCapacityBytes)
 	) {
 		return false;
+	}
+	if ( pBytes != NULL ) {
+		*pBytes = iCopyBytes;
 	}
 	if ( pArray->Data == NULL ) {
 		return true;
@@ -103971,10 +104030,7 @@ XRT_API bool xrtArrayAppend(xarray* pArray, const void* pItems, size_t iCount)
 	if ( iCount == 0 ) {
 		return true;
 	}
-	if (
-		!__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset) ||
-		!__xrtArrayBytes(pArray, iCount, &iCopyBytes)
-	) {
+	if ( !__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset, &iCopyBytes) ) {
 		return false;
 	}
 	pTarget = __xrtArrayAddValid(pArray, iCount);
@@ -104009,10 +104065,7 @@ XRT_API bool xrtArrayInsert(xarray* pArray, size_t iIndex, const void* pItems, s
 	if ( iCount == 0 ) {
 		return true;
 	}
-	if (
-		!__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset) ||
-		!__xrtArrayBytes(pArray, iCount, &iCopyBytes)
-	) {
+	if ( !__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset, &iCopyBytes) ) {
 		return false;
 	}
 
@@ -104072,7 +104125,7 @@ XRT_API bool xrtArraySet(xarray* pArray, size_t iIndex, const void* pItem)
 		__xrtErrorSetRange();
 		return false;
 	}
-	if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset) ) {
+	if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset, NULL) ) {
 		return false;
 	}
 
@@ -104153,7 +104206,7 @@ XRT_API bool xrtArrayPop(xarray* pArray, ptr pItem)
 	}
 
 	if ( pItem != NULL ) {
-		if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset) ) {
+		if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset, NULL) ) {
 			return false;
 		}
 		if ( bAlias ) {
@@ -136566,7 +136619,12 @@ XRT_API xwaitresult __xrtEventWaitUntil(xevent* pEvent, double iDeadline)
 					struct timespec tDeadline;
 
 					double Now = xrtTimer();
-					if ( !isfinite(Now) || Now >= iDeadline ) {
+					if ( !isfinite(Now) ) {
+						/* Keep the clock diagnostic from xrtTimer(). */
+						(void)pthread_mutex_unlock(&pImpl->Lock);
+						return XWAIT_ERROR;
+					}
+					if ( Now >= iDeadline ) {
 						(void)pthread_mutex_unlock(&pImpl->Lock);
 						return XWAIT_TIMEOUT;
 					}
@@ -168067,6 +168125,24 @@ xnetresult __xrtNetStreamSendBufferAccepted(xnetstream* stream, xnetbuf* buffer)
 
 #if defined(XRT_FEATURE_NET_TCP_FILE)
 
+/* Match the dispatch choice: completion requires the probed capability;
+ * supported readiness platforms use their own sendfile path. */
+static bool __xrtNetStreamCanSendFile(const xnetstream* pStream)
+{
+	uint32 iCapabilities = xrtNetPortCapabilities(pStream->Worker->Port);
+
+	if ( (iCapabilities & XNET_PORT_CAP_COMPLETION) != 0 ) {
+		return (iCapabilities & XNET_PORT_CAP_SEND_FILE) != 0;
+	}
+	#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+		return (iCapabilities & XNET_PORT_CAP_READINESS) != 0;
+	#else
+		return false;
+	#endif
+}
+
+
+
 /* 有界受理文件区间并按现有发送队列顺序执行内核文件发送。 */
 XRT_API xnetresult xrtNetStreamSendFile(
 	xnetstream* pStream,
@@ -168087,17 +168163,16 @@ XRT_API xnetresult xrtNetStreamSendFile(
 	if ( iSize == 0 ) {
 		return XNET_RESULT_OK;
 	}
-	#if defined(_WIN32) || defined(_WIN64)
-		/* Readiness sockets have no Windows nonblocking kernel-file path.
-		 * Reject before reserving/duplicating/enqueuing anything; discovering
-		 * this in the Worker would turn a capability error into stream abort. */
-		if ( (xrtNetPortCapabilities(pStream->Worker->Port) &
-			  XNET_PORT_CAP_SEND_FILE) == 0 ) {
-			__xrtNetStreamSetError(XERR_UNSUPPORTED, XNET_ERROR_STREAM_WRITE,
-				"send-stream-file", "selected backend has no kernel file send path");
-			return XNET_RESULT_ERROR;
-		}
-	#endif
+	if ( !__xrtNetStreamBeginSend(pStream) ) {
+		return XNET_RESULT_CLOSED;
+	}
+	/* Inspect the live port before reserving bytes, duplicating or enqueuing. */
+	if ( !__xrtNetStreamCanSendFile(pStream) ) {
+		__xrtNetStreamEndSend(pStream);
+		__xrtNetStreamSetError(XERR_UNSUPPORTED, XNET_ERROR_STREAM_WRITE,
+			"send-stream-file", "selected backend has no kernel file send path");
+		return XNET_RESULT_ERROR;
+	}
 	if ( (iOffset > UINT64_MAX - (uint64)iSize) ||
 		!xrtFileSize(File, &iFileSize) ||
 		(iOffset > iFileSize) || ((uint64)iSize > (iFileSize - iOffset)) ) {
@@ -168109,10 +168184,8 @@ XRT_API xnetresult xrtNetStreamSendFile(
 				"file send range exceeds the current file size"
 			);
 		}
+		__xrtNetStreamEndSend(pStream);
 		return XNET_RESULT_ERROR;
-	}
-	if ( !__xrtNetStreamBeginSend(pStream) ) {
-		return XNET_RESULT_CLOSED;
 	}
 	if ( !__xrtNetStreamReserveSend(pStream, iSize) ) {
 		__xrtNetStreamEndSend(pStream);
@@ -284476,8 +284549,14 @@ XRT_API bool xrtTimeParseAny(xstrview Text, xtime* pTime)
 	#define _GNU_SOURCE
 #endif
 
-#if !defined(_WIN32) && !defined(_WIN64) && !defined(_POSIX_C_SOURCE)
-	#define _POSIX_C_SOURCE 200809L
+#if !defined(_WIN32) && !defined(_WIN64)
+	#if !defined(_POSIX_C_SOURCE)
+		#define _POSIX_C_SOURCE 200809L
+	#endif
+	/* 与 file.c 一致，在系统头之前选择大文件 ABI。 */
+	#if !defined(_FILE_OFFSET_BITS)
+		#define _FILE_OFFSET_BITS 64
+	#endif
 #endif
 
 
@@ -284533,6 +284612,28 @@ static void __xrtFileLockBusy(cstr sOperation, int iCode)
 
 
 #if !defined(_WIN32) && !defined(_WIN64)
+/* 公共范围检查已防止求和溢出；这里防止窄 off_t 截断。 */
+static bool __xrtFileLockPosixRange(struct flock* pLock,
+	uint64 iOffset, uint64 iSize)
+{
+	/* 长度为零保留 fcntl 的从起点到 EOF 语义。 */
+	uint64 iLast = (iSize == 0u) ? iOffset : iOffset + (iSize - 1u);
+	off_t iNativeLast = (off_t)iLast;
+
+	pLock->l_start = (off_t)iOffset;
+	pLock->l_len = (off_t)iSize;
+	if ( (pLock->l_start < 0) || ((uint64)pLock->l_start != iOffset) ||
+		 (pLock->l_len < 0) || ((uint64)pLock->l_len != iSize) ||
+		 (iNativeLast < 0) || ((uint64)iNativeLast != iLast) ) {
+		__xrtFileError(XERR_RANGE, XFILE_ERROR_LOCK, "lock-range",
+			"the file lock range exceeds the native file offset range");
+		return false;
+	}
+	return true;
+}
+
+
+
 static bool __xrtFileLockPosix(intptr_t hFile, xfilelock Mode,
 	uint64 iOffset, uint64 iSize, int iCommand, bool bWait)
 {
@@ -284542,8 +284643,9 @@ static bool __xrtFileLockPosix(intptr_t hFile, xfilelock Mode,
 	memset(&Lock, 0, sizeof(Lock));
 	Lock.l_type = (Mode == XFILE_LOCK_SHARED) ? F_RDLCK : F_WRLCK;
 	Lock.l_whence = SEEK_SET;
-	Lock.l_start = (off_t)iOffset;
-	Lock.l_len = (off_t)iSize;
+	if ( !__xrtFileLockPosixRange(&Lock, iOffset, iSize) ) {
+		return false;
+	}
 	do {
 		iResult = fcntl((int)hFile, iCommand, &Lock);
 	} while ( bWait && (iResult != 0) && (errno == EINTR) );
@@ -284664,8 +284766,9 @@ XRT_API bool xrtFileUnlockRange(xfile File,
 			memset(&Lock, 0, sizeof(Lock));
 			Lock.l_type = F_UNLCK;
 			Lock.l_whence = SEEK_SET;
-			Lock.l_start = (off_t)iOffset;
-			Lock.l_len = (off_t)iSize;
+			if ( !__xrtFileLockPosixRange(&Lock, iOffset, iSize) ) {
+				return false;
+			}
 			do {
 				iResult = fcntl((int)hFile, F_SETLK, &Lock);
 			} while ( (iResult != 0) && (errno == EINTR) );
@@ -284731,8 +284834,14 @@ XRT_API bool xrtFileTryLockExclusiveUntilClose(xfile File)
 /* ========================================================================== */
 
 #if defined(XRT_FEATURE_FILE_MAP)
-#if !defined(_WIN32) && !defined(_WIN64) && !defined(_POSIX_C_SOURCE)
-	#define _POSIX_C_SOURCE 200809L
+#if !defined(_WIN32) && !defined(_WIN64)
+	#if !defined(_POSIX_C_SOURCE)
+		#define _POSIX_C_SOURCE 200809L
+	#endif
+	/* 与 file.c 一致，在系统头之前选择大文件 ABI。 */
+	#if !defined(_FILE_OFFSET_BITS)
+		#define _FILE_OFFSET_BITS 64
+	#endif
 #endif
 
 
@@ -284916,6 +285025,7 @@ XRT_API xfilemap xrtFileMap(xfile File, uint64 iOffset,
 		{
 			long iPageSize = sysconf(_SC_PAGE_SIZE);
 			uint64 iAligned;
+			off_t iNativeOffset;
 			int iProtect = PROT_READ;
 			int iMapFlags = ((iFlags & XFILE_MAP_WRITE) != 0u) ?
 				MAP_SHARED : MAP_PRIVATE;
@@ -284929,6 +285039,13 @@ XRT_API xfilemap xrtFileMap(xfile File, uint64 iOffset,
 				return NULL;
 			}
 			iAligned = iOffset - (iOffset % (uint64)iPageSize);
+			iNativeOffset = (off_t)iAligned;
+			if ( (iNativeOffset < 0) || ((uint64)iNativeOffset != iAligned) ) {
+				xrtFree(Map);
+				__xrtFileError(XERR_RANGE, XFILE_ERROR_MAP, "map-range",
+					"the mapping offset exceeds the native file offset range");
+				return NULL;
+			}
 			Map->Delta = (size_t)(iOffset - iAligned);
 			if ( iSize > (SIZE_MAX - Map->Delta) ) {
 				xrtFree(Map);
@@ -284941,7 +285058,7 @@ XRT_API xfilemap xrtFileMap(xfile File, uint64 iOffset,
 				iProtect |= PROT_WRITE;
 			}
 			Map->Base = mmap(NULL, Map->MappedSize,
-				iProtect, iMapFlags, (int)hFile, (off_t)iAligned);
+				iProtect, iMapFlags, (int)hFile, iNativeOffset);
 			if ( Map->Base == MAP_FAILED ) {
 				int iCode = errno;
 
@@ -301891,7 +302008,7 @@ XRT_API xwriter* xrtWriterOpenAppend(cstr sPath)
 struct xlinereader {
 	xreader* Reader;
 	xbuffer Buffer;
-	size_t Offset;
+	size_t Offset; /* 未消费区间为 [Offset, Buffer.Size)。 */
 	size_t MaxLine;
 	bool Own;
 	bool SourceEnd;
@@ -301961,31 +302078,6 @@ static xlinereader* __xrtLineReaderCreate(
 
 
 
-/* 下一次迭代开始时丢弃上一条借用视图之前的字节。 */
-static void __xrtLineReaderCompact(xlinereader* pLines)
-{
-	size_t iRemain;
-
-	if ( pLines->Offset == 0u ) {
-		return;
-	}
-	if ( pLines->Offset >= pLines->Buffer.Size ) {
-		xrtBufferClear(&pLines->Buffer);
-		pLines->Offset = 0u;
-		return;
-	}
-	iRemain = pLines->Buffer.Size - pLines->Offset;
-	memmove(
-		pLines->Buffer.Data,
-		pLines->Buffer.Data + pLines->Offset,
-		iRemain
-	);
-	pLines->Buffer.Size = iRemain;
-	pLines->Offset = 0u;
-}
-
-
-
 /* 设置超限错误并把不可恢复的流式迭代标记为失败。 */
 static xlinenext __xrtLineReaderLimit(xlinereader* pLines)
 {
@@ -302008,17 +302100,17 @@ static xlinenext __xrtLineReaderPublishLf(
 	xlineview* pLine
 )
 {
-	size_t iSize = iLf;
+	size_t iSize = iLf - pLines->Offset;
 	xlineend End = XLINE_END_LF;
 
-	if ( (iSize != 0u) && (pLines->Buffer.Data[iSize - 1u] == '\r') ) {
+	if ( (iSize != 0u) && (pLines->Buffer.Data[iLf - 1u] == '\r') ) {
 		iSize--;
 		End = XLINE_END_CRLF;
 	}
 	if ( iSize > pLines->MaxLine ) {
 		return __xrtLineReaderLimit(pLines);
 	}
-	pLine->Text.Data = (cstr)pLines->Buffer.Data;
+	pLine->Text.Data = (cstr)(pLines->Buffer.Data + pLines->Offset);
 	pLine->Text.Size = iSize;
 	pLine->End = End;
 	pLines->Offset = iLf + 1u;
@@ -302080,7 +302172,8 @@ XRT_API xlinenext xrtLineReaderNext(
 )
 {
 	const void* pFound;
-	size_t iCapacity;
+	size_t iRemain;
+	size_t iScan;
 	size_t iRead;
 	size_t iRequest;
 
@@ -302091,51 +302184,63 @@ XRT_API xlinenext xrtLineReaderNext(
 		__xrtErrorSetInvalidState();
 		return XLINE_NEXT_ERROR;
 	}
-	__xrtLineReaderCompact(pLines);
+	if ( pLines->Offset == pLines->Buffer.Size ) {
+		pLines->Buffer.Size = 0u;
+		pLines->Offset = 0u;
+	}
+	iScan = pLines->Offset;
 
 	for ( ;; ) {
-		/* 优先从已经缓冲的字节发布完整行。 */
-		pFound = pLines->Buffer.Size != 0u ?
-			memchr(pLines->Buffer.Data, '\n', pLines->Buffer.Size) : NULL;
+		/* 优先扫描缓冲数据；补读后跳过已经检查过的前缀。 */
+		pFound = iScan < pLines->Buffer.Size ?
+			memchr(pLines->Buffer.Data + iScan, '\n',
+				pLines->Buffer.Size - iScan) : NULL;
 		if ( pFound != NULL ) {
 			return __xrtLineReaderPublishLf(
 				pLines,
-				(size_t)((cbytes)pFound - pLines->Buffer.Data),
+				iScan + (size_t)((cbytes)pFound - (pLines->Buffer.Data + iScan)),
 				pLine
 			);
 		}
 
+		iRemain = pLines->Buffer.Size - pLines->Offset;
 		/* 输入结束时，剩余字节构成唯一一条无终止符末行。 */
 		if ( pLines->SourceEnd ) {
-			if ( pLines->Buffer.Size == 0u ) {
+			if ( iRemain == 0u ) {
 				return XLINE_NEXT_END;
 			}
-			if ( pLines->Buffer.Size > pLines->MaxLine ) {
+			if ( iRemain > pLines->MaxLine ) {
 				return __xrtLineReaderLimit(pLines);
 			}
-			pLine->Text.Data = (cstr)pLines->Buffer.Data;
-			pLine->Text.Size = pLines->Buffer.Size;
+			pLine->Text.Data = (cstr)(pLines->Buffer.Data + pLines->Offset);
+			pLine->Text.Size = iRemain;
 			pLine->End = XLINE_END_NONE;
 			pLines->Offset = pLines->Buffer.Size;
 			return XLINE_NEXT_LINE;
 		}
 
 		/* 只有内容上限后的单个 CR 仍可能与下一字节组成合法 CRLF。 */
-		if ( (pLines->Buffer.Size > pLines->MaxLine) &&
-			 ((pLines->Buffer.Size != (pLines->MaxLine + 1u)) ||
+		if ( (iRemain > pLines->MaxLine) &&
+			 ((iRemain != (pLines->MaxLine + 1u)) ||
 			  (pLines->Buffer.Data[pLines->Buffer.Size - 1u] != '\r')) ) {
 			return __xrtLineReaderLimit(pLines);
 		}
 
-		/* 扩容成功后再消费底层输入，避免 OOM 丢失尚未缓冲的字节。 */
-		iCapacity = pLines->MaxLine + 2u;
-		iRequest = iCapacity - pLines->Buffer.Size;
+		/* 此处至多剩余 MaxLine+1 字节，按未消费长度限制补读。 */
+		iRequest = pLines->MaxLine + 2u - iRemain;
 		if ( iRequest > XRT_IO_LINE_READ_CHUNK ) {
 			iRequest = XRT_IO_LINE_READ_CHUNK;
 		}
-		if ( iRequest == 0u ) {
-			return __xrtLineReaderLimit(pLines);
+		/* 仅在补读且尾部空间不足时回收已消费的前缀。 */
+		if ( (pLines->Offset != 0u) &&
+			 (iRequest > (pLines->Buffer.Capacity - pLines->Buffer.Size)) ) {
+			memmove(pLines->Buffer.Data,
+				pLines->Buffer.Data + pLines->Offset, iRemain);
+			pLines->Buffer.Size = iRemain;
+			pLines->Offset = 0u;
 		}
+		iScan = pLines->Buffer.Size;
+		/* 扩容成功后再消费底层输入，避免 OOM 丢失尚未缓冲的字节。 */
 		if ( !xrtBufferReserve(
 			&pLines->Buffer,
 			pLines->Buffer.Size + iRequest
@@ -326920,6 +327025,15 @@ xsignalstate __xrtSignalState;
 
 static xonce __xrtSignalOnce = XRT_ONCE_INIT;
 
+/* Protected by Lock. The admission gate stays closed through restoration and
+ * teardown; Stopping only tells the dispatcher to exit after restoration. */
+static enum {
+	XRT_SIGNAL_SHUTDOWN_OPEN,
+	XRT_SIGNAL_SHUTDOWN_DRAINING,
+	XRT_SIGNAL_SHUTDOWN_RETRY
+} __xrtSignalShutdownPhase;
+static uint64 __xrtSignalShutdownGeneration;
+
 
 
 /* 返回跨平台信号表中的槽下标。 */
@@ -327202,21 +327316,35 @@ static bool __xrtSignalRestoreUnusedLocked(int iSlot);
 
 
 
+/* Reject new watches and native disposition changes while shutdown owns
+ * them, or while a failed shutdown still needs to be retried. */
+static bool __xrtSignalAdmissionLocked(cstr sOperation)
+{
+	if ( __xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_OPEN ) {
+		return true;
+	}
+	__xrtSignalSetError(
+		XERR_STATE,
+		XSIGNAL_ERROR_STATE,
+		sOperation,
+		__xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_DRAINING ?
+			"signal shutdown is in progress" :
+			"signal shutdown must be retried"
+	);
+	return false;
+}
+
+
+
 /* 在持锁状态下惰性创建平台唤醒资源与唯一调度线程。 */
 static bool __xrtSignalStartLocked(void)
 {
+	if ( !__xrtSignalAdmissionLocked("start") ) {
+		return false;
+	}
 	if ( __xrtSignalState.Running &&
 		!__xrtSignalState.DispatchFailed ) {
 		return true;
-	}
-	if ( __xrtSignalState.Stopping ) {
-		__xrtSignalSetError(
-			XERR_STATE,
-			XSIGNAL_ERROR_STATE,
-			"start",
-			"signal dispatcher is stopping"
-		);
-		return false;
 	}
 	if ( __xrtSignalState.DispatchFailed ) {
 		__xrtSignalSetSystemError(
@@ -327465,6 +327593,9 @@ static int32 __xrtSignalDispatchThread(ptr pData)
 				bReport = true;
 				__xrtSignalState.DispatchFailed = true;
 				__xrtSignalState.DispatchSystemCode = iSystemCode;
+			}
+			if ( bReport &&
+				__xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_OPEN ) {
 				pRelease = __xrtSignalDetachLocked(XSIGNAL_NONE);
 				for ( uint32 i = 0; i < XRT_SIGNAL_SLOT_COUNT; i++ ) {
 					int iRestoreCode = 0;
@@ -327760,7 +327891,7 @@ XRT_API bool xrtSignalOff(xsignalwatch* pWatch)
 	while ( pWatch->CallbackActive && !bSelf ) {
 		(void)xrtCondWait(&__xrtSignalState.Idle, &__xrtSignalState.Lock);
 	}
-	if ( iSlot >= 0 ) {
+	if ( iSlot >= 0 && __xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_OPEN ) {
 		bResult = __xrtSignalRestoreUnusedLocked(iSlot);
 	}
 	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
@@ -327846,16 +327977,33 @@ static bool __xrtSignalSetMode(xsignal Code, xsignalslotmode Mode)
 	bool bResult;
 	int iSystemCode = 0;
 	int iSlot = __xrtSignalRequire(Code, true);
+	cstr sOperation = Mode == XRT_SIGNAL_SLOT_IGNORE ? "ignore" : "restore";
+	uint64 iGeneration;
 
 	if ( iSlot < 0 ) {
 		return false;
 	}
 	pSlot = &__xrtSignalState.Slots[iSlot];
 	(void)xrtMutexLock(&__xrtSignalState.Lock);
+	if ( !__xrtSignalAdmissionLocked(sOperation) ) {
+		(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+		return false;
+	}
+	iGeneration = __xrtSignalShutdownGeneration;
 	pRelease = __xrtSignalDetachLocked(Code);
 	bSelf = __xrtSignalIsDispatcherLocked();
 	while ( __xrtSignalHasCallbackLocked(Code) && !bSelf ) {
 		(void)xrtCondWait(&__xrtSignalState.Idle, &__xrtSignalState.Lock);
+	}
+	/* Shutdown may have taken admission, even completed and restarted,
+	 * while the callback wait released Lock. Do not alter the new state. */
+	if ( __xrtSignalShutdownPhase != XRT_SIGNAL_SHUTDOWN_OPEN ||
+		iGeneration != __xrtSignalShutdownGeneration ) {
+		(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+		__xrtSignalReleaseList(pRelease);
+		__xrtSignalSetError(XERR_STATE, XSIGNAL_ERROR_STATE, sOperation,
+			"signal disposition change interrupted by shutdown");
+		return false;
 	}
 	if ( Mode == XRT_SIGNAL_SLOT_DEFAULT ) {
 		bResult = __xrtSignalPlatformRestore((uint32)iSlot, &iSystemCode);
@@ -327869,7 +328017,7 @@ static bool __xrtSignalSetMode(xsignal Code, xsignalslotmode Mode)
 	__xrtSignalReleaseList(pRelease);
 	if ( !bResult ) {
 		__xrtSignalSetSystemError(
-			Mode == XRT_SIGNAL_SLOT_IGNORE ? "ignore" : "restore",
+			sOperation,
 			iSystemCode,
 			Mode == XRT_SIGNAL_SLOT_IGNORE ?
 				"native signal ignore failed" :
@@ -328063,9 +328211,20 @@ XRT_API bool xrtSignalShutdown(void)
 		);
 		return false;
 	}
+	/* Other shutdown callers (including cleanup reentry) must not wait on
+	 * or take ownership from the caller already draining. */
+	if ( __xrtSignalShutdownPhase == XRT_SIGNAL_SHUTDOWN_DRAINING ) {
+		(void)__xrtSignalAdmissionLocked("shutdown");
+		(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+		return false;
+	}
+	__xrtSignalShutdownPhase = XRT_SIGNAL_SHUTDOWN_DRAINING;
 	pRelease = __xrtSignalDetachLocked(XSIGNAL_NONE);
 	while ( __xrtSignalHasCallbackLocked(XSIGNAL_NONE) ) {
-		(void)xrtCondWait(&__xrtSignalState.Idle, &__xrtSignalState.Lock);
+		if ( xrtCondWait(&__xrtSignalState.Idle, &__xrtSignalState.Lock) != XWAIT_OK ) {
+			pFirst = xrtTakeError();
+			goto RetryLocked;
+		}
 	}
 	for ( uint32 i = 0; i < XRT_SIGNAL_SLOT_COUNT; i++ ) {
 		int iSystemCode = 0;
@@ -328094,13 +328253,7 @@ XRT_API bool xrtSignalShutdown(void)
 		}
 	}
 	if ( !bRestore ) {
-		(void)xrtMutexUnlock(&__xrtSignalState.Lock);
-		__xrtSignalReleaseList(pRelease);
-		if ( pFirst != NULL ) {
-			xrtSetError(pFirst);
-			xrtErrorFree(pFirst);
-		}
-		return false;
+		goto RetryLocked;
 	}
 	__xrtSignalState.Stopping = true;
 	pDispatcher = __xrtSignalState.Dispatcher;
@@ -328109,9 +328262,14 @@ XRT_API bool xrtSignalShutdown(void)
 	}
 	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
 	__xrtSignalReleaseList(pRelease);
+	pRelease = NULL;
 
 	if ( pDispatcher != NULL ) {
-		(void)xrtThreadWait(pDispatcher);
+		if ( xrtThreadWait(pDispatcher) != XWAIT_OK ) {
+			pFirst = xrtTakeError();
+			(void)xrtMutexLock(&__xrtSignalState.Lock);
+			goto RetryLocked;
+		}
 		xrtThreadDestroy(pDispatcher);
 	}
 	while ( xrtAtomic32Load(
@@ -328140,9 +328298,24 @@ XRT_API bool xrtSignalShutdown(void)
 			XMEMORY_ACQ_REL
 		);
 	}
+	++__xrtSignalShutdownGeneration;
+	__xrtSignalShutdownPhase = XRT_SIGNAL_SHUTDOWN_OPEN;
 	(void)xrtCondBroadcast(&__xrtSignalState.Idle);
 	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
 	return true;
+
+RetryLocked:
+	/* Keep native resources live and admission closed on failure. Let a
+	 * later shutdown retry restoration or join from the retained state. */
+	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+	__xrtSignalReleaseList(pRelease);
+	(void)xrtMutexLock(&__xrtSignalState.Lock);
+	__xrtSignalShutdownPhase = XRT_SIGNAL_SHUTDOWN_RETRY;
+	(void)xrtMutexUnlock(&__xrtSignalState.Lock);
+	if ( pFirst != NULL ) {
+		xrtSetErrorTake(pFirst);
+	}
+	return false;
 }
 
 #endif
@@ -334137,9 +334310,15 @@ XRT_API bool xrtProcessRun(
 		);
 		return false;
 	}
+	if ( !__xrtProcessRunValidateWait(Options.Timeout, Options.StopGrace, "run.config") ) {
+		return false;
+	}
 	if ( (Options.Cancel != NULL) && xrtCancelRequested(Options.Cancel) ) {
 		pResult->Wait = XWAIT_CANCELLED;
 		return true;
+	}
+	if ( !__xrtProcessRunDeadline(Options.Timeout, &iStart, &Limit) ) {
+		return false;
 	}
 	memset(&State, 0, sizeof(State));
 	State.Options = Options;
@@ -334175,10 +334354,6 @@ XRT_API bool xrtProcessRun(
 	if ( bNeedInput ) {
 		Config.Stdin.Mode = XPROCESS_IO_PIPE;
 	}
-	Limit = __xrtWaitAfter(Options.Timeout);
-	if ( !__xrtWaitValid(Limit) || Options.StopGrace < 0 ) { return false; }
-	iStart = xrtTimer();
-	if (!isfinite(iStart)) return false;
 	pProcess = xrtProcessSpawn(&Config);
 	if ( pProcess == NULL ) {
 		goto cleanup;
@@ -334959,6 +335134,9 @@ XRT_API bool xrtProcessPipeline(
 		);
 		return false;
 	}
+	if ( !__xrtProcessRunValidateWait(Options.Timeout, Options.StopGrace, "pipeline.config") ) {
+		return false;
+	}
 	for ( size_t i = 0u; i < iStageCount; i++ ) {
 		if ( pStages[i].Terminal ) {
 			__xrtProcessErrorSet(
@@ -334976,6 +335154,9 @@ XRT_API bool xrtProcessPipeline(
 		return true;
 	}
 
+	if ( !__xrtProcessRunDeadline(Options.Timeout, &iStart, &Limit) ) {
+		return false;
+	}
 	memset(&State, 0, sizeof(State));
 	memset(&Input, 0, sizeof(Input));
 	State.Options = Options;
@@ -335023,10 +335204,6 @@ XRT_API bool xrtProcessPipeline(
 		}
 	}
 
-	Limit = __xrtWaitAfter(Options.Timeout);
-	if ( !__xrtWaitValid(Limit) || Options.StopGrace < 0 ) { return false; }
-	iStart = xrtTimer();
-	if (!isfinite(iStart)) return false;
 	for ( size_t i = 0u; i < iStageCount; i++ ) {
 		xprocessconfig Config = pStages[i];
 

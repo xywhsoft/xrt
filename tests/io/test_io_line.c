@@ -2,12 +2,15 @@
 
 
 
-/* 可控短读来源用于压实跨读取边界的行终止符。 */
+/* 可控短读来源用于验证读取边界。 */
 typedef struct test_line_source {
 	cbytes Data;
 	size_t Size;
 	size_t Position;
 	size_t Chunk;
+	size_t ReadCount;
+	size_t LastRequest;
+	size_t FailRead;
 	int CloseCount;
 	bool FailClose;
 } test_line_source;
@@ -26,6 +29,11 @@ static bool testLineRead(
 	size_t iRemain = pSource->Size - pSource->Position;
 	size_t iDone = iRequest < iRemain ? iRequest : iRemain;
 
+	pSource->ReadCount++;
+	pSource->LastRequest = iRequest;
+	if ( pSource->ReadCount == pSource->FailRead ) {
+		return false;
+	}
 	if ( iDone > pSource->Chunk ) {
 		iDone = pSource->Chunk;
 	}
@@ -139,6 +147,92 @@ static void testLineBoundaries(void)
 		xrtReaderDestroy(pReader) && (Source.CloseCount == 1),
 		"borrowed Line Reader source close mismatch"
 	);
+}
+
+
+
+/* 验证待定 CR 跨压实，完整缓冲行不触发补读。 */
+static void testLineRefill(void)
+{
+	static const uint8 Data[] = "\nabcdef\r\nhi\n\nlast";
+	test_line_source Source = { 0 };
+	xreader* pReader;
+	xlinereader* pLines;
+	xlineview Line;
+
+	Source.Data = Data;
+	Source.Size = sizeof(Data) - 1u;
+	Source.Chunk = 8u;
+	pReader = testLineReader(&Source);
+	pLines = xrtLineReaderTake(&pReader, 6u);
+	testRequire(pLines != NULL, "refill Line Reader setup failed");
+	testLineRequire(pLines, "", 0u, XLINE_END_LF);
+	testRequire(Source.ReadCount == 1u && Source.Position == 8u,
+		"Line Reader read beyond its initial window");
+	testLineRequire(pLines, "abcdef", 6u, XLINE_END_CRLF);
+	testRequire(Source.ReadCount == 2u && Source.LastRequest == 1u,
+		"Line Reader did not read only enough to resolve a pending CR");
+	testLineRequire(pLines, "hi", 2u, XLINE_END_LF);
+	testLineRequire(pLines, "", 0u, XLINE_END_LF);
+	testRequire(Source.ReadCount == 3u,
+		"Line Reader refilled before publishing a buffered line");
+	testLineRequire(pLines, "last", 4u, XLINE_END_NONE);
+	testRequire(xrtLineReaderNext(pLines, &Line) == XLINE_NEXT_END &&
+		Source.ReadCount == 4u, "Line Reader lost its EOF state");
+	testRequire(xrtLineReaderDestroy(pLines), "refill Line Reader cleanup failed");
+}
+
+
+
+/* 验证长行续扫、压实后的字节完整性和补读失败的粘性。 */
+static void testLineLongRefill(void)
+{
+	uint8 Data[8199u];
+	test_line_source Source = { 0 };
+	xreader* pReader;
+	xlinereader* pLines;
+	xlineview Line = { XRT_STR_LITERAL("unchanged"), XLINE_END_NONE };
+
+	memcpy(Data, "ok\n", 3u);
+	for ( size_t i = 3u; i < 8195u; i++ ) {
+		Data[i] = (uint8)(0x40u + (i % 61u));
+	}
+	memcpy(Data + 8195u, "\r\nz\n", 4u);
+	Source.Data = Data;
+	Source.Size = sizeof(Data);
+	Source.Chunk = 4096u;
+	pReader = testLineReader(&Source);
+	pLines = xrtLineReaderTake(&pReader, 8192u);
+	testRequire(pLines != NULL, "long Line Reader setup failed");
+	testLineRequire(pLines, "ok", 2u, XLINE_END_LF);
+	testLineRequire(pLines, Data + 3u, 8192u, XLINE_END_CRLF);
+	testRequire(Source.ReadCount == 3u && Source.LastRequest == 5u &&
+		Source.Position == 8197u, "long Line Reader changed the logical window");
+	testLineRequire(pLines, "z", 1u, XLINE_END_LF);
+	testRequire(xrtLineReaderNext(pLines, &Line) == XLINE_NEXT_END &&
+		Source.ReadCount == 5u, "long Line Reader EOF mismatch");
+	testRequire(xrtLineReaderDestroy(pLines), "long Line Reader cleanup failed");
+
+	Source.Position = 0u;
+	Source.ReadCount = 0u;
+	Source.FailRead = 2u;
+	pReader = testLineReader(&Source);
+	pLines = xrtLineReaderTake(&pReader, 8192u);
+	testRequire(pLines != NULL, "failing refill Line Reader setup failed");
+	testLineRequire(pLines, "ok", 2u, XLINE_END_LF);
+	Line.Text = XRT_STR_LITERAL("unchanged");
+	Line.End = XLINE_END_NONE;
+	testRequire(xrtLineReaderNext(pLines, &Line) == XLINE_NEXT_ERROR &&
+		xrtErrorCode(xrtGetError()) == XIO_ERROR_READ &&
+		Line.Text.Size == 9u && !memcmp(Line.Text.Data, "unchanged", 9u) &&
+		Line.End == XLINE_END_NONE && Source.Position == 4096u,
+		"refill error changed the output or source position");
+	xrtClearError();
+	testRequire(xrtLineReaderNext(pLines, &Line) == XLINE_NEXT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE && Source.ReadCount == 2u,
+		"refill failure was not sticky");
+	xrtClearError();
+	testRequire(xrtLineReaderDestroy(pLines), "failed Line Reader cleanup failed");
 }
 
 
@@ -277,6 +371,8 @@ static void testLineFailures(void)
 int main(void)
 {
 	testLineBoundaries();
+	testLineRefill();
+	testLineLongRefill();
 	testLineOwnershipAndLimit();
 	testLineCloseFailure();
 	testLineFailures();

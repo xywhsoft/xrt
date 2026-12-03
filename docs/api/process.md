@@ -305,7 +305,7 @@ typedef struct xprocessrunoptions {
 	xbytesview Input;
 	int64 Timeout;
 	xcancel* Cancel;
-	uint64 StopGrace;
+	int64 StopGrace;
 	size_t StdoutLimit;
 	size_t StderrLimit;
 	xprocessoverflow Overflow;
@@ -319,7 +319,7 @@ typedef struct xprocessrunoptions {
 | `Input` | `xbytesview` | 输入视图 |
 | `Timeout` | `int64` | 相对毫秒时限；`XRT_WAIT_FOREVER` 表示无限等待 |
 | `Cancel` | `xcancel*` | 取消令牌 |
-| `StopGrace` | `uint64` | StopGrace |
+| `StopGrace` | `int64` | 每级停止的宽限毫秒数，必须非负 |
 | `StdoutLimit` | `size_t` | StdoutLimit |
 | `StderrLimit` | `size_t` | StderrLimit |
 | `Overflow` | `xprocessoverflow` | Overflow |
@@ -369,7 +369,7 @@ typedef struct xprocesspipelineoptions {
 	xbytesview Input;
 	int64 Timeout;
 	xcancel* Cancel;
-	uint64 StopGrace;
+	int64 StopGrace;
 	size_t StdoutLimit;
 	size_t StderrLimit;
 	xprocessoverflow Overflow;
@@ -383,7 +383,7 @@ typedef struct xprocesspipelineoptions {
 | `Input` | `xbytesview` | 输入视图 |
 | `Timeout` | `int64` | 相对毫秒时限；`XRT_WAIT_FOREVER` 表示无限等待 |
 | `Cancel` | `xcancel*` | 取消令牌 |
-| `StopGrace` | `uint64` | StopGrace |
+| `StopGrace` | `int64` | 每级停止的宽限毫秒数，必须非负 |
 | `StdoutLimit` | `size_t` | StdoutLimit |
 | `StderrLimit` | `size_t` | StderrLimit |
 | `Overflow` | `xprocessoverflow` | Overflow |
@@ -602,6 +602,10 @@ if ( xrtProcessCapture("git", args, 1u, &result) ) {
 ```
 
 `xprocessresult.InputWritten` 表示 stdin 在子进程提前关闭前实际写入的字节数。基础设施成功与退出码为零是两个概念：`xrtProcessRun()` 的 true 只表示运行与收口成功，使用 `xrtProcessResultSuccess()` 判断正常零退出。
+
+`Run` 和 `Pipeline` 的 `Timeout` 必须非负或为 `XRT_WAIT_FOREVER`，`StopGrace` 必须非负。非法 `Timeout` 返回 `xrt.wait` 参数错误；非法 `StopGrace` 返回 `xrt.process` / `XPROCESS_ERROR_CONFIG` 参数错误。两者均在启动前失败，结果保持为空。
+
+目前，`Timeout` 和 `Cancel` 控制直接子进程的等待，不保证整个调用的返回时间。分级停止会使用额外的宽限时间，之后的输出排空仍可能等待 EOF；如果其他进程仍持有管道写端，EOF 会推迟。同步调用还会等待已经开始的输出回调返回。
 
 `xrtProcessWaitForCancel()` 在进程退出、绝对 Deadline 或取消令牌中等待第一个事件；进程退出与取消同时可见时，退出优先。超时与取消不会由该等待函数隐式停止进程。
 

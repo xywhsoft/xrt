@@ -21,6 +21,10 @@
 	#error "XRT TCP support requires network engine support"
 #endif
 
+#if defined(XRT_FEATURE_NET_TCP_WRITE_PROGRESS) && !defined(XRT_FEATURE_NET_TCP)
+	#error "XRT_DEPENDENCY:XRT_FEATURE_NET_TCP_WRITE_PROGRESS:XRT_FEATURE_NET_TCP"
+#endif
+
 #if defined(XRT_FEATURE_NET_TCP_RETIRE) && \
 	(!defined(XRT_FEATURE_NET_TCP) || !defined(XRT_FEATURE_COND))
 	#error "XRT TCP retirement waiting requires TCP and condition variables"

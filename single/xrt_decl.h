@@ -28341,6 +28341,10 @@ XRT_EXTERN_C_END
 	#error "XRT TCP support requires network engine support"
 #endif
 
+#if defined(XRT_FEATURE_NET_TCP_WRITE_PROGRESS) && !defined(XRT_FEATURE_NET_TCP)
+	#error "XRT_DEPENDENCY:XRT_FEATURE_NET_TCP_WRITE_PROGRESS:XRT_FEATURE_NET_TCP"
+#endif
+
 #if defined(XRT_FEATURE_NET_TCP_RETIRE) && \
 	(!defined(XRT_FEATURE_NET_TCP) || !defined(XRT_FEATURE_COND))
 	#error "XRT TCP retirement waiting requires TCP and condition variables"
@@ -35288,6 +35292,10 @@ XRT_EXTERN_C_END
 
 
 
+#if defined(XRT_FEATURE_TLS_STREAM_RETIRE) && !defined(XRT_FEATURE_TLS_STREAM)
+	#error "XRT_DEPENDENCY:XRT_FEATURE_TLS_STREAM_RETIRE:XRT_FEATURE_TLS_STREAM"
+#endif
+
 #if defined(XRT_FEATURE_TLS_STREAM_EVENT_EXCHANGE) && !defined(XRT_FEATURE_TLS_STREAM)
 	#error "TLS event exchange requires TLS Stream"
 #endif
@@ -36250,6 +36258,10 @@ XRT_EXTERN_C_END
 #ifndef XRT_WEBSOCKET_STREAM_H
 #define XRT_WEBSOCKET_STREAM_H
 
+
+#if defined(XRT_FEATURE_WEBSOCKET_STREAM_WRITE_PROGRESS) && !defined(XRT_FEATURE_WEBSOCKET_STREAM)
+	#error "XRT_DEPENDENCY:XRT_FEATURE_WEBSOCKET_STREAM_WRITE_PROGRESS:XRT_FEATURE_WEBSOCKET_STREAM"
+#endif
 
 #if defined(XRT_FEATURE_WEBSOCKET_STREAM_TLS)
 #endif
@@ -46251,7 +46263,8 @@ typedef bool (*xprocessoutputproc)(
 
 /*
 	Run 选项把等待控制、输入、捕获边界和流式观察集中在一个稳定结构中。
-	Timeout 为 XRT_WAIT_FOREVER 时不超时；Cancel 只借用到 Run 返回。
+	Timeout 为非负毫秒数或 XRT_WAIT_FOREVER；StopGrace 必须非负。
+	Cancel 只借用到 Run 返回。等待期限不包括后续分级停止和输出排空。
 */
 typedef struct xprocessrunoptions {
 	xbytesview Input;
@@ -46359,7 +46372,8 @@ typedef bool (*xprocesspipelineoutputproc)(
 
 
 
-/* Pipeline 选项独立表达首段输入、共享等待控制和逐流捕获边界。 */
+/* Pipeline 选项独立表达首段输入、共享等待控制和逐流捕获边界。
+ * Timeout 与 StopGrace 的取值和等待范围与 Run 相同。 */
 typedef struct xprocesspipelineoptions {
 	xbytesview Input;
 	int64 Timeout;

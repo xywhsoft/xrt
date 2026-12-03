@@ -530,9 +530,15 @@ XRT_API bool xrtProcessRun(
 		);
 		return false;
 	}
+	if ( !__xrtProcessRunValidateWait(Options.Timeout, Options.StopGrace, "run.config") ) {
+		return false;
+	}
 	if ( (Options.Cancel != NULL) && xrtCancelRequested(Options.Cancel) ) {
 		pResult->Wait = XWAIT_CANCELLED;
 		return true;
+	}
+	if ( !__xrtProcessRunDeadline(Options.Timeout, &iStart, &Limit) ) {
+		return false;
 	}
 	memset(&State, 0, sizeof(State));
 	State.Options = Options;
@@ -568,10 +574,6 @@ XRT_API bool xrtProcessRun(
 	if ( bNeedInput ) {
 		Config.Stdin.Mode = XPROCESS_IO_PIPE;
 	}
-	Limit = __xrtWaitAfter(Options.Timeout);
-	if ( !__xrtWaitValid(Limit) || Options.StopGrace < 0 ) { return false; }
-	iStart = xrtTimer();
-	if (!isfinite(iStart)) return false;
 	pProcess = xrtProcessSpawn(&Config);
 	if ( pProcess == NULL ) {
 		goto cleanup;

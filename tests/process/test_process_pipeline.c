@@ -1,9 +1,13 @@
 #include <xrt/detail/wait.h>
 #include "../test.h"
+#if defined(__linux__)
+	#include <dirent.h>
+#endif
 
 #if defined(_WIN32) || defined(_WIN64)
 	#include <fcntl.h>
 	#include <io.h>
+	#include <windows.h>
 #endif
 
 
@@ -166,6 +170,80 @@ static int32 testPipelineCancel(ptr pData)
 
 
 
+#if defined(_WIN32) || defined(_WIN64) || defined(__linux__)
+static unsigned long testPipelineNativeResources(void)
+{
+	#if defined(_WIN32) || defined(_WIN64)
+		DWORD iCount;
+		testRequire(GetProcessHandleCount(GetCurrentProcess(), &iCount),
+			"query pipeline handle count failed");
+		return iCount;
+	#else
+		DIR* pDirectory = opendir("/proc/self/fd");
+		unsigned long iCount = 0;
+
+		testRequire(pDirectory != NULL, "open pipeline descriptor inventory failed");
+		while ( readdir(pDirectory) != NULL ) { iCount++; }
+		closedir(pDirectory);
+		return iCount;
+	#endif
+}
+#endif
+
+static void testPipelineInvalidWait(const xprocessconfig* pStages)
+{
+	xprocesspipelineoptions Options;
+	xprocesspipelineresult Result;
+	const xerror* pError;
+	#if defined(_WIN32) || defined(_WIN64) || defined(__linux__)
+		unsigned long iResources = testPipelineNativeResources();
+	#endif
+	#if defined(XRT_FEATURE_MEMORY_DEBUG)
+		xmemdebugsnapshot Before, After;
+		xrtMemDebugSnapshot(&Before);
+	#endif
+
+	testRequire(xrtProcessPipelineOptionsInit(&Options), "invalid wait options init failed");
+	Options.Timeout = -2;
+	testRequire(!xrtProcessPipeline(pStages, 2u, &Options, &Result), "invalid pipeline timeout accepted");
+	pError = xrtGetError();
+	testRequire(pError != NULL && xrtErrorKind(pError) == XERR_ARGUMENT &&
+		strcmp(xrtErrorDomain(pError), "xrt.wait") == 0, "invalid pipeline timeout diagnosis");
+	testRequire(Result.Wait == XWAIT_ERROR && Result.Stages == NULL &&
+		Result.StageCount == 0u && Result.Stdout == NULL, "invalid pipeline timeout published a result");
+	xrtClearError();
+	Options.Timeout = XRT_WAIT_FOREVER;
+	Options.StopGrace = -1;
+	testRequire(!xrtProcessPipeline(pStages, 2u, &Options, &Result), "negative pipeline stop grace accepted");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
+		xrtErrorCode(xrtGetError()) == XPROCESS_ERROR_CONFIG, "invalid pipeline stop grace diagnosis");
+	testRequire(Result.Wait == XWAIT_ERROR && Result.Stages == NULL &&
+		Result.StageCount == 0u && Result.Stdout == NULL, "invalid pipeline grace published a result");
+	xrtClearError();
+	#if defined(XRT_FEATURE_MEMORY_DEBUG)
+		xrtMemDebugSnapshot(&After);
+		testRequire(Before.LiveCount == After.LiveCount && Before.LiveBytes == After.LiveBytes,
+			"bad pipeline wait options leaked allocations");
+		testRequire(xrtProcessPipelineOptionsInit(&Options), "reset pipeline options failed");
+		/* Allow creation of the internal cancel token; fail the pump allocation. */
+		testRequire(xrtMemDebugFailAfter(1), "arm pipeline allocation fault failed");
+		testRequire(!xrtProcessPipeline(pStages, 2u, &Options, &Result) && xrtMemDebugFailTriggered() &&
+			xrtErrorKind(xrtGetError()) == XERR_MEMORY, "pipeline setup allocation fault diagnosis");
+		xrtMemDebugFailClear();
+		xrtClearError();
+		testRequire(Result.Wait == XWAIT_ERROR && Result.Stages == NULL &&
+			Result.StageCount == 0u && Result.Stdout == NULL, "failed pipeline setup published a result");
+		xrtMemDebugSnapshot(&After);
+		testRequire(Before.LiveCount == After.LiveCount && Before.LiveBytes == After.LiveBytes,
+			"failed pipeline setup leaked allocations");
+	#endif
+	#if defined(_WIN32) || defined(_WIN64) || defined(__linux__)
+		testRequire(iResources == testPipelineNativeResources(), "failed pipeline setup leaked descriptors");
+	#endif
+}
+
+
+
 /* 验证真实 Pipeline、逐段结果、限额与共享控制流。 */
 int main(int argc, char** argv)
 {
@@ -202,6 +280,7 @@ int main(int argc, char** argv)
 	testPipelineStage(&Stages[0], argv[0], pSource, 2u);
 	testPipelineStage(&Stages[1], argv[0], pMiddle, 3u);
 	testPipelineStage(&Stages[2], argv[0], pSink, 3u);
+	testPipelineInvalidWait(Stages);
 	testRequire(xrtMutexInit(&Output.Lock), "pipeline callback mutex init failed");
 	memset(Output.Sizes, 0, sizeof(Output.Sizes));
 	Output.Calls = 0u;

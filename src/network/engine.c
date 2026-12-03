@@ -2600,6 +2600,10 @@ static uint64 __xrtNetEngineScheduleImpl(
 	uint64 Id;
 	bool bCurrent;
 
+	/* Every timer must have a finite, ordered deadline before admission. */
+	if ( !__xrtWaitValid(iDeadline) ) {
+		return 0;
+	}
 	if ( (pEngine == NULL) || (pProc == NULL) ||
 		 (iDeadline == INFINITY) ) {
 		__xrtErrorSetInvalidArgument();
@@ -2735,8 +2739,6 @@ static uint64 __xrtNetEngineScheduleImpl(
 XRT_API uint64 __xrtNetEngineSchedule(xnetengine* pEngine, uint64 iAffinity,
 	double iDeadline, xnettimerproc pProc, ptr pData)
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return 0; }
-
 	return __xrtNetEngineScheduleImpl(pEngine, iAffinity, iDeadline, 0, pProc, pData, NULL);
 }
 XRT_API uint64 __xrtNetEngineScheduleOwnedV1(xnetengine* pEngine, uint64 iAffinity,
@@ -2744,9 +2746,8 @@ XRT_API uint64 __xrtNetEngineScheduleOwnedV1(xnetengine* pEngine, uint64 iAffini
 {
 	if (!pData || !pPolicy || pPolicy->size != sizeof(*pPolicy) || !pPolicy->Proc ||
 		!pPolicy->Drop || !pPolicy->Ops || !pPolicy->Ops->Count || !pPolicy->Ops->Trace) {
-    if ( !__xrtWaitValid(iDeadline) ) { return 0; }
-
-		__xrtErrorSetInvalidArgument(); return 0;
+		__xrtErrorSetInvalidArgument();
+		return 0;
 	}
 	return __xrtNetEngineScheduleImpl(pEngine, iAffinity, iDeadline, 0, pPolicy->Proc, pData, pPolicy);
 }
@@ -2762,13 +2763,13 @@ XRT_API uint64 xrtNetEngineAfter(
 	ptr pData
 )
 {
-	return __xrtNetEngineSchedule(
-		pEngine,
-		iAffinity,
-		__xrtWaitAfter(iTimeout),
-		pProc,
-		pData
-	);
+	double iDeadline = __xrtWaitAfter(iTimeout);
+
+	/* Conversion already supplied the timeout or clock diagnostic. */
+	if ( isnan(iDeadline) ) {
+		return 0;
+	}
+	return __xrtNetEngineSchedule(pEngine, iAffinity, iDeadline, pProc, pData);
 }
 
 
@@ -2787,7 +2788,9 @@ XRT_API uint64 xrtNetEngineEvery(
 		return 0;
 	}
 	double iDeadline = __xrtWaitAfter(iPeriod);
-	if ( !__xrtWaitValid(iDeadline) ) return 0;
+	if ( isnan(iDeadline) ) {
+		return 0;
+	}
 	return __xrtNetEngineScheduleImpl(pEngine, iAffinity, iDeadline,
 		(uint32)iPeriod, pProc, pData, NULL);
 }
@@ -3417,7 +3420,12 @@ XRT_API const xrtownershipadapterv1* xrtNetEngineOwnershipAdapterV1(xrtownership
 XRT_API uint64 xrtNetEngineScheduleOwnedV1(xnetengine* pEngine, uint64 iAffinity,
 	int64 iTimeout, ptr pData, const xnettimerownershipv1* pPolicy)
 {
-    return __xrtNetEngineScheduleOwnedV1(pEngine, iAffinity, __xrtWaitAfter(iTimeout), pData, pPolicy);
+	double iDeadline = __xrtWaitAfter(iTimeout);
+
+	if ( isnan(iDeadline) ) {
+		return 0;
+	}
+	return __xrtNetEngineScheduleOwnedV1(pEngine, iAffinity, iDeadline, pData, pPolicy);
 }
 #endif
 
@@ -3426,6 +3434,6 @@ XRT_API uint64 xrtNetEngineSchedule(xnetengine* pEngine,
 	uint64 iAffinity, int64 iTimeout,
 	xnettimerproc pProc, ptr pData)
 {
-    return __xrtNetEngineSchedule(pEngine, iAffinity, __xrtWaitAfter(iTimeout), pProc, pData);
+	return xrtNetEngineAfter(pEngine, iAffinity, iTimeout, pProc, pData);
 }
 #endif

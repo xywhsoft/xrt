@@ -232,13 +232,14 @@ static bool __xrtArraySetCapacity(xarray* pArray, size_t iCapacity)
 
 
 
-/* 判断复制来源是否与数组存储重叠，并返回有效来源偏移。 */
+/* 验证复制来源，并返回别名偏移和可选的复制字节数。 */
 static bool __xrtArraySource(
 	const xarray* pArray,
 	const void* pItems,
 	size_t iCount,
 	bool* pAlias,
-	size_t* pOffset
+	size_t* pOffset,
+	size_t* pBytes
 )
 {
 	size_t iCopyBytes;
@@ -264,6 +265,9 @@ static bool __xrtArraySource(
 		!__xrtArrayBytes(pArray, pArray->Capacity, &iCapacityBytes)
 	) {
 		return false;
+	}
+	if ( pBytes != NULL ) {
+		*pBytes = iCopyBytes;
 	}
 	if ( pArray->Data == NULL ) {
 		return true;
@@ -660,10 +664,7 @@ XRT_API bool xrtArrayAppend(xarray* pArray, const void* pItems, size_t iCount)
 	if ( iCount == 0 ) {
 		return true;
 	}
-	if (
-		!__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset) ||
-		!__xrtArrayBytes(pArray, iCount, &iCopyBytes)
-	) {
+	if ( !__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset, &iCopyBytes) ) {
 		return false;
 	}
 	pTarget = __xrtArrayAddValid(pArray, iCount);
@@ -698,10 +699,7 @@ XRT_API bool xrtArrayInsert(xarray* pArray, size_t iIndex, const void* pItems, s
 	if ( iCount == 0 ) {
 		return true;
 	}
-	if (
-		!__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset) ||
-		!__xrtArrayBytes(pArray, iCount, &iCopyBytes)
-	) {
+	if ( !__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset, &iCopyBytes) ) {
 		return false;
 	}
 
@@ -761,7 +759,7 @@ XRT_API bool xrtArraySet(xarray* pArray, size_t iIndex, const void* pItem)
 		__xrtErrorSetRange();
 		return false;
 	}
-	if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset) ) {
+	if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset, NULL) ) {
 		return false;
 	}
 
@@ -842,7 +840,7 @@ XRT_API bool xrtArrayPop(xarray* pArray, ptr pItem)
 	}
 
 	if ( pItem != NULL ) {
-		if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset) ) {
+		if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset, NULL) ) {
 			return false;
 		}
 		if ( bAlias ) {

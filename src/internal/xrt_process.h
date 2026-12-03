@@ -68,6 +68,43 @@ void __xrtProcessErrorSet(
 
 
 
+#if defined(XRT_FEATURE_PROCESS_RUN)
+/* Validate before consulting cancellation or acquiring any resources. */
+static inline bool __xrtProcessRunValidateWait(int64 iTimeout, int64 iGrace, cstr sOp)
+{
+	if ( iTimeout < XRT_WAIT_FOREVER ) {
+		__xrtWaitInvalid();
+		return false;
+	}
+	if ( iGrace < 0 ) {
+		__xrtProcessErrorSet(XERR_ARGUMENT, XPROCESS_ERROR_CONFIG, sOp,
+			"process stop grace must be nonnegative", 0);
+		return false;
+	}
+	return true;
+}
+
+/* Use one monotonic sample for both the deadline and the reported duration. */
+static inline bool __xrtProcessRunDeadline(int64 iTimeout, double* pStart, double* pLimit)
+{
+	*pStart = xrtTimer();
+	if ( !isfinite(*pStart) ) {
+		return false; /* Preserve xrtTimer's error. */
+	}
+	if ( iTimeout == XRT_WAIT_FOREVER ) {
+		*pLimit = INFINITY;
+	} else if ( iTimeout == 0 ) {
+		*pLimit = *pStart;
+	} else {
+		double iSeconds = (double)(iTimeout / 1000) + (double)(iTimeout % 1000) * 0.001;
+		*pLimit = nextafter(*pStart + iSeconds, INFINITY);
+	}
+	return true;
+}
+#endif
+
+
+
 /* 平台启动只在全部子进程资源就绪后把句柄提交给对象。 */
 bool __xrtProcessPlatformSpawn(
 	xprocess* pProcess,

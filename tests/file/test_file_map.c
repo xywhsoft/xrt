@@ -76,6 +76,27 @@ int main(void)
 		"invalid file mapping flags reported the wrong error");
 	xrtClearError();
 
+#if defined(__linux__)
+	/* 使用稀疏文件区分高位偏移与其低 32 位别名。 */
+	{
+		const uint64 iHigh = ((uint64)1u << 32) + 1u;
+
+		testRequire(xrtWriteAtFull(File, iHigh, "top", 3u, NULL),
+			"large-offset file map fixture write failed");
+		Map = xrtFileMap(File, iHigh, 3u, XFILE_MAP_READ | XFILE_MAP_WRITE);
+		testRequire(Map != NULL && (xrtFileMapSize(Map) == 3u) &&
+			(memcmp(xrtFileMapData(Map), "top", 3u) == 0),
+			"file mapping lost the high offset bits");
+		memcpy(xrtFileMapData(Map), "end", 3u);
+		testRequire(xrtFileMapFlush(Map, 0u, 0u) && xrtFileUnmap(Map),
+			"large-offset file map flush or unmap failed");
+		testRequire(xrtReadAtFull(File, iHigh, arrText, 3u, NULL) &&
+			(memcmp(arrText, "end", 3u) == 0) &&
+			xrtReadAtFull(File, 1u, arrText, 3u, NULL) &&
+			(memcmp(arrText, "XYZ", 3u) == 0),
+			"large-offset mapping wrote to the wrong file range");
+	}
+#endif
 	testRequire(xrtClose(File), "file map fixture close failed");
 	File = xrtOpen(sPath,
 		XFILE_READ | XFILE_WRITE | XFILE_APPEND);

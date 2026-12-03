@@ -1,5 +1,11 @@
-#if !defined(_WIN32) && !defined(_WIN64) && !defined(_POSIX_C_SOURCE)
-	#define _POSIX_C_SOURCE 200809L
+#if !defined(_WIN32) && !defined(_WIN64)
+	#if !defined(_POSIX_C_SOURCE)
+		#define _POSIX_C_SOURCE 200809L
+	#endif
+	/* 与 file.c 一致，在系统头之前选择大文件 ABI。 */
+	#if !defined(_FILE_OFFSET_BITS)
+		#define _FILE_OFFSET_BITS 64
+	#endif
 #endif
 
 #include "../internal/xrt_file.h"
@@ -184,6 +190,7 @@ XRT_API xfilemap xrtFileMap(xfile File, uint64 iOffset,
 		{
 			long iPageSize = sysconf(_SC_PAGE_SIZE);
 			uint64 iAligned;
+			off_t iNativeOffset;
 			int iProtect = PROT_READ;
 			int iMapFlags = ((iFlags & XFILE_MAP_WRITE) != 0u) ?
 				MAP_SHARED : MAP_PRIVATE;
@@ -197,6 +204,13 @@ XRT_API xfilemap xrtFileMap(xfile File, uint64 iOffset,
 				return NULL;
 			}
 			iAligned = iOffset - (iOffset % (uint64)iPageSize);
+			iNativeOffset = (off_t)iAligned;
+			if ( (iNativeOffset < 0) || ((uint64)iNativeOffset != iAligned) ) {
+				xrtFree(Map);
+				__xrtFileError(XERR_RANGE, XFILE_ERROR_MAP, "map-range",
+					"the mapping offset exceeds the native file offset range");
+				return NULL;
+			}
 			Map->Delta = (size_t)(iOffset - iAligned);
 			if ( iSize > (SIZE_MAX - Map->Delta) ) {
 				xrtFree(Map);
@@ -209,7 +223,7 @@ XRT_API xfilemap xrtFileMap(xfile File, uint64 iOffset,
 				iProtect |= PROT_WRITE;
 			}
 			Map->Base = mmap(NULL, Map->MappedSize,
-				iProtect, iMapFlags, (int)hFile, (off_t)iAligned);
+				iProtect, iMapFlags, (int)hFile, iNativeOffset);
 			if ( Map->Base == MAP_FAILED ) {
 				int iCode = errno;
 

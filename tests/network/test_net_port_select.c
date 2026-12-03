@@ -63,6 +63,24 @@ static void testPortPosts(xnetport* pPort)
 
 
 
+/* Normal posts win a nonblocking poll; an empty finite wait uses its budget. */
+static void testPortPollAndTimeout(xnetport* pPort)
+{
+	xnetportevent Event;
+	size_t iCount = 0;
+
+	testRequire(xrtNetPortPost(pPort, 14, NULL), "poll post failed");
+	testRequire(xrtNetPortWait(pPort, &Event, 1, 0, &iCount) == XNET_RESULT_OK &&
+		iCount == 1 && Event.Type == XNET_PORT_EVENT_USER && Event.Id == 14,
+		"zero-timeout poll failed to deliver a pending post");
+	double iDeadline = __xrtWaitAfter(5);
+	testRequire(__xrtNetPortWait(pPort, &Event, 1, iDeadline, &iCount) == XNET_RESULT_TIMEOUT &&
+		iCount == 0 && xrtTimer() >= iDeadline,
+		"empty finite wait returned before its deadline");
+}
+
+
+
 /* readiness 观察必须 one-shot 报告事件，并保留最新身份和用户上下文。 */
 static void testPortReadiness(xnetport* pPort)
 {
@@ -264,6 +282,7 @@ int main(void)
 		"readiness port identity or capabilities mismatch");
 
 	testPortPosts(pPort);
+	testPortPollAndTimeout(pPort);
 	testPortReadiness(pPort);
 	testPortPostFairness(pPort);
 	testRequire(xrtNetPortBackend(NULL) == XNET_PORT_AUTO,

@@ -450,6 +450,9 @@ XRT_API bool xrtProcessPipeline(
 		);
 		return false;
 	}
+	if ( !__xrtProcessRunValidateWait(Options.Timeout, Options.StopGrace, "pipeline.config") ) {
+		return false;
+	}
 	for ( size_t i = 0u; i < iStageCount; i++ ) {
 		if ( pStages[i].Terminal ) {
 			__xrtProcessErrorSet(
@@ -467,6 +470,9 @@ XRT_API bool xrtProcessPipeline(
 		return true;
 	}
 
+	if ( !__xrtProcessRunDeadline(Options.Timeout, &iStart, &Limit) ) {
+		return false;
+	}
 	memset(&State, 0, sizeof(State));
 	memset(&Input, 0, sizeof(Input));
 	State.Options = Options;
@@ -514,10 +520,6 @@ XRT_API bool xrtProcessPipeline(
 		}
 	}
 
-	Limit = __xrtWaitAfter(Options.Timeout);
-	if ( !__xrtWaitValid(Limit) || Options.StopGrace < 0 ) { return false; }
-	iStart = xrtTimer();
-	if (!isfinite(iStart)) return false;
 	for ( size_t i = 0u; i < iStageCount; i++ ) {
 		xprocessconfig Config = pStages[i];
 

@@ -133,6 +133,55 @@ static void testSignalStateInit(testsignalstate* pState)
 
 
 
+static int32 testSignalShutdownThread(ptr pData)
+{
+	bool* pResult = (bool*)pData;
+
+	*pResult = xrtSignalShutdown();
+	return 0;
+}
+
+
+
+/* A detached watch and stalled callback establish the draining phase without
+ * relying on scheduling delays. The existing owner must finish the drain. */
+static void testSignalShutdownDrain(void)
+{
+	testsignalstate State;
+	bool bShutdown = false;
+
+	testSignalStateInit(&State);
+	xsignalwatch* pWatch = xrtSignalOn(XSIGNAL_INT, testSignalBlocking, &State);
+	testRequire(pWatch != NULL && xrtSignalRaise(XSIGNAL_INT) &&
+		testSignalWait(&State.Entered, 1u), "shutdown callback did not enter");
+	xthread* pOwner = xrtThreadCreate(testSignalShutdownThread, &bShutdown, 0u);
+	testRequire(pOwner != NULL, "shutdown owner thread creation failed");
+	double iDeadline = xrtTimer() + 3;
+	while ( xrtSignalActive(pWatch) && xrtTimer() < iDeadline ) {
+		xrtSleep(1u);
+	}
+	testRequire(!xrtSignalActive(pWatch), "shutdown did not detach the watch");
+	testRequire(xrtSignalOnOwned(XSIGNAL_INT, testSignalCount, &State,
+		testSignalFreeData) == NULL && xrtErrorKind(xrtGetError()) == XERR_STATE,
+		"draining shutdown accepted a new watch");
+	testRequire(xrtAtomic32Load(&State.Freed, XMEMORY_ACQUIRE) == 0u,
+		"rejected watch took ownership of callback data");
+	xrtClearError();
+	testRequire(!xrtSignalIgnore(XSIGNAL_INT) && xrtErrorKind(xrtGetError()) == XERR_STATE,
+		"native disposition changed during shutdown");
+	xrtClearError();
+	testRequire(!xrtSignalShutdown() && xrtErrorKind(xrtGetError()) == XERR_STATE,
+		"overlapping shutdown took ownership of the drain");
+	xrtClearError();
+	xrtAtomic32Store(&State.Release, 1u, XMEMORY_RELEASE);
+	testRequire(xrtThreadWaitFor(pOwner, 3000) == XWAIT_OK && bShutdown,
+		"original shutdown owner did not finish");
+	xrtThreadDestroy(pOwner);
+	xrtSignalFree(pWatch);
+}
+
+
+
 /* 验证信号表、真实投递、生命周期、并发注销和无上限监听。 */
 int main(void)
 {
@@ -290,7 +339,8 @@ int main(void)
 	xrtThreadDestroy(pOffThread);
 	xrtSignalFree(pWatch);
 
-	testRequire(xrtSignalShutdown(), "signal shutdown failed");
+	testSignalShutdownDrain();
+	testRequire(xrtSignalShutdown(), "idempotent signal shutdown failed");
 	testSignalStateInit(&State);
 	pWatch = xrtSignalOn(XSIGNAL_INT, testSignalCount, &State);
 	testRequire(pWatch != NULL, "signal restart watch creation failed");
