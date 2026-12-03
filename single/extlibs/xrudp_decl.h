@@ -4416,7 +4416,7 @@ XRT_EXTERN_C_END
 
 #if defined(XRUDP_FEATURE_RUDP_SESSION)
 
-#define XRUDP_SESSION_PACKETS_MAX 256u
+#define XRUDP_SESSION_PACKETS_MAX (XRUDP_REPLAY_BITS - XRUDP_SENT_PROBE_RESERVE)
 #define XRUDP_SESSION_POLL_BURST 8u
 #define XRUDP_SESSION_STREAM_CAPACITY_MAX 64u
 #define XRUDP_STREAM_OPENED 1u
@@ -4464,7 +4464,7 @@ typedef struct xrudpsessionconfig {
 	xrudprole Role; /* Trusted handshake role, not chosen from a DATA frame. */
 	uint32_t StreamCapacity; /* Per-origin pool, includes implicit stream 1; 1..64. */
 	uint32_t ReceiveCapacity, TransmitCapacity;
-	uint32_t PacketCapacity; /* 1..256 normal slots plus bounded probe reserve. */
+	uint32_t PacketCapacity; /* 1..XRUDP_SESSION_PACKETS_MAX normal slots. Default 128. */
 	uint32_t ControlPerSecond; /* ACK-only output limit, 40..4096. */
 	uint64_t MaximumWindow, InitialRttUs;
 	uint64_t ProgressTimeoutUs; /* 1s..10min, default 30s; cannot be refreshed by PING. */

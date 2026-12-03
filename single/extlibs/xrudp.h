@@ -1839,7 +1839,7 @@ XRT_EXTERN_C_END
 
 #if defined(XRUDP_FEATURE_RUDP_SESSION)
 
-#define XRUDP_SESSION_PACKETS_MAX 256u
+#define XRUDP_SESSION_PACKETS_MAX (XRUDP_REPLAY_BITS - XRUDP_SENT_PROBE_RESERVE)
 #define XRUDP_SESSION_POLL_BURST 8u
 #define XRUDP_SESSION_STREAM_CAPACITY_MAX 64u
 #define XRUDP_STREAM_OPENED 1u
@@ -1887,7 +1887,7 @@ typedef struct xrudpsessionconfig {
 	xrudprole Role; /* Trusted handshake role, not chosen from a DATA frame. */
 	uint32_t StreamCapacity; /* Per-origin pool, includes implicit stream 1; 1..64. */
 	uint32_t ReceiveCapacity, TransmitCapacity;
-	uint32_t PacketCapacity; /* 1..256 normal slots plus bounded probe reserve. */
+	uint32_t PacketCapacity; /* 1..XRUDP_SESSION_PACKETS_MAX normal slots. Default 128. */
 	uint32_t ControlPerSecond; /* ACK-only output limit, 40..4096. */
 	uint64_t MaximumWindow, InitialRttUs;
 	uint64_t ProgressTimeoutUs; /* 1s..10min, default 30s; cannot be refreshed by PING. */
@@ -6429,7 +6429,7 @@ xrudpresult xrtRudpHandshakeTakeCipher(xrudphandshake* h, xrudpcipher** output)
 
 typedef struct xrudp__sessionref {
 	uint64_t Number, At, Offset, ConnectionGrant, StreamGrant;
-	uint32_t Size, Flags, Stream, StreamsGrant;
+	uint32_t Size, Flags, Stream, StreamsGrant, NextFree;
 	bool Used, Fin, Open, Reset, Stop, Datagram, Shutdown, Drained;
 } xrudp__sessionref;
 
@@ -6471,7 +6471,7 @@ struct xrudpsession {
 	bool ShutdownClockPending;
 	bool Busy, Work, WorkStartPending, AckWanted, ConfirmWanted, PreferDatagram;
 	size_t Allocation;
-	uint32_t Slots, PtoCount, Probes, ElicitingSinceAck;
+	uint32_t Slots, FirstFreeRef, PtoCount, Probes, ElicitingSinceAck;
 	uint32_t StreamSlots, ActiveStreams, ScheduleCursor, EventCursor, MessageCursor, StopWaiters, ResetWaiters;
 	uint32_t IncomingNext, OutgoingNext, IncomingLimit, OutgoingLimit, StreamsAcked;
 	uint64_t Now, Activity, Progress, IdleUs, PtoAt, AckAt, ControlAt, KeepAliveSent;
@@ -6694,6 +6694,7 @@ xrudpresult xrtRudpSessionCreate(const xrudpsessionconfig* c, xrudpcipher* ciphe
 	xrudpsession* s = (xrudpsession*)xrtMalloc(own);
 	if (s == NULL) return XRUDP_NO_MEMORY;
 	memset(s, 0, own); s->Allocation = own; s->Slots = c->PacketCapacity + XRUDP_SENT_PROBE_RESERVE;
+	for (uint32_t i = 0; i < s->Slots; ++i) s->Ref[i].NextFree = i + 1;
 	s->Events = (xrudpsentevent*)(s->Ref + s->Slots); s->Config = *c; s->Send = send; s->Context = context;
 	s->Loss.Records = (xrudp__lossrecord*)(s->Events + s->Slots); s->Loss.Capacity = s->Slots; s->Loss.RetiredThrough = 1;
 	s->Streams = (xrudp__sessionstream*)(s->Loss.Records + s->Slots); s->StreamSlots = 2 * c->StreamCapacity - 1;
@@ -7259,6 +7260,7 @@ static xrudpresult xrudp__session_feedback(xrudpsession* s, size_t count, bool n
 		}
 		if (m != NULL) { --m->References; xrudp__stream_note(m); }
 		memset(ref, 0, sizeof(*ref));
+		ref->NextFree = s->FirstFreeRef; s->FirstFreeRef = (uint32_t)(event->UserTag - 1);
 		if (!xrudp__loss_finish(&s->Loss, event, networkLoss)) return XRUDP_IO_ERROR;
 	}
 	uint64_t duration = UINT64_MAX;
@@ -7786,7 +7788,7 @@ static xrudpresult xrudp__session_emit(xrudpsession* s, const unsigned char* pla
 	uint32_t flags, unsigned char* packet, uint64_t* due, size_t* size, const xrudpaddress* destination, bool* routeError, xrudp__sessionref** output)
 {
 	if (routeError != NULL) *routeError = false;
-	size_t slot; for (slot = 0; slot < s->Slots && s->Ref[slot].Used; ++slot) {}
+	uint32_t slot = s->FirstFreeRef;
 	if (slot == s->Slots) return XRUDP_IO_ERROR;
 	xrudpcipherstate cipher; (void)xrtRudpCipherState(s->Cipher, &cipher);
 	if (cipher.PacketsInSendEpoch >= s->Config.KeyUpdatePackets && !cipher.SendKeyPending) {
@@ -7805,7 +7807,8 @@ static xrudpresult xrudp__session_emit(xrudpsession* s, const unsigned char* pla
 	if (xrtRudpSentRecord(s->Sent, number, s->Now, (uint32_t)*size, flags, slot + 1) != XRUDP_OK ||
 		xrtRudpCongestionOnSent(&s->Cc, number, s->Now, s->Rtt.SmoothedUs, (uint32_t)*size, flags) != XRUDP_OK) return XRUDP_IO_ERROR;
 	if (!xrudp__loss_record(&s->Loss, number, s->Now, flags, s->Rtt.HasSample)) return XRUDP_IO_ERROR;
-	xrudp__sessionref* ref = &s->Ref[slot]; memset(ref, 0, sizeof(*ref)); ref->Used = true;
+	xrudp__sessionref* ref = &s->Ref[slot]; s->FirstFreeRef = ref->NextFree;
+	memset(ref, 0, sizeof(*ref)); ref->Used = true;
 	ref->Number = number; ref->At = s->Now; ref->Flags = flags; ref->Stream = XRUDP__NO_STREAM; *output = ref;
 	if (s->Mtu.Enabled && !(flags & XRUDP_SENT_MTU) && (flags & XRUDP_SENT_ACK_ELICITING) && *size >= 512) {
 		if (!s->Mtu.LargeDeadlineUs) {

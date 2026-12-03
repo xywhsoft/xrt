@@ -468,6 +468,28 @@ static int compact_ack(void)
 	CHECK(found); xrtRudpSessionDestroy(s); xrtRudpCipherDestroy(peer); return 0;
 }
 
+static int large_packet_budget(void)
+{
+	xrudpsessionconfig cfg; configure(&cfg, 1024u * 1024u, 1200);
+	cfg.MaximumWindow = 1024u * 1024u;
+	size_t baseline, reserved;
+	CHECK(xrtRudpSessionAllocationSize(&cfg, &baseline) == XRUDP_OK);
+	cfg.PacketCapacity = XRUDP_SESSION_PACKETS_MAX;
+	CHECK(xrtRudpSessionAllocationSize(&cfg, &reserved) == XRUDP_OK && reserved > baseline);
+	CHECK(reserved < 4u * 1024u * 1024u);
+	++cfg.PacketCapacity;
+	CHECK(xrtRudpSessionAllocationSize(&cfg, &reserved) == XRUDP_ARGUMENT);
+	--cfg.PacketCapacity;
+	xrudpcipher* cipher[2] = {NULL, NULL}; CHECK(raw_pair(cipher) == 0);
+	xrudpsession* s = NULL;
+	CHECK(xrtRudpSessionCreate(&cfg, cipher[0], 0, send_packet, &net.Output[0], &s) == XRUDP_OK);
+	xrudpsessionstate state; CHECK(xrtRudpSessionState(s, &state) == XRUDP_OK);
+	CHECK(state.Sent.NormalCapacity == XRUDP_SESSION_PACKETS_MAX && state.Sent.TotalCapacity == XRUDP_REPLAY_BITS);
+	CHECK(state.Congestion.MaximumWindow == cfg.MaximumWindow && state.Transmit.Capacity == cfg.TransmitCapacity);
+	xrtRudpSessionDestroy(s); xrtRudpCipherDestroy(cipher[1]);
+	return 0;
+}
+
 #ifdef TEST_SESSION_FAULTS
 static int allocation_faults(void)
 {
@@ -499,6 +521,7 @@ int main(void)
 	CHECK(transaction_cases() == 0); CHECK(admission_cases() == 0); CHECK(deadlines_and_control() == 0); CHECK(compact_ack() == 0);
 	CHECK(overlapping_ack_commit() == 0); CHECK(empty_fin() == 0);
 	CHECK(keepalive_cases() == 0);
+	CHECK(large_packet_budget() == 0);
 	CHECK(transfer(0x8734bc17, 512, 1200) == 0);
 	CHECK(transfer(0x1357a9cf, 1024, 512) == 0);
 	CHECK(transfer(0xe6713569, 4096, 1200) == 0);
