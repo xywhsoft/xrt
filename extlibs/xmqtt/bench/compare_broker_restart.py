@@ -158,9 +158,17 @@ def request_checkpoint(process, implementation):
         kernel.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
         kernel.OpenEventW.restype = wintypes.HANDLE
         kernel.SetEvent.argtypes = kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        event = kernel.OpenEventW(0x0002, False, f"mosq{process.pid}_shutdown")
-        if not event:
-            raise ctypes.WinError(ctypes.get_last_error())
+        # The listener can accept clients before Mosquitto creates this event.
+        name = f"mosq{process.pid}_shutdown"
+        deadline = time.monotonic() + 3
+        while True:
+            event = kernel.OpenEventW(0x0002, False, name)
+            if event:
+                break
+            error = ctypes.get_last_error()
+            if error != 2 or process.poll() is not None or time.monotonic() >= deadline:
+                raise ctypes.WinError(error)
+            time.sleep(0.01)
         try:
             if not kernel.SetEvent(event):
                 raise ctypes.WinError(ctypes.get_last_error())
