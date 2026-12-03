@@ -79,12 +79,23 @@ jobs:
           python tools/generate_features.py --check
           python tools/generate_api_reference.py --check
           python tools/generate_example_index.py --check
-          python tools/amalgamate.py --check
+          python tools/amalgamate.py --check --all
 
-      - name: Verify repository release maturity
+      - name: Verify preview maturity
+        if: github.event_name == 'workflow_dispatch'
         run: python tools/check_release_maturity.py
 
+      - name: Enforce formal release policy
+        if: github.event_name == 'push'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          python tools/check_release_maturity.py --release
+          python tools/release_bundle.py --check-version --tag "$RELEASE_TAG"
+
   packaging:
+    needs: quality
     name: Package / ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -114,10 +125,9 @@ jobs:
         shell: bash
         run: |
           set -eu
-          python tools/package.py --compiler ${{ matrix.compiler }} --arch native --suite all --kind static --verify --rebuild
-          python tools/package.py --compiler ${{ matrix.compiler }} --arch native --suite all --kind shared --verify --rebuild
-          cp single/xrt.h release/
-          tar -czf "packages-${{ matrix.name }}.tar.gz" -C release .
+          tag_args=()
+          if [ "$GITHUB_EVENT_NAME" = push ]; then tag_args=(--tag "$GITHUB_REF_NAME"); fi
+          python tools/release_bundle.py "${tag_args[@]}" --compiler ${{ matrix.compiler }} --output "packages-${{ matrix.name }}.tar.gz"
 
       - name: Setup MSYS2
         if: matrix.runner == 'windows-latest'
@@ -133,10 +143,9 @@ jobs:
         shell: msys2 {0}
         run: |
           set -eu
-          python tools/package.py --compiler gcc --arch x64 --suite all --kind static --verify --rebuild
-          python tools/package.py --compiler gcc --arch x64 --suite all --kind shared --verify --rebuild
-          cp single/xrt.h release/
-          tar -czf "packages-${{ matrix.name }}.tar.gz" -C release .
+          tag_args=()
+          if [ "$GITHUB_EVENT_NAME" = push ]; then tag_args=(--tag "$GITHUB_REF_NAME"); fi
+          python tools/release_bundle.py "${tag_args[@]}" --compiler gcc --arch x64 --output "packages-${{ matrix.name }}.tar.gz"
 
       - name: Upload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -147,6 +156,7 @@ jobs:
           retention-days: 14
 
   packaging-msvc:
+    needs: quality
     name: Package / Windows ${{ matrix.compiler }} ${{ matrix.arch }}
     runs-on: windows-latest
     timeout-minutes: 90
@@ -176,10 +186,10 @@ jobs:
       - name: Package static and shared libraries
         shell: pwsh
         run: |
-          python tools/package.py --compiler ${{ matrix.compiler }} --arch ${{ matrix.arch }} --suite all --kind static --verify --rebuild
-          python tools/package.py --compiler ${{ matrix.compiler }} --arch ${{ matrix.arch }} --suite all --kind shared --verify --rebuild
-          Copy-Item single/xrt.h release/
-          tar -czf "packages-Windows_${{ matrix.compiler }}_${{ matrix.arch }}.tar.gz" -C release .
+          $tagArgs = @()
+          if ($env:GITHUB_EVENT_NAME -eq 'push') { $tagArgs = @('--tag', $env:GITHUB_REF_NAME) }
+          python tools/release_bundle.py @tagArgs --compiler ${{ matrix.compiler }} --arch ${{ matrix.arch }} --output "packages-Windows_${{ matrix.compiler }}_${{ matrix.arch }}.tar.gz"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -239,7 +249,7 @@ jobs:
 
   release:
     name: Draft release
-    if: startsWith(github.ref, 'refs/tags/')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
     needs:
       - gate
       - quality

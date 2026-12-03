@@ -8,6 +8,42 @@ permissions:
   contents: read
 
 jobs:
+  xtp-preview:
+    name: XTP offline preview (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.12"
+      - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          path-type: inherit
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Run offline tests and consume both libraries (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eu
+          python tools/build.py --manifest extlibs/xtp/config/modules.json --suite xtp_tests --no-examples
+          python tools/package.py --manifest extlibs/xtp/config/modules.json --suite xtp --kind static --verify --rebuild
+          python tools/package.py --manifest extlibs/xtp/config/modules.json --suite xtp --kind shared --verify --rebuild
+      - name: Run offline tests and consume both libraries (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          python tools/build.py --manifest extlibs/xtp/config/modules.json --suite xtp_tests --no-examples
+          python tools/package.py --manifest extlibs/xtp/config/modules.json --suite xtp --kind static --verify --rebuild
+          python tools/package.py --manifest extlibs/xtp/config/modules.json --suite xtp --kind shared --verify --rebuild
+
   metadata:
     name: Metadata
     runs-on: ubuntu-latest
@@ -26,6 +62,7 @@ jobs:
           python -m unittest
           tools/test_clean.py
           tools/test_build.py
+          tools/test_release_bundle.py
           tools/test_declaration_features.py
           tools/test_extension_single.py
           tools/test_extension_layout.py

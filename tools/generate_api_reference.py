@@ -252,7 +252,7 @@ def _generate_manifest(manifest_path: Path) -> tuple[Path, str]:
 		config.get("type_prefixes", config["type_prefix"]),
 		api_macro,
 	)
-	if not any(group[1] for group in groups):
+	if manifest.get("api_macro") is not None and not any(group[1] for group in groups):
 		raise ValueError(f"{config['title']}: no exported functions in registered public headers")
 	return output, _render(
 		ROOT,

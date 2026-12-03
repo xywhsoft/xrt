@@ -6,6 +6,8 @@
 
 发布候选应从干净的输出目录完成：构建模块化库、生成并校验单头包、运行对应平台的测试，以及复核[第三方组件](THIRD_PARTY.md)的许可证。具体命令和产物位置见[构建与发布](BUILD.md)。
 
+正式标签 `vMAJOR.MINOR.PATCH` 必须通过 `check_release_maturity.py --release` 并与公开头及解包后实际运行的库版本一致。手动演练只生成预览产物，不创建草稿。`tools/release_bundle.py` 在独立目录构建，归档只包含公开头、单头、静态/动态库及导入库、许可证和元数据，并从解包目录验证消费者；中间对象、缓存和测试程序不交付。预览示例：`python tools/release_bundle.py --suite core --output xrt-preview.tar.gz`。
+
 跨编译只能证明声明、编译和链接闭包。涉及文件通知、网络后端、TLS、进程或高并发取消的改动，应在目标系统上执行真实收发、关闭和资源回收测试。
 
 生成文件与历史归档的保留边界见[仓库资产策略](ARTIFACT_POLICY.md)。正式单头、声明头、特性头和参考文档必须与其输入保持一致；`archive/` 不属于发布门禁。
