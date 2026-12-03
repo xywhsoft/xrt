@@ -1320,6 +1320,54 @@ static void serverWaitSessions(serverfixture* Fixture, size_t Persistent, size_t
 	}
 }
 
+static void serverQos2FilterCollision(void)
+{
+	const xmqttversion Version = XMQTT_VERSION_5;
+	const uint8 Identifier = 17;
+	const char* Existing[] = {"keep"};
+	const char* Add[] = {"new/a", "new/b"};
+	const char* Remove[] = {"keep", "absent"};
+	const uint8 Options[] = {0, 0};
+	const uint8 Accepted[] = {0, 0};
+	const uint8 InUse[] = {0x91, 0x91};
+	serverfixture Fixture;
+	serverStart(&Fixture, false, 0);
+	xnetsocket Owner = serverDial(&Fixture);
+	serverPersistentConnect(Owner, Version, "same", true, 60, 64, false, 0);
+	serverSubscribeWire(Owner, Version, true, 1, Existing, Options, Accepted, 1);
+	serverPublishQos2(Owner, Version, "origin", "pending", Identifier, 0, false);
+	serverExpectFlowReply(Owner, Version, 0x50, Identifier, 0x10);
+
+	xnetsocket Other = serverDial(&Fixture);
+	serverPersistentConnect(Other, Version, "peer", true, 0, 64, false, 0);
+	const char* Independent[] = {"independent"};
+	serverSubscribeWire(Other, Version, true, Identifier, Independent, Options, Accepted, 1);
+
+	for (unsigned Connection = 0; Connection < 2; ++Connection) {
+		if (Connection) {
+			const unsigned char Disconnect[] = {0xe0, 0};
+			serverSend(Owner, Disconnect, sizeof(Disconnect));
+			serverEof(Owner);
+			serverWaitSessions(&Fixture, 1, 1);
+			Owner = serverDial(&Fixture);
+			serverPersistentConnect(Owner, Version, "same", false, 60, 64, true, 0);
+		}
+		serverSubscribeWire(Owner, Version, true, Identifier, Add, Options, InUse, 2);
+		serverSubscribeWire(Owner, Version, false, Identifier, Remove, NULL, InUse, 2);
+		xmqttserverinfo Info;
+		testRequire(xmqttServerInfo(Fixture.Server, &Info) && Info.Subscriptions == 2,
+			"conflicting filter requests leave both sessions' subscriptions intact");
+		serverPublishCheck(Other, Owner, Version, "keep", true);
+	}
+
+	serverReleaseQos2(Owner, Version, Identifier);
+	serverSubscribeWire(Owner, Version, true, Identifier, Add, Options, Accepted, 2);
+	serverPublishCheck(Other, Owner, Version, "new/b", true);
+	xrtNetSocketClose(Other);
+	xrtNetSocketClose(Owner);
+	serverStop(&Fixture);
+}
+
 static void serverQos2Admission(void)
 {
 	serverfixture Fixture;
@@ -3055,6 +3103,7 @@ static void serverRoutingOom(void)
 
 int main(void)
 {
+	serverQos2FilterCollision();
 	serverConnackLimit();
 	serverControl();
 	serverRouting(XMQTT_VERSION_5);

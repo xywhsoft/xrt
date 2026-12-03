@@ -17,10 +17,9 @@ The dated entries below retain the earlier implementation and test evidence.
 
 Work and verification use D:/GIT/xrt on master.
 
-The four Windows endurance profiles remain continuous. The four Ubuntu
-profiles restarted on December 2 after a guest disk I/O failure. See the
-[storage recovery and verified restart](#2026-12-02-ubuntu-redis-and-mqtt-endurance-restart-on-c-backed-storage)
-for the prior evidence, active revisions, and current qualification scope.
+The previous Windows and Ubuntu profiles stopped before 72 hours. See
+the [December 3 replay](#2026-12-03-mqtt-rejects-subscription-requests-using-a-pending-qos-2-identifier)
+for the independently verified interrupted runs.
 
 ## Baseline checks
 
@@ -44378,3 +44377,37 @@ and strict release acceptance remain open.
 Frozen inputs, Windows receipts, Ubuntu logs and the 108 individual
 trial reports are under
 C:/XRT-results/service-extensions/xcron-pending-wake-022f0b46/.
+
+## 2026-12-03 MQTT rejects subscription requests using a pending QoS 2 identifier
+
+MQTT 5 shares inbound packet identifiers across publication and filter
+commands in a session. While the broker is waiting for PUBREL, it returns
+0x91 for each filter in a SUBSCRIBE or UNSUBSCRIBE using that identifier.
+The check precedes filter edits and durable subscription submissions.
+The same identifier remains independent in another session. Terminal
+ACK buffers may still be held by the transport after the peer has
+received the reply and can reuse the identifier.
+
+The raw TCP test covers a two-filter subscribe and unsubscribe before
+and after persistent-session reconnect, continued delivery through an
+existing subscription, completion of the original QoS 2 exchange, and
+successful identifier reuse. It also verifies the same identifier can be
+used in a different session while the original exchange is pending.
+
+The b2e3dc9a control failed the new per-filter reason-code assertion on
+Windows x64 and Ubuntu x64 QEMU/WHPX. The candidate passed the registered
+modular and single-header Windows broker suite, the corresponding native
+Ubuntu modular and direct single-header suite, and Ubuntu ASan, UBSan
+and leak detection. The Windows single-header suite also passed with the
+f57a241a Core and the candidate's exact MQTT files. Its header check passed.
+
+The four stopped Windows probes wrote cancelled reports. Independent
+replay verified 125,688 to 126,851 awake seconds. The earlier Ubuntu
+virtual machine stopped with incomplete journals. Replaying its copied
+ext4 volume verified 84,445 to 84,508 awake seconds across four profiles.
+These are interrupted intervals with original revision and binary
+receipts. Each fresh qualification needs the full continuous duration.
+
+Build and replay evidence is under
+C:/XRT-results/service-extensions/xmqtt-filter-id-dec03-frozen/ and
+F:/CodexTestData/service-extensions-dec03-recovery/.

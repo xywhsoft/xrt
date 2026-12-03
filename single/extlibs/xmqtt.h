@@ -17566,6 +17566,7 @@ static uint8 xmqttServerTopicReason(xmqttserverpeer* Peer, xstrview Topic, bool 
 }
 
 static void xmqttServerReplayRetained(xmqttserverpeer* Peer, xbytesview Filter, uint8 Options);
+static int xmqttServerCompareAck(const void* Key, const xavlnode* Node, ptr User);
 
 static bool xmqttServerFilterReply(xmqttserverpeer* Peer, bool Subscribe, uint16 Identifier, xbytesview Reasons)
 {
@@ -17639,6 +17640,18 @@ static void xmqttServerFilterRequest(xmqttserverpeer* Peer, const xmqttpacket* P
 	bool Subscribe = Packet->Type == XMQTT_PACKET_SUBSCRIBE;
 	bool V5 = Peer->Version == XMQTT_VERSION_5;
 	xmqttsubscriptionlist Filters = Packet->Body.Topics;
+	unsigned char Reasons[XMQTT_SERVER_MAX_FILTERS];
+	if (V5 && Peer->Session->Incoming.Count) {
+		const xmqttserverack* Ack = (const xmqttserverack*)xrtAVLFind(&Peer->Session->Incoming,
+			&Packet->Identifier, xmqttServerCompareAck, NULL);
+		/* PUBREL is still pending. Terminal send buffers can outlive the
+		 * peer's receipt of their ACK on some transports. */
+		if (Ack && Ack->Phase == XMQTT_SERVER_ACK_AWAIT_PUBREL) {
+			memset(Reasons, 0x91, Filters.Count);
+			xmqttServerFilterReply(Peer, Subscribe, Packet->Identifier, (xbytesview){Reasons, Filters.Count});
+			return;
+		}
+	}
 	if (Subscribe && V5) {
 		for (size_t Index = 0; Index < Packet->Properties.Count; ++Index) {
 			if (Packet->Properties.Data[Index].Id == XMQTT_PROPERTY_SUBSCRIPTION_ID) {
@@ -17656,7 +17669,6 @@ static void xmqttServerFilterRequest(xmqttserverpeer* Peer, const xmqttpacket* P
 		}
 	}
 
-	unsigned char Reasons[XMQTT_SERVER_MAX_FILTERS];
 	xmqttserverfilteredit* Edits = NULL;
 	bool Changed = false;
 #if defined(XMQTT_FEATURE_XMQTT_SERVER_STORE)
