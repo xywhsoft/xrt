@@ -24,8 +24,11 @@ awake seconds across the eight profiles. The raw journals retain their original
 identities. The [four-library performance comparison](service-extensions-performance-104b4457.md)
 records the bounded Windows and Ubuntu workload results for 104b4457,
 including MQTT client and broker, capacity tests, and independent sample
-replay. Release acceptance still requires repeatable tails and coverage of
-the remaining performance profiles.
+replay. The [release-performance follow-up](service-extensions-release-performance-e9cae412.md)
+adds Redis direct TCP/TLS, MQTT receiver and checkpoint comparisons, RPC worker
+CPU measurements, and scheduler repeatability evidence. The release gate
+remains open for repeatable tails, the Windows MQTT client TLS teardown
+failure, and the remaining workload coverage.
 
 ## Baseline checks
 
