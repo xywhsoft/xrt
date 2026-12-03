@@ -21,7 +21,11 @@ The December 3 scope update removes the 72-hour acceptance requirement.
 The [eight TCP and TLS endurance profiles](#2026-12-03-current-redis-and-mqtt-tcp-and-tls-endurance-restart)
 exited before 72 hours. The last verified journal replay covered 14,298.81–14,769.00
 awake seconds across the eight profiles. The raw journals retain their original
-identities. The remaining performance work uses bounded benchmark workloads.
+identities. The [four-library performance comparison](service-extensions-performance-104b4457.md)
+records the bounded Windows and Ubuntu workload results for 104b4457,
+including MQTT client and broker, capacity tests, and independent sample
+replay. Release acceptance still requires repeatable tails and coverage of
+the remaining performance profiles.
 
 ## Baseline checks
 
