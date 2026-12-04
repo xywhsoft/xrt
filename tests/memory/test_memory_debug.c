@@ -7,6 +7,41 @@
 
 
 static ptr __testMemoryDebugBatch[TEST_MEMORY_DEBUG_BATCH_COUNT];
+static unsigned __testMemoryDebugGrowthAttempts;
+
+
+
+/* 第一次活动表扩容失败，底层回调还必须能读取调试状态。 */
+static ptr testMemoryDebugAlloc(ptr pContext, size_t iSize)
+{
+	(void)pContext;
+	if ( iSize == 8192u * sizeof(ptr) ) {
+		xmemdebugsnapshot tSnapshot;
+
+		xrtMemDebugSnapshot(&tSnapshot);
+		testRequire(tSnapshot.LiveCount >= 8192u, "growth missed active allocations");
+		if ( ++__testMemoryDebugGrowthAttempts == 1u ) {
+			return NULL;
+		}
+	}
+	return malloc(iSize);
+}
+
+
+
+static ptr testMemoryDebugRealloc(ptr pContext, ptr pMemory, size_t iSize)
+{
+	(void)pContext;
+	return realloc(pMemory, iSize);
+}
+
+
+
+static void testMemoryDebugFree(ptr pContext, ptr pMemory)
+{
+	(void)pContext;
+	free(pMemory);
+}
 
 
 
@@ -59,6 +94,7 @@ static bool testCountAllocation(const xmemdebugallocation* pAllocation, ptr pUse
 /* 覆盖旧版已经压实的越界、重复释放、释放后写入和泄漏边界。 */
 int main(void)
 {
+	xallocator tAllocator = { NULL, testMemoryDebugAlloc, testMemoryDebugRealloc, testMemoryDebugFree };
 	xmemdebugsnapshot tSnapshot;
 	test_event_state tEvents;
 	unsigned char* pOverflow;
@@ -72,6 +108,7 @@ int main(void)
 	ptr pExpected;
 	size_t iBatchVisited;
 
+	testRequire(xrtSetAllocator(&tAllocator), "debug test backing allocator setup failed");
 	testRequire(xrtMemDebugEnabled(), "memory debug should start enabled");
 	testRequire(xrtMemDebugReset(), "initial memory debug reset failed");
 
@@ -83,6 +120,7 @@ int main(void)
 			"batch allocation failed"
 		);
 	}
+	testRequire(__testMemoryDebugGrowthAttempts == 2u, "growth failure was not retried");
 	xrtMemDebugSnapshot(&tSnapshot);
 	testRequire(
 		tSnapshot.LiveCount == TEST_MEMORY_DEBUG_BATCH_COUNT,
