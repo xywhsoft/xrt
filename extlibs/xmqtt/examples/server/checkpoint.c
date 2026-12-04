@@ -821,13 +821,14 @@ int main(int Argc, char** Argv)
 	bool Expiry = Wills || (Argc >= 3 && !strcmp(Argv[1], "restore-online-expiry"));
 	bool Online = Expiry || (Argc >= 3 && !strcmp(Argv[1], "restore-online"));
 	bool Fenced = Online || (Argc >= 3 && !strcmp(Argv[1], "restore-fenced"));
-	bool HoldWriter = Argc == 4 && !strcmp(Argv[3], "--hold-writer");
-	if ((HoldWriter && strcmp(Argv[1], "restore-online")) || (Fenced && Argc > 4) ||
+	bool HoldWriter = Argc >= 4 && !strcmp(Argv[3], "--hold-writer");
+	if ((HoldWriter && strcmp(Argv[1], "restore-online")) || (Fenced && Argc > (HoldWriter ? 5 : 4)) ||
 		(!Fenced && (Argc != 3 || (strcmp(Argv[1], "capture") && strcmp(Argv[1], "restore"))))) {
 		puts("usage: examples_server_checkpoint [--require-method] [--compare] capture|restore checkpoint.bin");
 		puts("       examples_server_checkpoint restore-fenced|restore-online checkpoint.bin [delay-ms]");
 		puts("       examples_server_checkpoint restore-online-expiry|restore-online-will checkpoint.bin [delay-ms]");
-		puts("       examples_server_checkpoint restore-online checkpoint.bin --hold-writer");
+		puts("       examples_server_checkpoint restore-online checkpoint.bin --hold-writer [delay-ms]");
+		puts("       send r on stdin to release the held writer; the next character stops the broker");
 #if defined(XMQTT_EXAMPLE_SERVER_WS)
 		puts("       optional transport prefix: --ws or --tls|--wss certificate.der rsa-private-key.der");
 #endif
@@ -860,7 +861,8 @@ int main(int Argc, char** Argv)
 #if defined(XMQTT_FEATURE_XMQTT_CODEC311)
 	Config.Allow311 = true;
 #endif
-	checkpointstore Store = {.Path = Argv[2], .Delay = Argc == 4 && !HoldWriter ? strtol(Argv[3], NULL, 10) : 0,
+	int DelayIndex = HoldWriter ? 4 : 3;
+	checkpointstore Store = {.Path = Argv[2], .Delay = Argc > DelayIndex ? strtol(Argv[DelayIndex], NULL, 10) : 0,
 		.Online = Online, .Expiry = Expiry, .Wills = Wills};
 	if (Store.Delay < 0 || Store.Delay > 2000) return 1;
 	if (HoldWriter) {
@@ -902,10 +904,14 @@ int main(int Argc, char** Argv)
 	if (Ready) {
 		puts(Endpoint);
 		fflush(stdout);
-		(void)getchar();
+		if (getchar() == 'r' && HoldWriter) {
+			if (!xrtMutexUnlock(Store.WriterGate)) abort();
+			HoldWriter = false;
+			(void)getchar();
+		}
 	}
 	bool Capture = Ready && xmqttServerCloseForCheckpoint(Example.Server);
-	if (Store.WriterGate && !xrtMutexUnlock(Store.WriterGate)) abort();
+	if (HoldWriter && !xrtMutexUnlock(Store.WriterGate)) abort();
 	bool Drained = exampleServerDrain(&Example);
 	bool Joined = Drained && (!Store.Writer ||
 		(xrtTaskPoolClose(Store.Writer) && xrtTaskPoolWaitFor(Store.Writer, 5000) == XWAIT_OK &&

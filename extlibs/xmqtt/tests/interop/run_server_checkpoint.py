@@ -37,7 +37,7 @@ def broker(program, mode, image, *options, crash=False, exit_code=0, writer_read
         def startup():
             lines.put(process.stdout.readline())
             if writer_ready is not None:
-                writer_ready.put(process.stdout.readline().strip())
+                writer_ready.put((process.stdout.readline().strip(), process.stdin))
 
         Thread(target=startup, daemon=True).start()
         try:
@@ -1120,6 +1120,7 @@ def verify_outbound_transactions(program, directory):
 def verify_first_send_expiry(program, directory):
     image = directory / "outgoing-expiry.bin"
     name, subscriber = b"outgoing/expiry", b"expiry-target"
+    short_lifetime = 10
 
     with broker(program, "capture", image) as address:
         with persistent(address, subscriber, True) as peer:
@@ -1133,15 +1134,26 @@ def verify_first_send_expiry(program, directory):
     with broker(program, "restore-online", image, crash=True) as address:
         publisher, _ = connect(address, 5, b"expiry-source")
         with publisher:
-            for number, seconds, payload in ((1, 1, b"expired"), (2, 30, b"fresh")):
+            first_sent = time.monotonic()
+            for number, seconds, payload in ((1, short_lifetime, b"expired"), (2, 30, b"fresh")):
                 identifier = number.to_bytes(2, "big")
                 properties = b"\5\x02" + seconds.to_bytes(4, "big")
                 publisher.sendall(frame(0x32, topic(name) + identifier + properties + payload))
                 assert receive(publisher) == (0x40, identifier)
+                if number == 1:
+                    first_ack = time.monotonic()
     assert deliveries() == [(4, b"\0\0", 0)] * 2
 
-    with broker(program, "restore-online", image, "1700", crash=True) as address:
+    writer_ready = queue.Queue(maxsize=1)
+    with broker(program, "restore-online", image, "--hold-writer", "1700",
+                crash=True, writer_ready=writer_ready) as address:
         with persistent(address, subscriber, False, True) as peer:
+            signal, control = writer_ready.get(timeout=5)
+            assert signal == "writer-ready"
+            assert time.monotonic() < first_sent + short_lifetime, "the writer reached the gate after message expiry"
+            time.sleep(max(0.0, first_ack + short_lifetime - time.monotonic()))
+            control.write("r")
+            control.flush()
             peer.sendall(PING)
             first = receive(peer)
             header, wire = receive(peer) if first == PONG else first
@@ -1949,7 +1961,8 @@ def verify_full_writer(program, directory):
             connected = [owners.enter_context(persistent(address, client_id, False, True)) for client_id in peers]
             filler = frame(0x34, topic(b"writer/fill") + identifier + b"\0pending")
             connected[0].sendall(filler)
-            assert writer_ready.get(timeout=5) == "writer-ready"
+            signal, _ = writer_ready.get(timeout=5)
+            assert signal == "writer-ready"
             waiting = connected[1:-1]
             for peer in waiting:
                 peer.sendall(filler)
