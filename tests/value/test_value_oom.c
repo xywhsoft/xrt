@@ -112,6 +112,12 @@ int main(void)
 	tState.Fail = true;
 	xrtClearError();
 	testRequire(
+		xrtValueStringConcat((xstrview){ sText, 2048 }, (xstrview){ sText, 2048 }) == NULL &&
+		xrtErrorKind(xrtGetError()) == XERR_MEMORY && sText[0] == 'x' && sText[2048] == '\0',
+		"value concat OOM modified the input or failed to report OOM"
+	);
+	xrtClearError();
+	testRequire(
 		xrtValueString((xstrview){ sText, 2048 }) == NULL,
 		"value string copy should fail"
 	);

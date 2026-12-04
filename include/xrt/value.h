@@ -336,6 +336,10 @@ XRT_API xvalue* xrtValueFloat(double fValue);
 /* 复制字节并创建带末尾零但允许内嵌零的字符串值。 */
 XRT_API xvalue* xrtValueString(xstrview Text);
 
+/* 将两个只读字节视图直接复制到同一个带末尾零的字符串值中。
+ * 支持内嵌零和空视图；输入在调用期间须保持可读。 */
+XRT_API xvalue* xrtValueStringConcat(xstrview Left, xstrview Right);
+
 
 
 /* 接管 XRT 字符串并清空独立来源槽；来源槽不得位于被接管内存中。 */

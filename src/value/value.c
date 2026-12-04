@@ -384,6 +384,19 @@ static bool __xrtValueTakeSlotValid(
 
 
 
+/* Keep blob allocation in the caller. TCC does not inline a shared allocator. */
+#define XRT_VALUE_INIT_INLINE_BLOB(value, kind, copy, size) do { \
+	memset((value), 0, sizeof(xvalue)); \
+	(value)->RefCount = 1; \
+	(value)->WeakCount = 1; \
+	(value)->Type = (uint16)(kind); \
+	(value)->Data.Blob.Data = (copy); \
+	(value)->Data.Blob.Size = (size); \
+	(copy)[size] = 0; \
+} while (0)
+
+
+
 /* 创建内联保存副本的字符串或二进制值。 */
 static xvalue* __xrtValueBlob(
 	xvaluetype Type,
@@ -391,7 +404,6 @@ static xvalue* __xrtValueBlob(
 	size_t iSize
 )
 {
-	size_t iAllocationSize;
 	xvalue* pValue;
 	bytes pCopy;
 
@@ -402,22 +414,15 @@ static xvalue* __xrtValueBlob(
 		__xrtErrorSetSizeOverflow();
 		return NULL;
 	}
-	iAllocationSize = sizeof(xvalue) + iSize + 1u;
-	pValue = (xvalue*)xrtMalloc(iAllocationSize);
+	pValue = (xvalue*)xrtMalloc(sizeof(xvalue) + iSize + 1u);
 	if ( pValue == NULL ) {
 		return NULL;
 	}
-	memset(pValue, 0, sizeof(xvalue));
-	pValue->RefCount = 1;
-	pValue->WeakCount = 1;
-	pValue->Type = (uint16)Type;
 	pCopy = (bytes)(pValue + 1);
+	XRT_VALUE_INIT_INLINE_BLOB(pValue, Type, pCopy, iSize);
 	if ( iSize != 0 ) {
 		memcpy(pCopy, pData, iSize);
 	}
-	pCopy[iSize] = 0;
-	pValue->Data.Blob.Data = pCopy;
-	pValue->Data.Blob.Size = iSize;
 	return pValue;
 }
 
@@ -594,6 +599,47 @@ XRT_API xvalue* xrtValueString(xstrview Text)
 {
 	return __xrtValueBlob(XVALUE_STRING, Text.Data, Text.Size);
 }
+
+
+
+/* 两段文本直接写入结果的行内负载。 */
+XRT_API xvalue* xrtValueStringConcat(xstrview Left, xstrview Right)
+{
+	xvalue* pValue;
+	bytes pCopy;
+	size_t iSize;
+
+	if ( !__xrtValueViewValid(Left.Data, Left.Size) ||
+		 !__xrtValueViewValid(Right.Data, Right.Size) ) {
+		return NULL;
+	}
+	if ( Left.Size > SIZE_MAX - Right.Size ) {
+		__xrtErrorSetSizeOverflow();
+		return NULL;
+	}
+	iSize = Left.Size + Right.Size;
+	if ( iSize > (SIZE_MAX - sizeof(xvalue) - 1u) ) {
+		__xrtErrorSetSizeOverflow();
+		return NULL;
+	}
+	pValue = (xvalue*)xrtMalloc(sizeof(xvalue) + iSize + 1u);
+	if ( pValue == NULL ) {
+		return NULL;
+	}
+	pCopy = (bytes)(pValue + 1);
+	XRT_VALUE_INIT_INLINE_BLOB(pValue, XVALUE_STRING, pCopy, iSize);
+	if ( Left.Size != 0 ) {
+		memcpy(pCopy, Left.Data, Left.Size);
+	}
+	if ( Right.Size != 0 ) {
+		memcpy(pCopy + Left.Size, Right.Data, Right.Size);
+	}
+	return pValue;
+}
+
+
+
+#undef XRT_VALUE_INIT_INLINE_BLOB
 
 
 

@@ -537,6 +537,36 @@ static void testValueWide(void)
 	xrtValueRelease(pValue);
 }
 
+static void testValueStringConcat(void)
+{
+	char Left[] = { 'a', '\0', 'b' };
+	char Right[] = { 'c', 'd' };
+	xstrview Result;
+	xvalue* pValue = xrtValueStringConcat((xstrview){ Left, sizeof(Left) },
+		(xstrview){ Right, sizeof(Right) });
+	Left[0] = Right[0] = '!';
+	testRequire(pValue && xrtValueGetString(pValue, &Result) &&
+		Result.Size == 5 && memcmp(Result.Data, "a\0bcd", 6) == 0,
+		"concatenated string owns all bytes and has a terminator");
+	xrtValueRelease(pValue);
+
+	pValue = xrtValueStringConcat((xstrview){ NULL, 0 }, (xstrview){ NULL, 0 });
+	testRequire(pValue && xrtValueGetString(pValue, &Result) &&
+		Result.Size == 0 && Result.Data[0] == '\0', "concatenated empty string");
+	xrtValueRelease(pValue);
+
+	xrtClearError();
+	testRequire(xrtValueStringConcat((xstrview){ NULL, 1 }, XRT_STR_LITERAL("")) == NULL &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "concatenation rejects an invalid view");
+	xrtClearError();
+	testRequire(xrtValueStringConcat((xstrview){ Left, SIZE_MAX }, XRT_STR_LITERAL("x")) == NULL &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE, "concatenation rejects size overflow");
+	xrtClearError();
+	testRequire(xrtValueStringConcat((xstrview){ Left, SIZE_MAX }, XRT_STR_LITERAL("")) == NULL &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE, "concatenation rejects allocation size overflow");
+	xrtClearError();
+}
+
 /* 运行动态值核心回归。 */
 int main(void)
 {
@@ -544,6 +574,7 @@ int main(void)
 	testValueTypeId();
 	testValueScalars();
 	testValueBlobs();
+	testValueStringConcat();
 	testValueOutputAliases();
 	testValueTakeAliases();
 	testValueHashing();
