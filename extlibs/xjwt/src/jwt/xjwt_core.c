@@ -168,3 +168,30 @@ void xjwt__error_unless_memory(int iCode, const char* sMessage)
 	if ( !xjwt__memory_error() )
 		xjwt__error(iCode, sMessage);
 }
+
+bool xjwt__pem_find_key(const char* sPem, size_t iSize,
+	const char* sPreferred, const char* sAlternate, xpemblock* pBlock,
+	bool* pPreferred)
+{
+	xerror* pPrevious = xrtTakeError();
+	*pPreferred = xrtPemFind(sPem, iSize, sPreferred, pBlock);
+	bool bFound = *pPreferred;
+
+	/* A failed format probe must not become the error of a successful
+	 * alternate lookup. Keep allocation failures as the primary error. */
+	if ( !bFound && !xjwt__memory_error() ) {
+		xrtClearError();
+		bFound = xrtPemFind(sPem, iSize, sAlternate, pBlock);
+	}
+	if ( !bFound ) {
+		xrtErrorFree(pPrevious);
+	} else if ( pPrevious != NULL ) {
+		xerror* pProbe;
+		if ( xrtTrySwapErrorTake(pPrevious, &pProbe) ) {
+			xrtErrorFree(pProbe);
+		} else {
+			xrtSetErrorTake(pPrevious);
+		}
+	}
+	return bFound;
+}

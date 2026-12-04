@@ -530,8 +530,11 @@ int main(void)
 		xvalue* claims = xrtValueObject();
 		xrtValueObjectSetNew(claims, xrtStrView("sub"),
 			xrtValueString(xrtStrView("es-user")));
+		xrtClearError();
 		char* token = xjwtEs256(claims, K_EC_PRIV, 3600);
 		CHECK(token != NULL, "ES256 sign returns token");
+		CHECK(xrtGetError() == NULL,
+			"SEC1 signing success does not leave the preferred PEM label diagnostic");
 		if ( token != NULL ) {
 			const char *head, *body, *sig;
 			size_t head_size, body_size, sig_size;
@@ -621,15 +624,17 @@ int main(void)
 	/* ---- HS/RS/ES 签发逐点 OOM：不发布令牌，不修改输入 ---- */
 	{
 		const int algorithms[] = {
-			XJWT_ALG_HS256, XJWT_ALG_RS256, XJWT_ALG_ES256
+			XJWT_ALG_HS256, XJWT_ALG_RS256, XJWT_ALG_ES256,
+			XJWT_ALG_RS256, XJWT_ALG_ES256
 		};
 		const char* keys[] = {
-			"test-secret", K_RSA_PRIV, K_EC_PRIV_PKCS8
+			"test-secret", K_RSA_PRIV, K_EC_PRIV_PKCS8,
+			K_RSA_PRIV_PKCS1, K_EC_PRIV
 		};
 		const char* publicKeys[] = {
-			"test-secret", K_RSA_PUB, K_EC_PUB
+			"test-secret", K_RSA_PUB, K_EC_PUB, K_RSA_PUB, K_EC_PUB
 		};
-		for ( size_t alg = 0; alg < 3u; alg++ ) {
+		for ( size_t alg = 0; alg < sizeof(algorithms) / sizeof(algorithms[0]); alg++ ) {
 			xvalue* claims = xrtValueObject();
 			xjwtconfig cfg;
 			bool armed = true, closed = true, unchanged = true;
@@ -746,8 +751,16 @@ int main(void)
 		xvalue* claims = xrtValueObject();
 		xrtValueObjectSetNew(claims, xrtStrView("sub"),
 			xrtValueString(xrtStrView("pkcs1")));
+		xerror* previous = xrtErrorCreate(XERR_STATE, "xrt.jwt.test", 1,
+			"prior diagnostic");
+		CHECK(previous != NULL, "PKCS#1 private key prior diagnostic fixture created");
+		xrtSetError(previous);
 		char* token = xjwtRs256(claims, K_RSA_PRIV_PKCS1, 3600);
 		CHECK(token != NULL, "RS256 sign with PKCS#1 private key");
+		CHECK(xrtGetError() == previous,
+			"PKCS#1 private key success preserves the caller's diagnostic");
+		xrtClearError();
+		xrtErrorFree(previous);
 		if ( token != NULL ) {
 			xvalue* out = xjwtVerify(token, K_RSA_PUB, NULL);
 			CHECK(out != NULL, "PKCS#1 RSA key round-trip");
@@ -1598,6 +1611,12 @@ int main(void)
 			if ( parsed ) {
 				str pem = xrtPemEncodeNew("RSA PUBLIC KEY",
 					encodedKey.Data, encodedKey.Size);
+				xrtClearError();
+				xvalue* direct = pem != NULL ?
+					xjwtVerify(K_TOKEN_RS256_OPENSSL, pem, NULL) : NULL;
+				CHECK(direct != NULL && xrtGetError() == NULL,
+					"PKCS#1 verification succeeds without a preferred label diagnostic");
+				xrtValueRelease(direct);
 				xjwtkey* key = pem != NULL ? xjwtKeyParse(pem) : NULL;
 				CHECK(key != NULL, "valid PKCS#1 RSA public key accepted");
 				if ( key != NULL ) {

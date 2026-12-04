@@ -78,6 +78,10 @@ void xjwt__error(int iCode, const char* sMessage);
 bool xjwt__memory_error(void);
 void xjwt__error_unless_memory(int iCode, const char* sMessage);
 
+bool xjwt__pem_find_key(const char* sPem, size_t iSize,
+	const char* sPreferred, const char* sAlternate, xpemblock* pBlock,
+	bool* pPreferred);
+
 /* ------------------------------------------------------------------
  * RSA / EC 密钥解析（PEM → xrt 内部表示）
  * ------------------------------------------------------------------ */

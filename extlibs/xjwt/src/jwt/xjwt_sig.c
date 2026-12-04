@@ -111,10 +111,9 @@ bool xjwt__rsa_public_parse(const char* sPem, xrsapublickey* pKey,
 		return false;
 	}
 	iPemSize = strlen(sPem);
-	bSpki = xrtPemFind(sPem, iPemSize, "PUBLIC KEY", &tBlock);
-	if ( !bSpki &&
-		!xrtPemFind(sPem, iPemSize, "RSA PUBLIC KEY", &tBlock) ) {
-		xjwt__error(XJWT_ERROR_PARSE, "PEM public key not found");
+	if ( !xjwt__pem_find_key(sPem, iPemSize, "PUBLIC KEY",
+		"RSA PUBLIC KEY", &tBlock, &bSpki) ) {
+		xjwt__error_unless_memory(XJWT_ERROR_PARSE, "PEM public key not found");
 		return false;
 	}
 	size_t iDerSize = 0;

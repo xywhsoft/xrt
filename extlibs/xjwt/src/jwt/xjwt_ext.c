@@ -194,10 +194,9 @@ bool xjwt__rsa_private_parse(const char* sPem, xrsaprivatekey* pKey,
 		return false;
 	}
 	iPemSize = strlen(sPem);
-	bPkcs8 = xrtPemFind(sPem, iPemSize, "PRIVATE KEY", &Block);
-	if ( !bPkcs8 &&
-		!xrtPemFind(sPem, iPemSize, "RSA PRIVATE KEY", &Block) ) {
-		xjwt__error(XJWT_ERROR_PARSE, "PEM private key not found");
+	if ( !xjwt__pem_find_key(sPem, iPemSize, "PRIVATE KEY",
+		"RSA PRIVATE KEY", &Block, &bPkcs8) ) {
+		xjwt__error_unless_memory(XJWT_ERROR_PARSE, "PEM private key not found");
 		return false;
 	}
 	pDer = xrtPemDecodeNew(&Block, &iDerSize);
@@ -400,10 +399,9 @@ bool xjwt__ecdsa_private_parse(const char* sPem, unsigned char* pPrivate32)
 		xjwt__error(XJWT_ERROR_ARGUMENT, "EC private key argument is null");
 		return false;
 	}
-	bPkcs8 = xrtPemFind(sPem, strlen(sPem), "PRIVATE KEY", &Block);
-	if ( !bPkcs8 &&
-		!xrtPemFind(sPem, strlen(sPem), "EC PRIVATE KEY", &Block) ) {
-		xjwt__error(XJWT_ERROR_PARSE, "PEM EC private key not found");
+	if ( !xjwt__pem_find_key(sPem, strlen(sPem), "PRIVATE KEY",
+		"EC PRIVATE KEY", &Block, &bPkcs8) ) {
+		xjwt__error_unless_memory(XJWT_ERROR_PARSE, "PEM EC private key not found");
 		return false;
 	}
 	if ( Block.Body.Size > 4096u ) {
