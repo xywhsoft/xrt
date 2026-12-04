@@ -27,6 +27,12 @@ static xvalue __xrtValueTrue = {
 	.Data.Bool = true
 };
 
+/* 用地址匹配本模块的不朽值。同步区域外无需读取值外壳或检查可变状态。 */
+static bool __xrtValueIsBuiltinSingleton(const xvalue* pValue)
+{
+	return pValue == &__xrtValueNull || pValue == &__xrtValueFalse ||
+		pValue == &__xrtValueTrue;
+}
 
 
 /* 混合整数位，避免数值哈希依赖主机字节序。 */
@@ -1051,6 +1057,7 @@ static xvalue* __xrtOwnershipBody_ValueRetain(const xvalue* pValue)
 
 XRT_API xvalue* xrtValueRetain(const xvalue* pValue)
 {
+	if (__xrtValueIsBuiltinSingleton(pValue)) return (xvalue*)pValue;
 	XRT_VALUE_MUTATION_RETURN(xvalue*, __xrtOwnershipBody_ValueRetain(pValue));
 }
 
@@ -1105,6 +1112,7 @@ static void __xrtOwnershipBody_ValueRelease(xvalue* pValue, xrtownershipscope* p
 XRT_API void xrtValueRelease(xvalue* pValue)
 {
 	xrtownershipscope Mutation = {0};
+	if (pValue == NULL || __xrtValueIsBuiltinSingleton(pValue)) return;
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	__xrtOwnershipBody_ValueRelease(pValue, &Mutation);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();

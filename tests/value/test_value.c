@@ -18,10 +18,17 @@ static void testValueStatic(void)
 	testRequire(xrtValueGetBool(pFalse, &bValue) && !bValue, "false getter mismatch");
 	testRequire(strcmp(xrtValueTypeName(XVALUE_OBJECT), "object") == 0, "value type name mismatch");
 	testRequire(xrtValueType(NULL) == XVALUE_INVALID, "null pointer type mismatch");
-	testRequire(xrtValueRetain(pNull) == pNull, "static retain mismatch");
+	xrtSetErrorKind(XERR_ARGUMENT);
+	const xerror* pPrevious = xrtGetError();
+	testRequire(pPrevious != NULL, "static diagnostic fixture missing");
+	testRequire(xrtValueRetain(pNull) == pNull && xrtValueRetain(pTrue) == pTrue &&
+		xrtValueRetain(pFalse) == pFalse, "static retain mismatch");
+	xrtValueRelease(NULL);
 	xrtValueRelease(pNull);
 	xrtValueRelease(pTrue);
 	xrtValueRelease(pFalse);
+	testRequire(xrtGetError() == pPrevious, "static lifetime operation altered the diagnostic");
+	xrtClearError();
 }
 
 
