@@ -1,0 +1,198 @@
+/* Count real OS reads and inject failure at the default-slot write. */
+#if defined(_WIN32) || defined(_WIN64)
+#include <winsock2.h>
+#include <windows.h>
+#ifndef FLS_OUT_OF_INDEXES
+#define FLS_OUT_OF_INDEXES ((DWORD)0xffffffffu)
+PVOID WINAPI FlsGetValue(DWORD);
+BOOL WINAPI FlsSetValue(DWORD, PVOID);
+#endif
+static volatile LONG ReadCount;
+static BOOL RejectWrite;
+static PVOID WINAPI testReadSlot(DWORD iKey)
+{
+    (void)InterlockedIncrement(&ReadCount);
+    return FlsGetValue(iKey);
+}
+static BOOL WINAPI testWriteSlot(DWORD iKey, PVOID pValue)
+{
+    return RejectWrite ? FALSE : FlsSetValue(iKey, pValue);
+}
+#define FlsGetValue testReadSlot
+#define FlsSetValue testWriteSlot
+#endif
+#define XRT_MODULE_CORE
+#define XRT_IMPLEMENTATION
+#include "../../single/xrt.h"
+#include "../test.h"
+
+#if defined(_WIN32) || defined(_WIN64)
+typedef struct test_error_fiber {
+    void* Main;
+    const xerror* Error;
+} test_error_fiber;
+
+static const xerror* ReentryError;
+static BOOL ReenterOnFree, Reentered;
+
+static void* testAlloc(void* pContext, size_t iSize)
+{
+    (void)pContext;
+    return malloc(iSize);
+}
+
+static void* testRealloc(void* pContext, void* pMemory, size_t iSize)
+{
+    (void)pContext;
+    return realloc(pMemory, iSize);
+}
+
+static void testFree(void* pContext, void* pMemory)
+{
+    (void)pContext;
+    if (ReenterOnFree) {
+        ReenterOnFree = FALSE;
+        xrtSetError(ReentryError);
+        testRequire(xrtGetError() == ReentryError, "allocator reentry publishes its own error");
+        Reentered = TRUE;
+    }
+    free(pMemory);
+}
+
+static VOID WINAPI testFiber(void* pData)
+{
+    const test_error_fiber* pFiber = pData;
+
+    testRequire(!xrtGetError(), "fresh fiber starts empty");
+    xrtSetError(pFiber->Error);
+    testRequire(xrtGetError() == pFiber->Error, "fiber owns its diagnostic");
+    SwitchToFiber(pFiber->Main);
+    abort();
+}
+
+static DWORD WINAPI testThread(void* pData)
+{
+    const xerror* pError = pData;
+
+    xrtSetError(pError);
+    testRequire(xrtGetError() == pError, "thread owns its diagnostic");
+    return 0;
+}
+
+static void testNoDefaultLookup(void)
+{
+    LONG iBefore = ReadCount;
+
+    testRequire(!xrtGetError(), "current default slot is empty");
+    #if defined(XRT_ERROR_TRACK_DEFAULT_SLOTS)
+        testRequire(ReadCount == iBefore, "empty process skips the default fiber lookup");
+    #else
+        (void)iBefore;
+    #endif
+}
+#endif
+
+int main(void)
+{
+#if defined(_WIN32) || defined(_WIN64)
+    const xallocator tAllocator = { NULL, testAlloc, testRealloc, testFree };
+    test_error_fiber tFiber = {0};
+    xerror* pError;
+    xerror* pOld = NULL;
+    xrt_error_context tBound = {0};
+    void* pOther;
+    HANDLE hThread;
+    LONG iBefore;
+
+    testRequire(xrtSetAllocator(&tAllocator), "set backing allocator before creating errors");
+    pError = xrtErrorCreate(XERR_RANGE, "default.slot", 1, "slot owner");
+    testRequire(pError != NULL, "create test diagnostic");
+    testNoDefaultLookup();
+    RejectWrite = TRUE;
+    testRequire(!xrtTrySwapErrorTake(pError, &pOld) && pOld == NULL, "first write fails");
+    RejectWrite = FALSE;
+    testNoDefaultLookup();
+
+    xrtSetError(pError);
+    testRequire(xrtGetError() == pError, "nonempty default slot is visible");
+    RejectWrite = TRUE;
+    testRequire(!xrtTrySwapErrorTake(NULL, &pOld) && pOld == NULL &&
+        xrtGetError() == pError, "failed clear keeps the slot visible");
+    RejectWrite = FALSE;
+    xrtClearError();
+    testNoDefaultLookup();
+
+    tFiber.Main = ConvertThreadToFiber(NULL);
+    tFiber.Error = pError;
+    testRequire(tFiber.Main != NULL, "convert main fiber");
+    pOther = CreateFiber(0, testFiber, &tFiber);
+    testRequire(pOther != NULL, "create second fiber");
+    SwitchToFiber(pOther);
+    iBefore = ReadCount;
+    testRequire(!xrtGetError() && ReadCount == iBefore + 1, "remote nonempty slot requires an isolated lookup");
+    DeleteFiber(pOther);
+    testNoDefaultLookup();
+    testRequire(ConvertFiberToThread(), "restore main thread");
+
+    hThread = CreateThread(NULL, 0, testThread, pError, 0, NULL);
+    testRequire(hThread != NULL && WaitForSingleObject(hThread, 10000) == WAIT_OBJECT_0,
+        "worker exits with an owned diagnostic");
+    CloseHandle(hThread);
+    testNoDefaultLookup();
+
+    /* A default diagnostic may outlive a change to the running processor.
+     * Clearing it must debit its original bucket, including on TinyCC. */
+    DWORD_PTR iProcessMask, iSystemMask;
+    testRequire(GetProcessAffinityMask(GetCurrentProcess(), &iProcessMask, &iSystemMask),
+        "get available processors");
+    DWORD_PTR iFirst = iProcessMask & ((DWORD_PTR)0 - iProcessMask);
+    DWORD_PTR iRemaining = iProcessMask & ~iFirst;
+    if (iRemaining) {
+        DWORD_PTR iSecond = iRemaining & ((DWORD_PTR)0 - iRemaining);
+        DWORD_PTR iPrevious = SetThreadAffinityMask(GetCurrentThread(), iFirst);
+        testRequire(iPrevious != 0, "pin first processor");
+        xrtSetError(pError);
+        testRequire(SetThreadAffinityMask(GetCurrentThread(), iSecond) != 0 &&
+            xrtGetError() == pError, "diagnostic follows the fiber across processors");
+        xrtClearError();
+        testNoDefaultLookup();
+        testRequire(SetThreadAffinityMask(GetCurrentThread(), iPrevious) != 0, "restore processor mask");
+    }
+
+    testRequire(__xrtErrorContextSwap(&tBound) == NULL, "bind explicit context");
+    xrtSetError(pError);
+    testRequire(xrtGetError() == pError, "bound error is visible independently of default occupancy");
+    xrtClearError();
+    testRequire(__xrtErrorContextSwap(NULL) == &tBound, "restore default context");
+    testNoDefaultLookup();
+
+    /* Retiring a fiber with a backing allocation invokes the allocator on
+     * the current fiber, which already owns a default diagnostic. */
+    char sMessage[3072];
+    memset(sMessage, 'x', sizeof(sMessage) - 1u);
+    sMessage[sizeof(sMessage) - 1u] = '\0';
+    xerror* pAbandoned = xrtErrorCreate(XERR_RANGE, "default.slot", 2, sMessage);
+    testRequire(pAbandoned != NULL, "create backing-sized diagnostic");
+    tFiber.Main = ConvertThreadToFiber(NULL);
+    tFiber.Error = pAbandoned;
+    testRequire(tFiber.Main != NULL, "convert for reentry");
+    pOther = CreateFiber(0, testFiber, &tFiber);
+    testRequire(pOther != NULL, "create fiber for allocator reentry");
+    SwitchToFiber(pOther);
+    xrtErrorFree(pAbandoned);
+    xrtSetError(pError);
+    ReentryError = xrtErrorCreate(XERR_RANGE, "default.slot", 3, "allocator reentry");
+    testRequire(ReentryError != NULL, "create allocator callback diagnostic");
+    ReenterOnFree = TRUE;
+    DeleteFiber(pOther);
+    testRequire(Reentered && xrtGetError() == ReentryError, "teardown preserves the reentrant error");
+    xrtClearError();
+    xrtErrorFree((xerror*)ReentryError);
+    testRequire(ConvertFiberToThread(), "restore after allocator reentry");
+    xrtErrorFree(pError);
+#else
+    testRequire(xrtGetError() == NULL, "initial diagnostic is empty");
+#endif
+    puts("[PASS] default error slots preserve fiber, thread and explicit-context isolation");
+    return 0;
+}
