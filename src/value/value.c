@@ -7,31 +7,32 @@
 #if defined(XRT_FEATURE_VALUE)
 
 /* null 和布尔值不分配内存，统一允许 Retain 和 Release。 */
-static xvalue __xrtValueNull = {
-	.RefCount = INT32_MAX,
-	.WeakCount = INT32_MAX,
-	.Type = XVALUE_NULL,
-	.Flags = XRT_VALUE_FLAG_STATIC
+enum {
+	XRT_VALUE_SINGLETON_NULL,
+	XRT_VALUE_SINGLETON_FALSE,
+	XRT_VALUE_SINGLETON_TRUE
 };
-static xvalue __xrtValueFalse = {
-	.RefCount = INT32_MAX,
-	.WeakCount = INT32_MAX,
-	.Type = XVALUE_BOOL,
-	.Flags = XRT_VALUE_FLAG_STATIC
-};
-static xvalue __xrtValueTrue = {
-	.RefCount = INT32_MAX,
-	.WeakCount = INT32_MAX,
-	.Type = XVALUE_BOOL,
-	.Flags = XRT_VALUE_FLAG_STATIC,
-	.Data.Bool = true
+static xvalue __xrtValueSingletons[] = {
+	[XRT_VALUE_SINGLETON_NULL] = {
+		.RefCount = INT32_MAX, .WeakCount = INT32_MAX,
+		.Type = XVALUE_NULL, .Flags = XRT_VALUE_FLAG_STATIC
+	},
+	[XRT_VALUE_SINGLETON_FALSE] = {
+		.RefCount = INT32_MAX, .WeakCount = INT32_MAX,
+		.Type = XVALUE_BOOL, .Flags = XRT_VALUE_FLAG_STATIC
+	},
+	[XRT_VALUE_SINGLETON_TRUE] = {
+		.RefCount = INT32_MAX, .WeakCount = INT32_MAX,
+		.Type = XVALUE_BOOL, .Flags = XRT_VALUE_FLAG_STATIC, .Data.Bool = true
+	}
 };
 
 /* 用地址匹配本模块的不朽值。同步区域外无需读取值外壳或检查可变状态。 */
 static bool __xrtValueIsBuiltinSingleton(const xvalue* pValue)
 {
-	return pValue == &__xrtValueNull || pValue == &__xrtValueFalse ||
-		pValue == &__xrtValueTrue;
+	uintptr_t iOffset = (uintptr_t)pValue - (uintptr_t)__xrtValueSingletons;
+	return iOffset < sizeof(__xrtValueSingletons) &&
+		iOffset % sizeof(*__xrtValueSingletons) == 0;
 }
 
 
@@ -487,7 +488,7 @@ bool __xrtValueContainerType(xvaluetype Type)
 /* 返回进程期不可变的 null 单例。 */
 XRT_API xvalue* xrtValueNull(void)
 {
-	return &__xrtValueNull;
+	return &__xrtValueSingletons[XRT_VALUE_SINGLETON_NULL];
 }
 
 
@@ -495,7 +496,7 @@ XRT_API xvalue* xrtValueNull(void)
 /* 返回进程期不可变的布尔单例。 */
 XRT_API xvalue* xrtValueBool(bool bValue)
 {
-	return bValue ? &__xrtValueTrue : &__xrtValueFalse;
+	return &__xrtValueSingletons[bValue ? XRT_VALUE_SINGLETON_TRUE : XRT_VALUE_SINGLETON_FALSE];
 }
 
 
