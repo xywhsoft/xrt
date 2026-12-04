@@ -69874,7 +69874,7 @@ static int __xrtErrorTlsInitialize(void)
 
 
 /* 一次 acquire 读取同时确定键是否可用及是否需要查显式上下文。 */
-static inline int __xrtErrorTlsGetState(void)
+static inline int __xrtErrorTlsLoadState(void)
 {
 	LONG iState;
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
@@ -69886,7 +69886,15 @@ static inline int __xrtErrorTlsGetState(void)
 #else
 	iState = InterlockedCompareExchange(&__xrtErrorTlsState, 0, 0);
 #endif
-	return iState >= XRT_ERROR_TLS_FAILED ? (int)iState : __xrtErrorTlsInitialize();
+	return (int)iState;
+}
+
+
+
+static inline int __xrtErrorTlsGetState(void)
+{
+	int iState = __xrtErrorTlsLoadState();
+	return iState >= XRT_ERROR_TLS_FAILED ? iState : __xrtErrorTlsInitialize();
 }
 
 
@@ -70050,17 +70058,6 @@ static void __xrtErrorHandlerSetActive(bool bActive)
 }
 
 #endif
-
-
-
-/* 返回当前执行上下文借用的错误。 */
-static xerror* __xrtCurrentErrorGet(void)
-{
-	int iState = __xrtErrorTlsGetState();
-	if ( iState == XRT_ERROR_TLS_FAILED ) return NULL;
-	xrt_error_context* pContext = __xrtBoundErrorContextGet(iState);
-	return pContext != NULL ? pContext->Error : __xrtThreadErrorGet();
-}
 
 
 
@@ -70653,7 +70650,28 @@ XRT_API const xerror* xrtErrorFind(const xerror* pError, cstr sDomain, int32 iCo
 /* 返回当前执行上下文借用的错误对象。 */
 XRT_API const xerror* xrtGetError(void)
 {
-	return __xrtCurrentErrorGet();
+#if defined(_WIN32) || defined(_WIN64)
+	int iState = __xrtErrorTlsLoadState();
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+	if ( __builtin_expect(iState != XRT_ERROR_TLS_CONTEXT, 0) ) {
+#else
+	if ( iState != XRT_ERROR_TLS_CONTEXT ) {
+#endif
+		/* 观察到冷启动状态的线程尚未完成过显式绑定。 */
+		if ( iState == XRT_ERROR_TLS_DEFAULT ||
+			(iState < XRT_ERROR_TLS_FAILED && __xrtErrorTlsInitialize() >= XRT_ERROR_TLS_DEFAULT) ) {
+			return __xrtThreadErrorGet();
+		}
+		return NULL;
+	}
+	xrt_error_context* pContext = __xrtBoundErrorContextGet(iState);
+	return pContext != NULL ? pContext->Error : __xrtThreadErrorGet();
+#else
+	int iState = __xrtErrorTlsGetState();
+	if ( iState == XRT_ERROR_TLS_FAILED ) return NULL;
+	xrt_error_context* pContext = __xrtBoundErrorContextGet(iState);
+	return pContext != NULL ? pContext->Error : __xrtThreadErrorGet();
+#endif
 }
 
 
