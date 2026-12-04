@@ -641,6 +641,15 @@ typedef enum xvalueiterresult {
 	XVALUE_ITER_ITEM = 1
 } xvalueiterresult;
 
+/* Sequential insertion-order traversal within a live Object read view. The
+ * iterator owns nothing and needs no End. Start it again when a view is reopened.
+ * Keep both structs at their original addresses until iteration finishes. */
+typedef struct xvalueviewobjectiterv1 {
+	const struct xvalueviewobjectiterv1* Self;
+	const xvalueviewv1* View;
+	xmapiter Map;
+} xvalueviewobjectiterv1;
+
 /* Opaque, reference-owned snapshot cursor. Unlike the stack-compatible
  * xvalueiter, its storage and physical references can be pinned independently
  * by an ownership plan. The inline iteration state is not a second owner. */
@@ -650,6 +659,12 @@ typedef struct xvaluecursor xvaluecursor;
 
 XRT_EXTERN_C_BEGIN
 
+XRT_API bool xrtValueViewObjectIterBeginV1(const xvalueviewv1* pView,
+	xvalueviewobjectiterv1* pIterator);
+/* Both outputs borrow from the view. pValue is required, pKey is optional;
+ * both are cleared on END and ERROR. Advancing after END stays at END. */
+XRT_API xvalueiterresult xrtValueViewObjectIterNextV1(xvalueviewobjectiterv1* pIterator,
+	const xvalue** pValue, xstrview* pKey);
 
 
 /* 创建空的稠密动态值数组。 */

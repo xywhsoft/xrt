@@ -202,7 +202,8 @@ static void testReadScope(void)
     xvalue* pObject = xrtValueObject();
     const xstrview Key = {"n\0k", 3};
     testRequire(pArray && pObject && xrtValueArrayAppendNew(pArray, xrtValueInt(7)) &&
-        xrtValueObjectSetNew(pObject, Key, xrtValueInt(9)), "read scope fixture");
+        xrtValueObjectSetNew(pObject, Key, xrtValueInt(9)) &&
+        xrtValueObjectSetNew(pObject, (xstrview){"other", 5}, xrtValueNull()), "read scope fixture");
     xvalue* pAlias = xrtValueClone(pArray);
     testRequire(pAlias != NULL, "independent COW shell");
     xvalueviewv1 Array = {0}, Object = {0};
@@ -221,6 +222,28 @@ static void testReadScope(void)
     testRequire(xrtValueViewAtV1(&Object, 0, &Found) != NULL && Found.Size == 3 &&
         !memcmp(Found.Data, Key.Data, 3), "borrow insertion-ordered key");
     testRequire(!xrtValueViewFindV1(&Object, (xstrview){"missing", 7}) && !xrtGetError(), "missing is not failure");
+    xvalueviewobjectiterv1 Cursor = {0}, Second = {0};
+    const xvalue* pItem = NULL;
+    testRequire(xrtValueViewObjectIterBeginV1(&Object, &Cursor) &&
+        xrtValueViewObjectIterBeginV1(&Object, &Second), "start independent borrowed iterators");
+    const char* pFirstKey = Found.Data;
+    testRequire(xrtValueViewObjectIterNextV1(&Cursor, &pItem, &Found) == XVALUE_ITER_ITEM &&
+        pItem == xrtValueViewFindV1(&Object, Key) && Found.Data == pFirstKey && Found.Size == 3,
+        "iterator borrows the original slot and key");
+    testRequire(xrtValueViewObjectIterNextV1(&Cursor, &pItem, &Found) == XVALUE_ITER_ITEM &&
+        pItem == xrtValueNull() && Found.Size == 5 && !memcmp(Found.Data, "other", 5),
+        "null is an item and keys retain insertion order");
+    testRequire(xrtValueViewObjectIterNextV1(&Cursor, &pItem, &Found) == XVALUE_ITER_END &&
+        !pItem && !Found.Data && !Found.Size &&
+        xrtValueViewObjectIterNextV1(&Cursor, &pItem, NULL) == XVALUE_ITER_END && !xrtGetError(),
+        "repeated iterator exhaustion is clean");
+    testRequire(xrtValueViewObjectIterNextV1(&Second, &pItem, NULL) == XVALUE_ITER_ITEM &&
+        xrtValueGetInt(pItem, &iValue) && iValue == 9, "second iterator kept its own position");
+    xvalueviewobjectiterv1 CopiedCursor = Second;
+    testRequire(xrtValueViewObjectIterNextV1(&CopiedCursor, &pItem, NULL) == XVALUE_ITER_ERROR &&
+        !pItem && xrtGetError(), "copied iterators are refused"); xrtClearError();
+    testRequire(!xrtValueViewObjectIterBeginV1(&Array, &Cursor) && xrtGetError(),
+        "only Object views support this iterator"); xrtClearError();
     xvalueviewv1 Copied = Array;
     testRequire(!xrtValueViewEndV1(&Copied), "copied scope cannot unguard original"); xrtClearError();
     testRequire(xrtValueRetain(pArray) == NULL, "guarded shell retain refused"); xrtClearError();
@@ -228,6 +251,8 @@ static void testReadScope(void)
     testRequire(!xrtValueViewAtV1(&Array, 1, NULL), "view checks bounds"); xrtClearError();
     testRequire(xrtValueViewEndV1(&Object) && xrtValueViewEndV1(&Array) &&
         xrtValueViewEndV1(&Array), "read scope ends once and cleared End is harmless");
+    testRequire(xrtValueViewObjectIterNextV1(&Second, &pItem, NULL) == XVALUE_ITER_ERROR &&
+        !pItem && xrtGetError(), "iterator cannot read an ended view"); xrtClearError();
 #if defined(XRT_FEATURE_MEMORY_DEBUG)
     xrtMemDebugSnapshot(&After);
     testRequire(Before.AllocCount == After.AllocCount && Before.FreeCount == After.FreeCount,

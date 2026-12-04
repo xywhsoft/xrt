@@ -3406,6 +3406,44 @@ XRT_API const xvalue* xrtValueViewFindV1(const xvalueviewv1* pView, xstrview Key
     return pSlot ? *pSlot : NULL;
 }
 
+XRT_API bool xrtValueViewObjectIterBeginV1(const xvalueviewv1* pView,
+    xvalueviewobjectiterv1* pIterator)
+{
+    if (!pIterator) { __xrtErrorSetInvalidArgument(); return false; }
+    *pIterator = (xvalueviewobjectiterv1){0};
+    if (!__xrtValueViewValidV1(pView)) return false;
+    if (pView->Type != XVALUE_OBJECT) { __xrtErrorSetType(); return false; }
+    const xvalueobjectbacking* pObject = pView->Backing;
+    if (!xrtMapIterBegin((xmap*)&pObject->Items, &pIterator->Map)) return false;
+    pIterator->Self = pIterator;
+    pIterator->View = pView;
+    return true;
+}
+
+XRT_API xvalueiterresult xrtValueViewObjectIterNextV1(xvalueviewobjectiterv1* pIterator,
+    const xvalue** pValue, xstrview* pKey)
+{
+    if (pKey) *pKey = (xstrview){0};
+    if (!pValue) { __xrtErrorSetInvalidArgument(); return XVALUE_ITER_ERROR; }
+    *pValue = NULL;
+    if (!pIterator || pIterator->Self != pIterator) {
+        __xrtErrorSetInvalidState(); return XVALUE_ITER_ERROR;
+    }
+    const xvalueviewv1* pView = pIterator->View;
+    if (!__xrtValueViewValidV1(pView)) return XVALUE_ITER_ERROR;
+    const xvalueobjectbacking* pObject = pView->Backing;
+    if (pView->Type != XVALUE_OBJECT || pIterator->Map.Map != &pObject->Items) {
+        __xrtErrorSetInvalidState(); return XVALUE_ITER_ERROR;
+    }
+    if (!pIterator->Map.Next) return XVALUE_ITER_END;
+    xbytesview Key;
+    const xvalue* const* pSlot = xrtMapIterNext(&pIterator->Map, pKey ? &Key : NULL);
+    if (!pSlot) return XVALUE_ITER_ERROR;
+    *pValue = *pSlot;
+    if (pKey) *pKey = (xstrview){(const char*)Key.Data, Key.Size};
+    return XVALUE_ITER_ITEM;
+}
+
 /* 返回已经沿 COW 路径分离的可变 Object 子容器。 */
 static xvalue* __xrtOwnershipBody_ValueObjectEdit(xvalue* pObject, xstrview Key)
 {
