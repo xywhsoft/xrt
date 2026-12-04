@@ -970,8 +970,11 @@ int main(void)
 
 	/* ============ 响应解析（M8/M9/M14） ============ */
 	{
+		xrtClearError();
 		xoauth2token* t = xoauth2__parse_token_response(T_JSON_OK, strlen(T_JSON_OK));
 		CHECK(t != NULL, "full response parses");
+		CHECK(xrtGetError() == NULL,
+			"successful token response without an error member leaves no diagnostic");
 		if ( t != NULL ) {
 			CHECK(strcmp(t->AccessToken, "gho_abc123") == 0, "access_token");
 			CHECK(strcmp(t->RefreshToken, "rt_1") == 0, "refresh_token");

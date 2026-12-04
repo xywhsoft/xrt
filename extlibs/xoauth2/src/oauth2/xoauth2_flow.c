@@ -52,8 +52,8 @@ static xoauth2token* xoauth2__parse_token_response_mode(
 
 	/* 检查 error（RFC 6749 §5.2：失败响应只有 error 系字段） */
 	{
-		xstrview sv;
-		if ( xrtValueGetString(xrtValueObjectGet(p, xrtStrView("error")), &sv) ) {
+		xvalue* pProviderError = xrtValueObjectGet(p, xrtStrView("error"));
+		if ( pProviderError != NULL && xrtValueIs(pProviderError, XVALUE_STRING) ) {
 			xoauth2__error(XOAUTH2_ERROR_TOKEN_DENIED, "provider returned error");
 			xrtValueRelease(p);
 			return NULL;
