@@ -101545,14 +101545,6 @@ static xvalue __xrtValueSingletons[] = {
 	}
 };
 
-/* 用地址匹配本模块的不朽值。同步区域外无需读取值外壳或检查可变状态。 */
-static bool __xrtValueIsBuiltinSingleton(const xvalue* pValue)
-{
-	uintptr_t iOffset = (uintptr_t)pValue - (uintptr_t)__xrtValueSingletons;
-	return iOffset < sizeof(__xrtValueSingletons) &&
-		iOffset % sizeof(*__xrtValueSingletons) == 0;
-}
-
 
 /* 混合整数位，避免数值哈希依赖主机字节序。 */
 static uint64 __xrtValueMix(uint64 iValue)
@@ -102574,9 +102566,14 @@ static xvalue* __xrtOwnershipBody_ValueRetain(const xvalue* pValue)
 	return (xvalue*)pValue;
 }
 
+/* 同步区域外只匹配本模块不朽值的地址。宏也使 TinyCC 将范围检查留在引用入口内。 */
+#define XRT_VALUE_IS_SINGLETON_OFFSET(iOffset) \
+	((iOffset) < sizeof(__xrtValueSingletons) && (iOffset) % sizeof(xvalue) == 0)
+
 XRT_API xvalue* xrtValueRetain(const xvalue* pValue)
 {
-	if (__xrtValueIsBuiltinSingleton(pValue)) return (xvalue*)pValue;
+	uintptr_t iOffset = (uintptr_t)pValue - (uintptr_t)__xrtValueSingletons;
+	if (XRT_VALUE_IS_SINGLETON_OFFSET(iOffset)) return (xvalue*)pValue;
 	XRT_VALUE_MUTATION_RETURN(xvalue*, __xrtOwnershipBody_ValueRetain(pValue));
 }
 
@@ -102587,7 +102584,7 @@ static void __xrtOwnershipBody_ValueRelease(xvalue* pValue, xrtownershipscope* p
 {
 	int32 iReferences;
 
-	if ( (pValue == NULL) || ((pValue->Flags & XRT_VALUE_FLAG_STATIC) != 0) ) {
+	if ( (pValue->Flags & XRT_VALUE_FLAG_STATIC) != 0 ) {
 		return;
 	}
 	if ( (pValue->Flags & (XRT_VALUE_FLAG_BUSY | XRT_VALUE_FLAG_FINALIZING)) != 0 ) {
@@ -102631,11 +102628,14 @@ static void __xrtOwnershipBody_ValueRelease(xvalue* pValue, xrtownershipscope* p
 XRT_API void xrtValueRelease(xvalue* pValue)
 {
 	xrtownershipscope Mutation = {0};
-	if (pValue == NULL || __xrtValueIsBuiltinSingleton(pValue)) return;
+	uintptr_t iOffset = (uintptr_t)pValue - (uintptr_t)__xrtValueSingletons;
+	if (pValue == NULL || XRT_VALUE_IS_SINGLETON_OFFSET(iOffset)) return;
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	__xrtOwnershipBody_ValueRelease(pValue, &Mutation);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 }
+
+#undef XRT_VALUE_IS_SINGLETON_OFFSET
 
 
 
