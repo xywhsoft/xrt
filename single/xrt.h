@@ -102567,8 +102567,14 @@ static xvalue* __xrtOwnershipBody_ValueRetain(const xvalue* pValue)
 }
 
 /* 同步区域外只匹配本模块不朽值的地址。宏也使 TinyCC 将范围检查留在引用入口内。 */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+#define XRT_VALUE_IN_SINGLETON_RANGE(iOffset) \
+	__builtin_expect((iOffset) < sizeof(__xrtValueSingletons), 0)
+#else
+#define XRT_VALUE_IN_SINGLETON_RANGE(iOffset) ((iOffset) < sizeof(__xrtValueSingletons))
+#endif
 #define XRT_VALUE_IS_SINGLETON_OFFSET(iOffset) \
-	((iOffset) < sizeof(__xrtValueSingletons) && (iOffset) % sizeof(xvalue) == 0)
+	(XRT_VALUE_IN_SINGLETON_RANGE(iOffset) && (iOffset) % sizeof(xvalue) == 0)
 
 XRT_API xvalue* xrtValueRetain(const xvalue* pValue)
 {
@@ -102627,15 +102633,16 @@ static void __xrtOwnershipBody_ValueRelease(xvalue* pValue, xrtownershipscope* p
 
 XRT_API void xrtValueRelease(xvalue* pValue)
 {
-	xrtownershipscope Mutation = {0};
 	uintptr_t iOffset = (uintptr_t)pValue - (uintptr_t)__xrtValueSingletons;
 	if (pValue == NULL || XRT_VALUE_IS_SINGLETON_OFFSET(iOffset)) return;
+	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	__xrtOwnershipBody_ValueRelease(pValue, &Mutation);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 }
 
 #undef XRT_VALUE_IS_SINGLETON_OFFSET
+#undef XRT_VALUE_IN_SINGLETON_RANGE
 
 
 
