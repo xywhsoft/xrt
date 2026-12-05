@@ -199,7 +199,8 @@ done:
 /* 扫描全部分配失败序号并验证每条退出路径都回到零存活块。 */
 int main(void)
 {
-	test_http_exchange_allocator State = { 0 };
+	/* The process allocator can free thread-local storage after main returns. */
+	static test_http_exchange_allocator State = { 0 };
 	xallocator Allocator = {
 		&State,
 		testHttpExchangeOomAlloc,
