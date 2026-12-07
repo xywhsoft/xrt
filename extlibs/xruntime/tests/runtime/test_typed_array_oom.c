@@ -44,7 +44,7 @@ static void testTypedArrayOomFree(ptr pContext, ptr pMemory)
 /* 验证扩容 OOM 保留数组地址、数量、容量和元素。 */
 int main(void)
 {
-	testtypedarrayoom State = { false };
+	static testtypedarrayoom State = { false };
 	xallocator Allocator = {
 		&State,
 		testTypedArrayOomAlloc,
@@ -88,10 +88,20 @@ int main(void)
 	State.Fail = false;
 	xrtClearError();
 	testRequire(
-		xrtTypedArrayResize(&Array, iConcatCount),
+		xrtTypedArrayResize(&Array, iConcatCount) && xrtTypedArrayTrim(&Array),
 		"typed array concat OOM fixture resize failed"
 	);
+	pData = Array.Storage.Data;
+	iCapacity = Array.Storage.Capacity;
 	State.Fail = true;
+	xrtClearError();
+	testRequire(!xrtTypedArrayAppend(&Array, &Other) &&
+		xrtErrorKind(xrtGetError()) == XERR_MEMORY &&
+		Array.Storage.Data == pData && Array.Storage.Count == iConcatCount &&
+		Array.Storage.Capacity == iCapacity &&
+		xrtTypedArrayCount(&Other) == 1u &&
+		*(const int64*)xrtTypedArrayConstGet(&Array, 0u) == 37,
+		"typed array append OOM changed an input array");
 	xrtClearError();
 	pConcat = xrtTypedArrayConcat(&Array, &Other);
 	testRequire(

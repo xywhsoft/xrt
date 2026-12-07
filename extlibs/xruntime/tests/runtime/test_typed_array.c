@@ -129,10 +129,39 @@ static void testTypedArrayIntegers(void)
 
 
 
+/* 验证自追加扩容后的元素顺序和克隆的独立存储。 */
+static void testTypedArrayBulkCopy(void)
+{
+	xtypedarray Array;
+	xtypedarray Empty;
+	const int64 Values[] = { -9, 17, INT64_MAX };
+	testRequire(xrtTypedArrayInit(&Array, xrtTypeInt64()) &&
+		xrtTypedArrayInit(&Empty, xrtTypeInt64()), "bulk copy init failed");
+	for ( size_t i = 0u; i < 3u; ++i ) {
+		testRequire(xrtTypedArrayPush(&Array, &Values[i]), "bulk copy push failed");
+	}
+	testRequire(xrtTypedArrayTrim(&Array) && xrtTypedArrayAppend(&Array, &Empty) &&
+		xrtTypedArrayAppend(&Array, &Array) && xrtTypedArrayCount(&Array) == 6u,
+		"bulk self append with growth failed");
+	xtypedarray* pCopy = xrtTypedArrayClone(&Array);
+	testRequire(pCopy && xrtTypedArrayEquals(pCopy, &Array), "bulk clone mismatch");
+	((int64*)xrtTypedArrayData(pCopy))[0] = 123;
+	const int64* pItems = (const int64*)xrtTypedArrayConstData(&Array);
+	for ( size_t i = 0u; i < 6u; ++i ) {
+		testRequire(pItems[i] == Values[i % 3u], "bulk copy corrupted original data");
+	}
+	xrtTypedArrayDestroy(pCopy);
+	xrtTypedArrayUnit(&Empty);
+	xrtTypedArrayUnit(&Array);
+}
+
+
+
 /* 运行类型数组常规测试。 */
 int main(void)
 {
 	testTypedArrayIntegers();
+	testTypedArrayBulkCopy();
 	xrtClearError();
 	printf("[PASS] typed array\n");
 	return 0;

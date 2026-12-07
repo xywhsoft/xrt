@@ -1047,6 +1047,32 @@ XRT_API bool xrtTypedArrayAppend(
 	if ( pTarget != pSource ) {
 		__xrtTypedArrayCallbackBegin(pSource);
 	}
+	const xrttype* pType = pTarget->ItemType;
+	const xrttypeops* pOps = pType->Ops;
+	const uint32 iTrivial = XRT_TYPE_FLAG_COPYABLE |
+		XRT_TYPE_FLAG_TRIVIAL_COPY | XRT_TYPE_FLAG_TRIVIAL_DROP;
+	/* Plain values need neither initialization nor a copy callback. The
+	 * storage append validates the range and rebases a self-append on growth. */
+	if ( (pType->Flags & iTrivial) == iTrivial &&
+		 ((pOps == NULL) || ((pOps->Init == NULL) &&
+		  (pOps->Copy == NULL) && (pOps->Drop == NULL))) &&
+		 ((pTarget == pSource) || !__xrtTypedArrayOwnsRange(
+			pTarget, pSource->Storage.Data, iSourceCount * pType->Size
+		 )) ) {
+		__xrtTypedArrayCallbackBegin(pTarget);
+		bool bAppended = xrtArrayAppend(
+			&pTarget->Storage, pSource->Storage.Data, iSourceCount
+		);
+		__xrtTypedArrayCallbackEnd(pTarget);
+		if ( pTarget != pSource ) {
+			__xrtTypedArrayCallbackEnd(pSource);
+		}
+		if ( !bAppended ) {
+			__xrtTypedArrayWrap(XERR_MEMORY, XTYPED_ARRAY_ERROR_OPERATION,
+				"reserve", "the typed array capacity could not be reserved");
+		}
+		return bAppended;
+	}
 	if ( !xrtTypedArrayReserve(pTarget, iOriginalCount + iSourceCount) ) {
 		if ( pTarget != pSource ) {
 			__xrtTypedArrayCallbackEnd(pSource);

@@ -351,6 +351,50 @@ static void testArrayIncompatibleLayout(void)
 
 
 
+static size_t gTrivialInitCalls;
+static size_t gTrivialInitFailure;
+
+static bool testTrivialInit(ptr pValue, const xrttype* pType)
+{
+	(void)pType;
+	if ( ++gTrivialInitCalls == gTrivialInitFailure ) {
+		xrtSetErrorKind(XERR_VALUE);
+		return false;
+	}
+	*(int64*)pValue = 0;
+	return true;
+}
+
+
+
+/* 平凡复制类型仍可能需要可失败的用户初始化。 */
+static void testArrayTrivialCopyWithInit(void)
+{
+	static const xrttypeops Ops = { .Init = testTrivialInit };
+	xrttype Type = *xrtTypeInt64();
+	Type.Ops = &Ops;
+	xtypedarray Source;
+	xtypedarray Target;
+	int64 iValue = 7;
+	testRequire(xrtTypedArrayInit(&Source, &Type) && xrtTypedArrayInit(&Target, &Type) &&
+		xrtTypedArrayPush(&Source, &iValue) && xrtTypedArrayPush(&Source, &iValue) &&
+		xrtTypedArrayPush(&Target, &iValue), "trivial copy with init fixture failed");
+	gTrivialInitFailure = gTrivialInitCalls + 2u;
+	xrtClearError();
+	testRequire(!xrtTypedArrayAppend(&Target, &Source) &&
+		xrtErrorKind(xrtGetError()) == XERR_VALUE &&
+		xrtTypedArrayCount(&Target) == 1u && xrtTypedArrayCount(&Source) == 2u &&
+		*(const int64*)xrtTypedArrayConstGet(&Target, 0u) == iValue,
+		"append bypassed the initializer or did not roll back");
+	xrtClearError();
+	testRequire(xrtTypedArrayAppend(&Target, &Source) && xrtTypedArrayCount(&Target) == 3u,
+		"append did not recover after an initializer failure");
+	xrtTypedArrayUnit(&Target);
+	xrtTypedArrayUnit(&Source);
+}
+
+
+
 /* 运行类型数组契约测试。 */
 int main(void)
 {
@@ -359,6 +403,7 @@ int main(void)
 	testArrayRejection();
 	testArrayAliasBoundaries();
 	testArrayIncompatibleLayout();
+	testArrayTrivialCopyWithInit();
 	xrtClearError();
 	printf("[PASS] typed array contract\n");
 	return 0;
