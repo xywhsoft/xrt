@@ -320,6 +320,37 @@ static void testArrayAliasBoundaries(void)
 
 
 
+/* 验证相同名义标识不能绕过元素大小和对齐检查。 */
+static void testArrayIncompatibleLayout(void)
+{
+	xrttype Large = testTypedCallbackType();
+	Large.Size = Large.InstanceSize = 32u;
+	Large.Align = Large.InstanceAlign = 16u;
+	xrttype Incompatible[] = { Large, Large };
+	Incompatible[0].Size = Incompatible[0].InstanceSize = 16u;
+	Incompatible[1].Align = Incompatible[1].InstanceAlign = 8u;
+	for ( size_t i = 0u; i < sizeof(Incompatible) / sizeof(Incompatible[0]); ++i ) {
+		xtypedarray Target;
+		xtypedarray Source;
+		testRequire(xrtTypeSame(&Large, &Incompatible[i]) &&
+			xrtTypedArrayInit(&Target, &Large) && xrtTypedArrayInit(&Source, &Incompatible[i]),
+			"same-identity layout fixture failed");
+		xrtClearError();
+		testRequire(!xrtTypedArrayAppend(&Target, &Source) &&
+			xrtErrorKind(xrtGetError()) == XERR_TYPE, "append accepted an incompatible layout");
+		xrtClearError();
+		testRequire(xrtTypedArrayConcat(&Target, &Source) == NULL &&
+			xrtErrorKind(xrtGetError()) == XERR_TYPE, "concat accepted an incompatible layout");
+		xrtClearError();
+		testRequire(!xrtTypedArrayEquals(&Target, &Source) && !xrtGetError(),
+			"equals accepted an incompatible layout");
+		xrtTypedArrayUnit(&Source);
+		xrtTypedArrayUnit(&Target);
+	}
+}
+
+
+
 /* 运行类型数组契约测试。 */
 int main(void)
 {
@@ -327,6 +358,7 @@ int main(void)
 	testTypedArrayCallbackReentry();
 	testArrayRejection();
 	testArrayAliasBoundaries();
+	testArrayIncompatibleLayout();
 	xrtClearError();
 	printf("[PASS] typed array contract\n");
 	return 0;

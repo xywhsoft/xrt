@@ -135,6 +135,19 @@ static bool __xrtTypedArrayValid(
 
 
 
+/* 共享名义标识的描述仍须具有相同布局，才能把值交给对方的类型回调。 */
+static bool __xrtTypedArraySameItemType(
+	const xtypedarray* pLeft,
+	const xtypedarray* pRight
+)
+{
+	return (pLeft->Storage.ItemSize == pRight->Storage.ItemSize) &&
+		(pLeft->ItemType->Align == pRight->ItemType->Align) &&
+		xrtTypeSame(pLeft->ItemType, pRight->ItemType);
+}
+
+
+
 /* 在用户类型回调期间拒绝当前数组的全部 API 重入。 */
 void __xrtTypedArrayCallbackBegin(const xtypedarray* pArray)
 {
@@ -1019,7 +1032,7 @@ XRT_API bool xrtTypedArrayAppend(
 		 !__xrtTypedArrayValid(pSource, "append") ) {
 		return false;
 	}
-	if ( !xrtTypeSame(pTarget->ItemType, pSource->ItemType) ) {
+	if ( !__xrtTypedArraySameItemType(pTarget, pSource) ) {
 		__xrtTypedArrayError(XERR_TYPE, XTYPED_ARRAY_ERROR_TYPE,
 			"append", "typed arrays have different item types");
 		return false;
@@ -1190,7 +1203,7 @@ XRT_API xtypedarray* xrtTypedArrayConcat(
 		 !__xrtTypedArrayValid(pRight, "concat") ) {
 		return NULL;
 	}
-	if ( !xrtTypeSame(pLeft->ItemType, pRight->ItemType) ) {
+	if ( !__xrtTypedArraySameItemType(pLeft, pRight) ) {
 		__xrtTypedArrayError(XERR_TYPE, XTYPED_ARRAY_ERROR_TYPE,
 			"concat", "typed arrays have different item types");
 		return NULL;
@@ -1227,7 +1240,7 @@ XRT_API bool xrtTypedArrayEquals(
 	if ( pLeft == pRight ) {
 		return true;
 	}
-	if ( !xrtTypeSame(pLeft->ItemType, pRight->ItemType) ||
+	if ( !__xrtTypedArraySameItemType(pLeft, pRight) ||
 		 (pLeft->Storage.Count != pRight->Storage.Count) ) {
 		return false;
 	}
