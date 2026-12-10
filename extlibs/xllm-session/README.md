@@ -52,6 +52,9 @@ assistant responses, raw entries and bounded restored model context. Legacy
 v1/v2/v3 fixtures migrate through the same loading path. Image tool results
 store descriptive text as a text part alongside the exact image bytes.
 
+Local snapshot loading sizes its JSON budget to the bytes read from disk.
+Buffer restoration uses the caller's explicit or default restore budgets.
+
 Server usage anchors the retained prefix. Subsequent messages and system-prompt
 changes contribute their actual estimated growth; an unchanged fork can keep
 the same valid anchor. Legacy data without usable feedback falls back to the

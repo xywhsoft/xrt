@@ -625,20 +625,30 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     }
     if (!xllm_session__restore_check(pOptions, pError))
         return NULL;
+    xjsonreadconfig tRead;
+    xrtJsonReadConfigInit(&tRead);
     if (pOptions)
     {
-        xjsonreadconfig tRead;
-        xrtJsonReadConfigInit(&tRead);
         tRead.MaxInputBytes = pOptions->iMaxSnapshotBytes;
         tRead.MaxValues = pOptions->iMaxValues;
         tRead.MaxDepth = pOptions->uMaxDepth;
-        pRoot = xrtJsonRead((xstrview){sJson, iJsonLen}, &tRead);
     }
     else
-        pRoot = xrtJsonParse((xstrview){sJson, iJsonLen});
+    {
+        /* Local checkpoints can grow beyond the generic JSON defaults.
+         * Every serialized value, item and decoded string occupies bytes
+         * in the file. Use the bytes already read as their upper bound.
+         * Restore with caller-supplied budgets stays bounded separately. */
+        size_t iFileBudget = iJsonLen ? iJsonLen : 1u;
+        tRead.MaxInputBytes = iFileBudget;
+        tRead.MaxStringBytes = iFileBudget;
+        tRead.MaxValues = iFileBudget;
+        tRead.MaxContainerItems = iFileBudget;
+    }
+    pRoot = xrtJsonRead((xstrview){sJson, iJsonLen}, &tRead);
     if (!pRoot && xrtGetError() &&
         (xrtErrorKind(xrtGetError()) == XERR_MEMORY ||
-         (pOptions && xrtErrorCode(xrtGetError()) == XJSON_ERROR_LIMIT)))
+         xrtErrorCode(xrtGetError()) == XJSON_ERROR_LIMIT))
     {
         xllm_session__error(pError,
                             xrtErrorKind(xrtGetError()) == XERR_MEMORY ? XLLM_ERROR_OUT_OF_MEMORY

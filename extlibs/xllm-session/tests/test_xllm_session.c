@@ -2524,6 +2524,39 @@ static void test_superseded_system_prompt_budget(void)
     (void)xrtFileDelete(sPath);
 }
 
+static void test_large_local_snapshot(void)
+{
+    const char *sPath = "out/xllm-session-tests/large-local.json";
+    const size_t iTextBytes = 8u * 1024u * 1024u;
+    const unsigned iPrompts = 9u;
+    xllm_error tError;
+    xllm_session *pSession = xllmSessionCreate(NULL, &tError);
+    char *sText = make_large_output(iTextBytes, 0u);
+    bool bSaved = pSession && sText;
+
+    for (unsigned i = 0; i < iPrompts && bSaved; ++i)
+    {
+        sText[0] = (char)('A' + i);
+        bSaved = xllmSessionSetSystemPrompt(pSession, sText, &tError);
+    }
+    bSaved = bSaved && xllmSessionSave(pSession, sPath, &tError);
+    xllmSessionDestroy(pSession);
+    SESSION_CHECK(bSaved && test_path_size(sPath) > XJSON_INPUT_DEFAULT,
+        "save local session past the generic JSON size limit");
+    if (bSaved)
+    {
+        xllm_session_stats tStats;
+        pSession = xllmSessionLoad(sPath, &tError);
+        const char *sRestored = pSession ? xllmSessionGetSystemPrompt(pSession) : NULL;
+        SESSION_CHECK(pSession && xllmSessionGetStats(pSession, &tStats) &&
+            tStats.uEntryCount == iPrompts && sRestored && !strcmp(sText, sRestored),
+            "reopen large local session with all prompt revisions");
+        xllmSessionDestroy(pSession);
+    }
+    free(sText);
+    (void)xrtFileDelete(sPath);
+}
+
 int main(void)
 {
     if ( !xrtDirCreateAll("out/xllm-session-tests") ) { return 1; }
@@ -2532,6 +2565,7 @@ int main(void)
     test_compaction_parts();
     test_compaction_prompt_budget();
     test_superseded_system_prompt_budget();
+    test_large_local_snapshot();
     test_anthropic_legacy_usage_anchor();
     test_default_profile();
     test_compaction_user_bridge();
