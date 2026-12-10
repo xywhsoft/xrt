@@ -617,6 +617,9 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     uint64_t uSavedCompacted;
     uint64_t uSavedCompactions;
     uint64_t uVersion;
+    uint64_t uLastOrderedTurn = 0u;
+    size_t iFirstTurnEntry = 0u;
+    bool bOrderedTurns = true;
     const char *sSummary;
     size_t i;
     if (pError)
@@ -759,7 +762,21 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
         uTurn > pSession->uCurrentTurn ||
             !xllm_session__load_message(&tMessage, pEntry, uVersion, pOptions, pError))
             goto fail;
-        if (!xllmSessionAddMessage(pSession, uTurn, &tMessage, uFlags))
+        /* In chronological histories only entries since the start of this
+         * turn can own a matching call. Older-turn recovery results can
+         * appear later in the ledger; keep full validation after a decrease. */
+        if (bOrderedTurns && uTurn)
+        {
+            if (uTurn < uLastOrderedTurn)
+                bOrderedTurns = false;
+            else if (uTurn > uLastOrderedTurn)
+            {
+                uLastOrderedTurn = uTurn;
+                iFirstTurnEntry = pSession->iEntryCount;
+            }
+        }
+        if (!xllm_session__append_message(pSession, uTurn, &tMessage, uFlags,
+                                         bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false))
         {
             xllmMessageUnit(&tMessage);
             goto fail;
@@ -778,6 +795,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     if (!uSavedNext || uSavedNext < pSession->uNextSequence ||
         uSavedCompacted >= uSavedNext ||
         xllm_session__json_u64(pRoot, "tail_floor", 0u) >= uSavedNext) goto fail;
+    xllm_session__finish_snapshot_entries(pSession);
     pSession->uNextSequence = uSavedNext;
     pSession->uJournalSequence = uSavedJournal;
     pSession->uCompactedThrough = uSavedCompacted;

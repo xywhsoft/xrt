@@ -1868,6 +1868,47 @@ static void test_persistence_message_validation(void)
     (void)xrtFileDelete(sJournal);
 }
 
+static void test_snapshot_tool_turn_order(void)
+{
+    static const char sPath[] = "out/xllm-session-tests/tool_turn_order.json";
+    static const char sPrefix[] =
+        "{\"format\":\"xllm-session\",\"version\":2,\"current_turn\":2,\"entries\":["
+        "{\"sequence\":1,\"turn\":1,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
+        "{\"sequence\":2,\"turn\":0,\"role\":0,\"flags\":1,\"content\":\"system\"},"
+        "{\"sequence\":3,\"turn\":2,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
+        "{\"sequence\":4,\"turn\":2,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"second\"}";
+    static const struct
+    {
+        const char *sTail;
+        int iPending;
+        xllm_session_state eState;
+    } aCases[] = {
+        {"]}", 1, XLLM_SESSION_STATE_TOOLS_PARTIAL},
+        {",{\"sequence\":5,\"turn\":1,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"first\"}]}",
+         0, XLLM_SESSION_STATE_USER_APPENDED},
+        {",{\"sequence\":5,\"turn\":2,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"duplicate\"}]}",
+         -1, XLLM_SESSION_STATE_IDLE},
+        {",{\"sequence\":5,\"turn\":1,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]}]}",
+         -1, XLLM_SESSION_STATE_IDLE}
+    };
+    for (size_t i = 0u; i < sizeof(aCases) / sizeof(aCases[0]); ++i)
+    {
+        char sJson[1024];
+        xllm_error tError;
+        int iSize = snprintf(sJson, sizeof(sJson), "%s%s", sPrefix, aCases[i].sTail);
+        SESSION_CHECK(iSize > 0 && (size_t)iSize < sizeof(sJson) &&
+            xrtFileWriteAll(sPath, (xbytesview){ (const uint8*)sJson, (size_t)iSize }),
+            "tool turn order fixture is written");
+        xllm_session *pSession = xllmSessionLoad(sPath, &tError);
+        SESSION_CHECK(aCases[i].iPending < 0 ? !pSession && tError.eCode == XLLM_ERROR_PARSE :
+            pSession && xllmSessionPendingToolCallCount(pSession) == (size_t)aCases[i].iPending &&
+            xllmSessionGetState(pSession) == aCases[i].eState,
+            "snapshot keeps turn-local pairing, including late results and duplicate rejection");
+        xllmSessionDestroy(pSession);
+    }
+    (void)xrtFileDelete(sPath);
+}
+
 static void test_assistant_native_replay(void)
 {
     static const char sPath[] = "out/xllm-session-tests/assistant_native.json";
@@ -2582,6 +2623,7 @@ int main(void)
     test_bind_identity_and_cancel();
     test_journal_roundtrip_property();
     test_persistence_message_validation();
+    test_snapshot_tool_turn_order();
     test_persistence_numeric_cases();
     test_assistant_native_replay();
     test_journal_ledger_failure_atomicity();

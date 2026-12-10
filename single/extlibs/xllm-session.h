@@ -1062,6 +1062,10 @@ void xllm_session__truncate_apply(xllm_session *pSession, uint64_t uThroughSeque
 bool xllm_session__state_require(xllm_session *pSession, xllm_session_state eExpected,
                                  xllm_error *pError, const char *sOperation);
 void xllm_session__state_set(xllm_session *pSession, xllm_session_state eState);
+bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
+                                   const xllm_message *pMessage, uint32_t uFlags,
+                                   size_t iFirstPairCandidate, bool bUpdateState);
+void xllm_session__finish_snapshot_entries(xllm_session *pSession);
 uint64_t xllm_session__input_budget(const xllm_session *pSession);
 bool xllm_session__entry_is_active(const xllm_session *pSession, const xllm_session_entry *pEntry);
 const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session *pSession);
@@ -3096,7 +3100,8 @@ static bool xllm_session__cap_ok(const xllm_session *pSession, xllm_role eRole,
  * generic append path so typed convenience APIs, snapshot restore, journal
  * replay, and custom hosts all enforce the same invariant. */
 static bool xllm_session__message_pairs_valid(const xllm_session *pSession, uint64_t uTurn,
-                                              const xllm_message *pMessage)
+                                              const xllm_message *pMessage,
+                                              size_t iFirstPairCandidate)
 {
     size_t i;
     if (!pSession || !pMessage || pMessage->eRole < XLLM_ROLE_SYSTEM ||
@@ -3130,7 +3135,7 @@ static bool xllm_session__message_pairs_valid(const xllm_session *pSession, uint
                     return false;
                 }
             }
-            for (k = 0u; k < pSession->iEntryCount; ++k)
+            for (k = iFirstPairCandidate; k < pSession->iEntryCount; ++k)
             {
                 const xllm_session_entry *pEntry = &pSession->pEntries[k];
                 size_t m;
@@ -3162,7 +3167,7 @@ static bool xllm_session__message_pairs_valid(const xllm_session *pSession, uint
         {
             return false;
         }
-        for (i = 0u; i < pSession->iEntryCount; ++i)
+        for (i = iFirstPairCandidate; i < pSession->iEntryCount; ++i)
         {
             const xllm_session_entry *pEntry = &pSession->pEntries[i];
             size_t j;
@@ -3192,8 +3197,9 @@ static bool xllm_session__message_pairs_valid(const xllm_session *pSession, uint
     return pMessage->sToolCallId == NULL;
 }
 
-bool xllmSessionAddMessage(xllm_session *pSession, uint64_t uTurn, const xllm_message *pMessage,
-                           uint32_t uFlags)
+bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
+                                   const xllm_message *pMessage, uint32_t uFlags,
+                                   size_t iFirstPairCandidate, bool bUpdateState)
 {
     xllm_session_entry *pNew;
     xllm_session_entry *pEntry;
@@ -3211,7 +3217,7 @@ bool xllmSessionAddMessage(xllm_session *pSession, uint64_t uTurn, const xllm_me
     {
         return false;
     }
-    if (!xllm_session__message_pairs_valid(pSession, uTurn, pMessage))
+    if (!xllm_session__message_pairs_valid(pSession, uTurn, pMessage, iFirstPairCandidate))
     {
         return false;
     }
@@ -3250,7 +3256,8 @@ bool xllmSessionAddMessage(xllm_session *pSession, uint64_t uTurn, const xllm_me
     }
     ++pSession->uNextSequence;
     ++pSession->iEntryCount;
-    xllm_session__state_after_append(pSession, pMessage);
+    if (bUpdateState)
+        xllm_session__state_after_append(pSession, pMessage);
     pSession->bStatsDirty = true;
     /* No prefix-generation bump for tail appends (the cache HIT path); but
      * PINNED entries render at the FRONT of the request array — a direct
@@ -3261,6 +3268,28 @@ bool xllmSessionAddMessage(xllm_session *pSession, uint64_t uTurn, const xllm_me
     }
     xllm_session__event(pSession, XLLM_SESSION_EVENT_ENTRY_ADDED, pEntry->uSequence, uTurn, NULL);
     return true;
+}
+
+bool xllmSessionAddMessage(xllm_session *pSession, uint64_t uTurn, const xllm_message *pMessage,
+                           uint32_t uFlags)
+{
+    return xllm_session__append_message(pSession, uTurn, pMessage, uFlags, 0u, true);
+}
+
+void xllm_session__finish_snapshot_entries(xllm_session *pSession)
+{
+    /* Snapshot append bypasses state admission. The final non-system entry
+     * determines the same state as replaying every intermediate transition.
+     * Only a final tool result needs to scan for unresolved calls. */
+    for (size_t i = pSession->iEntryCount; i > 0u; --i)
+    {
+        const xllm_message *pMessage = &pSession->pEntries[i - 1u].tMessage;
+        if (pMessage->eRole != XLLM_ROLE_SYSTEM)
+        {
+            xllm_session__state_after_append(pSession, pMessage);
+            return;
+        }
+    }
 }
 
 bool xllmSessionAddText(xllm_session *pSession, uint64_t uTurn, xllm_role eRole,
@@ -8529,6 +8558,9 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     uint64_t uSavedCompacted;
     uint64_t uSavedCompactions;
     uint64_t uVersion;
+    uint64_t uLastOrderedTurn = 0u;
+    size_t iFirstTurnEntry = 0u;
+    bool bOrderedTurns = true;
     const char *sSummary;
     size_t i;
     if (pError)
@@ -8671,7 +8703,21 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
         uTurn > pSession->uCurrentTurn ||
             !xllm_session__load_message(&tMessage, pEntry, uVersion, pOptions, pError))
             goto fail;
-        if (!xllmSessionAddMessage(pSession, uTurn, &tMessage, uFlags))
+        /* In chronological histories only entries since the start of this
+         * turn can own a matching call. Older-turn recovery results can
+         * appear later in the ledger; keep full validation after a decrease. */
+        if (bOrderedTurns && uTurn)
+        {
+            if (uTurn < uLastOrderedTurn)
+                bOrderedTurns = false;
+            else if (uTurn > uLastOrderedTurn)
+            {
+                uLastOrderedTurn = uTurn;
+                iFirstTurnEntry = pSession->iEntryCount;
+            }
+        }
+        if (!xllm_session__append_message(pSession, uTurn, &tMessage, uFlags,
+                                         bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false))
         {
             xllmMessageUnit(&tMessage);
             goto fail;
@@ -8690,6 +8736,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     if (!uSavedNext || uSavedNext < pSession->uNextSequence ||
         uSavedCompacted >= uSavedNext ||
         xllm_session__json_u64(pRoot, "tail_floor", 0u) >= uSavedNext) goto fail;
+    xllm_session__finish_snapshot_entries(pSession);
     pSession->uNextSequence = uSavedNext;
     pSession->uJournalSequence = uSavedJournal;
     pSession->uCompactedThrough = uSavedCompacted;
