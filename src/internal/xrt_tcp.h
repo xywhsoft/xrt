@@ -279,6 +279,7 @@ struct xnetlistener {
 	xnetworker* Worker;
 	xnetsocket Socket;
 	xnetlistenconfig Config;
+	uint64 TcpSocketBuffers;
 	xnetlistenerevents Events;
 	xnetstreamevents StreamEvents;
 	xatomicptr Data;

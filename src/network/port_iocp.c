@@ -727,7 +727,8 @@ static bool __xrtNetIOCPIssueAccept(__xrt_net_iocp_context* pContext,
 	pAccept->Accepted = xrtNetSocketOpen(
 		pOperation->Socket->Family, XNET_SOCKET_STREAM,
 		pOperation->Socket->Flags);
-	if ( pAccept->Accepted == NULL ) {
+	if ( (pAccept->Accepted == NULL) || !__xrtNetSocketApplyTcpBuffers(
+		pAccept->Accepted, pOperation->Socket->TcpListenerBuffers) ) {
 		return false;
 	}
 	bResult = pAcceptEx(hListen,

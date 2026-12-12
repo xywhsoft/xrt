@@ -16,6 +16,7 @@
 /* 对象只包装句柄及其稳定属性，不在原语层增加隐藏锁或缓冲。 */
 struct xnetsocket_impl {
 	uintptr_t Native;
+	uint64 TcpListenerBuffers;
 	xnetfamily Family;
 	xnetsockettype Type;
 	uint32 Flags;
@@ -32,6 +33,8 @@ struct xnetsocket_impl {
 
 
 /* 包装并接管一个新建平台句柄；失败时句柄也由本函数关闭。 */
+bool __xrtNetSocketApplyTcpBuffers(xnetsocket Socket, uint64 iBuffers);
+
 xnetsocket __xrtNetSocketAdopt(uintptr_t iNative,
 	xnetfamily Family, xnetsockettype Type, uint32 iFlags);
 

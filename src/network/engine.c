@@ -1750,6 +1750,7 @@ static xnetengine* __xrtNetEngineCreate(const xnetengineconfig* pConfig,
 	xrtAtomic32Init(&pEngine->LiveObjects, 0);
 	xrtAtomic64Init(&pEngine->NextTimer, 0);
 	xrtAtomic64Init(&pEngine->NextOperation, 0);
+	xrtAtomic64Init(&pEngine->TcpSocketBuffers, 0);
 	for ( uint32 i = 0; i < iWorkers; i++ ) {
 		xnetworker* pWorker = &pEngine->Workers[i];
 
@@ -1836,6 +1837,22 @@ static void __xrtNetEngineDropExitContext(xnetengine* pEngine)
 }
 
 /* 建立全部 Worker、端口和线程。 */
+XRT_API bool xrtNetEngineSetTcpSocketBuffersV1(
+	xnetengine* pEngine, uint32 iSendBytes, uint32 iReceiveBytes
+)
+{
+	if ( (pEngine == NULL) || (iSendBytes > INT_MAX) || (iReceiveBytes > INT_MAX) ) {
+		__xrtNetEngineError(XERR_ARGUMENT, XNET_ERROR_STREAM_CONFIG,
+			"set-tcp-socket-buffers", "TCP socket buffer size must be between 0 and INT_MAX");
+		return false;
+	}
+	xrtAtomic64Store(&pEngine->TcpSocketBuffers,
+		((uint64)iSendBytes << 32) | iReceiveBytes, XMEMORY_RELEASE);
+	return true;
+}
+
+
+
 XRT_API bool xrtNetEngineStart(xnetengine* pEngine)
 {
 	xrtownershipscope Mutation = {0};

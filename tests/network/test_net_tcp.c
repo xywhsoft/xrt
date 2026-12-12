@@ -143,6 +143,19 @@ static void testTcpOpen(xnetstream* pStream, ptr pData)
 		 (xrtNetStreamWorker(pStream) != NULL) &&
 		 xrtNetWorkerIsCurrent(xrtNetStreamWorker(pStream)),
 		"TCP open callback worker mismatch");
+	xnetsocket socket = xrtNetStreamSocket(pStream);
+	int64 sendBytes = 0;
+	int64 receiveBytes = 0;
+	testRequire(socket != NULL &&
+		xrtNetSocketGet(socket, XNET_OPTION_SEND_BUFFER, &sendBytes) &&
+		xrtNetSocketGet(socket, XNET_OPTION_RECEIVE_BUFFER, &receiveBytes),
+		"read TCP kernel buffer settings on worker");
+	/* Linux reports twice the requested size for kernel bookkeeping. */
+	uint32 expectedSend = pEndpoint->Server ? 16384u : 24576u;
+	uint32 expectedReceive = pEndpoint->Server ? 32768u : 49152u;
+	testRequire((sendBytes == expectedSend || sendBytes == 2 * expectedSend) &&
+		(receiveBytes == expectedReceive || receiveBytes == 2 * expectedReceive),
+		"listener and outgoing stream must keep distinct TCP kernel buffers");
 	(void)xrtAtomic32FetchAdd(
 		&pEndpoint->Open,
 		1,
@@ -539,6 +552,11 @@ static int testTcpLifecycle(int64 ConnectTimeout)
 	ListenConfig.Stream.ReadSize = 64;
 	ListenConfig.Stream.ReadLimit = 256;
 	ListenConfig.Stream.ReadMode = XNET_STREAM_READ_PROBE;
+	testRequire(!xrtNetEngineSetTcpSocketBuffersV1(pEngine, UINT32_MAX, 0),
+		"TCP kernel buffer settings must fit in an int");
+	xrtSetError(NULL);
+	testRequire(xrtNetEngineSetTcpSocketBuffersV1(pEngine, 16384, 32768),
+		"set kernel buffers before listening");
 	pListener = xrtNetListen(
 		pEngine,
 		&ListenConfig,
@@ -557,6 +575,8 @@ static int testTcpLifecycle(int64 ConnectTimeout)
 	StreamConfig.WriteHighWater = 1;
 	StreamConfig.WriteLowWater = 0;
 	StreamConfig.WriteLimit = 3;
+	testRequire(xrtNetEngineSetTcpSocketBuffersV1(pEngine, 24576, 49152),
+		"set new kernel buffers before connecting");
 	Context.Client.Stream = xrtNetStreamConnect(
 		pEngine,
 		&Address,

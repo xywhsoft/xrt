@@ -203,6 +203,7 @@ struct xnetengine {
 	xatomic32 LiveObjects;
 	xatomic64 NextTimer;
 	xatomic64 NextOperation;
+	xatomic64 TcpSocketBuffers;
 	__xrt_net_engine_runtime* RuntimeOwners;
 	size_t RuntimeOwnerCount;
 };

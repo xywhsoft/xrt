@@ -2820,7 +2820,9 @@ static xnetstream* __xrtNetStreamConnectCreate(
 	if ( Socket == NULL ) {
 		return NULL;
 	}
-	if ( !__xrtNetStreamSocketOptions(Socket, &Config) ) {
+	if ( !__xrtNetSocketApplyTcpBuffers(Socket,
+		xrtAtomic64Load(&pEngine->TcpSocketBuffers, XMEMORY_ACQUIRE)) ||
+		!__xrtNetStreamSocketOptions(Socket, &Config) ) {
 		pError = xrtTakeError();
 		(void)xrtNetSocketClose(Socket);
 		xrtSetError(pError);
@@ -5147,7 +5149,8 @@ static void __xrtNetListenerDispatch(
 		);
 	}
 
-	if ( !__xrtNetStreamSocketOptions(Socket, &pListener->Config.Stream) ) {
+	if ( !__xrtNetSocketApplyTcpBuffers(Socket, pListener->TcpSocketBuffers) ||
+		!__xrtNetStreamSocketOptions(Socket, &pListener->Config.Stream) ) {
 		pError = xrtTakeError();
 		(void)xrtNetSocketClose(Socket);
 		xrtSetError(pError);
@@ -5534,7 +5537,10 @@ static xnetlistener* __xrtNetListen(
 	if ( Socket == NULL ) {
 		return NULL;
 	}
-	if ( (Config.ReuseAddress && !xrtNetSocketSet(
+	Socket->TcpListenerBuffers = xrtAtomic64Load(
+		&pEngine->TcpSocketBuffers, XMEMORY_ACQUIRE);
+	if ( !__xrtNetSocketApplyTcpBuffers(Socket, Socket->TcpListenerBuffers) ||
+		(Config.ReuseAddress && !xrtNetSocketSet(
 		Socket,
 		XNET_OPTION_REUSE_ADDRESS,
 		1
@@ -5602,6 +5608,7 @@ static xnetlistener* __xrtNetListen(
 	pListener->Worker = pWorker;
 	pListener->Socket = Socket;
 	pListener->Config = Config;
+	pListener->TcpSocketBuffers = Socket->TcpListenerBuffers;
 	if ( pEvents != NULL ) {
 		pListener->Events = *pEvents;
 	}

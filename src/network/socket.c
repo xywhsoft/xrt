@@ -835,6 +835,16 @@ XRT_API bool xrtNetSocketAvailable(xnetsocket Socket, size_t* pSize)
 
 
 /* 设置一个通用 Socket 选项。 */
+bool __xrtNetSocketApplyTcpBuffers(xnetsocket Socket, uint64 iBuffers)
+{
+	uint32 iSend = (uint32)(iBuffers >> 32);
+	uint32 iReceive = (uint32)iBuffers;
+	return (iSend == 0 || xrtNetSocketSet(Socket, XNET_OPTION_SEND_BUFFER, iSend)) &&
+		(iReceive == 0 || xrtNetSocketSet(Socket, XNET_OPTION_RECEIVE_BUFFER, iReceive));
+}
+
+
+
 XRT_API bool xrtNetSocketSet(xnetsocket Socket,
 	xnetoption Option, int64 iValue)
 {
