@@ -21,6 +21,18 @@ int main(void)
 		 (iValue != UINT64_C(255)) ) {
 		return 1;
 	}
+	if ( xrtUIntParse((xstrview){ " 6", 2 }, 10, 0, &iValue) ||
+		strcmp(xrtErrorMessage(xrtGetError()),
+			"unexpected whitespace in integer text at byte 1 (0x20)") != 0 ) {
+		return 2;
+	}
+	xrtClearError();
+	if ( xrtUIntParse((xstrview){ " 6! ", 4 }, 10, XNUMBER_PARSE_SPACE, &iValue) ||
+		strcmp(xrtErrorMessage(xrtGetError()),
+			"unexpected character in integer text at byte 3 (0x21)") != 0 ) {
+		return 3;
+	}
+	xrtClearError();
 	printf("[PASS] single-number-integer\n");
 	return 0;
 }
