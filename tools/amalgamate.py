@@ -10,6 +10,7 @@ import re
 from pathlib import Path, PurePosixPath
 
 from generate_extension_features import _content as extension_features_content
+from generate_features import OUTPUT as CORE_FEATURES
 from generate_features import check as check_features
 from generate_features import generate as generate_features
 from xrt_manifest import (
@@ -727,16 +728,22 @@ def _generate_features(manifests: list[Path]) -> None:
 
 
 
-def _check_features(overlays: list[Path] | None = None) -> bool:
-	"""检查核心与全部扩展的模块选择头没有漂移。"""
+def _record_stale(errors: dict[Path, str] | None, path: Path, kind: str, product: str) -> None:
+	if errors is not None:
+		errors[path] = f"{product} {kind}"
 
-	if not check_features():
-		return False
+
+def _check_features(overlays: list[Path] | None = None, errors: dict[Path, str] | None = None) -> bool:
+	"""先检查生成输入，特性头过期时不据此判断下游单头。"""
+	current = check_features()
+	if not current:
+		_record_stale(errors, CORE_FEATURES, "features", "xrt")
 	for manifest in expand_manifest_paths(overlays or []):
 		output, content = extension_features_content(manifest)
 		if not output.is_file() or output.read_bytes() != content.encode("utf-8"):
-			return False
-	return True
+			_record_stale(errors, output, "features", manifest.parents[1].name)
+			current = False
+	return current
 
 
 
@@ -763,20 +770,18 @@ def generate(overlays: list[Path] | None = None) -> Path:
 
 
 
-def check(overlays: list[Path] | None = None) -> bool:
-	"""只读检查特性头和单头文件是否与清单及源码一致。"""
-
-	if not _check_features(overlays):
+def check(overlays: list[Path] | None = None, errors: dict[Path, str] | None = None) -> bool:
+	"""只读检查同一产品的实现头和声明头，收集所有差异。"""
+	if not _check_features(overlays, errors):
 		return False
-	output, content = _content(overlays)
-	declaration_output, declaration_content = _declaration_content(overlays)
-	return (
-		output.exists() and
-		output.read_bytes() == content.encode("utf-8") and
-		declaration_output.exists() and
-		declaration_output.read_bytes() == declaration_content.encode("utf-8")
-	)
-
+	product = overlays[-1].parents[1].name if overlays else "xrt"
+	current = True
+	for kind, render in (("implementation", _content), ("declarations", _declaration_content)):
+		output, content = render(overlays)
+		if not output.is_file() or output.read_bytes() != content.encode("utf-8"):
+			_record_stale(errors, output, kind, product)
+			current = False
+	return current
 
 
 
@@ -790,13 +795,13 @@ def generate_all() -> list[Path]:
 	return [core, *(outputs[path.resolve()] for path in products)]
 
 
-def check_all() -> bool:
-	if not check():
-		return False
+def check_all(errors: dict[Path, str] | None = None) -> bool:
+	current = check(errors=errors)
 	for path in sorted((ROOT / "extlibs").glob("*/config/modules.json")):
-		if not check([path]):
-			return False
-	return True
+		if not check([path], errors):
+			current = False
+	return current
+
 
 
 def main() -> int:
@@ -819,7 +824,10 @@ def main() -> int:
 	if args.all and args.manifest:
 		parser.error("--all and --manifest cannot be combined")
 	if args.check:
-		if not (check_all() if args.all else check(overlays)):
+		errors: dict[Path, str] = {}
+		if not (check_all(errors) if args.all else check(overlays, errors)):
+			for path, description in errors.items():
+				print(f"[stale] {description} {path.relative_to(ROOT).as_posix()}")
 			print("single headers are stale")
 			return 1
 		print("single headers are current")

@@ -584,7 +584,9 @@ class AmalgamateContractTest(unittest.TestCase):
 		) as content, mock.patch.object(
 			xrt_amalgamate, "_declaration_content"
 		) as declarations:
-			self.assertFalse(xrt_amalgamate.check())
+			errors = {}
+			self.assertFalse(xrt_amalgamate.check(errors=errors))
+			self.assertEqual(errors, {xrt_amalgamate.CORE_FEATURES: "xrt features"})
 			content.assert_not_called()
 			declarations.assert_not_called()
 
@@ -607,13 +609,17 @@ class AmalgamateContractTest(unittest.TestCase):
 					"_declaration_content",
 					return_value=(declarations, "new declarations\n"),
 				):
-				self.assertFalse(xrt_amalgamate.check())
-
-			self.assertEqual(output.read_text(encoding="utf-8"), "old\n")
-			self.assertEqual(
-				declarations.read_text(encoding="utf-8"),
-				"old declarations\n",
-			)
+				errors = {}
+				self.assertFalse(xrt_amalgamate.check(errors=errors))
+				self.assertEqual(errors, {
+					output: "xrt implementation",
+					declarations: "xrt declarations",
+				})
+				self.assertEqual(output.read_text(encoding="utf-8"), "old\n")
+				self.assertEqual(declarations.read_text(encoding="utf-8"), "old declarations\n")
+				output.write_bytes(b"new\n")
+				declarations.write_bytes(b"new declarations\n")
+				self.assertTrue(xrt_amalgamate.check())
 
 	def test_declaration_header_has_no_implementation(self) -> None:
 		"""声明单头必须复用公共头且不携带内部实现。"""
