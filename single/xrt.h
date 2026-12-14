@@ -275011,12 +275011,12 @@ xfuture* __xrtNetStreamDialFutureCreateOwned(const xrt_net_dial_future_policy* p
     if (process) __xrtNetStreamDialFutureProcess(c);
     __xrtNetStreamDialFutureDrop(c); return future;
 failed: {
-    xerror* error = xrtTakeError(); xrtownershipscope s = {0}; __xrtNetStreamDialFutureBegin(c, &s);
+    xerror* error = xrtTakeError(); xrtownershipscope cleanup = {0}; __xrtNetStreamDialFutureBegin(c, &cleanup);
     if (c->Received || c->Value || c->Error) abort();
     xpromise* promise = c->Promise; c->Promise = NULL; xcancelwatch* watch = c->Watch; c->Watch = NULL;
-    c->Publishing = false; c->Completed = true; ++c->Active; __xrtNetStreamDialFutureEnd(c, &s);
+    c->Publishing = false; c->Completed = true; ++c->Active; __xrtNetStreamDialFutureEnd(c, &cleanup);
     xrtCancelUnwatch(watch); xrtPromiseDestroy(promise); xrtFutureDestroy(future);
-    __xrtNetStreamDialFutureBegin(c, &s); --c->Active; __xrtNetStreamDialFutureEnd(c, &s);
+    __xrtNetStreamDialFutureBegin(c, &cleanup); --c->Active; __xrtNetStreamDialFutureEnd(c, &cleanup);
     __xrtNetStreamDialFutureDrop(c); xrtClearError(); xrtSetErrorTake(error); return NULL;
 }}
 xfuture* __xrtNetStreamDialFutureCreate(const xrt_net_dial_future_policy* policy,
