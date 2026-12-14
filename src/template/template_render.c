@@ -825,23 +825,23 @@ static bool __xrtTemplateWriteText(
 		case XVALUE_UINT128:
 		case XVALUE_LONG_CURRENCY:
 		{
-			char Text[XRT_INT128_TEXT_CAPACITY];
+			char NumberText[XRT_INT128_TEXT_CAPACITY];
 			size_t Size;
 			bool bWritten;
 			if ( pValue->Type == XVALUE_INT128 ) {
 				xint128 Value;
 				bWritten = xrtValueGetInt128(pValue->Value, &Value) &&
-					xrtInt128Write(&Value, 10, Text, sizeof(Text), &Size, 0);
+					xrtInt128Write(&Value, 10, NumberText, sizeof(NumberText), &Size, 0);
 			} else if ( pValue->Type == XVALUE_UINT128 ) {
 				xuint128 Value;
 				bWritten = xrtValueGetUInt128(pValue->Value, &Value) &&
-					xrtUInt128Write(&Value, 10, Text, sizeof(Text), &Size, 0);
+					xrtUInt128Write(&Value, 10, NumberText, sizeof(NumberText), &Size, 0);
 			} else {
 				xlongcurrency Value;
 				bWritten = xrtValueGetLongCurrency(pValue->Value, &Value) &&
-					xrtLongCurrencyWrite(&Value, Text, sizeof(Text), &Size);
+					xrtLongCurrencyWrite(&Value, NumberText, sizeof(NumberText), &Size);
 			}
-			if ( bWritten ) return __xrtTemplateEmit(pRender, pNode, (xstrview){ Text, Size });
+			if ( bWritten ) return __xrtTemplateEmit(pRender, pNode, (xstrview){ NumberText, Size });
 			break;
 		}
 		case XVALUE_TIME:
