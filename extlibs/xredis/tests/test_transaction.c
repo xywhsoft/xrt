@@ -132,7 +132,8 @@ static void transactionBounds(void)
     redistransactionpeer Peer; redisTransactionPeerStart(&Peer, TX_NORMAL, false);
     xredisclient* Client = redisTransactionPeerConnect(&Peer, NULL); transactionReady(Client);
     xbytesview Body = XRT_BYTES_LITERAL("BODY"); xredistransactioncommand Command = {&Body, 1};
-    xredistransactionconfig Config; xredisClientTransactionConfigInit(&Config);
+    xredistransactionconfig Config = {0};
+    testRequire(xredisClientTransactionConfigInit(&Config), "transaction config initialization");
     for (unsigned Mode = 0; Mode < 8; ++Mode) {
         xredistransactionconfig Bad = Config; const xredistransactioncommand* Commands = &Command; size_t Count = 1; int64 Timeout = 1000;
         if (Mode == 0) Bad.Size--;
