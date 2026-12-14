@@ -1232,8 +1232,7 @@ static xfuturewatchresult __xrtOwnershipBody_FutureWatchAdd(
 		return XFUTURE_WATCH_PENDING;
 	}
 	if ( pCurrent != NULL ) {
-		xrtSetError(pCurrent);
-		xrtErrorFree(pCurrent);
+		xrtSetErrorTake(pCurrent);
 		return XFUTURE_WATCH_ERROR;
 	}
 	return XFUTURE_WATCH_READY;
@@ -1540,8 +1539,8 @@ static ptr __xrtOwnershipBody_FutureValue(const xfuture* pFuture)
 		return pValue;
 	}
 	if ( State == XFUTURE_FAILED ) {
-		xrtSetError(pError);
-		xrtErrorFree(pError);
+		/* 锁内已经取得独立引用，解锁后直接交给当前错误槽。 */
+		xrtSetErrorTake(pError);
 	} else if ( State == XFUTURE_CANCELLED ) {
 		__xrtErrorSetCancelled();
 	} else if ( State == XFUTURE_CLOSED ) {

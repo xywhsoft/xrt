@@ -207,6 +207,8 @@ static void testFutureWatch(void)
 		) &&
 		(xrtFutureWatchAdd(pFuture, &Watch) ==
 		 XFUTURE_WATCH_PENDING) &&
+		xrtFutureWatchAdd(pFuture, &Watch) == XFUTURE_WATCH_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE &&
 		xrtFutureWatchDetach(pFuture, &Watch) &&
 		(State.Notified == 0) &&
 		(State.Released == 1) &&
@@ -220,6 +222,14 @@ static void testFutureWatch(void)
 
 
 
+/* 通知中设置次生错误，检查发布完成后主错误的身份与寿命。 */
+static void testFutureErrorHandler(const xerror* pError, ptr pData)
+{
+	testRequire(xrtGetError() == pError, "future error handler saw different error");
+	(*(int*)pData)++;
+	xrtSetErrorKind(XERR_AGAIN);
+}
+
 /* 验证创建、结果、所有权、错误、取消、关闭和生产端引用。 */
 int main(void)
 {
@@ -232,6 +242,7 @@ int main(void)
 	int iValue = 42;
 	int iDestroyed = 0;
 	int iRejectedDestroyed = 0;
+	int iNotifications = 0;
 
 	pPromise = xrtPromiseCreate(&pFuture, NULL);
 	testRequire((pPromise != NULL) && (pFuture != NULL), "future pair create failed");
@@ -297,10 +308,17 @@ int main(void)
 	testRequire(xrtErrorKind(xrtFutureError(pFuture)) == XERR_PROTOCOL,
 		"future error borrow mismatch");
 	xrtClearError();
+	xrtSetErrorHandler(testFutureErrorHandler, &iNotifications);
 	testRequire(xrtFutureValue(pFuture) == NULL, "failed future exposed a value");
-	testRequire(xrtErrorKind(xrtGetError()) == XERR_PROTOCOL, "failed future raise mismatch");
+	testRequire(xrtFutureValue(pFuture) == NULL, "re-reading failed future exposed a value");
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(iNotifications == 2 && xrtGetError() == xrtFutureError(pFuture),
+		"future error notification lost identity");
 	xrtPromiseDestroy(pPromise);
 	xrtFutureDestroy(pFuture);
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_PROTOCOL && xrtErrorCode(xrtGetError()) == 7,
+		"future error did not survive producer and consumer release");
+	xrtClearError();
 
 	pPromise = xrtPromiseCreate(&pFuture, NULL);
 	testRequire((pPromise != NULL) && xrtPromiseCancel(pPromise), "future terminal cancel failed");
