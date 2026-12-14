@@ -10998,7 +10998,7 @@ XRT_API uint64 __xrtNetEngineSchedule(xnetengine* pEngine,
 	xnettimerproc pProc, ptr pData);
 #endif
 
-/* 按单调时钟截止时间调度 Timer；成功返回非零 ID。 */
+/* 按相对毫秒数调度一次定时器，与 xrtNetEngineAfter 等价。成功返回非零 ID。 */
 XRT_API uint64 xrtNetEngineSchedule(xnetengine* pEngine,
 	uint64 iAffinity, int64 iTimeout,
 	xnettimerproc pProc, ptr pData);

@@ -7553,7 +7553,7 @@ if ( !xrtNetEnginePost(pEngine, 0u, exampleWorkerTask,
 
 
 ### `xrtNetEngineSchedule`
-按单调时钟截止时间调度 Timer；成功返回非零 ID。
+按相对毫秒数调度一次定时器，与 xrtNetEngineAfter 等价。成功返回非零 ID。
 
 ```c
 uint64 xrtNetEngineSchedule(xnetengine* pEngine,
@@ -7600,7 +7600,7 @@ Timers.iLongId = xrtNetEngineSchedule(pEngine, 0u,
 
 
 ### `xrtNetEngineAfter`
-按相对毫秒数调度 Timer；零表示在下一次 Worker 循环到期。等价于 `Schedule` + `relative milliseconds`，错误集与之相同。
+按相对毫秒数调度一次定时器。延迟为零时尽快触发，与 xrtNetEngineSchedule 使用相同的错误约定。
 
 ```c
 uint64 xrtNetEngineAfter(xnetengine* pEngine,

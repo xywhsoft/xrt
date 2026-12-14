@@ -6,16 +6,14 @@
  *                  Current / Stats / Pin / Unpin
  *   【任务】       xrtNetEnginePost（亲和 Worker）
  *                  xrtNetPostPending（嵌入式 Post 队列状态）
- *   【定时器】     __xrtNetEngineSchedule（绝对截止时间）
+ *   【定时器】     xrtNetEngineSchedule（相对毫秒）、xrtNetEngineEvery（周期）
  *                  xrtNetEngineTimerCancel（异步取消）
  *                  xrtNetEngineTimerCancelCurrent（Worker 内取消）
  *   【Worker】     xrtNetWorkerEngine / Index / IsCurrent / Port /
  *                  BufPool / Alloc / Free / OperationId / Stats
  *   【Completion】 xrtNetCompletionInit（借用过程与数据）
  * 模块宏：XRT_MODULE_NET_ENGINE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/network/engine_tour/main.c -lws2_32 -liphlpapi
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite net_engine
  * 预期输出：
  *   engine: create stopped -> start running, 2 workers ok
  *   engine: pin/unpin + operation-id unique ok
@@ -285,7 +283,7 @@ int main(void)
 	}
 	printf("engine: post-pending true->false ok\n");
 
-	/* ---- 定时器：绝对截止时间到期 + 异步取消长定时器。 ---- */
+	/* 相对延迟为零的单次定时器，另一个长定时器异步取消。 */
 	memset(&Timers, 0, sizeof(Timers));
 	IdFire = xrtNetEngineSchedule(pEngine, 0u,0, exampleFireTimer, (ptr)&Timers);
 	Timers.iLongId = xrtNetEngineSchedule(pEngine, 0u,3600000, exampleLongTimer,
@@ -306,9 +304,9 @@ int main(void)
 	}
 	printf("engine: schedule fire + async cancel ok\n");
 
-	/* ---- CancelCurrent：同 Worker 的载体定时器内取消长定时器。 ---- */
+	/* 同一 Worker 在首次触发前取消周期定时器。 */
 	memset(&Timers, 0, sizeof(Timers));
-	Timers.iLongId = xrtNetEngineSchedule(pEngine, 1u,3600000, exampleLongTimer,
+	Timers.iLongId = xrtNetEngineEvery(pEngine, 1u, 3600000, exampleLongTimer,
 		(ptr)&Timers);
 	if ( (Timers.iLongId == 0u) ||
 		(xrtNetEngineSchedule(pEngine, 1u,0,

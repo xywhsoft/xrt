@@ -7735,8 +7735,8 @@ if ( !xrtNetEnginePost(pEngine, 0u, exampleWorkerTask,
 
 ### Timer
 
-`xrtNetEngineSchedule` 使用 `xrtTimer` 的绝对毫秒截止时间；
-`xrtNetEngineAfter` 是相对毫秒 Helper。成功返回的非零 ID 在所属 Engine 内唯一，
+`xrtNetEngineSchedule` 与 `xrtNetEngineAfter` 都接收从调用时起计算的相对毫秒数。
+例如延迟 500 毫秒时直接传入 `500`。成功返回的非零 ID 在所属 Engine 内唯一，
 回调只在所属 Worker 执行且绝不在非 Worker 调用线程内联；跨线程调度时，Worker
 可能在调度函数返回前并发完成回调。每个成功返回的单次 Timer ID 恰好发生一次终态回调：
 
@@ -7765,7 +7765,7 @@ Timer 终态会先从堆和活动索引移除、归还节点并更新统计，�
 
 ### `xrtNetEngineSchedule`
 
-按单调时钟截止时间调度 Timer；成功返回非零 ID。
+按相对毫秒数调度一次定时器，与 xrtNetEngineAfter 等价。成功返回非零 ID。
 
 ```c
 uint64 xrtNetEngineSchedule(xnetengine* pEngine,
@@ -7813,7 +7813,7 @@ Timers.iLongId = xrtNetEngineSchedule(pEngine, 0u,
 
 ### `xrtNetEngineAfter`
 
-按相对毫秒数调度 Timer；零表示在下一次 Worker 循环到期。等价于 `Schedule` + `relative milliseconds`，错误集与之相同。
+按相对毫秒数调度一次定时器。延迟为零时尽快触发，与 xrtNetEngineSchedule 使用相同的错误约定。
 
 ```c
 uint64 xrtNetEngineAfter(xnetengine* pEngine,
@@ -7867,11 +7867,35 @@ uint64 xrtNetEngineEvery(xnetengine* pEngine,
 	xnettimerproc pProc, ptr pData);
 ```
 
-返回非零 ID 后，调用方须保留 `pData`，直到唯一的非 OK 回调返回。
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 非空 | 运行中的 Engine |
+| `iAffinity` | 输入 | 任意值 | 选定执行回调的 Worker |
+| `iPeriod` | 输入 | 1 到 `UINT32_MAX` | 周期间隔，单位为毫秒 |
+| `pProc` | 输入 | 非空 | 接收每次触发和唯一的终态通知 |
+| `pData` | 输入 | 借用，可空 | 须保持有效直到非 OK 的终态回调返回 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| 非零 | 各次触发共用的定时器 ID | — |
+| `0` | 未受理 | 错误经 `xrtGetError()` 报告 |
+
 可通过 `xrtNetEngineTimerCancel` 异步取消，或在 Timer 所属 Worker 上（包括触发回调内）
 通过 `xrtNetEngineTimerCancelCurrent` 同步取消。终态回调与单次定时器使用相同的
-取消、Engine 停止和内部资源失败结果。超出间隔范围时返回 0，并设置
-`XERR_ARGUMENT`。其余调度失败与 `xrtNetEngineAfter` 相同。
+取消、Engine 停止和内部资源失败结果。
+
+#### 错误
+
+间隔超出范围时设置 `XERR_ARGUMENT`。其余调度失败与 `xrtNetEngineAfter` 相同。
+
+#### 范例
+
+[定时器创建和取消](../../examples/network/engine_tour/main.c) 在同一 Worker 上取消周期定时器。
+[周期测试](../../tests/network/test_net_engine_limits.c) 演示第三次触发后在回调内取消。
 
 ### `xrtNetEngineTimerCancel`
 
