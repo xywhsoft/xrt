@@ -746,6 +746,33 @@ static void testSetErrors(void)
 
 
 
+/* 普通条目直接释放自身，超对齐条目必须取回原始分配地址。 */
+static void testSetEntryLayouts(void)
+{
+	for ( size_t alignment = 8; alignment <= 256; alignment *= 2 ) {
+		xset left, right;
+		uint64 a = 7, b = 8, output = 0;
+		testRequire(xrtSetInitAligned(&left, sizeof(a), alignment) &&
+			xrtSetInitAligned(&right, sizeof(b), alignment), "set layout init failed");
+		if ( alignment == 16 && sizeof(ptr) == 8 ) {
+			testRequire(left.ItemOffset == 32, "default entry no longer compact");
+		}
+		testRequire(xrtSetAdd(&left, &a) && xrtSetAdd(&right, &b), "layout add failed");
+		const void* stored = xrtSetGet(&left, &a);
+		testRequire(stored && (uintptr_t)stored % alignment == 0 &&
+			xrtSetReserve(&left, 128) && xrtSetMerge(&left, &right) &&
+			xrtSetGet(&left, &a) == stored, "merge moved aligned item");
+		testRequire(!xrtSetTake(&left, &b, (ptr)stored), "take overwrote another entry");
+		xrtClearError();
+		testRequire(xrtSetTake(&left, &b, &output) && output == b &&
+			xrtSetRemove(&left, &a), "layout take/remove failed");
+		xrtSetUnit(&right);
+		xrtSetUnit(&left);
+	}
+}
+
+
+
 /* 运行通用集合的全部契约测试。 */
 int main(void)
 {
@@ -758,6 +785,7 @@ int main(void)
 	testSetMergeStability();
 	testSetAliasSafety();
 	testSetErrors();
+	testSetEntryLayouts();
 	printf("[PASS] set\n");
 	return 0;
 }

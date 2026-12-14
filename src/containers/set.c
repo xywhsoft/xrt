@@ -21,9 +21,25 @@ struct xsetentry {
 	xsetentry* BucketNext;
 	xsetentry* OrderPrev;
 	xsetentry* OrderNext;
-	ptr Allocation;
 	uint64 Hash;
 };
+
+/* 堆已保证默认对齐，只有手工上调过条目地址时才需要额外保存基址。 */
+typedef struct xrt_set_aligned_entry {
+	xsetentry Entry;
+	ptr Allocation;
+} xrt_set_aligned_entry;
+
+static size_t __xrtSetHeaderSize(size_t alignment)
+{
+	return alignment > XRT_SET_ALIGNMENT_DEFAULT ? sizeof(xrt_set_aligned_entry) : sizeof(xsetentry);
+}
+
+static ptr __xrtSetAllocation(const xset* pSet, const xsetentry* pEntry)
+{
+	return pSet->Alignment > XRT_SET_ALIGNMENT_DEFAULT ?
+		((const xrt_set_aligned_entry*)pEntry)->Allocation : (ptr)pEntry;
+}
 
 
 
@@ -77,7 +93,7 @@ bool __xrtSetValid(const xset* pSet)
 		((pSet->Flags & XRT_SET_FLAG_READY) == 0) ||
 		((pSet->Flags & ~XRT_SET_FLAGS) != 0) ||
 		(pSet->ItemSize == 0) ||
-		(pSet->ItemOffset < sizeof(xsetentry)) ||
+		(pSet->ItemOffset < __xrtSetHeaderSize(pSet->Alignment)) ||
 		(pSet->Alignment == 0) ||
 		((pSet->Alignment & (pSet->Alignment - 1u)) != 0) ||
 		((pSet->ItemOffset & (pSet->Alignment - 1u)) != 0) ||
@@ -335,7 +351,7 @@ static bool __xrtSetEntryOwnsRange(
 	size_t iEntryBytes;
 
 	if (
-		(pEntry->Allocation == NULL) ||
+		(__xrtSetAllocation(pSet, pEntry) == NULL) ||
 		((pSet->ItemOffset + pSet->ItemSize) > (SIZE_MAX - iExtra))
 	) {
 		__xrtErrorSetInvalidState();
@@ -345,7 +361,7 @@ static bool __xrtSetEntryOwnsRange(
 	return __xrtSetRangeOverlaps(
 		pMemory,
 		iSize,
-		pEntry->Allocation,
+		__xrtSetAllocation(pSet, pEntry),
 		iEntryBytes
 	);
 }
@@ -520,7 +536,7 @@ static xsetentry* __xrtSetAllocEntry(
 	pEntry->BucketNext = NULL;
 	pEntry->OrderPrev = NULL;
 	pEntry->OrderNext = NULL;
-	pEntry->Allocation = pAllocation;
+	if ( iExtra ) ((xrt_set_aligned_entry*)pEntry)->Allocation = pAllocation;
 	pEntry->Hash = iHash;
 	pStored = __xrtSetItem(pSet, pEntry);
 	memset(pStored, 0, pSet->ItemSize);
@@ -752,7 +768,7 @@ static void __xrtSetReleaseAll(xset* pSet)
 		xsetentry* pNext = pEntry->OrderNext;
 
 		__xrtSetDropItem(pSet, __xrtSetItem(pSet, pEntry));
-		xrtFree(pEntry->Allocation);
+		xrtFree(__xrtSetAllocation(pSet, pEntry));
 		pEntry = pNext;
 	}
 }
@@ -773,11 +789,12 @@ static bool __xrtSetInit(xset* pSet, size_t iItemSize, size_t iAlignment)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( sizeof(xsetentry) > (SIZE_MAX - (iAlignment - 1u)) ) {
+	size_t iHeader = __xrtSetHeaderSize(iAlignment);
+	if ( iHeader > (SIZE_MAX - (iAlignment - 1u)) ) {
 		__xrtErrorSetSizeOverflow();
 		return false;
 	}
-	iItemOffset = (sizeof(xsetentry) + (iAlignment - 1u)) &
+	iItemOffset = (iHeader + (iAlignment - 1u)) &
 		~(iAlignment - 1u);
 	if ( iItemSize > (SIZE_MAX - iItemOffset) ) {
 		__xrtErrorSetSizeOverflow();
@@ -901,7 +918,7 @@ static void __xrtSetReleaseStaged(xset* pSet, xsetentry* pFirst)
 		xsetentry* pNext = pEntry->OrderNext;
 
 		__xrtSetDropItem(pSet, __xrtSetItem(pSet, pEntry));
-		xrtFree(pEntry->Allocation);
+		xrtFree(__xrtSetAllocation(pSet, pEntry));
 		pEntry = pNext;
 	}
 	xrtClearError(); xrtSetErrorTake(pFailure);
@@ -1321,7 +1338,7 @@ XRT_API bool xrtSetRemove(xset* pSet, const void* pItem)
 	}
 	__xrtSetUnlink(pSet, pEntry, pLink);
 	__xrtSetDropItem(pSet, __xrtSetItem(pSet, pEntry));
-	xrtFree(pEntry->Allocation);
+	xrtFree(__xrtSetAllocation(pSet, pEntry));
 	return true;
 }
 
@@ -1354,7 +1371,7 @@ static bool __xrtSetTakeTo(xset* pSet, const void* pItem, ptr pValue, bool bExte
 	}
 	memmove(pValue, __xrtSetItem(pSet, pEntry), pSet->ItemSize);
 	__xrtSetUnlink(pSet, pEntry, pLink);
-	xrtFree(pEntry->Allocation);
+	xrtFree(__xrtSetAllocation(pSet, pEntry));
 	return true;
 }
 
@@ -1425,7 +1442,7 @@ bool __xrtSetMoveOut(
 
 	__xrtSetUnlink(pSet, pEntry, pLink);
 	__xrtSetDropItem(pSet, pStored);
-	xrtFree(pEntry->Allocation);
+	xrtFree(__xrtSetAllocation(pSet, pEntry));
 	return true;
 }
 
