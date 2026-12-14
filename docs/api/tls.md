@@ -13791,7 +13791,7 @@ Listener 都明确拒绝两种查找配置；同时提供两种回调则是参�
 实际证书链。缺链凭据按可选／required 分别完整握手／checked 拒绝；允许显式
 复制补链但不将导入当作认证。参见 [恢复凭据与当前策略](../design/tls-resume-peer.md)。
 
-## 客户端证书认证（V1）
+## 客户端证书认证
 
 ### `xtlsclientauthconfigv1`
 
@@ -13809,8 +13809,8 @@ TLS 1.2/1.3 遵守签名算法、证书类型、CA 名称和 TLS 1.3 OID 条件�
 `XTLS_CLIENT_AUTH_OID_FILTERS_MAX`（64）与 `XTLS_CLIENT_AUTH_OID_VALUES_MAX`
 （128）。Context 的握手／发送上限仍生效，整个航班须能原子排队。
 
-本入口拒绝 `Resume`／`ResumeOnly` 并关闭票据保留，等待恢复凭据加入本地
-身份绑定；不支持握手后认证。签名器同步运行在会话所有者线程，不得重入或
+V1 拒绝 `Resume`／`ResumeOnly` 并关闭票据保留。
+签名器同步运行在会话所有者线程，不得重入或
 销毁该会话，须遵守既有并发及失败原子合同。详见
 [协议、成本与独立 OpenSSL 运行方式](../development/tls-client-auth.md)。
 
@@ -13884,6 +13884,43 @@ if (session) {
     identity = NULL;
     /* 用 Session 循环推进；最终调用 xrtTlsSessionDestroy(session)。 */
 }
+```
+
+### `xrtTlsClientCreateAuthV2`
+
+```c
+xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession, const xtlsclientauthconfigv1* pAuth, uint32 iFlags, xnetbufpool* pPool)
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `pSession` | 输入 | 可空 | 与 V1 相同，可按选项启用 TLS 1.3 票据 |
+| `pAuth` | 输入 | 非空 | 复用 V1 配置和限制 |
+| `iFlags` | 输入 | 已定义的标志位 | 零等价于 V1，`XTLS_CLIENT_AUTH_RESUME` 需选用 `tls_client_resume` |
+| `pPool` | 输入 | 可空 | 与 V1 相同 |
+
+#### 返回值
+
+成功返回调用方负责销毁的会话。握手发送非空身份证明或成功恢复后，才会按
+`ResumeLimit` 保留新票据。通过 `xrtTlsClientTakeResume` 取出并持有票据，
+下次连接使用同一个 `Identity` 对象。应用需保留身份引用，票据不持有签名器。
+`xrtTlsResumeInfo` 对此类票据返回空 `Secret`，禁止通过复制替换对端证书。
+成功恢复可满足 `RequireCertificate`，仅在本次确实排队了证明时
+`xrtTlsClientCertificateQueuedV1` 才返回 true。
+
+#### 错误
+
+失败返回 NULL。未知标志、缺少恢复模块、身份不匹配或混用普通票据均失败。
+允许回退到完整握手时，原有证书要求仍然生效。
+
+#### 范例
+
+```c
+client_config.Resume = ticket; /* 首次为 NULL，后续使用上述取出的票据 */
+xtlssession* session = xrtTlsClientCreateAuthV2(&client_config, &auth,
+    XTLS_CLIENT_AUTH_RESUME, NULL);
 ```
 
 ### `xrtTlsClientCertificateQueuedV1`

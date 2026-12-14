@@ -81,6 +81,14 @@ def main() -> int:
                                   client_auth="required", local_identity=(algorithm, clients[algorithm]),
                                   client_root_pem=client_pem)
                 cases.append({"version": 13, "client_key": algorithm, "hrr": True, **result})
+        for cipher in (0x1301, 0x1302):
+            result = exchange(dll, root, root_pem, servers["rsa"], "rsa", 13, cipher, False,
+                              client_auth="required", local_identity=("rsa", clients["rsa"]),
+                              client_root_pem=client_pem, auth_flags=1, resume_rounds=2)
+            cases.append({"version": 13, "cipher": cipher, "bound_resumptions": 2, **result})
+        result = exchange(dll, root, root_pem, servers["rsa"], "rsa", 13, 0x1301, False,
+                          local_identity=("rsa", clients["rsa"]), local_require=False, auth_flags=1)
+        cases.append({"version": 13, "no_unbound_ticket": True, **result})
         if args.regression:
             for algorithm, fixture in servers.items():
                 for version in (12, 13):

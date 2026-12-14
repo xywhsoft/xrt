@@ -253,7 +253,7 @@ static bool __xrtTlsClientServerHello(
 					"TLS server selected an unknown PSK identity"
 				);
 			}
-			if ( !xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
+			if ( !__xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
 				return false;
 			}
 			pResumeCipher = xrtTlsCipherInfo(Resume.Cipher);
@@ -533,7 +533,7 @@ static bool __xrtTlsClientServerKeys(
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
 		if ( bResumed ) {
 			if ( (pState->OfferResume == NULL) ||
-				!xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
+				!__xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
 				(Resume.Secret.Size != pNext->HashSize) ) {
 				(void)__xrtTlsClientError(
 					XERR_STATE, XTLS_ERROR_KEY_DERIVATION,
@@ -921,7 +921,7 @@ static xtlsresult __xrtTlsClientEncryptedExtensionsCommit(
 		if ( pState->Resumed ) {
 			xtlsresumeinfo Resume;
 
-			if ( !xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
+			if ( !__xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
 				(Protocol.Size != Resume.Protocol.Size) ||
 				((Protocol.Size != 0) &&
 				 (memcmp(

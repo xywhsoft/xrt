@@ -7,6 +7,14 @@
 
 #if defined(XRT_FEATURE_TLS)
 
+#if defined(XRT_FEATURE_TLS_RESUME)
+bool __xrtTlsResumeInfo(const xtlsresume* pResume, xtlsresumeinfo* pInfo);
+#endif
+#if defined(XRT_FEATURE_TLS_CLIENT_RESUME) && defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+uint64 __xrtTlsResumeLocalId(const xtlsresume* pResume);
+void __xrtTlsResumeBindLocal(xtlsresume* pResume, uint64 iLocalId);
+#endif
+
 /* Optional peer ownership is private to client resumption. Keeping the owner
  * opaque here lets the base credential implementation remain independent of
  * client/session layouts, and absent entirely from resume-only builds. */

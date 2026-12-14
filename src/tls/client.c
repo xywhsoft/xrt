@@ -87,7 +87,7 @@ static bool __xrtTlsClientResumeConfig(
 		);
 	}
 	iNow = xrtNow();
-	if ( !xrtTlsResumeInfo(pConfig->Resume, pInfo) ) {
+	if ( !__xrtTlsResumeInfo(pConfig->Resume, pInfo) ) {
 		return __xrtTlsClientCause(
 			"create-tls-client",
 			"TLS client resume object is invalid"
@@ -781,7 +781,7 @@ static bool __xrtTlsClientStateExtensionSize(
 		if ( pState->OfferResume != NULL ) {
 			xtlsresumeinfo Resume;
 
-			if ( !xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
+			if ( !__xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
 				return false;
 			}
 			iSize += XTLS_EXTENSION_HEADER_SIZE + 2u;
@@ -951,7 +951,7 @@ bool __xrtTlsClientHelloQueue(
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
 		memset(Binder, 0, sizeof(Binder));
 		if ( pState->OfferResume != NULL ) {
-			if ( !xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
+			if ( !__xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
 				(Resume.Secret.Size > sizeof(Binder)) ) {
 				goto cleanup;
 			}
@@ -1242,12 +1242,26 @@ XRT_API const xx509cert* xrtTlsClientCertificate(
 
 
 
-/* 创建单分配客户端状态并排队首条 ClientHello。 */
 XRT_API xtlssession* xrtTlsClientCreate(
 	const xtlsclientconfig* pConfig,
 	xnetbufpool* pPool
 )
 {
+	return __xrtTlsClientCreate(pConfig, pPool, 0);
+}
+
+/* Validate the binding before inheriting routing data or creating a binder. */
+xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* pPool, uint64 iLocalId)
+{
+	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME) && defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (pConfig && pConfig->Resume && __xrtTlsResumeLocalId(pConfig->Resume) != iLocalId) {
+			(void)__xrtTlsClientError(XERR_PERMISSION, XTLS_ERROR_RESUME,
+				"create-tls-client", "TLS ticket does not match the local identity");
+			return NULL;
+		}
+	#else
+		(void)iLocalId;
+	#endif
 	xtlsclientconfig Config;
 	xtlsclientoffer Offer;
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)

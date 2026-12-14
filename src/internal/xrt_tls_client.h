@@ -14,6 +14,8 @@ typedef struct xtlsclientauthstate xtlsclientauthstate;
 
 #define XTLS_CLIENT_SECRET_MAX_SIZE 48u
 
+xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* pPool, uint64 iLocalId);
+
 /* 客户端内部步骤不进入公开 ABI。 */
 typedef enum xtlsclientstep {
 	XTLS_CLIENT_WAIT_SERVER_HELLO = 1,

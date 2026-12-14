@@ -34,7 +34,8 @@ static void testTlsClientSignRelease(ptr pContext)
 
 xtlssession* xrtTestTlsCreateAuth(int iVersion, uint16 iCipher, uint16 iSignature, int iRequire,
 	const char* sName, const void* pCertificate, size_t iCertificateSize,
-	const void* pPrivateKey, size_t iPrivateKeySize, const void* pRoot, size_t iRootSize)
+	const void* pPrivateKey, size_t iPrivateKeySize, const void* pRoot, size_t iRootSize,
+	uint32 flags, xtlssession* previous)
 {
 	xtlsversion version = iVersion == 13 ? XTLS_VERSION_13 : XTLS_VERSION_12;
 	xtlscipher cipher = (xtlscipher)iCipher;
@@ -55,7 +56,15 @@ xtlssession* xrtTestTlsCreateAuth(int iVersion, uint16 iCipher, uint16 iSignatur
 	xtlsidentity* identity = NULL;
 	xtlsverifier* verifier = NULL;
 	xx509store* store = NULL;
+	xtlsresume* ticket = NULL;
 	if (!context) return NULL;
+	if (previous) {
+		const xtlsclientauthstate* auth = __xrtTlsClientAuthStateOf(previous);
+		if (!auth || !(ticket = xrtTlsClientTakeResume(previous))) goto done;
+		identity = xrtTlsIdentityRetain(auth->Identity);
+		if (!identity) goto done;
+		goto verify;
+	}
 	xbytesview certificate = { pCertificate, iCertificateSize };
 	xbytesview key = { pPrivateKey, iPrivateKeySize };
 	switch (iSignature) {
@@ -78,6 +87,7 @@ xtlssession* xrtTestTlsCreateAuth(int iVersion, uint16 iCipher, uint16 iSignatur
 	identity_config.Context = signer;
 	identity = xrtTlsIdentityCreate(&identity_config);
 	if (!identity) { testTlsClientSignRelease(signer); goto done; }
+verify:
 	store = xrtX509StoreCreate();
 	if (!store || xrtX509StoreAdd(store, pRoot, iRootSize) != X509_VALUE) goto done;
 	xtlsverifierconfig verify;
@@ -94,8 +104,12 @@ xtlssession* xrtTestTlsCreateAuth(int iVersion, uint16 iCipher, uint16 iSignatur
 	xtlsclientauthconfigv1 auth;
 	xrtTlsClientAuthConfigInitV1(&auth);
 	auth.Identity = identity; auth.RequireCertificate = iRequire != 0;
-	session = xrtTlsClientCreateAuthV1(&config, &auth, NULL);
+	config.Resume = ticket;
+	config.ResumeOnly = ticket != NULL;
+	session = flags ? xrtTlsClientCreateAuthV2(&config, &auth, flags, NULL) :
+		xrtTlsClientCreateAuthV1(&config, &auth, NULL);
 done:
+	xrtTlsResumeRelease(ticket);
 	xrtTlsIdentityRelease(backing);
 	xrtTlsIdentityRelease(identity);
 	xrtTlsVerifierRelease(verifier);

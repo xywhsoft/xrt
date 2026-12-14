@@ -83,7 +83,8 @@ XRT_API void xrtTlsResumeRelease(xtlsresume* pResume);
 
 
 
-/* 发布恢复对象的只读信息快照；输出视图不得超过对象引用生命周期。 */
+/* 发布恢复对象的只读信息快照；输出视图不得超过对象引用生命周期。
+ * 绑定客户端身份的票据仅可在进程内复用，快照不导出 Secret。 */
 XRT_API bool xrtTlsResumeInfo(
 	const xtlsresume* pResume,
 	xtlsresumeinfo* pInfo

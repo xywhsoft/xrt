@@ -32,6 +32,9 @@ typedef bool (*__xrttlsidentitysignproc)(
 /* 身份使用一块紧凑存储保存对象、证书视图、证书 DER 和可选私钥。 */
 struct xtlsidentity {
 	volatile int32 RefCount;
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH) && defined(XRT_FEATURE_TLS_CLIENT_RESUME)
+		uint64 LocalId;
+	#endif
 	size_t AllocationSize;
 	size_t CertificateCount;
 	size_t ExtraOffset;

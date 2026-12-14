@@ -11,6 +11,9 @@ struct xtlsresume {
 	size_t AllocationSize;
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
 		struct xtlsclientpeer* Peer;
+		#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+			uint64 LocalId;
+		#endif
 	#endif
 };
 
@@ -340,7 +343,7 @@ bool __xrtTlsResumePeerAttach(xtlsresume* pResume, struct xtlsclientpeer* pPeer)
 
 
 /* 复制只读信息结构，内部视图仍借用恢复对象。 */
-XRT_API bool xrtTlsResumeInfo(
+bool __xrtTlsResumeInfo(
 	const xtlsresume* pResume,
 	xtlsresumeinfo* pInfo
 )
@@ -356,6 +359,28 @@ XRT_API bool xrtTlsResumeInfo(
 }
 
 
+
+#if defined(XRT_FEATURE_TLS_CLIENT_RESUME) && defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+uint64 __xrtTlsResumeLocalId(const xtlsresume* pResume)
+{
+	return pResume->LocalId;
+}
+
+/* Called only on a fresh, unpublished client ticket. */
+void __xrtTlsResumeBindLocal(xtlsresume* pResume, uint64 iLocalId)
+{
+	pResume->LocalId = iLocalId;
+}
+#endif
+
+XRT_API bool xrtTlsResumeInfo(const xtlsresume* pResume, xtlsresumeinfo* pInfo)
+{
+	if (!__xrtTlsResumeInfo(pResume, pInfo)) return false;
+	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME) && defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (pResume->LocalId) pInfo->Secret = (xbytesview){ NULL, 0 };
+	#endif
+	return true;
+}
 
 /* 票据只在签发时刻到过期时刻之间有效，时钟回退时安全失效。 */
 XRT_API bool xrtTlsResumeValidAt(

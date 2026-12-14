@@ -117,8 +117,8 @@ XRT_API bool xrtTlsClientPsks(
 	xtlspskcursor Cursor;
 	size_t iIdentities;
 	size_t iBinders;
-	size_t iIdentityCount;
-	size_t iBinderCount;
+	size_t iIdentityCount = 0;
+	size_t iBinderCount = 0;
 
 	if ( !__xrtTlsViewValid(Data) || (pCursor == NULL) ) {
 		__xrtTlsError(

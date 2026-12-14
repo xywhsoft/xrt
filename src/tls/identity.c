@@ -231,6 +231,20 @@ xtlsidentity* __xrtTlsIdentityNew(
 		);
 		return NULL;
 	}
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH) && defined(XRT_FEATURE_TLS_CLIENT_RESUME)
+		/* Never reuse a binding after address reuse or counter exhaustion.
+		 * A ticket holds only this number, never the key or external context. */
+		static xatomic64 last = XRT_ATOMIC64_INIT(0);
+		uint64 id = xrtAtomic64Load(&last, XMEMORY_RELAXED);
+		do {
+			if (id == UINT64_MAX) {
+				xrtFree(pIdentity);
+				(void)__xrtTlsIdentityError(XERR_RANGE, "create-tls-identity", "TLS identity IDs exhausted");
+				return NULL;
+			}
+		} while (!xrtAtomic64CompareExchange(&last, &id, id + 1u, XMEMORY_RELAXED, XMEMORY_RELAXED));
+		pIdentity->LocalId = id + 1u;
+	#endif
 	pIdentity->RefCount = 1;
 	pIdentity->AllocationSize = iSize;
 	pIdentity->CertificateCount = iCertificateCount;

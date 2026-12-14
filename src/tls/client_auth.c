@@ -102,6 +102,9 @@ bool __xrtTlsClientAuthTranscriptAppend12(xtlsclientstate* pState, xbytesview Me
 bool __xrtTlsClientAuthRequire(const xtlsclientstate* pState)
 {
 	return !pState->Auth || !pState->Auth->Config.RequireCertificate ||
+		#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
+			pState->Resumed ||
+		#endif
 		(pState->CertificateRequested && pState->Auth->Selected) ||
 		__xrtTlsClientAuthError(XERR_PERMISSION, "TLS server did not request a compatible local certificate");
 }
@@ -150,7 +153,13 @@ static bool __xrtTlsClientAuthLeafUsage(const xx509cert* leaf)
 XRT_API xtlssession* xrtTlsClientCreateAuthV1(const xtlsclientconfig* pSession,
 	const xtlsclientauthconfigv1* pAuth, xnetbufpool* pPool)
 {
-	if (!pAuth || pAuth->Size != sizeof(*pAuth) || !pAuth->Identity ||
+	return xrtTlsClientCreateAuthV2(pSession, pAuth, 0, pPool);
+}
+
+XRT_API xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession,
+	const xtlsclientauthconfigv1* pAuth, uint32 iFlags, xnetbufpool* pPool)
+{
+	if ((iFlags & ~XTLS_CLIENT_AUTH_RESUME) || !pAuth || pAuth->Size != sizeof(*pAuth) || !pAuth->Identity ||
 		!pAuth->MaxCertificates || pAuth->MaxCertificates > XTLS_CLIENT_AUTH_CERTIFICATES_MAX ||
 		!pAuth->MaxCertificateBytes || pAuth->MaxCertificateBytes > XTLS_CLIENT_AUTH_BYTES_MAX ||
 		!pAuth->MaxTranscriptBytes || pAuth->MaxTranscriptBytes > XTLS_CLIENT_AUTH_BYTES_MAX) {
@@ -159,13 +168,22 @@ XRT_API xtlssession* xrtTlsClientCreateAuthV1(const xtlsclientconfig* pSession,
 	}
 	xtlsclientconfig config;
 	if (pSession) config = *pSession; else xrtTlsClientConfigInit(&config);
-	if (config.Resume || config.ResumeOnly) {
-		(void)__xrtTlsClientAuthError(XERR_UNSUPPORTED, "TLS client auth requires a full certificate handshake");
-		return NULL;
+	uint64 localId = 0;
+	if (iFlags & XTLS_CLIENT_AUTH_RESUME) {
+		#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
+			localId = pAuth->Identity->LocalId;
+		#else
+			(void)__xrtTlsClientAuthError(XERR_UNSUPPORTED, "TLS client resumption is not enabled");
+			return NULL;
+		#endif
+	} else {
+		if (config.Resume || config.ResumeOnly) {
+			(void)__xrtTlsClientAuthError(XERR_UNSUPPORTED, "TLS client auth requires a full certificate handshake");
+			return NULL;
+		}
+		config.ResumeLimit = 0;
 	}
-	/* Do not publish credentials which lose their local-identity binding. */
-	config.ResumeLimit = 0;
-	xtlssession* session = xrtTlsClientCreate(&config, pPool);
+	xtlssession* session = __xrtTlsClientCreate(&config, pPool, localId);
 	if (!session) return NULL;
 	xtlsclientstate* state = (xtlsclientstate*)__xrtTlsSessionRoleData(session);
 	size_t count = xrtTlsIdentityCertificateCount(pAuth->Identity);

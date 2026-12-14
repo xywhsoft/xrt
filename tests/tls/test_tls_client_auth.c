@@ -6,10 +6,12 @@
 
 static const xtlsclientauthconfigv1* TestAuthConfig;
 static bool TestAuthReleaseCaller;
+static uint32 TestAuthFlags;
 static xtlssession* testAuthCreate(const xtlsclientconfig* config, xnetbufpool* pool)
 {
     if (!TestAuthConfig) return xrtTlsClientCreate(config, pool);
-    xtlssession* session = xrtTlsClientCreateAuthV1(config, TestAuthConfig, pool);
+    xtlssession* session = TestAuthFlags ? xrtTlsClientCreateAuthV2(config, TestAuthConfig, TestAuthFlags, pool) :
+        xrtTlsClientCreateAuthV1(config, TestAuthConfig, pool);
     if (TestAuthReleaseCaller) {
         xrtTlsIdentityRelease((xtlsidentity*)TestAuthConfig->Identity);
         TestAuthReleaseCaller = false;
@@ -152,11 +154,44 @@ static void testAuthProof(test_tls_client_server_hello* fixture, xtlssession* se
     __xrtTlsTranscriptClear(&transcript);
 }
 
+static xtlsresume* testAuthTicket(test_tls_client_server_hello* fixture, xtlssession* server)
+{
+    uint8 data[128]; size_t size = testTlsClientSessionTicketMessage(data, sizeof(data));
+    testTlsClientServerApplicationKeys(server, (xbytesview){fixture->State->ClientApplicationTraffic, 32},
+        (xbytesview){fixture->State->ServerApplicationTraffic, 32});
+    testRequire(testTlsClientServerProtect(fixture, server, data, size) != XTLS_ERROR &&
+        xrtTlsClientResumeCount(fixture->Client) == 1, "authenticated client publishes ticket");
+    xtlsresume* ticket = xrtTlsClientTakeResume(fixture->Client);
+    xtlsresumeinfo info;
+    testRequire(ticket && xrtTlsResumeInfo(ticket, &info) && !info.Secret.Data && !info.Secret.Size &&
+        info.Ticket.Size && xrtTlsResumePeerCertificateCountV1(ticket), "bound ticket has metadata but no exportable PSK");
+    xtlsclientconfig config; xrtTlsClientConfigInit(&config);
+    config.Resume = ticket; config.ResumeOnly = true; config.Context = fixture->Context;
+    testRequire(!xrtTlsClientCreate(&config, NULL) && xrtErrorIs(xrtGetError(), XERR_PERMISSION),
+        "ordinary client rejects identity-bound ticket");
+    xrtClearError();
+    auth_signer other = {0}; xtlsclientauthconfigv1 auth = fixture->State->Auth->Config;
+    auth.Identity = testAuthIdentity(&other);
+    testRequire(!xrtTlsClientCreateAuthV2(&config, &auth, XTLS_CLIENT_AUTH_RESUME, NULL) &&
+        xrtErrorIs(xrtGetError(), XERR_PERMISSION) && !other.Signs, "same DER on another identity cannot resume");
+    xrtClearError(); xrtTlsIdentityRelease((xtlsidentity*)auth.Identity);
+    xtlsverifylimits limits = {0};
+    testRequire(!xrtTlsResumeWithPeerCertificatesV1(ticket, fixture->State->Auth->Identity->Certificates, 1, &limits) &&
+        xrtErrorIs(xrtGetError(), XERR_PERMISSION), "bound peer cannot be replaced");
+    xrtClearError();
+    xtlssession* resumed = xrtTlsClientCreateAuthV2(&config, &fixture->State->Auth->Config, XTLS_CLIENT_AUTH_RESUME, NULL);
+    testRequire(resumed && !xrtTlsClientCertificateQueuedV1(resumed), "same identity can offer its ticket");
+    xrtTlsSessionDestroy(resumed);
+    return ticket;
+}
+
 /* Modes: normal, supports failure, false/checked signing, query failure,
  * output backpressure, bad server Finished, absent request. */
 static void testAuthFlight(unsigned mode, size_t prefix, bool fault, bool stale)
 {
     xmemdebugsnapshot before; xrtMemDebugSnapshot(&before);
+    xtlsresume* ticket = NULL;
+    TestAuthFlags = mode == 8u ? XTLS_CLIENT_AUTH_RESUME : 0u;
     auth_signer signer = {0}; signer.Mode = mode < 5u ? mode : 0u;
     xtlsclientauthconfigv1 config; xrtTlsClientAuthConfigInitV1(&config);
     config.Identity = testAuthIdentity(&signer); TestAuthConfig = &config; TestAuthReleaseCaller = true;
@@ -234,12 +269,15 @@ static void testAuthFlight(unsigned mode, size_t prefix, bool fault, bool stale)
             (xbytesview){client_traffic, sizeof(client_traffic)});
         result = xrtTlsClientDrive(fixture.Client);
         testRequire((result == XTLS_OK || result == XTLS_AGAIN) && signer.Signs == 1u, "auth ready drive never re-signs");
+        if (mode == 8u) ticket = testAuthTicket(&fixture, server);
     }
 cleanup:
+    TestAuthFlags = 0;
     TestAuthConfig = NULL; TestAuthReleaseCaller = false;
     xrtSecureZero(client_traffic, sizeof(client_traffic));
     xrtClearError(); xrtTlsSessionDestroy(server); testTlsClientServerFixtureUnit(&fixture);
     testRequire(signer.Drops == 1u && !signer.Key, "client auth releases retained signer once");
+    xrtTlsResumeRelease(ticket);
     testAuthBalanced(before);
 }
 
@@ -326,9 +364,16 @@ static void testAuthFactory(void)
         if (mode == 6u) session_config.ResumeOnly = true;
         if (mode == 7u) { uint8 secret[32]; session_config.Resume = testTlsClientServerResume(secret); testRequire(session_config.Resume != NULL, "auth explicit resume fixture"); }
         testRequire(!xrtTlsClientCreateAuthV1(&session_config, &bad, NULL) && xrtGetError(), "auth invalid limits or unbound resumption rejected");
-        if (mode == 7u) xrtTlsResumeRelease((xtlsresume*)session_config.Resume);
+        if (mode == 7u) {
+            xrtClearError();
+            testRequire(!xrtTlsClientCreateAuthV2(&session_config, &auth, XTLS_CLIENT_AUTH_RESUME, NULL) &&
+                xrtErrorIs(xrtGetError(), XERR_PERMISSION), "auth V2 rejects unbound ticket");
+            xrtTlsResumeRelease((xtlsresume*)session_config.Resume);
+        }
         xrtClearError();
     }
+    testRequire(!xrtTlsClientCreateAuthV2(&config, &auth, UINT32_MAX, NULL) && xrtGetError(), "unknown auth flags rejected");
+    xrtClearError();
     xtlssession* valid = xrtTlsClientCreateAuthV1(&config, &auth, NULL);
     testRequire(valid != NULL, "valid auth factory baseline"); xrtTlsSessionDestroy(valid);
     unsigned failures = 0u, successes = 0u;
@@ -353,7 +398,7 @@ int main(void)
 {
     testRequire(xrtMemDebugEnable(true), "client auth memory instrumentation");
     testAuthFactory(); testAuthSelection();
-    for (unsigned mode = 0; mode < 8u; mode++) testAuthFlight(mode, 0u, false, false);
+    for (unsigned mode = 0; mode <= 8u; mode++) testAuthFlight(mode, 0u, false, false);
     testAuthFlight(0u, 0u, false, true);
     for (size_t point = 0; point < 128u; point++) testAuthFlight(0u, point, true, false);
     puts("TLS client auth: real proof/transcript, CA/OID policy, checked failures, sign-once backpressure, 224 OOM prefixes balanced");

@@ -1,4 +1,7 @@
 #include "../internal/xrt_tls_client.h"
+#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+#include "../internal/xrt_tls_client_auth.h"
+#endif
 
 
 
@@ -65,7 +68,7 @@ bool __xrtTlsClientResumeBinder(
 
 	memset(Binder, 0, sizeof(Binder));
 	if ( (pState == NULL) || (pState->OfferResume == NULL) ||
-		!xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
+		!__xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
 		(void)__xrtTlsClientError(
 			XERR_STATE, XTLS_ERROR_STATE, "write-tls-client-binder",
 			"TLS client resume state is not initialized"
@@ -257,7 +260,12 @@ bool __xrtTlsClientResumePublish(
 	) ) {
 		return false;
 	}
-	if ( pState->ResumeLimit == 0 ) {
+	/* A delayed proof cannot retroactively authenticate an earlier ticket. */
+	if ( pState->ResumeLimit == 0
+		#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+			|| (pState->Auth && !pState->Resumed && !pState->Auth->Queued)
+		#endif
+	) {
 		pState->ResumeDropped++;
 		return true;
 	}
@@ -292,7 +300,7 @@ bool __xrtTlsClientResumePublish(
 	};
 	Config.Protocol = pSession->Protocol;
 	if ( pState->Resumed ) {
-		if ( !xrtTlsResumeInfo(pState->OfferResume, &Previous) ) {
+		if ( !__xrtTlsResumeInfo(pState->OfferResume, &Previous) ) {
 			xrtSecureZero(Secret, sizeof(Secret));
 			return false;
 		}
@@ -319,6 +327,9 @@ bool __xrtTlsClientResumePublish(
 		xrtTlsResumeRelease(pResume);
 		return false;
 	}
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (pState->Auth) __xrtTlsResumeBindLocal(pResume, pState->Auth->Identity->LocalId);
+	#endif
 	__xrtTlsClientResumeQueue(pState, pResume);
 	return true;
 }
@@ -356,6 +367,13 @@ XRT_API xtlsresume* xrtTlsResumeWithPeerCertificatesV1(
 			"copy-tls-resume-peer", "TLS resume, nonempty chain and limits are required");
 		return NULL;
 	}
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (__xrtTlsResumeLocalId(pResume)) {
+			(void)__xrtTlsClientError(XERR_PERMISSION, XTLS_ERROR_RESUME,
+				"copy-tls-resume-peer", "Cannot replace the peer of an identity-bound ticket");
+			return NULL;
+		}
+	#endif
 	if (iCount > SIZE_MAX / sizeof(xx509cert) ||
 		(pLimits->MaxPeerCertificates && iCount > pLimits->MaxPeerCertificates)) {
 		(void)__xrtTlsClientError(XERR_RANGE, XTLS_ERROR_LIMIT,

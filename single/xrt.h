@@ -32244,7 +32244,8 @@ XRT_API void xrtTlsResumeRelease(xtlsresume* pResume);
 
 
 
-/* 发布恢复对象的只读信息快照；输出视图不得超过对象引用生命周期。 */
+/* 发布恢复对象的只读信息快照；输出视图不得超过对象引用生命周期。
+ * 绑定客户端身份的票据仅可在进程内复用，快照不导出 Secret。 */
 XRT_API bool xrtTlsResumeInfo(
 	const xtlsresume* pResume,
 	xtlsresumeinfo* pInfo
@@ -37243,13 +37244,25 @@ XRT_EXTERN_C_BEGIN
 XRT_API void xrtTlsClientAuthConfigInitV1(xtlsclientauthconfigv1* pConfig);
 
 /* Full TLS 1.2/1.3 certificate handshakes. The old client config ABI is unchanged.
- * This first auth contract rejects Resume/ResumeOnly and disables ticket
- * retention until local-identity binding of resumed credentials is available.
+ * V1 rejects Resume/ResumeOnly and disables ticket retention.
  * Signers run synchronously on the session owner and must not reenter/destroy
  * that session. A NULL session config has the existing client defaults. */
 XRT_API xtlssession* xrtTlsClientCreateAuthV1(
 	const xtlsclientconfig* pSession,
 	const xtlsclientauthconfigv1* pAuth,
+	xnetbufpool* pPool
+);
+
+#define XTLS_CLIENT_AUTH_RESUME 0x01u
+
+/* V2 with zero flags is equivalent to V1. RESUME requires tls_client_resume.
+ * Only a ticket obtained with the same retained Identity object can be used.
+ * A resumed handshake can satisfy RequireCertificate without a new signature.
+ * Tickets never retain the signer. Keep Identity alive across connections. */
+XRT_API xtlssession* xrtTlsClientCreateAuthV2(
+	const xtlsclientconfig* pSession,
+	const xtlsclientauthconfigv1* pAuth,
+	uint32 iFlags,
 	xnetbufpool* pPool
 );
 
@@ -55274,6 +55287,14 @@ xwsstream* __xrtWsStreamCreate(xnetworker* pWorker,__xrt_ws_transport Kind,
 
 #if defined(XRT_FEATURE_TLS)
 
+#if defined(XRT_FEATURE_TLS_RESUME)
+bool __xrtTlsResumeInfo(const xtlsresume* pResume, xtlsresumeinfo* pInfo);
+#endif
+#if defined(XRT_FEATURE_TLS_CLIENT_RESUME) && defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+uint64 __xrtTlsResumeLocalId(const xtlsresume* pResume);
+void __xrtTlsResumeBindLocal(xtlsresume* pResume, uint64 iLocalId);
+#endif
+
 /* Optional peer ownership is private to client resumption. Keeping the owner
  * opaque here lets the base credential implementation remain independent of
  * client/session layouts, and absent entirely from resume-only builds. */
@@ -56388,6 +56409,8 @@ typedef struct xtlsclientauthstate xtlsclientauthstate;
 
 #define XTLS_CLIENT_SECRET_MAX_SIZE 48u
 
+xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* pPool, uint64 iLocalId);
+
 /* 客户端内部步骤不进入公开 ABI。 */
 typedef enum xtlsclientstep {
 	XTLS_CLIENT_WAIT_SERVER_HELLO = 1,
@@ -57224,6 +57247,9 @@ typedef bool (*__xrttlsidentitysignproc)(
 /* 身份使用一块紧凑存储保存对象、证书视图、证书 DER 和可选私钥。 */
 struct xtlsidentity {
 	volatile int32 RefCount;
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH) && defined(XRT_FEATURE_TLS_CLIENT_RESUME)
+		uint64 LocalId;
+	#endif
 	size_t AllocationSize;
 	size_t CertificateCount;
 	size_t ExtraOffset;
@@ -188209,7 +188235,7 @@ static bool __xrtTlsClientResumeConfig(
 		);
 	}
 	iNow = xrtNow();
-	if ( !xrtTlsResumeInfo(pConfig->Resume, pInfo) ) {
+	if ( !__xrtTlsResumeInfo(pConfig->Resume, pInfo) ) {
 		return __xrtTlsClientCause(
 			"create-tls-client",
 			"TLS client resume object is invalid"
@@ -188903,7 +188929,7 @@ static bool __xrtTlsClientStateExtensionSize(
 		if ( pState->OfferResume != NULL ) {
 			xtlsresumeinfo Resume;
 
-			if ( !xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
+			if ( !__xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
 				return false;
 			}
 			iSize += XTLS_EXTENSION_HEADER_SIZE + 2u;
@@ -189073,7 +189099,7 @@ bool __xrtTlsClientHelloQueue(
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
 		memset(Binder, 0, sizeof(Binder));
 		if ( pState->OfferResume != NULL ) {
-			if ( !xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
+			if ( !__xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
 				(Resume.Secret.Size > sizeof(Binder)) ) {
 				goto cleanup;
 			}
@@ -189364,12 +189390,26 @@ XRT_API const xx509cert* xrtTlsClientCertificate(
 
 
 
-/* 创建单分配客户端状态并排队首条 ClientHello。 */
 XRT_API xtlssession* xrtTlsClientCreate(
 	const xtlsclientconfig* pConfig,
 	xnetbufpool* pPool
 )
 {
+	return __xrtTlsClientCreate(pConfig, pPool, 0);
+}
+
+/* Validate the binding before inheriting routing data or creating a binder. */
+xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* pPool, uint64 iLocalId)
+{
+	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME) && defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (pConfig && pConfig->Resume && __xrtTlsResumeLocalId(pConfig->Resume) != iLocalId) {
+			(void)__xrtTlsClientError(XERR_PERMISSION, XTLS_ERROR_RESUME,
+				"create-tls-client", "TLS ticket does not match the local identity");
+			return NULL;
+		}
+	#else
+		(void)iLocalId;
+	#endif
 	xtlsclientconfig Config;
 	xtlsclientoffer Offer;
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
@@ -189815,7 +189855,7 @@ static bool __xrtTlsClientServerHello(
 					"TLS server selected an unknown PSK identity"
 				);
 			}
-			if ( !xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
+			if ( !__xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
 				return false;
 			}
 			pResumeCipher = xrtTlsCipherInfo(Resume.Cipher);
@@ -190095,7 +190135,7 @@ static bool __xrtTlsClientServerKeys(
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
 		if ( bResumed ) {
 			if ( (pState->OfferResume == NULL) ||
-				!xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
+				!__xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
 				(Resume.Secret.Size != pNext->HashSize) ) {
 				(void)__xrtTlsClientError(
 					XERR_STATE, XTLS_ERROR_KEY_DERIVATION,
@@ -190483,7 +190523,7 @@ static xtlsresult __xrtTlsClientEncryptedExtensionsCommit(
 		if ( pState->Resumed ) {
 			xtlsresumeinfo Resume;
 
-			if ( !xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
+			if ( !__xrtTlsResumeInfo(pState->OfferResume, &Resume) ||
 				(Protocol.Size != Resume.Protocol.Size) ||
 				((Protocol.Size != 0) &&
 				 (memcmp(
@@ -198244,6 +198284,20 @@ xtlsidentity* __xrtTlsIdentityNew(
 		);
 		return NULL;
 	}
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH) && defined(XRT_FEATURE_TLS_CLIENT_RESUME)
+		/* Never reuse a binding after address reuse or counter exhaustion.
+		 * A ticket holds only this number, never the key or external context. */
+		static xatomic64 last = XRT_ATOMIC64_INIT(0);
+		uint64 id = xrtAtomic64Load(&last, XMEMORY_RELAXED);
+		do {
+			if (id == UINT64_MAX) {
+				xrtFree(pIdentity);
+				(void)__xrtTlsIdentityError(XERR_RANGE, "create-tls-identity", "TLS identity IDs exhausted");
+				return NULL;
+			}
+		} while (!xrtAtomic64CompareExchange(&last, &id, id + 1u, XMEMORY_RELAXED, XMEMORY_RELAXED));
+		pIdentity->LocalId = id + 1u;
+	#endif
 	pIdentity->RefCount = 1;
 	pIdentity->AllocationSize = iSize;
 	pIdentity->CertificateCount = iCertificateCount;
@@ -220493,6 +220547,9 @@ struct xtlsresume {
 	size_t AllocationSize;
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
 		struct xtlsclientpeer* Peer;
+		#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+			uint64 LocalId;
+		#endif
 	#endif
 };
 
@@ -220822,7 +220879,7 @@ bool __xrtTlsResumePeerAttach(xtlsresume* pResume, struct xtlsclientpeer* pPeer)
 
 
 /* 复制只读信息结构，内部视图仍借用恢复对象。 */
-XRT_API bool xrtTlsResumeInfo(
+bool __xrtTlsResumeInfo(
 	const xtlsresume* pResume,
 	xtlsresumeinfo* pInfo
 )
@@ -220838,6 +220895,28 @@ XRT_API bool xrtTlsResumeInfo(
 }
 
 
+
+#if defined(XRT_FEATURE_TLS_CLIENT_RESUME) && defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+uint64 __xrtTlsResumeLocalId(const xtlsresume* pResume)
+{
+	return pResume->LocalId;
+}
+
+/* Called only on a fresh, unpublished client ticket. */
+void __xrtTlsResumeBindLocal(xtlsresume* pResume, uint64 iLocalId)
+{
+	pResume->LocalId = iLocalId;
+}
+#endif
+
+XRT_API bool xrtTlsResumeInfo(const xtlsresume* pResume, xtlsresumeinfo* pInfo)
+{
+	if (!__xrtTlsResumeInfo(pResume, pInfo)) return false;
+	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME) && defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (pResume->LocalId) pInfo->Secret = (xbytesview){ NULL, 0 };
+	#endif
+	return true;
+}
 
 /* 票据只在签发时刻到过期时刻之间有效，时钟回退时安全失效。 */
 XRT_API bool xrtTlsResumeValidAt(
@@ -221008,8 +221087,8 @@ XRT_API bool xrtTlsClientPsks(
 	xtlspskcursor Cursor;
 	size_t iIdentities;
 	size_t iBinders;
-	size_t iIdentityCount;
-	size_t iBinderCount;
+	size_t iIdentityCount = 0;
+	size_t iBinderCount = 0;
 
 	if ( !__xrtTlsViewValid(Data) || (pCursor == NULL) ) {
 		__xrtTlsError(
@@ -221167,6 +221246,8 @@ XRT_API bool xrtTlsServerPsk(xbytesview Data, uint16* pSelected)
 /* ========================================================================== */
 
 #if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
+#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+#endif
 
 
 
@@ -221233,7 +221314,7 @@ bool __xrtTlsClientResumeBinder(
 
 	memset(Binder, 0, sizeof(Binder));
 	if ( (pState == NULL) || (pState->OfferResume == NULL) ||
-		!xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
+		!__xrtTlsResumeInfo(pState->OfferResume, &Resume) ) {
 		(void)__xrtTlsClientError(
 			XERR_STATE, XTLS_ERROR_STATE, "write-tls-client-binder",
 			"TLS client resume state is not initialized"
@@ -221425,7 +221506,12 @@ bool __xrtTlsClientResumePublish(
 	) ) {
 		return false;
 	}
-	if ( pState->ResumeLimit == 0 ) {
+	/* A delayed proof cannot retroactively authenticate an earlier ticket. */
+	if ( pState->ResumeLimit == 0
+		#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+			|| (pState->Auth && !pState->Resumed && !pState->Auth->Queued)
+		#endif
+	) {
 		pState->ResumeDropped++;
 		return true;
 	}
@@ -221460,7 +221546,7 @@ bool __xrtTlsClientResumePublish(
 	};
 	Config.Protocol = pSession->Protocol;
 	if ( pState->Resumed ) {
-		if ( !xrtTlsResumeInfo(pState->OfferResume, &Previous) ) {
+		if ( !__xrtTlsResumeInfo(pState->OfferResume, &Previous) ) {
 			xrtSecureZero(Secret, sizeof(Secret));
 			return false;
 		}
@@ -221487,6 +221573,9 @@ bool __xrtTlsClientResumePublish(
 		xrtTlsResumeRelease(pResume);
 		return false;
 	}
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (pState->Auth) __xrtTlsResumeBindLocal(pResume, pState->Auth->Identity->LocalId);
+	#endif
 	__xrtTlsClientResumeQueue(pState, pResume);
 	return true;
 }
@@ -221524,6 +221613,13 @@ XRT_API xtlsresume* xrtTlsResumeWithPeerCertificatesV1(
 			"copy-tls-resume-peer", "TLS resume, nonempty chain and limits are required");
 		return NULL;
 	}
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (__xrtTlsResumeLocalId(pResume)) {
+			(void)__xrtTlsClientError(XERR_PERMISSION, XTLS_ERROR_RESUME,
+				"copy-tls-resume-peer", "Cannot replace the peer of an identity-bound ticket");
+			return NULL;
+		}
+	#endif
 	if (iCount > SIZE_MAX / sizeof(xx509cert) ||
 		(pLimits->MaxPeerCertificates && iCount > pLimits->MaxPeerCertificates)) {
 		(void)__xrtTlsClientError(XERR_RANGE, XTLS_ERROR_LIMIT,
@@ -263237,6 +263333,9 @@ bool __xrtTlsClientAuthTranscriptAppend12(xtlsclientstate* pState, xbytesview Me
 bool __xrtTlsClientAuthRequire(const xtlsclientstate* pState)
 {
 	return !pState->Auth || !pState->Auth->Config.RequireCertificate ||
+		#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
+			pState->Resumed ||
+		#endif
 		(pState->CertificateRequested && pState->Auth->Selected) ||
 		__xrtTlsClientAuthError(XERR_PERMISSION, "TLS server did not request a compatible local certificate");
 }
@@ -263285,7 +263384,13 @@ static bool __xrtTlsClientAuthLeafUsage(const xx509cert* leaf)
 XRT_API xtlssession* xrtTlsClientCreateAuthV1(const xtlsclientconfig* pSession,
 	const xtlsclientauthconfigv1* pAuth, xnetbufpool* pPool)
 {
-	if (!pAuth || pAuth->Size != sizeof(*pAuth) || !pAuth->Identity ||
+	return xrtTlsClientCreateAuthV2(pSession, pAuth, 0, pPool);
+}
+
+XRT_API xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession,
+	const xtlsclientauthconfigv1* pAuth, uint32 iFlags, xnetbufpool* pPool)
+{
+	if ((iFlags & ~XTLS_CLIENT_AUTH_RESUME) || !pAuth || pAuth->Size != sizeof(*pAuth) || !pAuth->Identity ||
 		!pAuth->MaxCertificates || pAuth->MaxCertificates > XTLS_CLIENT_AUTH_CERTIFICATES_MAX ||
 		!pAuth->MaxCertificateBytes || pAuth->MaxCertificateBytes > XTLS_CLIENT_AUTH_BYTES_MAX ||
 		!pAuth->MaxTranscriptBytes || pAuth->MaxTranscriptBytes > XTLS_CLIENT_AUTH_BYTES_MAX) {
@@ -263294,13 +263399,22 @@ XRT_API xtlssession* xrtTlsClientCreateAuthV1(const xtlsclientconfig* pSession,
 	}
 	xtlsclientconfig config;
 	if (pSession) config = *pSession; else xrtTlsClientConfigInit(&config);
-	if (config.Resume || config.ResumeOnly) {
-		(void)__xrtTlsClientAuthError(XERR_UNSUPPORTED, "TLS client auth requires a full certificate handshake");
-		return NULL;
+	uint64 localId = 0;
+	if (iFlags & XTLS_CLIENT_AUTH_RESUME) {
+		#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
+			localId = pAuth->Identity->LocalId;
+		#else
+			(void)__xrtTlsClientAuthError(XERR_UNSUPPORTED, "TLS client resumption is not enabled");
+			return NULL;
+		#endif
+	} else {
+		if (config.Resume || config.ResumeOnly) {
+			(void)__xrtTlsClientAuthError(XERR_UNSUPPORTED, "TLS client auth requires a full certificate handshake");
+			return NULL;
+		}
+		config.ResumeLimit = 0;
 	}
-	/* Do not publish credentials which lose their local-identity binding. */
-	config.ResumeLimit = 0;
-	xtlssession* session = xrtTlsClientCreate(&config, pPool);
+	xtlssession* session = __xrtTlsClientCreate(&config, pPool, localId);
 	if (!session) return NULL;
 	xtlsclientstate* state = (xtlsclientstate*)__xrtTlsSessionRoleData(session);
 	size_t count = xrtTlsIdentityCertificateCount(pAuth->Identity);
