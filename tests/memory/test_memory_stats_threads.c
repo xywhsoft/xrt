@@ -76,6 +76,27 @@ int main(void)
 	testRequire(tStats.FreeCalls == iExpected, "concurrent free calls were lost");
 	testRequire(tStats.BlockAllocCalls >= iExpected, "concurrent block allocations were lost");
 	testRequire(tStats.BlockFreeCalls >= iExpected, "concurrent block releases were lost");
+	/* 重新启动写入者，快照必须与尺寸类汇总处于同一时点。 */
+	testMemColdEntered = 0;
+	testThreadsStart(arrThread, TEST_MEM_STATS_THREAD_COUNT);
+	for ( unsigned i = 0; i < 200; ++i ) {
+		uint64 calls = 0, bytes = 0;
+		xrtMemStatsEnable((i & 1u) == 0);
+		if ( i % 7 == 0 ) xrtMemStatsReset();
+		xrtMemStatsGet(&tStats);
+		for ( unsigned j = 0; j < XRT_MEM_STATS_CLASS_COUNT; ++j ) {
+			calls += tStats.ClassCalls[j];
+			bytes += tStats.ClassBytes[j];
+		}
+		testRequire(tStats.Enabled == ((i & 1u) == 0) &&
+			calls == tStats.PooledAllocCalls && bytes == tStats.PooledAllocBytes,
+			"toggle/reset snapshot mixed different epochs");
+		testThreadYield();
+	}
+	testThreadsJoin(arrThread, TEST_MEM_STATS_THREAD_COUNT);
+	for ( int i = 0; i < TEST_MEM_STATS_THREAD_COUNT; ++i ) {
+		testRequire(arrThread[i].Result == 0, "toggle worker failed");
+	}
 	xrtMemStatsEnable(false);
 	printf("[PASS] memory_stats_threads\n");
 	return 0;

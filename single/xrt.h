@@ -143229,34 +143229,9 @@ static void __xrtMemStatsEnsure(void)
 	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
 		(void)pthread_once(&__xrtMemStatsOnce, __xrtMemStatsInit);
 	#else
-		int32 iState;
-
-		#if defined(_MSC_VER)
-			iState = (int32)_InterlockedCompareExchange((volatile long*)&__xrtMemStats.InitState, 1, 0);
-		#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-			iState = (int32)InterlockedCompareExchange((volatile LONG*)&__xrtMemStats.InitState, 1, 0);
-		#else
-			iState = (int32)__sync_val_compare_and_swap(&__xrtMemStats.InitState, 0, 1);
-		#endif
-
-		if ( iState == 0 ) {
+		if ( __xrtMemoryInitBegin(&__xrtMemStats.InitState) == 0 ) {
 			__xrtMemStatsInit();
-			#if defined(_MSC_VER)
-				(void)_InterlockedExchange((volatile long*)&__xrtMemStats.InitState, 2);
-			#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-				(void)InterlockedExchange((volatile LONG*)&__xrtMemStats.InitState, 2);
-			#else
-				(void)__sync_lock_test_and_set(&__xrtMemStats.InitState, 2);
-			#endif
-			return;
-		}
-
-		while ( __xrtAtomicRefLoad(&__xrtMemStats.InitState) != 2 ) {
-			#if defined(_WIN32) || defined(_WIN64)
-				(void)SwitchToThread();
-			#else
-				(void)sched_yield();
-			#endif
+			__xrtMemoryPublish(&__xrtMemStats.InitState, 2);
 		}
 	#endif
 }
@@ -143266,14 +143241,10 @@ static void __xrtMemStatsEnsure(void)
 /* 原子读取运行时统计开关。 */
 static bool __xrtMemStatsEnabledLoad(void)
 {
-	#if defined(_MSC_VER)
-		return _InterlockedCompareExchange((volatile long*)&__xrtMemStats.Enabled, 0, 0) != 0;
-	#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-		return InterlockedCompareExchange((volatile LONG*)&__xrtMemStats.Enabled, 0, 0) != 0;
-	#elif defined(__TINYC__)
+	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
 		return __xrtMemStats.Enabled != 0;
 	#else
-		return __sync_val_compare_and_swap(&__xrtMemStats.Enabled, 0, 0) != 0;
+		return __xrtMemoryLoad(&__xrtMemStats.Enabled) != 0;
 	#endif
 }
 
@@ -143294,14 +143265,10 @@ static bool __xrtMemStatsFastEnabled(void)
 /* 原子写入运行时统计开关。 */
 static void __xrtMemStatsEnabledStore(bool bEnabled)
 {
-	#if defined(_MSC_VER)
-		(void)_InterlockedExchange((volatile long*)&__xrtMemStats.Enabled, bEnabled ? 1 : 0);
-	#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-		(void)InterlockedExchange((volatile LONG*)&__xrtMemStats.Enabled, bEnabled ? 1 : 0);
-	#elif defined(__TINYC__)
+	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
 		__xrtMemStats.Enabled = bEnabled ? 1 : 0;
 	#else
-		(void)__sync_lock_test_and_set(&__xrtMemStats.Enabled, bEnabled ? 1 : 0);
+		__xrtMemoryPublish(&__xrtMemStats.Enabled, bEnabled ? 1 : 0);
 	#endif
 }
 
