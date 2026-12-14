@@ -46,8 +46,11 @@ static void wrRelease(ptr Data, cbytes Bytes, size_t Size)
     if (!Slot->Index && T->Mode < WR_HIGH) {
         if (T->Mode == WR_CLOSE)
             testRequire(xrtNetStreamClose(T->Client), "close from releaser");
-        if (T->Mode == WR_ABORT)
+        if (T->Mode == WR_ABORT) {
+            testRequire(xrtAtomicPtrLoad(&T->Server, XMEMORY_ACQUIRE) != NULL,
+                "peer registered before abort");
             testRequire(xrtNetStreamAbort(T->Client), "abort from releaser");
+        }
         if (T->Mode == WR_REFS) {
             xnetref Refs[] = {
                 {T->Payload + 32, 16, wrRelease, T->Slots + 2},
@@ -94,10 +97,9 @@ static void wrDrain(xnetstream* Stream, ptr Data)
     xrtAtomic32FetchAdd(&((writeReentry*)Data)->Drains, 1, XMEMORY_RELEASE);
 }
 
-static void wrOpen(xnetstream* Stream, ptr Data)
+static void wrSend(writeReentry* T)
 {
-    writeReentry* T = Data;
-    T->Client = Stream;
+    xnetstream* Stream = T->Client;
     if (T->Mode == WR_SINGLE) {
         testRequire(xrtNetStreamSendRef(Stream, T->Payload, 16, wrRelease,
             T->Slots) == XNET_RESULT_OK, "initial single reference");
@@ -109,6 +111,16 @@ static void wrOpen(xnetstream* Stream, ptr Data)
         testRequire(xrtNetStreamSendRefs(Stream, Refs, 2) == XNET_RESULT_OK,
             "initial reference batch");
     }
+}
+
+static void wrOpen(xnetstream* Stream, ptr Data)
+{
+    writeReentry* T = Data;
+    T->Client = Stream;
+    /* A reset can discard a connection still in the accept queue. Open and
+     * Accept share one worker, so the later callback starts the abort case. */
+    if (T->Mode != WR_ABORT || xrtAtomicPtrLoad(&T->Server, XMEMORY_ACQUIRE))
+        wrSend(T);
 }
 
 static void wrRead(xnetstream* Stream, xnetbuf* Buffer, ptr Data)
@@ -141,6 +153,7 @@ static bool wrAccept(xnetlistener* Listener, xnetstream* Stream, ptr Data)
     static const xnetstreamevents Events = {NULL, wrRead, wrEnd, NULL, NULL, NULL, wrClosed};
     if (!xrtNetStreamSetEvents(Stream, &Events, T)) return false;
     xrtAtomicPtrStore(&T->Server, Stream, XMEMORY_RELEASE);
+    if (T->Mode == WR_ABORT && T->Client) wrSend(T);
     return true;
 }
 
