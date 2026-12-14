@@ -1,6 +1,10 @@
 #define XRT_MODULE_JSON_WRITE
 #define XRT_IMPLEMENTATION
 #include "../../single/xrt.h"
+#if defined(XRT_FEATURE_JSON_READ) || defined(XRT_FEATURE_JSON_SCAN) || \
+	defined(XRT_FEATURE_JSON_FILE) || defined(XRT_FEATURE_FILE) || defined(XRT_FEATURE_PATH)
+	#error "JSON writing must build without readers or file I/O"
+#endif
 
 
 

@@ -4,15 +4,34 @@ XRT 是面向 C 程序的可组合运行时基础库。它提供字符串与结�
 
 ## 快速开始
 
-嵌入项目时，可以使用模块化源码与头文件，也可以使用 `single/xrt.h` 单头发布包。单头模式先选择模块，再定义实现：
+嵌入项目时，可以使用模块化源码与头文件，也可以使用 `single/xrt.h` 单头发布包。
+下面的程序只启用内存 JSON 读写，编译时将 `single/` 加入头文件搜索路径。
 
 ```c
-#define XRT_MODULE_STRING
-#define XRT_MODULE_JSON
+#define XRT_MODULE_JSON_READ
+#define XRT_MODULE_JSON_WRITE
 #define XRT_IMPLEMENTATION
 #include "xrt.h"
+#include <stdio.h>
+
+int main(void)
+{
+	xvalue* pRoot = xrtJsonParse(XRT_STR_LITERAL("{\"ok\":true}"));
+	if ( !pRoot ) {
+		return 1;
+	}
+	str sText = xrtJsonStringify(pRoot, false, NULL);
+	xrtValueRelease(pRoot);
+	if ( !sText ) {
+		return 1;
+	}
+	puts(sText);
+	xrtFree(sText);
+	return 0;
+}
 ```
 
+只校验语法可选 `XRT_MODULE_JSON_SCAN`。需要文件读写时选 `XRT_MODULE_JSON`。
 不要同时在多个翻译单元定义 `XRT_IMPLEMENTATION`。模块化接入、编译器要求和第三方依赖见[构建与发布](docs/BUILD.md)。
 
 ## 文档入口

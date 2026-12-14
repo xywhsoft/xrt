@@ -75,6 +75,38 @@
 			"description": "TCP/TLS、HTTP Upgrade、permessage-deflate 与 WebSocket 流核心链路"
 		},
 		{
+			"name": "json_scan",
+			"system": "data",
+			"suite": "json_scan",
+			"description": "JSON 语法验证和事件扫描，无 DOM、写出和文件依赖",
+			"forbid_symbols": [
+				"xrtValue", "_xrtValue", "xrtJsonParse", "_xrtJsonParse",
+				"xrtJsonWrite", "_xrtJsonWrite", "xrtFile", "_xrtFile", "xrtPath", "_xrtPath"
+			]
+		},
+		{
+			"name": "json_read",
+			"system": "data",
+			"suite": "json_read",
+			"description": "内存 JSON 解析，无写出和文件依赖",
+			"forbid_symbols": [
+				"xrtJsonWrite", "_xrtJsonWrite", "xrtFile", "_xrtFile", "xrtPath", "_xrtPath"
+			]
+		},
+		{
+			"name": "json_memory",
+			"system": "data",
+			"suite": "json_read,json_write",
+			"description": "内存 JSON 读写，无文件依赖",
+			"forbid_symbols": ["xrtFile", "_xrtFile", "xrtPath", "_xrtPath"]
+		},
+		{
+			"name": "json",
+			"system": "data",
+			"suite": "json",
+			"description": "完整 JSON 读写，含文件入口"
+		},
+		{
 			"name": "data",
 			"system": "data",
 			"suite": "json,xlon",

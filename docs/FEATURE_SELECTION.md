@@ -59,6 +59,27 @@ UDP、同步、Future、DNS、代理和 TLS 也分别形成闭包。
 必须先判断它能否独立测试、独立裁剪和独立说明所有权；满足这些条件就应建立自己的
 模块，而不是继续扩大已有总宏。
 
+### JSON
+
+| 任务 | 选择的根模块 | 典型入口 |
+|---|---|---|
+| 校验语法、访问事件，无需构造 DOM | `XRT_MODULE_JSON_SCAN` | `xrtJsonValid`、`xrtJsonVisit`、`xrtJsonScan` |
+| 从内存解析为 Value | `XRT_MODULE_JSON_READ` | `xrtJsonParse`、`xrtJsonRead` |
+| 序列化 Value 或逐步写出 | `XRT_MODULE_JSON_WRITE` | `xrtJsonStringify`、`xrtJsonWriterCreateSink` |
+| 在内存中读写 | 同时定义 `XRT_MODULE_JSON_READ` 和 `XRT_MODULE_JSON_WRITE` | [可运行示例](../README.md#快速开始) |
+| 包含文件入口的完整功能 | `XRT_MODULE_JSON` | `xrtJsonParseFile`、`xrtJsonWriteFile` |
+
+语法校验不检查重复键。原始扫描会逐个报告成员，遇到 `XJSON_VISIT_STOP` 时
+后续输入尚未验证。需要拒绝重复键时，可用默认配置的 `xrtJsonParse`。
+配置和所有权约定见 [JSON 接口](api/json.md)。
+
+可用以下命令比较单头实现对象的大小，同时检查精简组合是否引入额外的公开符号。
+最终程序大小还取决于应用调用的接口和链接选项。
+
+```sh
+python tools/measure_size.py --compiler gcc --arch x64 --kind single --profiles json_scan,json_read,json_memory,json
+```
+
 ### JSONL 与 XLONL
 
 逐行记录格式分别通过 `XRT_MODULE_JSONL`、`XRT_MODULE_XLONL` 选择完整能力。
