@@ -1383,6 +1383,14 @@ jobs:
             --cflag=-DXRT_TEST_REQUIRE_ARM_CRYPTO \
             --jobs 4
 
+      - name: Verify heap cold start, statistics and ownership on ARM64
+        run: >-
+          python tools/build.py
+          --compiler gcc
+          --suite core,memory_stats,ownership_scope_tests
+          --no-examples
+          --jobs 4
+
       - name: Verify AArch64 coroutine ABI and branch protection
         run: |
           set -eu
