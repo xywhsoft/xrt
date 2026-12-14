@@ -11,10 +11,8 @@
  *   xrtValueArrayConcat     连接为新数组（双方都不动）
  *   xrtValueIntMapSetNew    整数键写入（接管值）
  *   xrtValueIntMapMerge + XVALUE_MERGE_REPLACE   冲突覆盖合并
- * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/value/collections/batch/main.c -lws2_32 -liphlpapi
+ * 模块宏：XRT_MODULE_VALUE_COLLECTION
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value_collection
  * 预期输出：
  *   array=3 map=2 timeout=5
  *

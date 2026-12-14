@@ -484,7 +484,7 @@
 
 ## value (14)
 
-- [value/array_tour](../examples/value/array_tour/main.c) - `value`
+- [value/array_tour](../examples/value/array_tour/main.c) - `value_container`
 - [value/basic](../examples/value/basic/main.c) - `value`
 - [value/collections/batch](../examples/value/collections/batch/main.c) - `value_collection`
 - [value/collections](../examples/value/collections/main.c) - `value_collection`
@@ -494,10 +494,10 @@
 - [value/discovery](../examples/value/discovery/main.c) - `value_object_discovery_tests`
 - [value/graph](../examples/value/graph/main.c) - `value_graph`
 - [value/handle](../examples/value/handle/main.c) - `value`
-- [value/iter_weak](../examples/value/iter_weak/main.c) - `value`
-- [value/object_tour](../examples/value/object_tour/main.c) - `value`
+- [value/iter_weak](../examples/value/iter_weak/main.c) - `value_container`
+- [value/object_tour](../examples/value/object_tour/main.c) - `value_container`
 - [value/ownership](../examples/value/ownership/main.c) - `value`
-- [value/set_tour](../examples/value/set_tour/main.c) - `value`
+- [value/set_tour](../examples/value/set_tour/main.c) - `value_collection`
 
 ## websocket (16)
 

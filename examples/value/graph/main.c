@@ -8,9 +8,8 @@
  *   xrtValueDeepClone   深克隆：复制全部层级，但保留内部共享身份
  *   xrtValueEqual       结构相等（逐层比较值，不比指针）
  *   xrtValueArrayGet / ArrayEdit   只读借用 vs 可写入口（COW）
- * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c  *       examples/value/graph/main.c -lws2_32 -liphlpapi
+ * 模块宏：XRT_MODULE_VALUE_GRAPH
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value_graph
  * 预期输出：
  *   equal=0 shared=0 source=1 copy=2
  *

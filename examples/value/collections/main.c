@@ -12,9 +12,8 @@
  *   xrtValueSetIsDisjoint / SetEqual   不相交 / 相等判断
  *   xrtValueClone        浅克隆（共享元素，见 ownership 范例对比）
  *   xrtValueCount        元素计数
- * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c  *       examples/value/collections/main.c -lws2_32 -liphlpapi
+ * 模块宏：XRT_MODULE_VALUE_COLLECTION
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value_collection
  * 预期输出：
  *   options=1 permissions=2
  *

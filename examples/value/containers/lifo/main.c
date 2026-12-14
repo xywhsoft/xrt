@@ -45,10 +45,8 @@ static xvalue* exampleResource(int iValue)
  *   xrtValueObjectLifo     保持首次插入顺序、逆序释放拥有值
  *   xrtValueHandleTake     把示例资源包成句柄值（带 Drop 回调）
  *   xrtValueObjectSetTake  字段写入（移交值所有权）
- * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/value/containers/lifo/main.c -lws2_32 -liphlpapi
+ * 模块宏：XRT_MODULE_VALUE_CONTAINER
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value_container
  * 预期输出：
  *   first field: first
  *   drop resource 2

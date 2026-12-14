@@ -13799,11 +13799,7 @@
 			"examples": [
 				"examples/value/basic/main.c",
 				"examples/value/ownership/main.c",
-				"examples/value/handle/main.c",
-				"examples/value/array_tour/main.c",
-				"examples/value/object_tour/main.c",
-				"examples/value/set_tour/main.c",
-				"examples/value/iter_weak/main.c"
+				"examples/value/handle/main.c"
 			],
 			"benchmarks": [
 				"dev/bench/value/bench_value.c",
@@ -13846,7 +13842,10 @@
 			"examples": [
 				"examples/value/containers/main.c",
 				"examples/value/containers/indexed/main.c",
-				"examples/value/containers/lifo/main.c"
+				"examples/value/containers/lifo/main.c",
+				"examples/value/array_tour/main.c",
+				"examples/value/object_tour/main.c",
+				"examples/value/iter_weak/main.c"
 			],
 			"benchmarks": [
 				"dev/bench/value_container/bench_value_container.c",
@@ -13879,7 +13878,8 @@
 			],
 			"examples": [
 				"examples/value/collections/main.c",
-				"examples/value/collections/batch/main.c"
+				"examples/value/collections/batch/main.c",
+				"examples/value/set_tour/main.c"
 			],
 			"benchmarks": [
 				"dev/bench/value_collection/bench_value_collection.c",

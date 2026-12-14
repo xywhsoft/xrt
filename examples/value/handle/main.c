@@ -10,8 +10,7 @@
  *   xrtValueGetHandle          借用读取：句柄 + ops 表 + 用户数据
  *   xrtValueHash / ScalarEqual 句柄也参与哈希与相等（走 ops 回调）
  * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c  *       examples/value/handle/main.c -lws2_32 -liphlpapi
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value
  * 预期输出：
  *   handle value: 77, hash: 3966019471203017175
  *

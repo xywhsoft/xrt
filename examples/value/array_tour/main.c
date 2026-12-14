@@ -6,10 +6,8 @@
  *   【替换/移除】 Set / SetTake / Remove / Swap
  *   【取出】     At（带负索引）/ Take / Pop
  *   【容量】     xrtValueReserve / xrtValueTrim / xrtValueCapacity / xrtValueClear
- * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c \
- *       examples/value/array_tour/main.c -lws2_32 -liphlpapi
+ * 模块宏：XRT_MODULE_VALUE_CONTAINER
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value_container
  * 预期输出：
  *   after-insert: a x b c
  *   after-swap: a x c b

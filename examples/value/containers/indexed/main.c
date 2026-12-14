@@ -21,10 +21,8 @@ static int64 exampleValueInt(const xvalue* pValue)
  *   xrtValueIntMap       负数/稀疏整数键映射
  *   xrtValueSet          数值语义规范化集合
  *   xrtValueTake         移出元素并取得所有权
- * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/value/containers/indexed/main.c -lws2_32 -liphlpapi
+ * 模块宏：XRT_MODULE_VALUE_CONTAINER
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value_container
  * 预期输出：（见运行，键含负数与稀疏位）
  *
  * Set 的数值规范化：int 70 与 float 42.0 这类跨类型

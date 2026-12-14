@@ -9,10 +9,8 @@
  *   xrtValueSetDifference   差集（左相对右）
  *   xrtValueSetSymmetricDifference 对称差集（左独有 + 右独有）
  *   xrtValueSetIsSubset / IsSuperset   子集/超集判定（bProper 真子集）
- * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c \
- *       examples/value/set_tour/main.c -lws2_32 -liphlpapi
+ * 模块宏：XRT_MODULE_VALUE_COLLECTION
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value_collection
  * 预期输出：
  *   A={1,2} B={2,3}
  *   intersection={2} difference={1} symdiff={1,3}

@@ -7,10 +7,8 @@
  *   【IntMap】 IntMapSet / IntMapHas / IntMapEdit（就地改）
  *              IntMapRemove / IntMapSetTake / IntMapTrim
  *   【标量】   xrtValueUInt / xrtValueGetUInt
- * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c \
- *       examples/value/object_tour/main.c -lws2_32 -liphlpapi
+ * 模块宏：XRT_MODULE_VALUE_CONTAINER
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value_container
  * 预期输出：
  *   has=1 removed=1 taken=v2
  *   uint=4294967296

@@ -11,8 +11,7 @@
  *   xrtValueClone     标量克隆也返回同一指针（不可变值免拷贝）
  *   xrtValueGetString / GetBytes     借用读取内容视图
  * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c  *       examples/value/ownership/main.c -lws2_32 -liphlpapi
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value
  * 预期输出：
  *   hello: 7 8 9
  *
