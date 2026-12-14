@@ -16922,6 +16922,10 @@
 				"tests/single/test_single_websocket_stream_write_progress_off.c",
 				"tests/single/test_single_websocket_stream_write_progress_plain.c"
 			],
+			"single_test_owners": {
+				"tests/single/test_single_websocket_stream_write_progress_off.c": "websocket_stream",
+				"tests/single/test_single_websocket_stream_write_progress_plain.c": "websocket_stream_write_progress"
+			},
 			"examples": [],
 			"docs": [
 				"docs/api/websocket.md"
