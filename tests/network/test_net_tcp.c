@@ -1,5 +1,10 @@
 #include <xrt/detail/wait.h>
 #include "../test.h"
+#if defined(__APPLE__)
+	#include <sys/socket.h>
+	#include <netinet/in.h>
+	#include <netinet/tcp.h>
+#endif
 
 
 
@@ -150,12 +155,31 @@ static void testTcpOpen(xnetstream* pStream, ptr pData)
 		xrtNetSocketGet(socket, XNET_OPTION_SEND_BUFFER, &sendBytes) &&
 		xrtNetSocketGet(socket, XNET_OPTION_RECEIVE_BUFFER, &receiveBytes),
 		"read TCP kernel buffer settings on worker");
-	/* Linux reports twice the requested size for kernel bookkeeping. */
-	uint32 expectedSend = pEndpoint->Server ? 16384u : 24576u;
-	uint32 expectedReceive = pEndpoint->Server ? 32768u : 49152u;
-	testRequire((sendBytes == expectedSend || sendBytes == 2 * expectedSend) &&
-		(receiveBytes == expectedReceive || receiveBytes == 2 * expectedReceive),
-		"listener and outgoing stream must keep distinct TCP kernel buffers");
+	int64 expectedSend = pEndpoint->Server ? 16384 : 24576;
+	int64 expectedReceive = pEndpoint->Server ? 32768 : 49152;
+	#if defined(__APPLE__)
+		/* XNU rounds pre-connect buffers to whole TCP segments. Accepted
+		 * sockets receive their listener settings again after the handshake. */
+		if ( !pEndpoint->Server ) {
+			int mss = 0;
+			socklen_t length = sizeof(mss);
+			testRequire(getsockopt((int)xrtNetSocketNative(socket), IPPROTO_TCP,
+				TCP_MAXSEG, &mss, &length) == 0 && mss > 0, "read TCP segment size");
+			expectedSend = ((expectedSend + mss - 1) / mss) * mss;
+			expectedReceive = ((expectedReceive + mss - 1) / mss) * mss;
+		}
+	#elif defined(__linux__)
+		/* Linux includes the kernel bookkeeping allowance in both sizes. */
+		expectedSend *= 2;
+		expectedReceive *= 2;
+	#endif
+	if ( sendBytes != expectedSend || receiveBytes != expectedReceive ) {
+		fprintf(stderr, "%s TCP buffers: send=%lld receive=%lld expected=%lld/%lld\n",
+			pEndpoint->Server ? "accepted" : "outgoing",
+			(long long)sendBytes, (long long)receiveBytes,
+			(long long)expectedSend, (long long)expectedReceive);
+		testRequire(false, "listener and outgoing stream must keep distinct TCP kernel buffers");
+	}
 	(void)xrtAtomic32FetchAdd(
 		&pEndpoint->Open,
 		1,
