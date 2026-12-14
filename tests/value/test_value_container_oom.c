@@ -284,6 +284,21 @@ static void testValueContainerOomIntMap(
 	size_t iFailures = 0;
 	size_t iSuccesses = 0;
 
+	xvalue* pCopy = xrtValueClone(pSource);
+	xvalue* pOriginal = xrtValueIntMapGet(pSource, 0);
+	testRequire(pCopy && pOriginal, "shared take fixture failed");
+	pState->Calls = 0;
+	pState->FailAt = 1;
+	xrtClearError();
+	testRequire(!xrtValueIntMapTake(pCopy, INT64_MIN) && !pState->Calls &&
+		!xrtGetError(), "missing take cloned the backing");
+	testRequire(!xrtValueIntMapTake(pCopy, 0) &&
+		xrtErrorKind(xrtGetError()) == XERR_MEMORY &&
+		xrtValueIntMapGet(pCopy, 0) == pOriginal && xrtValueIntMapGet(pSource, 0) == pOriginal,
+		"failed shared take changed a map");
+	pState->FailAt = 0;
+	xrtValueRelease(pCopy);
+
 	for ( size_t iFailAt = 1; iFailAt <= 128; iFailAt++ ) {
 		xvalue* pAttempt;
 		xvalue* pItem;

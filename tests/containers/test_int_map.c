@@ -536,6 +536,11 @@ static void testIntMapPointers(void)
 	testRequire(tState.DropCount == 0, "pointer int map equal replacement dropped target");
 	testRequire(xrtIntMapSetPtr(&tMap, 1, pSecond), "pointer int map replacement failed");
 	testRequire(tState.DropCount == 1, "pointer int map replacement did not drop old target");
+	xrtClearError();
+	testRequire(!xrtIntMapTake(&tMap, 1, xrtIntMapGet(&tMap, 0)) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
+		xrtIntMapGetPtr(&tMap, 1) == pSecond, "map take accepted an internal destination");
+	xrtClearError();
 	testRequire(xrtIntMapTakePtr(&tMap, 1, &pTaken), "pointer int map take failed");
 	testRequire((pTaken == pSecond) && (tState.DropCount == 1), "pointer int map take mismatch");
 	xrtFree(pTaken);

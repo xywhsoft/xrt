@@ -1,5 +1,6 @@
 #include "../internal/xrt_value.h"
 #include "../internal/xrt_map.h"
+#include "../internal/xrt_int_map.h"
 #include "../internal/xrt_set.h"
 
 #if defined(XRT_FEATURE_VALUE_CONTAINER)
@@ -3159,7 +3160,7 @@ static xvalue* __xrtOwnershipBody_ValueIntMapTake(xvalue* pMap, int64 iKey)
 		pMap,
 		XVALUE_INT_MAP
 	);
-	xvalue* pItem = NULL;
+	xintmap* pItems;
 
 	if ( pBacking == NULL ) {
 		return NULL;
@@ -3170,14 +3171,15 @@ static xvalue* __xrtOwnershipBody_ValueIntMapTake(xvalue* pMap, int64 iKey)
 	if ( !__xrtValueEnsureUnique(pMap) ) {
 		return NULL;
 	}
-	if ( !xrtIntMapTakePtr(
-		&((xvalueintmapbacking*)pMap->Data.Backing)->Items,
-		iKey,
-		(ptr*)&pItem
-	) ) {
+	pItems = &((xvalueintmapbacking*)pMap->Data.Backing)->Items;
+	if ( !__xrtIntMapCanMutate(pItems) ) {
 		return NULL;
 	}
-	return pItem;
+	if ( pItems->ValueSize != sizeof(ptr) ) {
+		__xrtErrorSetInvalidState();
+		return NULL;
+	}
+	return (xvalue*)__xrtAVLTreeTakeStoredPtr(&pItems->Tree, &iKey, pItems->ValueOffset);
 }
 
 XRT_API xvalue* xrtValueIntMapTake(xvalue* pMap, int64 iKey)

@@ -269,6 +269,18 @@ static void testValueIntMapOps(void)
 	testRequire((pItem != NULL) && (testValueReadInt(pItem) == 2), "int map take failed");
 	xrtValueRelease(pItem);
 	testRequire(xrtValueIntMapRemove(pMap, 100), "int map remove failed");
+	testRequire(xrtValueIntMapSetNew(pMap, INT64_MIN, xrtValueInt(4)) &&
+		xrtValueIntMapSetNew(pMap, INT64_MAX, xrtValueInt(5)), "int map bounds failed");
+	xvalue* pCopy = xrtValueClone(pMap);
+	testRequire(pCopy && !xrtValueIntMapTake(pCopy, -8), "int map missing key failed");
+	pItem = xrtValueIntMapTake(pCopy, INT64_MIN);
+	testRequire(pItem && pItem == xrtValueIntMapGet(pMap, INT64_MIN) &&
+		!xrtValueIntMapHas(pCopy, INT64_MIN), "shared int map take lost identity");
+	xrtValueRelease(pCopy);
+	xrtValueRelease(pItem);
+	pItem = xrtValueIntMapTake(pMap, INT64_MAX);
+	testRequire(pItem && testValueReadInt(pItem) == 5, "int map maximum take failed");
+	xrtValueRelease(pItem);
 	testRequire(xrtValueTrim(pMap), "int map trim failed");
 	xrtValueRelease(pMap);
 }

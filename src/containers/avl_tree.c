@@ -293,12 +293,13 @@ ptr __xrtAVLTreeGetOrAdd(
 
 
 /* 删除对象并移交指定字节区间，不触发对象释放器。 */
-bool __xrtAVLTreeTakePart(
+static bool __xrtAVLTreeTakePartImpl(
 	xavltree* pTree,
 	const void* pKey,
 	size_t iOffset,
 	size_t iSize,
-	ptr pOutput
+	ptr pOutput,
+	bool bExternal
 )
 {
 	xavlnode* pNode;
@@ -316,7 +317,7 @@ bool __xrtAVLTreeTakePart(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( __xrtAVLTreeOwnsRange(pTree, pOutput, iSize) ) {
+	if ( bExternal && __xrtAVLTreeOwnsRange(pTree, pOutput, iSize) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -329,6 +330,33 @@ bool __xrtAVLTreeTakePart(
 	memcpy(pOutput, (bytes)pItem + iOffset, iSize);
 	return xrtPoolFree(&pTree->Pool, pNode);
 }
+
+
+
+bool __xrtAVLTreeTakePart(
+	xavltree* pTree,
+	const void* pKey,
+	size_t iOffset,
+	size_t iSize,
+	ptr pOutput
+)
+{
+	return __xrtAVLTreeTakePartImpl(pTree, pKey, iOffset, iSize, pOutput, true);
+}
+
+
+
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 局部指针不会与节点池重叠；此入口不接受调用方输出区间。 */
+ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset)
+{
+	ptr pValue;
+	if ( !__xrtAVLTreeTakePartImpl(pTree, pKey, iOffset, sizeof(ptr), &pValue, false) ) {
+		return NULL;
+	}
+	return pValue;
+}
+#endif
 
 
 

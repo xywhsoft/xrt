@@ -61,6 +61,10 @@
 		size_t iSize,
 		ptr pOutput
 	);
+
+	#if defined(XRT_FEATURE_VALUE_CONTAINER)
+		ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset);
+	#endif
 #endif
 
 #endif

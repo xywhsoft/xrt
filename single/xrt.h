@@ -50323,6 +50323,10 @@ void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting);
 		size_t iSize,
 		ptr pOutput
 	);
+
+	#if defined(XRT_FEATURE_VALUE_CONTAINER)
+		ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset);
+	#endif
 #endif
 
 #endif
@@ -107834,12 +107838,13 @@ ptr __xrtAVLTreeGetOrAdd(
 
 
 /* 删除对象并移交指定字节区间，不触发对象释放器。 */
-bool __xrtAVLTreeTakePart(
+static bool __xrtAVLTreeTakePartImpl(
 	xavltree* pTree,
 	const void* pKey,
 	size_t iOffset,
 	size_t iSize,
-	ptr pOutput
+	ptr pOutput,
+	bool bExternal
 )
 {
 	xavlnode* pNode;
@@ -107857,7 +107862,7 @@ bool __xrtAVLTreeTakePart(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( __xrtAVLTreeOwnsRange(pTree, pOutput, iSize) ) {
+	if ( bExternal && __xrtAVLTreeOwnsRange(pTree, pOutput, iSize) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -107870,6 +107875,33 @@ bool __xrtAVLTreeTakePart(
 	memcpy(pOutput, (bytes)pItem + iOffset, iSize);
 	return xrtPoolFree(&pTree->Pool, pNode);
 }
+
+
+
+bool __xrtAVLTreeTakePart(
+	xavltree* pTree,
+	const void* pKey,
+	size_t iOffset,
+	size_t iSize,
+	ptr pOutput
+)
+{
+	return __xrtAVLTreeTakePartImpl(pTree, pKey, iOffset, iSize, pOutput, true);
+}
+
+
+
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 局部指针不会与节点池重叠；此入口不接受调用方输出区间。 */
+ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset)
+{
+	ptr pValue;
+	if ( !__xrtAVLTreeTakePartImpl(pTree, pKey, iOffset, sizeof(ptr), &pValue, false) ) {
+		return NULL;
+	}
+	return pValue;
+}
+#endif
 
 
 
@@ -116123,7 +116155,7 @@ static xvalue* __xrtOwnershipBody_ValueIntMapTake(xvalue* pMap, int64 iKey)
 		pMap,
 		XVALUE_INT_MAP
 	);
-	xvalue* pItem = NULL;
+	xintmap* pItems;
 
 	if ( pBacking == NULL ) {
 		return NULL;
@@ -116134,14 +116166,15 @@ static xvalue* __xrtOwnershipBody_ValueIntMapTake(xvalue* pMap, int64 iKey)
 	if ( !__xrtValueEnsureUnique(pMap) ) {
 		return NULL;
 	}
-	if ( !xrtIntMapTakePtr(
-		&((xvalueintmapbacking*)pMap->Data.Backing)->Items,
-		iKey,
-		(ptr*)&pItem
-	) ) {
+	pItems = &((xvalueintmapbacking*)pMap->Data.Backing)->Items;
+	if ( !__xrtIntMapCanMutate(pItems) ) {
 		return NULL;
 	}
-	return pItem;
+	if ( pItems->ValueSize != sizeof(ptr) ) {
+		__xrtErrorSetInvalidState();
+		return NULL;
+	}
+	return (xvalue*)__xrtAVLTreeTakeStoredPtr(&pItems->Tree, &iKey, pItems->ValueOffset);
 }
 
 XRT_API xvalue* xrtValueIntMapTake(xvalue* pMap, int64 iKey)
