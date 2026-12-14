@@ -8,6 +8,21 @@
 
 #define XWORK_MCP_PROTOCOL_LEGACY "2025-11-25"
 #define XWORK_MCP_PROTOCOL_MODERN "2026-07-28"
+#define XWORK_MCP_PROTOCOL_AUTO "auto"
+
+/* Only these revisions share the session-oriented request codec. Never
+ * interpret a new protocol as legacy by comparing date strings. */
+static const char *xwork__mcp_legacy_revision(const char *version)
+{
+    static const char *const revisions[] = {
+        XWORK_MCP_PROTOCOL_LEGACY, "2025-06-18", "2025-03-26", "2024-11-05"
+    };
+    for (size_t i = 0; version && i < sizeof(revisions) / sizeof(*revisions); ++i)
+        if (strcmp(version, revisions[i]) == 0)
+            return revisions[i];
+    return NULL;
+}
+
 #define XWORK_MCP_TIMEOUT_DEFAULT 30000u
 #define XWORK_MCP_MESSAGE_DEFAULT (4u * 1024u * 1024u)
 #define XWORK_MCP_TOOLS_DEFAULT 1024u
@@ -62,7 +77,9 @@ struct xwork_mcp_client
     size_t iArgumentCount;
     char *sWorkingDirectory;
     char *sRequestedProtocolVersion;
-    char *sNegotiatedProtocolVersion;
+    const char *sWireVersion;
+    const char *sNegotiatedProtocolVersion;
+    bool bLegacyAnswer;
     char *sToolSource;
     char *sRegistrySource;
     xprocessenv *pEnvironment;
@@ -1120,8 +1137,8 @@ static xhttpresult *xwork__mcp_http_do_authorized(xwork_mcp_client *pClient,
     if (!xrtHttpRequestSetHeader(pRequest, XRT_STR_LITERAL("Accept"),
                                  XRT_STR_LITERAL("application/json, text/event-stream")) ||
         !xrtHttpRequestSetHeader(pRequest, XRT_STR_LITERAL("MCP-Protocol-Version"),
-                                 (xstrview){pClient->sRequestedProtocolVersion,
-                                            strlen(pClient->sRequestedProtocolVersion)}))
+                                 (xstrview){pClient->sWireVersion,
+                                            strlen(pClient->sWireVersion)}))
         goto failed;
     if (sRpcMethod && !xrtHttpRequestSetHeader(pRequest, XRT_STR_LITERAL("Mcp-Method"),
                                                (xstrview){sRpcMethod, strlen(sRpcMethod)}))
@@ -1706,6 +1723,15 @@ static char *xwork__mcp_http_request_message(xwork_mcp_client *pClient, const ch
         if (iStatus != 200u)
         {
             pContentType = xrtHttpResponseHeader(pResponse, XRT_STR_LITERAL("Content-Type"));
+            if (!strcmp(sMethod, "server/discover") &&
+                (iStatus == 400u || iStatus == 404u || iStatus == 405u))
+            {
+                xvalue *Reply = tBody.Size ? xrtJsonParse((xstrview){(const char *)tBody.Data, tBody.Size}) : NULL;
+                int64 Code = 0;
+                xrtValueGetInt(xwork__json_get(xwork__json_get(Reply, "error"), "code"), &Code);
+                pClient->bLegacyAnswer = !Code || Code == -32601 || Code == -32600 || Code == -32602;
+                xrtValueRelease(Reply);
+            }
             pClient->bHttpHeaderMismatch =
                 iStatus == 400u && pClient->bModernProtocol && pContentType && tBody.Size &&
                 xwork__mcp_view_case_prefix(pContentType->Value, "application/json") &&
@@ -2039,7 +2065,7 @@ static bool xwork__mcp_append_request_params(xwork_mcp_client *pClient, xwork_bu
         return false;
     if (!xwork__buf_append_cstr(pWire,
                                 "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":") ||
-        !xwork__json_string(pWire, pClient->sRequestedProtocolVersion) ||
+        !xwork__json_string(pWire, pClient->sWireVersion) ||
         !xwork__buf_append_cstr(
             pWire, ",\"io.modelcontextprotocol/"
                    "clientInfo\":{\"name\":\"xwork\",\"version\":\"" XWORK_VERSION_TEXT "\"},"
@@ -2250,6 +2276,8 @@ static xvalue *xwork__mcp_request(xwork_mcp_client *pClient, const char *sMethod
             const char *sRemoteMessage = xwork__json_text(tError, "message");
             xvalue *tCode = xwork__json_get(tError, "code");
             int64 iCode = 0;
+            if (!strcmp(sMethod, "server/discover") && tCode && xrtValueGetInt(tCode, &iCode))
+                pClient->bLegacyAnswer = iCode == -32601 || iCode == -32600 || iCode == -32602;
             pClient->bHttpHeaderMismatch =
                 pClient->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP &&
                 pClient->bModernProtocol && xrtValueType(tError) == XVALUE_OBJECT &&
@@ -2277,6 +2305,9 @@ static xvalue *xwork__mcp_request(xwork_mcp_client *pClient, const char *sMethod
         {
             xvalue *tResult = xwork__json_get(tRoot, "result");
             const char *sResultType = xwork__json_text(tResult, "resultType");
+            if (!sResultType && !strcmp(sMethod, "server/discover") && tResult &&
+                xrtValueType(tResult) == XVALUE_OBJECT && !xwork__json_get(tResult, "supportedVersions"))
+                pClient->bLegacyAnswer = true;
             if (!tResult || xrtValueType(tResult) != XVALUE_OBJECT || !sResultType ||
                 strcmp(sResultType, "complete") != 0)
             {
@@ -2776,8 +2807,9 @@ xwork_mcp_client *xworkMcpClientCreate(const xwork_mcp_stdio_config *pConfig, xw
     pClient->iMaxTools = pConfig->iMaxTools ? pConfig->iMaxTools : XWORK_MCP_TOOLS_DEFAULT;
     pClient->uDefaultToolEffects = pConfig->uDefaultToolEffects;
     pClient->bTrustReadOnlyAnnotations = pConfig->bTrustReadOnlyAnnotations;
-    pClient->bModernProtocol =
-        strcmp(pClient->sRequestedProtocolVersion, XWORK_MCP_PROTOCOL_MODERN) == 0;
+    pClient->sWireVersion = pClient->sRequestedProtocolVersion;
+    pClient->bModernProtocol = pClient->sWireVersion &&
+        strcmp(pClient->sWireVersion, XWORK_MCP_PROTOCOL_MODERN) == 0;
     pClient->bInheritEnvironment = true;
     pClient->iEnabled = 1;
     pClient->pCancel = pConfig->pCancel;
@@ -2870,12 +2902,27 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
     {
         goto cleanup;
     }
+    const bool Automatic = !strcmp(pClient->sRequestedProtocolVersion, XWORK_MCP_PROTOCOL_AUTO);
+    pClient->sWireVersion = Automatic ? XWORK_MCP_PROTOCOL_MODERN : pClient->sRequestedProtocolVersion;
+    pClient->bModernProtocol = !strcmp(pClient->sWireVersion, XWORK_MCP_PROTOCOL_MODERN);
+    pClient->bLegacyAnswer = false;
     if (pClient->bModernProtocol)
     {
         uint32_t i;
         bool bSupported = false;
         tRoot = xwork__mcp_request(pClient, "server/discover", "{}", pCancel, uDeadline,
                                    pClient->uStartupTimeoutMs, false, pError);
+        /* Only discovery can select another codec. A tool call, 401, timeout
+         * or busy response never initiates a version retry. */
+        if (!tRoot && Automatic && pClient->bLegacyAnswer)
+        {
+            free(pClient->sHttpSessionId);
+            pClient->sHttpSessionId = NULL;
+            pClient->sWireVersion = XWORK_MCP_PROTOCOL_LEGACY;
+            pClient->bModernProtocol = false;
+            xworkErrorInit(pError);
+            goto legacy_initialize;
+        }
         if (!tRoot)
             goto cleanup;
         tResult = xwork__json_get(tRoot, "result");
@@ -2907,8 +2954,8 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
             xvalue *tVersion = xrtValueArrayGet(tSupportedVersions, i);
             xstrview tText = {0};
             if (tVersion && xrtValueGetString(tVersion, &tText) && tText.Data &&
-                strlen(pClient->sRequestedProtocolVersion) == tText.Size &&
-                memcmp(tText.Data, pClient->sRequestedProtocolVersion, tText.Size) == 0)
+                strlen(pClient->sWireVersion) == tText.Size &&
+                memcmp(tText.Data, pClient->sWireVersion, tText.Size) == 0)
             {
                 bSupported = true;
                 break;
@@ -2920,12 +2967,13 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
                              "modern MCP server does not support the configured revision");
             goto cleanup;
         }
-        sProtocol = pClient->sRequestedProtocolVersion;
+        sProtocol = pClient->sWireVersion;
     }
     else
     {
+legacy_initialize:
         if (!xwork__buf_append_cstr(&tParams, "{\"protocolVersion\":") ||
-            !xwork__json_string(&tParams, pClient->sRequestedProtocolVersion) ||
+            !xwork__json_string(&tParams, pClient->sWireVersion) ||
             !xwork__buf_append_cstr(
                 &tParams,
                 ",\"capabilities\":{\"roots\":{},\"elicitation\":{\"form\":{}}},\"clientInfo\":{"
@@ -2950,19 +2998,16 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
                              "MCP initialize response lacks protocolVersion or tools capability");
             goto cleanup;
         }
-        if (strcmp(sProtocol, pClient->sRequestedProtocolVersion) != 0)
+        sProtocol = xwork__mcp_legacy_revision(sProtocol);
+        if (!sProtocol)
         {
             xwork__set_error(pError, XWORK_ERROR_TOOL,
                              "MCP server selected an unsupported protocol version");
             goto cleanup;
         }
     }
-    if (!xwork__replace(&pClient->sNegotiatedProtocolVersion, sProtocol))
-    {
-        xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
-                         "failed to copy negotiated MCP version");
-        goto cleanup;
-    }
+    pClient->sWireVersion = sProtocol;
+    pClient->sNegotiatedProtocolVersion = sProtocol;
     pClient->bSupportsTools = tToolsCapability && xrtValueType(tToolsCapability) == XVALUE_OBJECT;
     pClient->bSupportsResources = xwork__json_get(tCapabilities, "resources") != NULL;
     pClient->bSupportsPrompts = xwork__json_get(tCapabilities, "prompts") != NULL;
@@ -3415,9 +3460,9 @@ bool xworkMcpClientGetInfo(const xwork_mcp_client *pClient, xwork_mcp_info *pInf
         return false;
     memset(pInfo, 0, sizeof(*pInfo));
     pInfo->sServerName = pClient->sServerName;
-    /* Runtime registrations pin one supported revision, so the immutable
-     * requested string is also the negotiated diagnostic value. */
-    pInfo->sProtocolVersion = pClient->sRequestedProtocolVersion;
+    pInfo->sProtocolVersion = pClient->sNegotiatedProtocolVersion
+                                  ? pClient->sNegotiatedProtocolVersion
+                                  : pClient->sRequestedProtocolVersion;
     pInfo->sToolSource = pClient->sToolSource;
     pInfo->iToolCount = pClient->iToolCount;
     pInfo->uRequestsCompleted = pClient->uRequestsCompleted;
@@ -3476,7 +3521,6 @@ void xworkMcpClientDestroy(xwork_mcp_client *pClient)
     free(pClient->sHttpSessionId);
     free(pClient->sWorkingDirectory);
     free(pClient->sRequestedProtocolVersion);
-    free(pClient->sNegotiatedProtocolVersion);
     free(pClient->sToolSource);
     free(pClient->sRegistrySource);
     xwork__buf_unit(&pClient->tReadBuffer);
@@ -3643,7 +3687,8 @@ static xwork_mcp_client *xwork__mcp_registered_create(xwork_runtime *pRuntime,
         !xwork__mcp_string_array_valid(pConfig->psAllowedTools, pConfig->iAllowedToolCount) ||
         !xwork__mcp_string_array_valid(pConfig->psDeniedTools, pConfig->iDeniedToolCount) ||
         !pConfig->sProtocolVersion ||
-        (strcmp(pConfig->sProtocolVersion, XWORK_MCP_PROTOCOL_LEGACY) != 0 &&
+        (!xwork__mcp_legacy_revision(pConfig->sProtocolVersion) &&
+         strcmp(pConfig->sProtocolVersion, XWORK_MCP_PROTOCOL_AUTO) != 0 &&
          strcmp(pConfig->sProtocolVersion, XWORK_MCP_PROTOCOL_MODERN) != 0) ||
         !xwork__mcp_effect_valid(pConfig->uDefaultToolEffects) || pConfig->iMaxTools > 4096u ||
         (sRegistrySource && (!sRegistrySource[0] || strlen(sRegistrySource) > 128u)))
@@ -4197,7 +4242,9 @@ bool xworkRuntimeMcpServerGetInfo(xwork_runtime *pRuntime, const char *sServerId
     pInfo->sSummary = pClient->sSummary;
     /* Exact negotiation is required, so the immutable configured revision is
      * also the negotiated revision and remains stable for the runtime lifetime. */
-    pInfo->sProtocolVersion = pClient->sRequestedProtocolVersion;
+    pInfo->sProtocolVersion = pClient->sNegotiatedProtocolVersion
+                                  ? pClient->sNegotiatedProtocolVersion
+                                  : pClient->sRequestedProtocolVersion;
     pInfo->sToolSource = pClient->sToolSource;
     pInfo->eState = xwork__atomic_load(&pClient->iEnabled) == 0 ? XWORK_MCP_SERVER_DISABLED
                     : pClient->bFailed                          ? XWORK_MCP_SERVER_FAILED
