@@ -1,5 +1,6 @@
 #include <xrt/detail/wait.h>
 #include "../fixtures/tls_server.h"
+#include "../network/engine_test.h"
 
 #if !defined(XRT_IMPLEMENTATION)
 	#include "../../src/internal/xrt_tls_stream.h"
@@ -1933,7 +1934,7 @@ int main(void)
 	xrtTlsStreamDestroy(Test.Client.Stream);
 	xrtTlsStreamDestroy(Test.Server.Stream);
 	xrtNetListenerDestroy(pListener);
-	testRequire(xrtNetEngineDestroy(pEngine),
+	testRequire(testNetEngineDestroy(pEngine),
 		"TLS Stream Future engine destroy failed");
 	{
 		xfuture* pLateEnd;

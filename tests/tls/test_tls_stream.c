@@ -1,4 +1,5 @@
 #include "../fixtures/tls_server.h"
+#include "../network/engine_test.h"
 
 #if defined(TEST_TLS_STREAM_CLIENT_ATTACH)
 	#include "../../src/internal/xrt_tcp.h"
@@ -992,7 +993,7 @@ int main(void)
 	xrtTlsStreamDestroy(Test.Client.Stream);
 	xrtTlsStreamDestroy(Test.Server.Stream);
 	xrtNetListenerDestroy(pListener);
-	testRequire(xrtNetEngineDestroy(pEngine),
+	testRequire(testNetEngineDestroy(pEngine),
 		"TLS stream engine destroy failed");
 	xrtTlsVerifierRelease(pVerifier);
 	xrtTlsIdentityRelease(pIdentity);
