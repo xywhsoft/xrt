@@ -588,7 +588,8 @@ static char* xwork__physical_path(const char* sPath)
     return sReal;
 }
 
-char *xwork__resolve_path(const xwork_agent *pAgent, const char *sPath, xwork_error *pError)
+static char *xwork__resolve_path_impl(const xwork_agent *pAgent, const char *sPath,
+                                      xwork_error *pError, bool bArtifact)
 {
     char *sJoined = NULL;
     char *sAbs;
@@ -693,7 +694,15 @@ char *xwork__resolve_path(const xwork_agent *pAgent, const char *sPath, xwork_er
             xwork__set_error(pError, XWORK_ERROR_POLICY, "path escapes the configured workspace");
             goto failure;
         }
-        xrtFree(sAbs); sAbs = sResolved; sResolved = NULL;
+        /* Check containment against the physical path, but keep the original
+         * components for the artifact directory's no-link walk. */
+        if (bArtifact) {
+            xrtFree(sResolved);
+        } else {
+            xrtFree(sAbs);
+            sAbs = sResolved;
+        }
+        sResolved = NULL;
         xrtFree(sReal); sReal = NULL;
         xrtFree(sProbe); sProbe = NULL;
     }
@@ -710,6 +719,16 @@ io:
 failure:
     xrtFree(sResolved); xrtFree(sReal); xrtFree(sProbe); xrtFree(sAbs);
     return NULL;
+}
+
+char *xwork__resolve_path(const xwork_agent *pAgent, const char *sPath, xwork_error *pError)
+{
+    return xwork__resolve_path_impl(pAgent, sPath, pError, false);
+}
+
+char *xwork__resolve_artifact_path(const xwork_agent *pAgent, const char *sPath, xwork_error *pError)
+{
+    return xwork__resolve_path_impl(pAgent, sPath, pError, true);
 }
 
 char *xwork__relative_path(const xwork_agent *pAgent, const char *sPath)

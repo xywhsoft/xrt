@@ -3298,7 +3298,7 @@ static xwork_process_output *xwork__process_output_create(xwork_agent *Agent, xv
             Root = xrtRootOpenIn(Agent->pArtifactStore->pDirectory, ".");
         else
         {
-            char *Absolute = xwork__resolve_path(Agent, Agent->sArtifactDirectory, Error);
+            char *Absolute = xwork__resolve_artifact_path(Agent, Agent->sArtifactDirectory, Error);
             if (Absolute)
             {
                 Root = xwork__artifact_open_directory(Agent, Absolute, ".", Error);

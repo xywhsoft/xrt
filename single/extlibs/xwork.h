@@ -2583,6 +2583,7 @@ bool xwork__json_bool(xvalue *pObject, const char *sKey, bool bDefault, bool *pV
 uint64_t xwork__json_u64(xvalue *pObject, const char *sKey, uint64_t uDefault, bool *pValid);
 
 char *xwork__resolve_path(const xwork_agent *pAgent, const char *sPath, xwork_error *pError);
+char *xwork__resolve_artifact_path(const xwork_agent *pAgent, const char *sPath, xwork_error *pError);
 char *xwork__read_recover_path(xwork_agent *pAgent, const char *sPath);
 const char *xwork__file_root_for_path(const xwork_agent *pAgent, const char *sPath);
 char *xwork__relative_path(const xwork_agent *pAgent, const char *sPath);
@@ -3404,7 +3405,8 @@ static char* xwork__physical_path(const char* sPath)
     return sReal;
 }
 
-char *xwork__resolve_path(const xwork_agent *pAgent, const char *sPath, xwork_error *pError)
+static char *xwork__resolve_path_impl(const xwork_agent *pAgent, const char *sPath,
+                                      xwork_error *pError, bool bArtifact)
 {
     char *sJoined = NULL;
     char *sAbs;
@@ -3509,7 +3511,15 @@ char *xwork__resolve_path(const xwork_agent *pAgent, const char *sPath, xwork_er
             xwork__set_error(pError, XWORK_ERROR_POLICY, "path escapes the configured workspace");
             goto failure;
         }
-        xrtFree(sAbs); sAbs = sResolved; sResolved = NULL;
+        /* Check containment against the physical path, but keep the original
+         * components for the artifact directory's no-link walk. */
+        if (bArtifact) {
+            xrtFree(sResolved);
+        } else {
+            xrtFree(sAbs);
+            sAbs = sResolved;
+        }
+        sResolved = NULL;
         xrtFree(sReal); sReal = NULL;
         xrtFree(sProbe); sProbe = NULL;
     }
@@ -3526,6 +3536,16 @@ io:
 failure:
     xrtFree(sResolved); xrtFree(sReal); xrtFree(sProbe); xrtFree(sAbs);
     return NULL;
+}
+
+char *xwork__resolve_path(const xwork_agent *pAgent, const char *sPath, xwork_error *pError)
+{
+    return xwork__resolve_path_impl(pAgent, sPath, pError, false);
+}
+
+char *xwork__resolve_artifact_path(const xwork_agent *pAgent, const char *sPath, xwork_error *pError)
+{
+    return xwork__resolve_path_impl(pAgent, sPath, pError, true);
 }
 
 char *xwork__relative_path(const xwork_agent *pAgent, const char *sPath)
@@ -10435,7 +10455,7 @@ static xwork_process_output *xwork__process_output_create(xwork_agent *Agent, xv
             Root = xrtRootOpenIn(Agent->pArtifactStore->pDirectory, ".");
         else
         {
-            char *Absolute = xwork__resolve_path(Agent, Agent->sArtifactDirectory, Error);
+            char *Absolute = xwork__resolve_artifact_path(Agent, Agent->sArtifactDirectory, Error);
             if (Absolute)
             {
                 Root = xwork__artifact_open_directory(Agent, Absolute, ".", Error);
@@ -26462,7 +26482,7 @@ bool xwork__runtime_write_artifact(xwork_agent *pAgent, const char *sSource, con
     if (!sRunRelative)
         goto oom;
     sRunAbsolute = pAgent->pArtifactStore ? xwork__strdup(sRunRelative)
-                                          : xwork__resolve_path(pAgent, sRunRelative, pError);
+                                          : xwork__resolve_artifact_path(pAgent, sRunRelative, pError);
     if (!sRunAbsolute)
     {
         if (pAgent->pArtifactStore)

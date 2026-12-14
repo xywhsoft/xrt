@@ -486,7 +486,7 @@ bool xwork__runtime_write_artifact(xwork_agent *pAgent, const char *sSource, con
     if (!sRunRelative)
         goto oom;
     sRunAbsolute = pAgent->pArtifactStore ? xwork__strdup(sRunRelative)
-                                          : xwork__resolve_path(pAgent, sRunRelative, pError);
+                                          : xwork__resolve_artifact_path(pAgent, sRunRelative, pError);
     if (!sRunAbsolute)
     {
         if (pAgent->pArtifactStore)
