@@ -7200,18 +7200,214 @@ uint32 xrtValueScalarDomainV1(const xvalue* pValue);
 
 [同模块资源的基础组合示例](../../examples/value/basic/main.c)。本接口的策略身份、回调及生命周期限制见上述契约。
 
-## Scoped read views
+## 容器只读视图
 
-`xrtValueViewBeginV1(value, &view)` borrows a wire Array or Object into zeroed
-`xvalueviewv1` stack storage. `xrtValueViewCountV1`, `xrtValueViewAtV1`, and
-`xrtValueViewFindV1` observe original slots and byte-span keys. Call
-`xrtValueViewEndV1` before releasing the actual owner. No scope operation
-allocates, clones, copies elements, or increments reference counts. The receiver
-is guarded against reentrant mutation and retirement. Other shells retain COW
-semantics. Serialize same-receiver access; never copy, suspend, transfer threads,
-or retain a view/borrow after End. Open a separate scope for a container child
-before code that can mutate that child. This adds no fields to xvalue/backings.
+`XRT_MODULE_VALUE_CONTAINER` 提供两种遍历方式。需要独立快照时用
+`xrtValueIterBegin`。持有原对象且能保证同步访问时，可在只读视图内按键查找或顺序遍历，
+省去元素复制和额外的引用计数操作。成功路径无需为视图分配堆存储。
 
-Post-commit field assignment during an Object finalizer uses the finalizer's
-existing last-live receiver borrow. It still rejects retaining or resurrecting
-the receiver, and retires replaced fields outside the mutation scope.
+### `xvalueviewv1`
+
+用 `xvalueviewv1 View = {0}` 初始化。调用方持有原 Array 或 Object，串行访问同一对象。
+从 Begin 成功到 End 之间，原对象处于忙状态。通过视图读取，期间不要对该对象调用
+修改、保留、克隆或释放操作。其他独立持有的别名仍按写时复制规则处理。
+如需调用可能改动子容器的代码，先为该子容器单独打开视图。
+
+保持视图地址固定，禁止复制、挂起或跨线程传递。键、文本和子值的借用最迟在 End 时结束。
+`XRT_VALUE_VIEW_V1_DEFINED` 用于防止重复声明。选择功能时使用模块宏。
+
+### `xvalueviewobjectiterv1`
+
+对象视图中的顺序迭代器，按插入顺序访问成员。迭代器不拥有数据，无需单独结束。
+保持迭代器和视图的地址不变。重新打开视图后必须重新开始迭代。
+
+### `xrtValueViewBeginV1`
+
+```c
+bool xrtValueViewBeginV1(const xvalue* pValue, xvalueviewv1* pView);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束与说明 |
+|---|---|---|
+| `pValue` | 输入 | 调用方持有的 Array 或 Object |
+| `pView` | 输入/输出 | 全零且独立的视图存储 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `true` | 已打开，必须配对调用 End |
+| `false` | 未打开新视图 |
+
+#### 错误
+
+空指针或非零视图报 `XERR_ARGUMENT`，类型不符报 `XERR_TYPE`，对象忙或生命周期状态无效报 `XERR_STATE`。
+
+#### 范例
+
+[打开原对象的只读视图](../../examples/value/containers/main.c)。
+
+### `xrtValueViewEndV1`
+
+```c
+bool xrtValueViewEndV1(xvalueviewv1* pView);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束与说明 |
+|---|---|---|
+| `pView` | 输入/输出 | 原地址上的活动视图或已清空的存储 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `true` | 解除忙状态并清空视图，重复结束已清空的视图也成功 |
+| `false` | 不能通过该视图结束借用 |
+
+#### 错误
+
+空指针、复制品或状态失效报 `XERR_STATE`。
+
+#### 范例
+
+[在所有退出路径上结束视图](../../examples/value/containers/main.c)。
+
+### `xrtValueViewCountV1`
+
+```c
+size_t xrtValueViewCountV1(const xvalueviewv1* pView);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束与说明 |
+|---|---|---|
+| `pView` | 输入 | 活动视图 |
+
+#### 返回值
+
+返回打开视图时的元素数量。空容器和错误都返回 `0`。
+
+#### 错误
+
+视图无效报 `XERR_STATE`。
+
+#### 范例
+
+[核对成员数量](../../examples/value/containers/main.c)。
+
+### `xrtValueViewAtV1`
+
+```c
+const xvalue* xrtValueViewAtV1(const xvalueviewv1* pView, size_t iIndex, xstrview* pKey);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束与说明 |
+|---|---|---|
+| `pView` | 输入 | 活动视图 |
+| `iIndex` | 输入 | 从零开始，小于视图元素数量 |
+| `pKey` | 输出 | 可空。成功时 Object 写出借用键，Array 写出空视图 |
+
+#### 返回值
+
+成功返回借用的元素，失败返回 `NULL`。数组按下标读取为 O(1)。对象按插入顺序从较近的一端查找，完整遍历请用顺序迭代器。
+
+#### 错误
+
+视图无效报 `XERR_STATE`，下标越界报 `XERR_RANGE`。
+
+#### 范例
+
+[读取首个成员](../../examples/value/containers/main.c)。
+
+### `xrtValueViewFindV1`
+
+```c
+const xvalue* xrtValueViewFindV1(const xvalueviewv1* pView, xstrview Key);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束与说明 |
+|---|---|---|
+| `pView` | 输入 | 活动的 Object 视图 |
+| `Key` | 输入 | 按字节精确匹配，支持内嵌零 |
+
+#### 返回值
+
+命中返回借用值。缺键返回 `NULL` 且不设置新错误。值为 `xrtValueNull()` 的成员仍视为命中。
+
+#### 错误
+
+失败返回 `NULL`。视图无效报 `XERR_STATE`，类型不符报 `XERR_TYPE`，非零长度配空键指针报 `XERR_ARGUMENT`。
+
+#### 范例
+
+[按键读取状态码](../../examples/value/containers/main.c)。
+
+### `xrtValueViewObjectIterBeginV1`
+
+```c
+bool xrtValueViewObjectIterBeginV1(const xvalueviewv1* pView,
+	xvalueviewobjectiterv1* pIterator);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束与说明 |
+|---|---|---|
+| `pView` | 输入 | 活动的 Object 视图 |
+| `pIterator` | 输出 | 非空，调用方提供独立存储 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `true` | 已定位到首项之前，空对象也成功 |
+| `false` | 迭代器不可用 |
+
+#### 错误
+
+迭代器指针为空报 `XERR_ARGUMENT`，视图失效报 `XERR_STATE`，类型不符报 `XERR_TYPE`。
+
+#### 范例
+
+[初始化顺序迭代器](../../examples/value/containers/main.c)。
+
+### `xrtValueViewObjectIterNextV1`
+
+```c
+xvalueiterresult xrtValueViewObjectIterNextV1(xvalueviewobjectiterv1* pIterator,
+	const xvalue** pValue, xstrview* pKey);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束与说明 |
+|---|---|---|
+| `pIterator` | 输入/输出 | 绑定活动视图的原迭代器 |
+| `pValue` | 输出 | 非空，接收借用值 |
+| `pKey` | 输出 | 可空，接收借用键 |
+
+#### 返回值
+
+`XVALUE_ITER_ITEM` 表示取得一项。到达末尾后持续返回 `XVALUE_ITER_END`。失败返回 `XVALUE_ITER_ERROR`。结束或失败时清空提供的输出槽。
+
+#### 错误
+
+未提供值输出槽报 `XERR_ARGUMENT`。迭代器或视图失效报 `XERR_STATE`。
+
+#### 范例
+
+[区分正常结束和迭代失败](../../examples/value/containers/main.c)。
+
+## 终结回调中的字段赋值
+
+Object 终结回调在提交后更新字段时，沿用终结器已有的最后一次有效借用。
+此时仍禁止保留或复活接收对象，被替换的字段在修改范围之外释放。

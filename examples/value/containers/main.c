@@ -10,6 +10,7 @@
  *   xrtValueArrayResolve        负索引解析为 0 基下标（-1 = 末元素）
  *   xrtValueArraySetNew         按下标替换元素（接管新值）
  *   xrtValueIterBegin/Next/End  对象快照迭代（键 + 借用值）
+ *   xrtValueViewBeginV1         在同步只读范围内按键查找和顺序遍历
  * 模块宏：XRT_MODULE_VALUE_CONTAINER
  * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value_container
  * 预期输出（对象按插入序）：
@@ -26,6 +27,35 @@
 
 
 
+
+/* 视图借用原对象。即使校验失败，也先结束视图再把控制权交回持有者。 */
+static bool exampleReadResponse(const xvalue* pResponse)
+{
+	xvalueviewv1 View = {0};
+	xvalueviewobjectiterv1 Iterator;
+	xvalueiterresult Result;
+	const xvalue* pItem;
+	const xvalue* pCode;
+	size_t iCount = 0;
+	int64 iCode;
+	bool bValid = false;
+
+	if ( !xrtValueViewBeginV1(pResponse, &View) ) {
+		return false;
+	}
+	pCode = xrtValueViewFindV1(&View, XRT_STR_LITERAL("code"));
+	if ( !pCode || !xrtValueGetInt(pCode, &iCode) || iCode != 200 ||
+		xrtValueViewAtV1(&View, 0, NULL) != pCode ||
+		!xrtValueViewObjectIterBeginV1(&View, &Iterator) ) {
+		goto done;
+	}
+	while ( (Result = xrtValueViewObjectIterNextV1(&Iterator, &pItem, NULL)) == XVALUE_ITER_ITEM ) {
+		++iCount;
+	}
+	bValid = Result == XVALUE_ITER_END && iCount == xrtValueViewCountV1(&View);
+done:
+	return xrtValueViewEndV1(&View) && bValid;
+}
 
 /* 演示 Array、Object、负索引、嵌套 COW 和快照迭代。 */
 int main(void)
@@ -62,6 +92,9 @@ int main(void)
 		goto cleanup;
 	}
 
+	if ( !exampleReadResponse(pResponse) ) {
+		goto cleanup;
+	}
 	pCopy = xrtValueClone(pResponse);
 	if ( pCopy == NULL ) {
 		goto cleanup;
