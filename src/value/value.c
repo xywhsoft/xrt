@@ -292,8 +292,8 @@ static bool __xrtValueWideType(xvaluetype Type)
 
 static size_t __xrtValueWideTailSize(xvaluetype Type)
 {
-	return (sizeof(((xvalue*)0)->Data) < sizeof(xuint128)) && __xrtValueWideType(Type)
-		? sizeof(xuint128) : 0;
+	const size_t Tail = sizeof(((xvalue*)0)->Data) < sizeof(xuint128) ? sizeof(xuint128) : 0;
+	return __xrtValueWideType(Type) ? Tail : 0;
 }
 
 static xuint128 __xrtValueReadWide(const xvalue* pValue)
