@@ -115504,10 +115504,10 @@ static bool __xrtValueConsumeNewResult(bool bResult, xvalue* pItem)
 	return bResult;
 }
 
-/* 无论成功失败都消费临时值。 */
+/* New 的外层作用域覆盖 Take 和失败清理。内部直接调用同一容器的 Take 实现。 */
 static bool __xrtOwnershipBody_ValueArrayAppendNew(xvalue* pArray, xvalue* pItem)
 {
-	bool bResult = (pItem != NULL) && xrtValueArrayAppendTake(pArray, &pItem);
+	bool bResult = (pItem != NULL) && __xrtOwnershipBody_ValueArrayAppendTake(pArray, &pItem);
 
 	return __xrtValueConsumeNewResult(bResult, pItem);
 }
@@ -115615,7 +115615,7 @@ static bool __xrtOwnershipBody_ValueArrayInsertNew(
 )
 {
 	bool bResult = (pItem != NULL) &&
-		xrtValueArrayInsertTake(pArray, iIndex, &pItem);
+		__xrtOwnershipBody_ValueArrayInsertTake(pArray, iIndex, &pItem);
 
 	return __xrtValueConsumeNewResult(bResult, pItem);
 }
@@ -115760,7 +115760,7 @@ static bool __xrtOwnershipBody_ValueArraySetNew(
 )
 {
 	bool bResult = (pItem != NULL) &&
-		xrtValueArraySetTake(pArray, iIndex, &pItem);
+		__xrtOwnershipBody_ValueArraySetTake(pArray, iIndex, &pItem);
 
 	return __xrtValueConsumeNewResult(bResult, pItem);
 }
@@ -116099,7 +116099,7 @@ static bool __xrtOwnershipBody_ValueIntMapSetNew(
 )
 {
 	bool bResult = (pItem != NULL) &&
-		xrtValueIntMapSetTake(pMap, iKey, &pItem);
+		__xrtOwnershipBody_ValueIntMapSetTake(pMap, iKey, &pItem);
 
 	return __xrtValueConsumeNewResult(bResult, pItem);
 }
@@ -116621,7 +116621,7 @@ static bool __xrtOwnershipBody_ValueObjectSetNew(
 )
 {
 	bool bResult = (pItem != NULL) &&
-		xrtValueObjectSetTake(pObject, Key, &pItem);
+		__xrtOwnershipBody_ValueObjectSetTake(pObject, Key, &pItem);
 
 	return __xrtValueConsumeNewResult(bResult, pItem);
 }

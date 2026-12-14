@@ -267,8 +267,14 @@ static int container_mutate(ptr pData)
 		case 13: ok = xrtValueSetMerge(pWork->Target, pWork->Source); break;
 		case 14: pWork->Taken = xrtValueSetTake(pWork->Target, pWork->Query); break;
 		case 15: ok = xrtValueClear(pWork->Target); break;
+		case 16: ok = xrtValueArrayAppendNew(pWork->Target, pWork->Item); break;
+		case 17: ok = xrtValueArrayInsertNew(pWork->Target, 0, pWork->Item); break;
+		case 18: ok = xrtValueArraySetNew(pWork->Target, 0, pWork->Item); break;
+		case 19: ok = xrtValueIntMapSetNew(pWork->Target, 2, pWork->Item); break;
+		case 20: ok = xrtValueObjectSetNew(pWork->Target, XRT_STR_LITERAL("second"), pWork->Item); break;
 		default: testRequire(false, "unexpected mutation kind");
 	}
+	if (pWork->Kind >= 16) pWork->Item = NULL; /* New consumes the temporary. */
 	if (pWork->Kind == 3 || pWork->Kind == 6 || pWork->Kind == 10 || pWork->Kind == 14)
 		ok = pWork->Taken != NULL;
 	testRequire(ok && xrtGetError() == NULL, "native container mutation completes");
@@ -291,14 +297,16 @@ static xvalue* container(unsigned kind, xvalue* item, bool second)
 
 static void container_transition(unsigned kind)
 {
-	static const size_t counts[16] = {2,1,2,0,2,2,0,0,2,2,0,0,2,2,0,0};
+	static const size_t counts[] = {2,1,2,0,2,2,0,0,2,2,0,0,2,2,0,0, 2,2,1,2,2};
+	static const unsigned new_types[] = {0,0,0,2,1};
+	unsigned type = kind < 16 ? kind / 4 : new_types[kind - 16];
 	container_worker Work = {0}; testthread Thread = {0};
 	xrtownershipscope Freeze = {0}; xrtownershipresult BeforeGraph = {0}, During = {0};
 	xrtownershipref Anchor; xvalue* Alias; xmemdebugsnapshot Before, After;
 	xrtMemDebugSnapshot(&Before);
 	Work.Kind = kind; Work.Item = xrtValueInt(2); Work.Query = xrtValueInt(1);
-	Work.Target = container(kind / 4, Work.Query, false);
-	Work.Source = container(kind / 4, Work.Item, true);
+	Work.Target = container(type, Work.Query, false);
+	Work.Source = container(type, Work.Item, true);
 	Alias = xrtValueClone(Work.Target); testRequire(Alias != NULL, "native COW alias");
 	Anchor = xrtValueOwnership(Work.Target); xrtAtomic32Init(&Work.Stage, 0);
 	Thread.Proc = container_mutate; Thread.Data = &Work;
@@ -391,11 +399,11 @@ int main(void)
 	testRequire(xrtMemDebugEnable(true), "enable memory accounting");
 	admission(); no_allocation_and_inspection(); concurrent_refs(); colliding_admissions(); competing_collectors();
 	for (unsigned round = 0; round < 50; ++round) { promotion(false); promotion(true); }
-	for (unsigned round = 0; round < 5; ++round) for (unsigned kind = 0; kind < 16; ++kind) container_transition(kind);
+	for (unsigned round = 0; round < 5; ++round) for (unsigned kind = 0; kind < 21; ++kind) container_transition(kind);
 	for (unsigned round = 0; round < 25; ++round) unfinished_transition();
 	for (unsigned round = 0; round < 25; ++round) unfinished_hash();
 	testRequire(xrtGetError() == NULL, "no residual diagnostic");
 	testMemoryDebugDrain("scope tests balanced");
-	puts("Ownership scopes: 100 native weak promotions, 80 COW/container transitions, 25 in-flight field finalizers, 25 in-flight identity hashes, four threads with 80000 retain/release pairs, at least 100 stable count freezes, 65 simultaneous native admissions, four competing collectors with at least 120 exclusive freezes, nested/busy/copy/wrong-thread/end refusals, actual inspection OOM, allocation-free scope admission; not whole-graph collection");
+	puts("Ownership scopes: 100 native weak promotions, 105 COW/container transitions, 25 in-flight field finalizers, 25 in-flight identity hashes, four threads with 80000 retain/release pairs, at least 100 stable count freezes, 65 simultaneous native admissions, four competing collectors with at least 120 exclusive freezes, nested/busy/copy/wrong-thread/end refusals, actual inspection OOM, allocation-free scope admission; not whole-graph collection");
 	return 0;
 }
