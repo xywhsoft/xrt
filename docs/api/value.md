@@ -1089,6 +1089,62 @@ xvalue* xrtValueString(xstrview Text)
 ```
 
 
+### `xrtValueStringConcat`
+
+将两段字节直接复制到结果的行内存储，追加末尾零。允许内嵌零。
+
+```c
+xvalue* xrtValueStringConcat(xstrview Left, xstrview Right);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Left` | 输入 | 调用期间可读 | 前段，允许空视图 |
+| `Right` | 输入 | 调用期间可读 | 后段，允许空视图 |
+
+#### 返回值
+
+成功返回新的字符串值，用后调用 `xrtValueRelease`。失败返回 `NULL`。输入始终由调用方管理。
+
+#### 错误
+
+非零长度配空指针时报 `XERR_ARGUMENT`，长度或分配大小溢出时报 `XERR_RANGE`，分配失败时报 `XERR_MEMORY`。
+
+#### 范例
+
+[基础值示例](../../examples/value/basic/main.c) 将两段字面量拼成一个字符串值。
+
+### `xrtValueStringTakeTerminated`
+
+接管已有末尾零的 XRT 缓冲。原缓冲保持原地址，另行为值对象分配存储。
+
+```c
+xvalue* xrtValueStringTakeTerminated(str* pText, size_t iSize);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pText` | 输入/输出 | 非空，来源槽与缓冲分离 | 缓冲必须可由 `xrtFree` 释放。允许 `*pText == NULL` 且长度为零 |
+| `iSize` | 输入 | 不含末尾零的字节数 | 非空缓冲有至少 `iSize + 1` 个可读字节，最后一字节为零 |
+
+#### 返回值
+
+成功返回拥有缓冲的字符串值并清空来源槽，用后调用 `xrtValueRelease`。
+失败返回 `NULL`，来源槽和缓冲所有权不变。
+
+#### 错误
+
+来源槽无效、重叠或非零长度配空指针时报 `XERR_ARGUMENT`。
+长度溢出时报 `XERR_RANGE`，指定位置缺末尾零时报 `XERR_VALUE`，分配失败时报 `XERR_MEMORY`。
+
+#### 范例
+
+[接管含内嵌零的缓冲](../../examples/value/basic/main.c) 验证接管前后字节地址一致，并处理失败清理。
+
 ### `xrtValueStringTake`
 
 接管 XRT 字符串并清空独立来源槽；来源槽不得位于被接管内存中。

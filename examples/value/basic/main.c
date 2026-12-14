@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h>
 #include <xrt.h>
 
 /*
@@ -13,8 +14,7 @@
  *   哈希     ValueHash：与 ScalarEqual 一致——int 2 与 float 2.0 同哈希
  *   ValueTypeName  类型枚举 → 小写类型名（序列化/调试用）
  * 模块宏：XRT_MODULE_VALUE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c  *       examples/value/basic/main.c -lws2_32 -liphlpapi
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite value
  * 预期输出：
  *   xrt value API v2
  *   time type: time
@@ -28,6 +28,24 @@
 
 
 
+
+/* 已有末尾零的 XRT 缓冲可以直接交给 Value，内嵌零仍计入长度。 */
+static bool exampleValueStringTake(void)
+{
+	str sText = xrtMalloc(4u);
+	if ( sText == NULL ) {
+		return false;
+	}
+	memcpy(sText, "a\0b", 4u);
+	const char* pOriginal = sText;
+	xvalue* pValue = xrtValueStringTakeTerminated(&sText, 3u);
+	xstrview Text;
+	bool bValid = pValue && !sText && xrtValueGetString(pValue, &Text) &&
+		Text.Data == pOriginal && Text.Size == 3u && Text.Data[2] == 'b';
+	xrtFree(sText); /* 失败时仍由调用方释放，成功时 sText 已清空。 */
+	xrtValueRelease(pValue);
+	return bValid;
+}
 
 static bool exampleValueCurrency(void)
 {
@@ -68,7 +86,7 @@ int main(void)
 	xvalue* arrValues[] = {
 		xrtValueInt(2),
 		xrtValueFloat(2.0),
-		xrtValueString(XRT_STR_LITERAL("xrt")),
+		xrtValueStringConcat(XRT_STR_LITERAL("x"), XRT_STR_LITERAL("rt")),
 		xrtValueBytes((xbytesview){ arrBytes, sizeof(arrBytes) }),
 		xrtValueTime((xtime)1234567),
 		xrtValuePointer(&iMarker)
@@ -85,7 +103,7 @@ int main(void)
 	uint64 iFloatHash;
 	int iResult = 0;
 
-	if ( !exampleValueCurrency() || !exampleValueWide() ) {
+	if ( !exampleValueStringTake() || !exampleValueCurrency() || !exampleValueWide() ) {
 		iResult = 1;
 		goto cleanup;
 	}
