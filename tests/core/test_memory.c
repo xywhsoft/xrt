@@ -16,6 +16,10 @@ static ptr testAlloc(ptr pContext, size_t iSize)
 {
 	test_allocator_state* pState = (test_allocator_state*)pContext;
 
+	xallocator Current;
+	xrtGetAllocator(&Current);
+	testRequire(Current.Context == pContext && Current.Alloc == testAlloc,
+		"allocator snapshot not published before callback");
 	pState->AllocCount++;
 	return malloc(iSize);
 }
@@ -75,6 +79,8 @@ int main(void)
 		"empty memory range must not overlap"
 	);
 
+	xrtGetAllocator(&tAllocator);
+	testRequire(tAllocator.Alloc && tAllocator.Free, "default allocator unavailable");
 	memset(&tState, 0, sizeof(tState));
 	tAllocator.Context = &tState;
 	tAllocator.Alloc = testAlloc;

@@ -102,6 +102,7 @@ static size_t testHeapActiveCount(test_heap_allocator* pAllocator)
 typedef struct test_heap_thread_context {
 	int Index;
 	unsigned char* Handoff;
+	const xallocator* Allocator;
 } test_heap_thread_context;
 
 
@@ -111,6 +112,11 @@ static int testHeapThreadRun(ptr pData)
 {
 	test_heap_thread_context* pContext = (test_heap_thread_context*)pData;
 
+	/* 与首批分配交错设置同一张表，冻结前可成功，冻结后只能报告状态错误。 */
+	if ( (pContext->Index & 1) && !xrtSetAllocator(pContext->Allocator) ) {
+		if ( xrtErrorKind(xrtGetError()) != XERR_STATE ) return 6;
+		xrtClearError();
+	}
 	for ( size_t i = 0; i < TEST_HEAP_ITERATIONS; i++ ) {
 		size_t iSize = ((i * 37u) + ((size_t)pContext->Index * 17u)) % 2048u;
 		size_t iNewSize = ((i * 53u) + 1u) % 3072u;
@@ -201,6 +207,7 @@ int main(void)
 	memset(arrContext, 0, sizeof(arrContext));
 	for ( int i = 0; i < TEST_HEAP_THREAD_COUNT; i++ ) {
 		arrContext[i].Index = i;
+		arrContext[i].Allocator = &Allocator;
 		arrThread[i].Proc = testHeapThreadRun;
 		arrThread[i].Data = &arrContext[i];
 	}

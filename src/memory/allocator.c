@@ -36,7 +36,7 @@ static xallocator __xrtAllocator = {
 	__xrtSystemRealloc,
 	__xrtSystemFree
 };
-static bool __xrtAllocatorLocked = false;
+static volatile int32 __xrtAllocatorLocked;
 #if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
 static xrt_spinlock __xrtAllocatorLock = { PTHREAD_MUTEX_INITIALIZER };
 #else
@@ -69,6 +69,29 @@ XRT_API bool xrtSetAllocator(const xallocator* pAllocator)
 
 
 
+/* 首次申请前与 Set 串行，发布后表及上下文指针不再改变。回调始终在锁外。 */
+static inline xallocator __xrtAllocatorSnapshot(bool bFreeze)
+{
+	xallocator Allocator;
+
+	#if !defined(__TINYC__) || defined(_WIN32) || defined(_WIN64)
+		if ( __xrtMemoryLoad(&__xrtAllocatorLocked) ) return __xrtAllocator;
+	#endif
+	__xrtSpinLock(&__xrtAllocatorLock);
+	if ( bFreeze ) {
+		#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+			__xrtAllocatorLocked = 1;
+		#else
+			__xrtMemoryPublish(&__xrtAllocatorLocked, 1);
+		#endif
+	}
+	Allocator = __xrtAllocator;
+	__xrtSpinUnlock(&__xrtAllocatorLock);
+	return Allocator;
+}
+
+
+
 /* 复制当前进程级底层分配器。 */
 XRT_API void xrtGetAllocator(xallocator* pAllocator)
 {
@@ -77,9 +100,7 @@ XRT_API void xrtGetAllocator(xallocator* pAllocator)
 		return;
 	}
 
-	__xrtSpinLock(&__xrtAllocatorLock);
-	*pAllocator = __xrtAllocator;
-	__xrtSpinUnlock(&__xrtAllocatorLock);
+	*pAllocator = __xrtAllocatorSnapshot(false);
 }
 
 
@@ -90,10 +111,7 @@ ptr __xrtBackingAlloc(size_t iSize)
 	xallocator Allocator;
 	ptr pMemory;
 
-	__xrtSpinLock(&__xrtAllocatorLock);
-	__xrtAllocatorLocked = true;
-	Allocator = __xrtAllocator;
-	__xrtSpinUnlock(&__xrtAllocatorLock);
+	Allocator = __xrtAllocatorSnapshot(true);
 	pMemory = Allocator.Alloc(Allocator.Context, iSize);
 	__xrtMemStatsRecord(XRT_MEM_STATS_OP_BACKING_ALLOC, iSize);
 	return pMemory;
@@ -107,10 +125,7 @@ ptr __xrtBackingRealloc(ptr pMemory, size_t iSize)
 	xallocator Allocator;
 	ptr pResult;
 
-	__xrtSpinLock(&__xrtAllocatorLock);
-	__xrtAllocatorLocked = true;
-	Allocator = __xrtAllocator;
-	__xrtSpinUnlock(&__xrtAllocatorLock);
+	Allocator = __xrtAllocatorSnapshot(true);
 	pResult = Allocator.Realloc(Allocator.Context, pMemory, iSize);
 	__xrtMemStatsRecord(XRT_MEM_STATS_OP_BACKING_REALLOC, iSize);
 	return pResult;
@@ -124,9 +139,7 @@ void __xrtBackingFree(ptr pMemory)
 	xallocator Allocator;
 
 	if ( pMemory != NULL ) {
-		__xrtSpinLock(&__xrtAllocatorLock);
-		Allocator = __xrtAllocator;
-		__xrtSpinUnlock(&__xrtAllocatorLock);
+		Allocator = __xrtAllocatorSnapshot(false);
 		Allocator.Free(Allocator.Context, pMemory);
 		__xrtMemStatsRecord(XRT_MEM_STATS_OP_BACKING_FREE, 0);
 	}
