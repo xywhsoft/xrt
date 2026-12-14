@@ -1405,7 +1405,8 @@ jobs:
   windows:
     name: Windows
     runs-on: windows-latest
-    timeout-minutes: 60
+    # Full GCC tests, examples, both package kinds and trim probes run serially.
+    timeout-minutes: 120
     defaults:
       run:
         shell: msys2 {0}
