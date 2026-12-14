@@ -784,6 +784,7 @@
 				"examples/error/tour/main.c"
 			],
 			"benchmarks": [
+				"dev/bench/bench_heap_transfer.c",
 				"dev/bench/bench_memglobal_small.c"
 			],
 			"docs": [
@@ -13852,6 +13853,7 @@
 				"examples/value/iter_weak/main.c"
 			],
 			"benchmarks": [
+				"dev/bench/bench_core_paths.c",
 				"dev/bench/bench_container_churn.c",
 				"dev/bench/value_container/bench_value_container.c",
 				"dev/bench/value_container/README.md",

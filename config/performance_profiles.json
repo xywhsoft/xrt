@@ -1109,6 +1109,42 @@
 			]
 		},
 		{
+			"name": "core_paths",
+			"system": "foundation",
+			"description": "IntMap 建表与共享副本首次写入、内存 JSON、跨线程释放和统计快照",
+			"benchmarks": [
+				{
+					"name": "core_paths",
+					"source": "dev/bench/bench_core_paths.c",
+					"suite": "time,json_read,json_write",
+					"args": [],
+					"smoke_args": ["smoke"],
+					"facts": ["intmap_count", "json_bytes"],
+					"metrics": {
+						"intmap_build": {"direction": "lower", "unit": "us"},
+						"intmap_first_write": {"direction": "lower", "unit": "us"},
+						"intmap_take": {"direction": "lower", "unit": "us"},
+						"json_read": {"direction": "lower", "unit": "us"},
+						"json_write": {"direction": "lower", "unit": "us"}
+					}
+				},
+				{
+					"name": "heap_transfer",
+					"source": "dev/bench/bench_heap_transfer.c",
+					"suite": "thread,atomic,time,memory_stats",
+					"args": [],
+					"smoke_args": ["smoke"],
+					"facts": ["loops"],
+					"observations": ["p99_same", "p99_mixed"],
+					"metrics": {
+						"handoff": {"direction": "higher", "unit": "pairs/s"},
+						"stats_same": {"direction": "higher", "unit": "pairs/s"},
+						"stats_mixed": {"direction": "higher", "unit": "pairs/s"}
+					}
+				}
+			]
+		},
+		{
 			"name": "core_memory",
 			"system": "foundation",
 			"description": "堆分配、Value 所有权移交和对象池批量裁剪",
