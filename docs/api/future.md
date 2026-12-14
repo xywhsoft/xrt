@@ -997,7 +997,7 @@ bool xrtPromiseResolve(xpromise* pPromise, ptr pValue);
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pPromise` | 输入 | 非空、待定 | 目标 Promise |
-| `pValue` | 输入 | 借用 | 成功值 |
+| `pValue` | 输入 | 借用，允许 `NULL` | 成功值，调用方保证其有效期 |
 
 #### 返回值
 
@@ -1210,7 +1210,9 @@ bool xrtFutureResult(const xfuture* pFuture, xfutureresult* pResult);
 
 ### `xrtFutureValue`
 
-返回成功值；非成功终态会把对应错误设置到当前执行上下文。
+返回借用的成功值。成功时保留当前执行上下文已有的错误，因此即使当前有错误，
+也不能据此把空值判为失败。允许空载荷时先调用 `xrtFutureResult`，
+再检查快照的 `State`。使用借用结果期间必须持有 Future 引用。
 
 ```c
 ptr xrtFutureValue(const xfuture* pFuture);
@@ -1227,10 +1229,13 @@ ptr xrtFutureValue(const xfuture* pFuture);
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | 非空 | 成功值（借用，由 Future 引用保护） | — |
-| `NULL` | 非成功终态或参数非法 | 对应错误已设置 |
+| `NULL` | 成功且没有载荷（`XFUTURE_RESOLVED`） | 当前错误保持不变 |
+| `NULL` | 仍待定、失败、取消、关闭或参数非法 | 对应错误已设置 |
 
 #### 错误
 
+- `XERR_ARGUMENT` — Future 指针为空
+- `XERR_AGAIN` — Future 仍待定
 - 失败终态 — 结构化错误设置到当前执行上下文
 - 取消/关闭 — `XERR_CANCELLED` / `XERR_CLOSED` 设置
 
@@ -1239,7 +1244,9 @@ ptr xrtFutureValue(const xfuture* pFuture);
 [concurrency/future · 基础](../../examples/concurrency/future/main.c) · 观察
 
 ```c
-	printf("future value: %d\n", *(int*)xrtFutureValue(pFuture));
+	if ( !xrtFutureResult(pFuture, &Result) || Result.State != XFUTURE_RESOLVED ) {
+		goto cleanup;
+	}
 ```
 
 
@@ -4943,17 +4950,15 @@ READY / detach 所有权、重复输入、取消/空集合、原生别名及分�
 ## 示例
 
 ```c
-xfuture* pFuture;
+xfuture* pFuture = NULL;
 xpromise* pPromise = xrtPromiseCreate(&pFuture, NULL);
-int iValue = 42;
+xfutureresult Result;
 
-if ( (pPromise == NULL) || !xrtPromiseResolve(pPromise, &iValue) ) {
-	return false;
+if ( pPromise && xrtPromiseResolve(pPromise, NULL) &&
+     xrtFutureResult(pFuture, &Result) && Result.State == XFUTURE_RESOLVED ) {
+	/* 空载荷是这个操作约定的成功结果。 */
+	printf("completed without a value: %d\n", Result.Value == NULL);
 }
-if ( xrtFutureWait(pFuture) != XWAIT_OK ) {
-	return false;
-}
-printf("%d\n", *(int*)xrtFutureValue(pFuture));
 xrtPromiseDestroy(pPromise);
 xrtFutureDestroy(pFuture);
 ```

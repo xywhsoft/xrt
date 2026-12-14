@@ -271,6 +271,19 @@ int main(void)
 	xrtFutureDestroy(pFuture);
 	xrtCancelDestroy(pToken);
 
+	/* 成功空值与失败均返回 NULL。快照给出终态，成功读取不清除旧错误。 */
+	pPromise = xrtPromiseCreate(&pFuture, NULL);
+	testRequire(pPromise && xrtPromiseResolve(pPromise, NULL), "null resolve failed");
+	xrtPromiseDestroy(pPromise);
+	xrtClearError();
+	testRequire(!xrtFutureValue(pFuture) && !xrtGetError(), "null result raised an error");
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(!xrtFutureValue(pFuture) && xrtFutureResult(pFuture, &tResult) &&
+		tResult.State == XFUTURE_RESOLVED && !tResult.Value && !tResult.Error &&
+		xrtErrorKind(xrtGetError()) == XERR_AGAIN, "null result lost state or ambient error");
+	xrtClearError();
+	xrtFutureDestroy(pFuture);
+
 	pPromise = xrtPromiseCreate(&pFuture, NULL);
 	testRequire((pPromise != NULL) && xrtPromiseResolveOwned(
 		pPromise, &iValue, testFutureDestroyValue, &iDestroyed),

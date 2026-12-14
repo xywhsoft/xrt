@@ -351,7 +351,8 @@ XRT_API bool xrtFutureResult(const xfuture* pFuture, xfutureresult* pResult);
 
 
 
-/* 返回成功值；非成功终态会把对应错误设置到当前执行上下文。 */
+/* 借用成功值，允许 NULL；成功保留当前错误，其他状态设置相应错误。
+ * 如需区分成功空值与失败，使用 xrtFutureResult 并检查 State。 */
 XRT_API ptr xrtFutureValue(const xfuture* pFuture);
 
 
@@ -461,7 +462,7 @@ XRT_API xwaitresult xrtFutureWaitForCancel(
 
 
 
-/* 以借用方式完成成功结果，值的生命周期由调用方保证。 */
+/* 以借用方式完成成功结果，pValue 可为 NULL，值的生命周期由调用方保证。 */
 XRT_API bool xrtPromiseResolve(xpromise* pPromise, ptr pValue);
 
 

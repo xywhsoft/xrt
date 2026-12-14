@@ -10,9 +10,7 @@
  *   Promise 完成入口（发布值）
  *   Future 等待 + 借用值读取
  * 模块宏：XRT_MODULE_FUTURE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c $BS}
- *       examples/concurrency/future/main.c -lws2_32 -liphlpapi
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite future
  * 预期输出：
  *   future value: 42
  *
@@ -25,19 +23,31 @@
 /* Future/Promise 基础示例直接完成并读取一个借用值。 */
 int main(void)
 {
-	xfuture* pFuture;
+	xfuture* pFuture = NULL;
 	xpromise* pPromise;
+	xfutureresult Result;
+	int iStatus = 1;
 	int iValue = 42;
 
 	pPromise = xrtPromiseCreate(&pFuture, NULL);
 	if ( (pPromise == NULL) || !xrtPromiseResolve(pPromise, &iValue) ) {
-		return 1;
+		goto cleanup;
 	}
 	if ( xrtFutureWait(pFuture) != XWAIT_OK ) {
-		return 2;
+		goto cleanup;
 	}
-	printf("future value: %d\n", *(int*)xrtFutureValue(pFuture));
+	if ( !xrtFutureResult(pFuture, &Result) || Result.State != XFUTURE_RESOLVED ) {
+		goto cleanup;
+	}
+	/* 成功也可以没有载荷。在释放 Future 前使用借用值。 */
+	if ( Result.Value != NULL ) {
+		printf("future value: %d\n", *(const int*)Result.Value);
+	} else {
+		puts("future completed without a value");
+	}
+	iStatus = 0;
+cleanup:
 	xrtPromiseDestroy(pPromise);
 	xrtFutureDestroy(pFuture);
-	return 0;
+	return iStatus;
 }
