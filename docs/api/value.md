@@ -2099,6 +2099,26 @@ Next 的临时装箱容器/句柄不会因地址被复用而命中另一个值�
 引用，不调用 Clone。消费方仍决定该值的 unsupported 策略，并非
 自动接受所有句柄。Flag 不影响适配器自主构造的目标。
 
+需要拒绝原始指针和未处理的句柄时，将 `XVALUE_GRAPH_COPY_STRICT_DATA_V1` 与
+`XVALUE_GRAPH_COPY_DATA_V1` 同时设置。单独使用严格标志会报 `XERR_ARGUMENT`。
+遍历遇到原始指针或普通未适配句柄会报 `XERR_UNSUPPORTED`，不会调用句柄的
+Clone 回调。显式适配器仍负责其返回的数据，处理嵌套值时应使用 `Next`，
+使子值遵守相同的检查和失败清理规则。
+
+```c
+xvaluegraphcopyv1 Config = {
+	.Size = sizeof(Config),
+	.Flags = XVALUE_GRAPH_COPY_DATA_V1 | XVALUE_GRAPH_COPY_STRICT_DATA_V1
+};
+xvalue* pSnapshot = xrtValueGraphCopyV1(pRoot, &Config);
+if ( pSnapshot != NULL ) {
+	/* 在此使用持有独立引用的数据快照。 */
+	xrtValueRelease(pSnapshot);
+}
+```
+
+参见[严格复制、共享子图和分配失败测试](../../tests/value/test_value_graph_strict_data.c)。
+
 可选 `Sequences` 表只在 DATA 模式下使用。每行声明非零的精确
 TypeId 和 `XVALUE_INT_MAP` / `XVALUE_SET` 源类型；匹配的名义容器
 按原迭代顺序转换为无身份 Array。普通/未登记 IntMap 和 Set 仍
@@ -6627,7 +6647,9 @@ typedef int (*xvaluegraphobjectcopyv1)(uint64 iTypeId,
 
 ### `xvaluegraphcopyv1`
 
-一次同步图复制的配置。新调用者设置 Size=sizeof(xvaluegraphcopyv1)；原 V1 的截止 CopyObject 的完整前缀大小也接受，新增字段按零处理，不读取调用者对象之后的内存。Flags 允许 XVALUE_GRAPH_COPY_DATA_V1；CopyHandle/CopyObject 为可选适配器，共用借用的 UserData，调用结束后不保留配置。
+一次同步图复制的配置。新调用者设置 `Size = sizeof(xvaluegraphcopyv1)`。
+也接受原 V1 截止 CopyObject 的完整前缀大小，新增字段按零处理。
+CopyHandle 和 CopyObject 共用借用的 UserData，调用结束后不保留配置。
 
 ```c
 typedef struct xvaluegraphcopyv1 {
@@ -6644,7 +6666,7 @@ typedef struct xvaluegraphcopyv1 {
 | 字段 | 类型 | 语义 |
 |---|---|---|
 | `Size` | `size_t` | 完整结构体大小；也接受原 V1 完整前缀 `offsetof(xvaluegraphcopyv1, Sequences)`。 |
-| `Flags` | `uint32` | 图复制选项，允许 `XVALUE_GRAPH_COPY_DATA_V1`。 |
+| `Flags` | `uint32` | 默认 0。数据快照用 `XVALUE_GRAPH_COPY_DATA_V1`，可叠加 `XVALUE_GRAPH_COPY_STRICT_DATA_V1`。 |
 | `CopyHandle` | `xvaluegraphhandlecopyv1` | 可选的句柄复制适配器。 |
 | `UserData` | `ptr` | 两种适配器共用的调用上下文；同步调用期间借用。 |
 | `CopyObject` | `xvaluegraphobjectcopyv1` | 可选的对象投影适配器。 |
