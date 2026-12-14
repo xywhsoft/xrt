@@ -10,9 +10,7 @@
 /* JSON writer 只保存格式策略、用户 sink 和共享状态机。 */
 struct xjsonwriter {
 	xjsonwriteconfig Config;
-	xjsonwriteproc Write;
-	ptr UserData;
-	xtextvaluewriter* Core;
+	xtextvaluewriter Core;
 };
 
 
@@ -21,13 +19,11 @@ struct xjsonwriter {
 static void __xrtJsonWriteError(
 	xerrkind Kind,
 	xtextvaluewriteerror Code,
-	cstr sMessage,
-	ptr pUserData
+	cstr sMessage
 )
 {
 	xjsonerror JsonCode;
 
-	(void)pUserData;
 	if ( Code == XTEXT_VALUE_WRITE_ERROR_LIMIT ) {
 		JsonCode = XJSON_ERROR_LIMIT;
 	} else if ( Code == XTEXT_VALUE_WRITE_ERROR_STATE ) {
@@ -38,16 +34,6 @@ static void __xrtJsonWriteError(
 		JsonCode = XJSON_ERROR_OUTPUT;
 	}
 	__xrtJsonError(Kind, JsonCode, "write", sMessage, NULL);
-}
-
-
-
-/* 用户 sink 桥接器不改变错误所有权和回调时序。 */
-static bool __xrtJsonWriteSink(xbytesview Data, ptr pUserData)
-{
-	xjsonwriter* pWriter = (xjsonwriter*)pUserData;
-
-	return pWriter->Write(Data, pWriter->UserData);
 }
 
 
@@ -132,7 +118,6 @@ static xjsonwriter* __xrtJsonWriterCreate(
 	bool bMemory
 )
 {
-	xtextvaluewriteconfig TextConfig;
 	xjsonwriter* pWriter;
 
 	if ( !__xrtJsonWriteConfigValid(pConfig) ) {
@@ -142,26 +127,15 @@ static xjsonwriter* __xrtJsonWriterCreate(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pWriter = (xjsonwriter*)xrtCalloc(1, sizeof(xjsonwriter));
+	pWriter = (xjsonwriter*)xrtMalloc(sizeof(xjsonwriter));
 	if ( pWriter == NULL ) {
 		return NULL;
 	}
 	pWriter->Config = *pConfig;
-	pWriter->Write = pWrite;
-	pWriter->UserData = pUserData;
-	TextConfig = __xrtJsonWriteTextConfig(pConfig);
-	pWriter->Core = __xrtTextValueWriterCreate(
-		&TextConfig,
-		bMemory ? NULL : __xrtJsonWriteSink,
-		pWriter,
-		bMemory,
-		__xrtJsonWriteError,
-		NULL
+	__xrtTextValueWriterInit(
+		&pWriter->Core, __xrtJsonWriteTextConfig(pConfig),
+		pWrite, pUserData, __xrtJsonWriteError
 	);
-	if ( pWriter->Core == NULL ) {
-		xrtFree(pWriter);
-		return NULL;
-	}
 	return pWriter;
 }
 
@@ -225,13 +199,13 @@ static bool __xrtJsonWriterSequence(
 	xvaluekey Key;
 	xvalue* pItem;
 	bool bResult = __xrtTextValueWriterBegin(
-		pWriter->Core,
+		&pWriter->Core,
 		XTEXT_VALUE_CONTAINER_ARRAY
 	);
 
 	memset(&Iterator, 0, sizeof(Iterator));
 	if ( bResult && !xrtValueIterBegin(pValue, &Iterator) ) {
-		__xrtTextValueWriterPoison(pWriter->Core);
+		__xrtTextValueWriterPoison(&pWriter->Core);
 		return false;
 	}
 	while ( bResult && ((pItem = xrtValueIterNext(&Iterator, &Key)) != NULL) ) {
@@ -246,7 +220,7 @@ static bool __xrtJsonWriterSequence(
 		);
 	}
 	xrtValueIterEnd(&Iterator);
-	return bResult && __xrtTextValueWriterEnd(pWriter->Core);
+	return bResult && __xrtTextValueWriterEnd(&pWriter->Core);
 }
 
 
@@ -263,13 +237,13 @@ static bool __xrtJsonWriterObjectValue(
 	xvaluekey Key;
 	xvalue* pItem;
 	bool bResult = __xrtTextValueWriterBegin(
-		pWriter->Core,
+		&pWriter->Core,
 		XTEXT_VALUE_CONTAINER_OBJECT
 	);
 
 	memset(&Iterator, 0, sizeof(Iterator));
 	if ( bResult && !xrtValueIterBegin(pValue, &Iterator) ) {
-		__xrtTextValueWriterPoison(pWriter->Core);
+		__xrtTextValueWriterPoison(&pWriter->Core);
 		return false;
 	}
 	while ( bResult && ((pItem = xrtValueIterNext(&Iterator, &Key)) != NULL) ) {
@@ -277,7 +251,7 @@ static bool __xrtJsonWriterObjectValue(
 			continue;
 		}
 		bResult =
-			__xrtTextValueWriterName(pWriter->Core, Key.String) &&
+			__xrtTextValueWriterName(&pWriter->Core, Key.String) &&
 			__xrtJsonWriterTree(
 				pWriter,
 				pItem,
@@ -286,7 +260,7 @@ static bool __xrtJsonWriterObjectValue(
 			);
 	}
 	xrtValueIterEnd(&Iterator);
-	return bResult && __xrtTextValueWriterEnd(pWriter->Core);
+	return bResult && __xrtTextValueWriterEnd(&pWriter->Core);
 }
 
 
@@ -303,13 +277,13 @@ static bool __xrtJsonWriterIntMapValue(
 	xvaluekey Key;
 	xvalue* pItem;
 	bool bResult = __xrtTextValueWriterBegin(
-		pWriter->Core,
+		&pWriter->Core,
 		XTEXT_VALUE_CONTAINER_OBJECT
 	);
 
 	memset(&Iterator, 0, sizeof(Iterator));
 	if ( bResult && !xrtValueIterBegin(pValue, &Iterator) ) {
-		__xrtTextValueWriterPoison(pWriter->Core);
+		__xrtTextValueWriterPoison(&pWriter->Core);
 		return false;
 	}
 	while ( bResult && ((pItem = xrtValueIterNext(&Iterator, &Key)) != NULL) ) {
@@ -327,13 +301,13 @@ static bool __xrtJsonWriterIntMapValue(
 			&iKeySize,
 			0
 		) ) {
-			__xrtTextValueWriterPoison(pWriter->Core);
+			__xrtTextValueWriterPoison(&pWriter->Core);
 			bResult = false;
 			break;
 		}
 		bResult =
 			__xrtTextValueWriterName(
-				pWriter->Core,
+				&pWriter->Core,
 				(xstrview){ sKey, iKeySize }
 			) &&
 			__xrtJsonWriterTree(
@@ -344,7 +318,7 @@ static bool __xrtJsonWriterIntMapValue(
 			);
 	}
 	xrtValueIterEnd(&Iterator);
-	return bResult && __xrtTextValueWriterEnd(pWriter->Core);
+	return bResult && __xrtTextValueWriterEnd(&pWriter->Core);
 }
 
 
@@ -356,27 +330,27 @@ static bool __xrtJsonWriterFloatValue(
 )
 {
 	if ( isfinite(fValue) ) {
-		return __xrtTextValueWriterFloat(pWriter->Core, fValue);
+		return __xrtTextValueWriterFloat(&pWriter->Core, fValue);
 	}
 	if ( pWriter->Config.NonFinite == XJSON_NONFINITE_NULL ) {
-		return __xrtTextValueWriterNull(pWriter->Core);
+		return __xrtTextValueWriterNull(&pWriter->Core);
 	}
 	if ( pWriter->Config.NonFinite == XJSON_NONFINITE_STRING ) {
 		if ( isnan(fValue) ) {
 			return __xrtTextValueWriterString(
-				pWriter->Core,
+				&pWriter->Core,
 				XRT_STR_LITERAL("NaN")
 			);
 		}
 		return __xrtTextValueWriterString(
-			pWriter->Core,
+			&pWriter->Core,
 			signbit(fValue)
 				? XRT_STR_LITERAL("-Infinity")
 				: XRT_STR_LITERAL("Infinity")
 		);
 	}
 	return __xrtTextValueWriterFail(
-		pWriter->Core,
+		&pWriter->Core,
 		XERR_VALUE,
 		XTEXT_VALUE_WRITE_ERROR_UNSUPPORTED,
 		"non-finite floating-point value is not JSON"
@@ -403,7 +377,7 @@ static bool __xrtJsonWriterTree(
 
 	if ( pValue == NULL ) {
 		return __xrtTextValueWriterFail(
-			pWriter->Core,
+			&pWriter->Core,
 			XERR_ARGUMENT,
 			XTEXT_VALUE_WRITE_ERROR_UNSUPPORTED,
 			"cannot write a null Value pointer as JSON"
@@ -411,61 +385,61 @@ static bool __xrtJsonWriterTree(
 	}
 	Type = xrtValueType(pValue);
 	if ( Type == XVALUE_NULL ) {
-		return __xrtTextValueWriterNull(pWriter->Core);
+		return __xrtTextValueWriterNull(&pWriter->Core);
 	}
 	if ( Type == XVALUE_BOOL ) {
 		if ( !xrtValueGetBool(pValue, &bValue) ) {
-			__xrtTextValueWriterPoison(pWriter->Core);
+			__xrtTextValueWriterPoison(&pWriter->Core);
 			return false;
 		}
-		return __xrtTextValueWriterBool(pWriter->Core, bValue);
+		return __xrtTextValueWriterBool(&pWriter->Core, bValue);
 	}
 	if ( Type == XVALUE_INT ) {
 		if ( !xrtValueGetInt(pValue, &iInteger) ) {
-			__xrtTextValueWriterPoison(pWriter->Core);
+			__xrtTextValueWriterPoison(&pWriter->Core);
 			return false;
 		}
-		return __xrtTextValueWriterInt(pWriter->Core, iInteger);
+		return __xrtTextValueWriterInt(&pWriter->Core, iInteger);
 	}
 	if ( Type == XVALUE_UINT ) {
 		if ( !xrtValueGetUInt(pValue, &iUnsigned) ) {
-			__xrtTextValueWriterPoison(pWriter->Core);
+			__xrtTextValueWriterPoison(&pWriter->Core);
 			return false;
 		}
-		return __xrtTextValueWriterUInt(pWriter->Core, iUnsigned);
+		return __xrtTextValueWriterUInt(&pWriter->Core, iUnsigned);
 	}
 	if ( Type == XVALUE_CHAR ) {
 		uint32 iChar;
 
 		if ( !xrtValueGetChar(pValue, &iChar) ) {
-			__xrtTextValueWriterPoison(pWriter->Core);
+			__xrtTextValueWriterPoison(&pWriter->Core);
 			return false;
 		}
-		return __xrtTextValueWriterUInt(pWriter->Core, (uint64)iChar);
+		return __xrtTextValueWriterUInt(&pWriter->Core, (uint64)iChar);
 	}
 	if ( Type == XVALUE_FLOAT ) {
 		if ( !xrtValueGetFloat(pValue, &fValue) ) {
-			__xrtTextValueWriterPoison(pWriter->Core);
+			__xrtTextValueWriterPoison(&pWriter->Core);
 			return false;
 		}
 		return __xrtJsonWriterFloatValue(pWriter, fValue);
 	}
 	if ( Type == XVALUE_STRING ) {
 		if ( !xrtValueGetString(pValue, &Text) ) {
-			__xrtTextValueWriterPoison(pWriter->Core);
+			__xrtTextValueWriterPoison(&pWriter->Core);
 			return false;
 		}
-		return __xrtTextValueWriterString(pWriter->Core, Text);
+		return __xrtTextValueWriterString(&pWriter->Core, Text);
 	}
 	if (
 		(Type != XVALUE_ARRAY) && (Type != XVALUE_OBJECT) &&
 		(Type != XVALUE_INT_MAP) && (Type != XVALUE_SET)
 	) {
 		if ( pWriter->Config.Unsupported == XJSON_UNSUPPORTED_NULL ) {
-			return __xrtTextValueWriterNull(pWriter->Core);
+			return __xrtTextValueWriterNull(&pWriter->Core);
 		}
 		return __xrtTextValueWriterFail(
-			pWriter->Core,
+			&pWriter->Core,
 			XERR_UNSUPPORTED,
 			XTEXT_VALUE_WRITE_ERROR_UNSUPPORTED,
 			"Value type has no JSON representation"
@@ -476,10 +450,10 @@ static bool __xrtJsonWriterTree(
 		((pWriter->Config.Flags & XJSON_WRITE_CONTAINER_COMPAT) == 0)
 	) {
 		if ( pWriter->Config.Unsupported == XJSON_UNSUPPORTED_NULL ) {
-			return __xrtTextValueWriterNull(pWriter->Core);
+			return __xrtTextValueWriterNull(&pWriter->Core);
 		}
 		return __xrtTextValueWriterFail(
-			pWriter->Core,
+			&pWriter->Core,
 			XERR_UNSUPPORTED,
 			XTEXT_VALUE_WRITE_ERROR_UNSUPPORTED,
 			"extended Value container requires JSON compatibility mapping"
@@ -487,7 +461,7 @@ static bool __xrtJsonWriterTree(
 	}
 	if ( iDepth >= pWriter->Config.MaxDepth ) {
 		return __xrtTextValueWriterFail(
-			pWriter->Core,
+			&pWriter->Core,
 			XERR_RANGE,
 			XTEXT_VALUE_WRITE_ERROR_LIMIT,
 			"JSON Value nesting exceeds configured depth"
@@ -497,7 +471,7 @@ static bool __xrtJsonWriterTree(
 	for ( size_t i = 0; i < iDepth; i++ ) {
 		if ( arrActive[i] == pIdentity ) {
 			return __xrtTextValueWriterFail(
-				pWriter->Core,
+				&pWriter->Core,
 				XERR_VALUE,
 				XTEXT_VALUE_WRITE_ERROR_STATE,
 				"cyclic Value graph cannot be written as JSON"
@@ -589,7 +563,7 @@ XRT_API bool xrtJsonWriterObject(xjsonwriter* pWriter)
 		return false;
 	}
 	return __xrtTextValueWriterBegin(
-		pWriter->Core,
+		&pWriter->Core,
 		XTEXT_VALUE_CONTAINER_OBJECT
 	);
 }
@@ -603,7 +577,7 @@ XRT_API bool xrtJsonWriterArray(xjsonwriter* pWriter)
 		return false;
 	}
 	return __xrtTextValueWriterBegin(
-		pWriter->Core,
+		&pWriter->Core,
 		XTEXT_VALUE_CONTAINER_ARRAY
 	);
 }
@@ -616,7 +590,7 @@ XRT_API bool xrtJsonWriterEnd(xjsonwriter* pWriter)
 	if ( !__xrtJsonWriterValid(pWriter) ) {
 		return false;
 	}
-	return __xrtTextValueWriterEnd(pWriter->Core);
+	return __xrtTextValueWriterEnd(&pWriter->Core);
 }
 
 
@@ -627,7 +601,7 @@ XRT_API bool xrtJsonWriterName(xjsonwriter* pWriter, xstrview Name)
 	if ( !__xrtJsonWriterValid(pWriter) ) {
 		return false;
 	}
-	return __xrtTextValueWriterName(pWriter->Core, Name);
+	return __xrtTextValueWriterName(&pWriter->Core, Name);
 }
 
 
@@ -638,7 +612,7 @@ XRT_API bool xrtJsonWriterNull(xjsonwriter* pWriter)
 	if ( !__xrtJsonWriterValid(pWriter) ) {
 		return false;
 	}
-	return __xrtTextValueWriterNull(pWriter->Core);
+	return __xrtTextValueWriterNull(&pWriter->Core);
 }
 
 
@@ -649,7 +623,7 @@ XRT_API bool xrtJsonWriterBool(xjsonwriter* pWriter, bool bValue)
 	if ( !__xrtJsonWriterValid(pWriter) ) {
 		return false;
 	}
-	return __xrtTextValueWriterBool(pWriter->Core, bValue);
+	return __xrtTextValueWriterBool(&pWriter->Core, bValue);
 }
 
 
@@ -660,7 +634,7 @@ XRT_API bool xrtJsonWriterInt(xjsonwriter* pWriter, int64 iValue)
 	if ( !__xrtJsonWriterValid(pWriter) ) {
 		return false;
 	}
-	return __xrtTextValueWriterInt(pWriter->Core, iValue);
+	return __xrtTextValueWriterInt(&pWriter->Core, iValue);
 }
 
 
@@ -671,7 +645,7 @@ XRT_API bool xrtJsonWriterUInt(xjsonwriter* pWriter, uint64 iValue)
 	if ( !__xrtJsonWriterValid(pWriter) ) {
 		return false;
 	}
-	return __xrtTextValueWriterUInt(pWriter->Core, iValue);
+	return __xrtTextValueWriterUInt(&pWriter->Core, iValue);
 }
 
 
@@ -693,7 +667,7 @@ XRT_API bool xrtJsonWriterString(xjsonwriter* pWriter, xstrview Text)
 	if ( !__xrtJsonWriterValid(pWriter) ) {
 		return false;
 	}
-	return __xrtTextValueWriterString(pWriter->Core, Text);
+	return __xrtTextValueWriterString(&pWriter->Core, Text);
 }
 
 
@@ -712,7 +686,7 @@ XRT_API bool xrtJsonWriterValue(
 	}
 	if ( __xrtJsonWriterSkipValue(pWriter, pValue) ) {
 		return __xrtTextValueWriterFail(
-			pWriter->Core,
+			&pWriter->Core,
 			XERR_UNSUPPORTED,
 			XTEXT_VALUE_WRITE_ERROR_UNSUPPORTED,
 			"root or direct JSON value cannot be skipped"
@@ -720,7 +694,7 @@ XRT_API bool xrtJsonWriterValue(
 	}
 	bResult = __xrtJsonWriterTree(pWriter, pValue, 0, arrActive);
 	if ( !bResult ) {
-		__xrtTextValueWriterPoison(pWriter->Core);
+		__xrtTextValueWriterPoison(&pWriter->Core);
 	}
 	return bResult;
 }
@@ -733,7 +707,7 @@ XRT_API bool xrtJsonWriterFinish(xjsonwriter* pWriter)
 	if ( !__xrtJsonWriterValid(pWriter) ) {
 		return false;
 	}
-	return __xrtTextValueWriterFinish(pWriter->Core);
+	return __xrtTextValueWriterFinish(&pWriter->Core);
 }
 
 
@@ -744,7 +718,7 @@ XRT_API str xrtJsonWriterTake(xjsonwriter* pWriter, size_t* pSize)
 	if ( !__xrtJsonWriterValid(pWriter) ) {
 		return NULL;
 	}
-	return __xrtTextValueWriterTake(pWriter->Core, pSize);
+	return __xrtTextValueWriterTake(&pWriter->Core, pSize);
 }
 
 
@@ -755,7 +729,7 @@ XRT_API void xrtJsonWriterFree(xjsonwriter* pWriter)
 	if ( pWriter == NULL ) {
 		return;
 	}
-	if ( __xrtTextValueWriterFree(pWriter->Core) ) {
+	if ( __xrtTextValueWriterUnit(&pWriter->Core) ) {
 		xrtFree(pWriter);
 	}
 }

@@ -323,6 +323,7 @@ typedef struct testxlonsink {
 	xxlonwriter* Writer;
 	bool Fail;
 	bool Reenter;
+	bool FreeDuringWrite;
 	bool SetError;
 } testxlonsink;
 
@@ -333,6 +334,9 @@ static bool testXlonSinkWrite(xbytesview Data, ptr pUserData)
 {
 	testxlonsink* pSink = (testxlonsink*)pUserData;
 
+	if ( pSink->FreeDuringWrite ) {
+		xrtXlonWriterFree(pSink->Writer);
+	}
 	if ( pSink->Reenter ) {
 		pSink->Reenter = false;
 		(void)xrtXlonWriterNull(pSink->Writer);
@@ -421,6 +425,18 @@ static void testXlonSink(void)
 	);
 	testXlonWriteError(XXLON_ERROR_STATE, "XLON sink reentry error mismatch");
 	xrtXlonWriterFree(pWriter);
+
+	/* 回调内释放必须失败，退出回调后仍可由原持有者正常释放。 */
+	Sink.Writer = xrtXlonWriterCreateSink(&Config, testXlonSinkWrite, &Sink);
+	testRequire(Sink.Writer != NULL, "XLON callback free writer create failed");
+	Sink.FreeDuringWrite = true;
+	xrtClearError();
+	testRequire(
+		!xrtXlonWriterInt(Sink.Writer, 1) &&
+		xrtErrorCode(xrtGetError()) == XXLON_ERROR_STATE,
+		"XLON writer accepted free during callback"
+	);
+	xrtXlonWriterFree(Sink.Writer);
 
 	xrtValueRelease(pValue);
 	xrtBufferUnit(&Sink.Buffer);

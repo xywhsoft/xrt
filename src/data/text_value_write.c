@@ -16,26 +16,6 @@ typedef struct xtextvaluewriterframe {
 
 
 
-/* 共享 writer 保存输出、帧栈、资源预算和回调重入状态。 */
-struct xtextvaluewriter {
-	xtextvaluewriteconfig Config;
-	xtextvaluewriteproc Write;
-	ptr WriteData;
-	xtextvaluewriteerrorproc Error;
-	ptr ErrorData;
-	xbuffer Output;
-	xbuffer Frames;
-	size_t Written;
-	bool Memory;
-	bool RootWritten;
-	bool Finished;
-	bool Failed;
-	bool Busy;
-	bool Taken;
-};
-
-
-
 /* 建立格式层错误并关闭 writer。 */
 bool __xrtTextValueWriterFail(
 	xtextvaluewriter* pWriter,
@@ -46,7 +26,7 @@ bool __xrtTextValueWriterFail(
 {
 	if ( pWriter != NULL ) {
 		pWriter->Failed = true;
-		pWriter->Error(Kind, Code, sMessage, pWriter->ErrorData);
+		pWriter->Error(Kind, Code, sMessage);
 	} else {
 		__xrtErrorSetInvalidArgument();
 	}
@@ -81,7 +61,7 @@ static bool __xrtTextValueWriterPropagate(
 	pWriter->Failed = true;
 	xrtErrorFree(pHeld);
 	if ( !bChanged ) {
-		pWriter->Error(Kind, Code, sMessage, pWriter->ErrorData);
+		pWriter->Error(Kind, Code, sMessage);
 	}
 	return false;
 }
@@ -185,7 +165,7 @@ static bool __xrtTextValueWriterEmit(
 	}
 	pPrevious = xrtGetError();
 	pHeld = xrtErrorRef(pPrevious);
-	if ( pWriter->Memory ) {
+	if ( pWriter->Write == NULL ) {
 		bResult = xrtBufferAppend(
 			&pWriter->Output,
 			(xbytesview){ (cbytes)pData, iSize }
@@ -961,55 +941,20 @@ bool __xrtTextValueWriterCallbackLeave(xtextvaluewriter* pWriter)
 
 
 
-/* 创建内存或同步 sink 写入器。 */
-xtextvaluewriter* __xrtTextValueWriterCreate(
-	const xtextvaluewriteconfig* pConfig,
+/* 格式层已验证配置和 sink。空回调表示内存输出，两个空缓冲按需扩容。 */
+void __xrtTextValueWriterInit(
+	xtextvaluewriter* pWriter,
+	xtextvaluewriteconfig Config,
 	xtextvaluewriteproc pWrite,
 	ptr pWriteData,
-	bool bMemory,
-	xtextvaluewriteerrorproc pError,
-	ptr pErrorData
+	xtextvaluewriteerrorproc pError
 )
 {
-	xtextvaluewriter* pWriter;
-	uint32 iKnownFlags =
-		XTEXT_VALUE_WRITE_PRETTY |
-		XTEXT_VALUE_WRITE_ESCAPE_SLASH |
-		XTEXT_VALUE_WRITE_ESCAPE_HTML |
-		XTEXT_VALUE_WRITE_ESCAPE_NON_ASCII;
-
-	if (
-		(pConfig == NULL) || (pError == NULL) ||
-		(!bMemory && (pWrite == NULL)) ||
-		((pConfig->Flags & ~iKnownFlags) != 0) ||
-		(pConfig->MaxDepth == 0) ||
-		(pConfig->MaxDepth > XRT_VALUE_DEPTH_MAX) ||
-		(pConfig->Indent > 16u) ||
-		(pConfig->MaxOutputBytes == 0)
-	) {
-		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-	pWriter = (xtextvaluewriter*)xrtCalloc(1, sizeof(xtextvaluewriter));
-	if ( pWriter == NULL ) {
-		return NULL;
-	}
-	pWriter->Config = *pConfig;
+	*pWriter = (xtextvaluewriter){0};
+	pWriter->Config = Config;
 	pWriter->Write = pWrite;
 	pWriter->WriteData = pWriteData;
 	pWriter->Error = pError;
-	pWriter->ErrorData = pErrorData;
-	pWriter->Memory = bMemory;
-	if (
-		!xrtBufferInit(&pWriter->Output) ||
-		!xrtBufferInit(&pWriter->Frames)
-	) {
-		xrtBufferUnit(&pWriter->Frames);
-		xrtBufferUnit(&pWriter->Output);
-		xrtFree(pWriter);
-		return NULL;
-	}
-	return pWriter;
 }
 
 
@@ -1063,7 +1008,7 @@ str __xrtTextValueWriterTake(
 		return NULL;
 	}
 	if (
-		!pWriter->Memory || !pWriter->Finished || pWriter->Failed ||
+		(pWriter->Write != NULL) || !pWriter->Finished || pWriter->Failed ||
 		pWriter->Taken || pWriter->Busy
 	) {
 		(void)__xrtTextValueWriterFail(
@@ -1094,8 +1039,8 @@ str __xrtTextValueWriterTake(
 
 
 
-/* 销毁未处于回调中的 writer。 */
-bool __xrtTextValueWriterFree(xtextvaluewriter* pWriter)
+/* 释放内部缓冲。回调期间拒绝销毁，外层仍持有整个 writer。 */
+bool __xrtTextValueWriterUnit(xtextvaluewriter* pWriter)
 {
 	if ( pWriter == NULL ) {
 		return true;
@@ -1111,7 +1056,6 @@ bool __xrtTextValueWriterFree(xtextvaluewriter* pWriter)
 	}
 	xrtBufferUnit(&pWriter->Frames);
 	xrtBufferUnit(&pWriter->Output);
-	xrtFree(pWriter);
 	return true;
 }
 

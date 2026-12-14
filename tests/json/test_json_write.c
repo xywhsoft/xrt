@@ -347,6 +347,7 @@ typedef struct testjsonsink {
 	xjsonwriter* Writer;
 	bool Fail;
 	bool Reenter;
+	bool FreeDuringWrite;
 	bool SetError;
 } testjsonsink;
 
@@ -357,6 +358,9 @@ static bool testJsonSinkWrite(xbytesview Data, ptr pUserData)
 {
 	testjsonsink* pSink = (testjsonsink*)pUserData;
 
+	if ( pSink->FreeDuringWrite ) {
+		xrtJsonWriterFree(pSink->Writer);
+	}
 	if ( pSink->Reenter ) {
 		pSink->Reenter = false;
 		(void)xrtJsonWriterNull(pSink->Writer);
@@ -454,6 +458,18 @@ static void testJsonSink(void)
 		"JSON sink reentry error mismatch"
 	);
 	xrtJsonWriterFree(pWriter);
+
+	/* 回调内释放必须失败，退出回调后仍可由原持有者正常释放。 */
+	Sink.Writer = xrtJsonWriterCreateSink(&Config, testJsonSinkWrite, &Sink);
+	testRequire(Sink.Writer != NULL, "JSON callback free writer create failed");
+	Sink.FreeDuringWrite = true;
+	xrtClearError();
+	testRequire(
+		!xrtJsonWriterInt(Sink.Writer, 1) &&
+		xrtErrorCode(xrtGetError()) == XJSON_ERROR_STATE,
+		"JSON writer accepted free during callback"
+	);
+	xrtJsonWriterFree(Sink.Writer);
 
 	xrtValueRelease(pValue);
 	xrtBufferUnit(&Sink.Buffer);

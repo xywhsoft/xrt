@@ -326,25 +326,36 @@ typedef bool (*xtextvaluewriteproc)(xbytesview Data, ptr pUserData);
 typedef void (*xtextvaluewriteerrorproc)(
 	xerrkind Kind,
 	xtextvaluewriteerror Code,
-	cstr sMessage,
-	ptr pUserData
+	cstr sMessage
 );
 
 
 
-/* 共享增量写入器不暴露布局。 */
-typedef struct xtextvaluewriter xtextvaluewriter;
+/* 共享 writer 保存输出、帧栈、资源预算和回调重入状态。 */
+typedef struct xtextvaluewriter {
+	xtextvaluewriteconfig Config;
+	xtextvaluewriteproc Write;
+	ptr WriteData;
+	xtextvaluewriteerrorproc Error;
+	xbuffer Output;
+	xbuffer Frames;
+	size_t Written;
+	bool RootWritten;
+	bool Finished;
+	bool Failed;
+	bool Busy;
+	bool Taken;
+} xtextvaluewriter;
 
 
 
-/* 创建内存或同步 sink 写入器。 */
-xtextvaluewriter* __xrtTextValueWriterCreate(
-	const xtextvaluewriteconfig* pConfig,
+/* 由格式层提供存储和已验证的配置。 */
+void __xrtTextValueWriterInit(
+	xtextvaluewriter* pWriter,
+	xtextvaluewriteconfig Config,
 	xtextvaluewriteproc pWrite,
 	ptr pWriteData,
-	bool bMemory,
-	xtextvaluewriteerrorproc pError,
-	ptr pErrorData
+	xtextvaluewriteerrorproc pError
 );
 
 
@@ -434,7 +445,7 @@ void __xrtTextValueWriterPoison(xtextvaluewriter* pWriter);
 /* 完成、移交内存结果和销毁 writer。 */
 bool __xrtTextValueWriterFinish(xtextvaluewriter* pWriter);
 str __xrtTextValueWriterTake(xtextvaluewriter* pWriter, size_t* pSize);
-bool __xrtTextValueWriterFree(xtextvaluewriter* pWriter);
+bool __xrtTextValueWriterUnit(xtextvaluewriter* pWriter);
 
 #endif
 
