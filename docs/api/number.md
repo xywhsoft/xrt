@@ -9,7 +9,7 @@
 
 基础写入和解析路径不分配内存、不依赖当前区域设置，并接收显式长度。`String` 结尾的便捷函数才会分配返回文本。
 
-展示格式是第三个可选层，同时依赖整数和浮点模块：
+展示格式可按需启用整数或浮点格式器。整数格式器还依赖 Unicode。使用 `XRT_MODULE_NUMBER_FORMAT` 时两个格式器都会启用。手动配置特性时，单独使用下列聚合宏也会启用两者。如果同时显式列出子特性，则须同时定义 `XRT_FEATURE_NUMBER_FORMAT_INTEGER` 和 `XRT_FEATURE_NUMBER_FORMAT_FLOAT`。
 
 ```c
 #define XRT_FEATURE_NUMBER_FORMAT

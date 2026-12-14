@@ -7,11 +7,12 @@
 
 
 #if defined(XRT_FEATURE_NUMBER_FORMAT)
-	#ifndef XRT_FEATURE_NUMBER_FORMAT_INTEGER
+	/* The original aggregate-only spelling selects both formatters. */
+	#if !defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER) && !defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
 		#define XRT_FEATURE_NUMBER_FORMAT_INTEGER
-	#endif
-	#ifndef XRT_FEATURE_NUMBER_FORMAT_FLOAT
 		#define XRT_FEATURE_NUMBER_FORMAT_FLOAT
+	#elif !defined(XRT_FEATURE_NUMBER_FORMAT_INTEGER) || !defined(XRT_FEATURE_NUMBER_FORMAT_FLOAT)
+		#error "XRT_FEATURE_NUMBER_FORMAT requires both integer and floating-point formatters"
 	#endif
 #endif
 
