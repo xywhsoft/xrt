@@ -6,6 +6,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_CRYPTO)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_crypto requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #if !defined(XRT_FEATURE_CRYPTO_CHACHA20_POLY1305)
 #error "rudp_crypto requires crypto_chacha20_poly1305 (XRT_FEATURE_CRYPTO_CHACHA20_POLY1305)"
 #endif

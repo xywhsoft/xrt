@@ -4,6 +4,10 @@
 #include <xrudp/wire.h>
 #if defined(XRUDP_FEATURE_RUDP_STUN)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_stun requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #if !defined(XRT_FEATURE_CRC32)
 #error "rudp_stun requires crc32 (XRT_FEATURE_CRC32)"
 #endif

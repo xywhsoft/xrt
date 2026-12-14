@@ -6,6 +6,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_ACK)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_ack requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 typedef struct xrudpackrange { uint64_t First, Last; } xrudpackrange;
 typedef struct xrudpack {
 	uint32_t DelayUs;

@@ -7,6 +7,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_HANDSHAKE)
 
+#if !defined(XRUDP_FEATURE_RUDP_NOISE)
+#error "rudp_handshake requires rudp_noise (XRUDP_FEATURE_RUDP_NOISE)"
+#endif
+
 #if !defined(XRUDP_FEATURE_RUDP_COOKIE)
 #error "rudp_handshake requires rudp_cookie (XRUDP_FEATURE_RUDP_COOKIE)"
 #endif

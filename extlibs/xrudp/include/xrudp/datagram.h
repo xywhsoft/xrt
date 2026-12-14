@@ -6,6 +6,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_DATAGRAM)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_datagram requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #define XRUDP_DATAGRAM_CHANNELS_MAX 64u
 #define XRUDP_DATAGRAM_QUEUE_MAX 256u
 #define XRUDP_DATAGRAM_OVERHEAD (XRUDP_HEADER_SIZE + XRUDP_TAG_SIZE + 16u + 8u)

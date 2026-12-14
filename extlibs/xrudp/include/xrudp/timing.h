@@ -6,6 +6,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_TIMING)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_timing requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #define XRUDP_INITIAL_RTT_US UINT64_C(333000)
 #define XRUDP_TIMER_GRANULARITY_US UINT64_C(1000)
 #define XRUDP_ACK_DELAY_MAX_US 25000u

@@ -6,6 +6,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_SENT)
 
+#if !defined(XRUDP_FEATURE_RUDP_ACK)
+#error "rudp_sent requires rudp_ack (XRUDP_FEATURE_RUDP_ACK)"
+#endif
+
 #define XRUDP_SENT_CAPACITY_DEFAULT 256u
 #define XRUDP_SENT_CAPACITY_MAX 4096u
 #define XRUDP_SENT_PROBE_RESERVE 32u

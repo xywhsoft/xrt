@@ -4,8 +4,8 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `219` 个函数、`196` 个常量或宏、
-`80` 个公共类型。
+当前登记 `220` 个函数、`198` 个常量或宏、
+`81` 个公共类型。
 
 ## `extlibs/xrudp/include/xrudp/ack.h`
 
@@ -19,10 +19,11 @@
 - `xrtRudpAckSetInit`
 - `xrtRudpAckSetRecord`
 
-### 常量与宏 (2)
+### 常量与宏 (3)
 
 - `XRUDP_ACK_RANGES_MAX`
 - `XRUDP_FEATURE_RUDP_ACK`
+- `XRUDP_FEATURE_RUDP_WIRE`
 
 ### 类型 (4)
 
@@ -35,27 +36,32 @@
 
 [查看带契约注释的公共头](../../include/xrudp/congestion.h)
 
-### 函数 (5)
+### 函数 (6)
 
 - `xrtRudpCongestionApply`
 - `xrtRudpCongestionCanSend`
 - `xrtRudpCongestionCollapse`
 - `xrtRudpCongestionInit`
+- `xrtRudpCongestionInitAlgorithm`
 - `xrtRudpCongestionOnSent`
 
-### 常量与宏 (7)
+### 常量与宏 (10)
 
 - `XRUDP_CC_BURST_BYTES`
+- `XRUDP_CC_CUBIC`
 - `XRUDP_CC_DEFAULT_MAXIMUM`
 - `XRUDP_CC_INITIAL_WINDOW`
 - `XRUDP_CC_MAXIMUM_LIMIT`
 - `XRUDP_CC_MINIMUM_WINDOW`
+- `XRUDP_CC_NEW_RENO`
 - `XRUDP_FEATURE_RUDP_CONGESTION`
+- `XRUDP_FEATURE_RUDP_SENT`
 - `XRUDP_PACKET_MAX`
 
-### 类型 (2)
+### 类型 (3)
 
 - `xrudpcongestion`
+- `xrudpcongestionalgorithm`
 - `xrudpsentevent`
 
 ## `extlibs/xrudp/include/xrudp/cookie.h`
@@ -165,11 +171,12 @@
 - `xrtRudpDiscoverySent`
 - `xrtRudpDiscoveryState`
 
-### 常量与宏 (4)
+### 常量与宏 (5)
 
 - `XRUDP_DISCOVERY_ATTEMPTS_MAX`
 - `XRUDP_DISCOVERY_DEFAULT_TIMEOUT_MS`
 - `XRUDP_FEATURE_RUDP_DISCOVERY`
+- `XRUDP_FEATURE_RUDP_STUN`
 - `XRUDP_STUN_TRANSACTION_SIZE`
 
 ### 类型 (2)
@@ -227,7 +234,7 @@
 - `xrtRudpPeerStreamWrite`
 - `xrtRudpPeerWrite`
 
-### 常量与宏 (27)
+### 常量与宏 (29)
 
 - `XRUDP_ENDPOINT_ADDRESS_BUCKETS`
 - `XRUDP_ENDPOINT_CHECK_CANDIDATES_MAX`
@@ -239,6 +246,8 @@
 - `XRUDP_ENDPOINT_PEERS_MAX`
 - `XRUDP_ENDPOINT_PUNCHES_MAX`
 - `XRUDP_FEATURE_RUDP_ENDPOINT`
+- `XRUDP_FEATURE_RUDP_PUNCH`
+- `XRUDP_FEATURE_RUDP_SESSION`
 - `XRUDP_PEER_CLOSED`
 - `XRUDP_PEER_CONFIRMED`
 - `XRUDP_PEER_DATAGRAM_READ_READY`
@@ -346,9 +355,10 @@
 - `xrtRudpParametersDefault`
 - `xrtRudpParametersEncode`
 
-### 常量与宏 (11)
+### 常量与宏 (12)
 
 - `XRUDP_FEATURE_RUDP_HANDSHAKE`
+- `XRUDP_FEATURE_RUDP_NOISE`
 - `XRUDP_HANDSHAKE_DEFAULT_TIMEOUT_US`
 - `XRUDP_HANDSHAKE_ESTABLISHED`
 - `XRUDP_HANDSHAKE_FAILED`
@@ -410,9 +420,8 @@
 - `xrtRudpNoiseRead`
 - `xrtRudpNoiseWrite`
 
-### 常量与宏 (5)
+### 常量与宏 (4)
 
-- `XRUDP_FEATURE_RUDP_NOISE`
 - `XRUDP_INITIATOR`
 - `XRUDP_NOISE_MESSAGE_MAX`
 - `XRUDP_NOISE_PARAMETERS_MAX`
@@ -437,9 +446,8 @@
 - `xrtRudpPunchSent`
 - `xrtRudpPunchState`
 
-### 常量与宏 (5)
+### 常量与宏 (4)
 
-- `XRUDP_FEATURE_RUDP_PUNCH`
 - `XRUDP_PUNCH_CANDIDATES_MAX`
 - `XRUDP_PUNCH_DEFAULT_TIMEOUT_MS`
 - `XRUDP_PUNCH_INDICATIONS_MAX`
@@ -508,9 +516,8 @@
 - `xrtRudpSentRecord`
 - `xrtRudpSentState`
 
-### 常量与宏 (13)
+### 常量与宏 (12)
 
-- `XRUDP_FEATURE_RUDP_SENT`
 - `XRUDP_SENT_ACKED`
 - `XRUDP_SENT_ACK_ELICITING`
 - `XRUDP_SENT_ACK_ONLY`
@@ -572,9 +579,10 @@
 - `xrtRudpSessionWrite`
 - `xrtRudpStreamConfigInit`
 
-### 常量与宏 (15)
+### 常量与宏 (16)
 
-- `XRUDP_FEATURE_RUDP_SESSION`
+- `XRUDP_FEATURE_RUDP_TIMING`
+- `XRUDP_REPLAY_BITS`
 - `XRUDP_SESSION_MESSAGE_STAGE_BYTES`
 - `XRUDP_SESSION_PACKETS_MAX`
 - `XRUDP_SESSION_POLL_BURST`
@@ -613,9 +621,8 @@
 - `xrtRudpStunRequest`
 - `xrtRudpStunResponse`
 
-### 常量与宏 (9)
+### 常量与宏 (8)
 
-- `XRUDP_FEATURE_RUDP_STUN`
 - `XRUDP_STUN_ATTRIBUTES_MAX`
 - `XRUDP_STUN_BINDING_ERROR`
 - `XRUDP_STUN_BINDING_INDICATION`
@@ -640,10 +647,9 @@
 - `xrtRudpRttPto`
 - `xrtRudpRttSample`
 
-### 常量与宏 (4)
+### 常量与宏 (3)
 
 - `XRUDP_ACK_DELAY_MAX_US`
-- `XRUDP_FEATURE_RUDP_TIMING`
 - `XRUDP_INITIAL_RTT_US`
 - `XRUDP_TIMER_GRANULARITY_US`
 
@@ -694,7 +700,7 @@
 - `xrtRudpReplayCheck`
 - `xrtRudpReplayInit`
 
-### 常量与宏 (47)
+### 常量与宏 (45)
 
 - `XRUDP_ARGUMENT`
 - `XRUDP_AUTH_FAILED`
@@ -704,7 +710,6 @@
 - `XRUDP_DATAGRAM_SEQUENCED`
 - `XRUDP_DONE`
 - `XRUDP_DUPLICATE`
-- `XRUDP_FEATURE_RUDP_WIRE`
 - `XRUDP_FRAMES_MAX`
 - `XRUDP_FRAME_ACK`
 - `XRUDP_FRAME_CLOSE`
@@ -736,7 +741,6 @@
 - `XRUDP_PACKET_PATH`
 - `XRUDP_PACKET_RETRY`
 - `XRUDP_PROTOCOL_MISMATCH`
-- `XRUDP_REPLAY_BITS`
 - `XRUDP_REPLAY_WORDS`
 - `XRUDP_STREAM_CHUNK_MAX`
 - `XRUDP_STREAM_FIN`

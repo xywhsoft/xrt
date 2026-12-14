@@ -6,6 +6,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_CONGESTION)
 
+#if !defined(XRUDP_FEATURE_RUDP_SENT)
+#error "rudp_congestion requires rudp_sent (XRUDP_FEATURE_RUDP_SENT)"
+#endif
+
 #define XRUDP_CC_INITIAL_WINDOW (10u * XRUDP_PACKET_MAX)
 #define XRUDP_CC_MINIMUM_WINDOW (2u * XRUDP_PACKET_MAX)
 #define XRUDP_CC_DEFAULT_MAXIMUM (4u * 1024u * 1024u)

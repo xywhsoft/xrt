@@ -497,6 +497,10 @@ XRT_EXTERN_C_END
 #define XRUDP_STUN_H
 #if defined(XRUDP_FEATURE_RUDP_STUN)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_stun requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #if !defined(XRT_FEATURE_CRC32)
 #error "rudp_stun requires crc32 (XRT_FEATURE_CRC32)"
 #endif
@@ -557,6 +561,10 @@ XRT_EXTERN_C_END
 #ifndef XRUDP_DISCOVERY_H
 #define XRUDP_DISCOVERY_H
 #if defined(XRUDP_FEATURE_RUDP_DISCOVERY)
+
+#if !defined(XRUDP_FEATURE_RUDP_STUN)
+#error "rudp_discovery requires rudp_stun (XRUDP_FEATURE_RUDP_STUN)"
+#endif
 
 #if !defined(XRT_FEATURE_RANDOM_SECURE)
 #error "rudp_discovery requires random_secure (XRT_FEATURE_RANDOM_SECURE)"
@@ -625,6 +633,10 @@ XRT_EXTERN_C_END
 #ifndef XRUDP_PUNCH_H
 #define XRUDP_PUNCH_H
 #if defined(XRUDP_FEATURE_RUDP_PUNCH)
+
+#if !defined(XRUDP_FEATURE_RUDP_STUN)
+#error "rudp_punch requires rudp_stun (XRUDP_FEATURE_RUDP_STUN)"
+#endif
 
 #if !defined(XRT_FEATURE_RANDOM_SECURE)
 #error "rudp_punch requires random_secure (XRT_FEATURE_RANDOM_SECURE)"
@@ -717,6 +729,10 @@ XRT_EXTERN_C_END
 
 #if defined(XRUDP_FEATURE_RUDP_CRYPTO)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_crypto requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #if !defined(XRT_FEATURE_CRYPTO_CHACHA20_POLY1305)
 #error "rudp_crypto requires crypto_chacha20_poly1305 (XRT_FEATURE_CRYPTO_CHACHA20_POLY1305)"
 #endif
@@ -808,6 +824,10 @@ XRT_EXTERN_C_END
 
 
 #if defined(XRUDP_FEATURE_RUDP_NOISE)
+
+#if !defined(XRUDP_FEATURE_RUDP_CRYPTO)
+#error "rudp_noise requires rudp_crypto (XRUDP_FEATURE_RUDP_CRYPTO)"
+#endif
 
 #if !defined(XRT_FEATURE_CRYPTO_X25519)
 #error "rudp_noise requires crypto_x25519 (XRT_FEATURE_CRYPTO_X25519)"
@@ -906,6 +926,10 @@ XRT_EXTERN_C_END
 
 #if defined(XRUDP_FEATURE_RUDP_COOKIE)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_cookie requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #if !defined(XRT_FEATURE_CRYPTO_HMAC_SHA256)
 #error "rudp_cookie requires crypto_hmac_sha256 (XRT_FEATURE_CRYPTO_HMAC_SHA256)"
 #endif
@@ -949,6 +973,10 @@ XRT_EXTERN_C_END
 
 
 #if defined(XRUDP_FEATURE_RUDP_ACK)
+
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_ack requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
 
 typedef struct xrudpackrange { uint64_t First, Last; } xrudpackrange;
 typedef struct xrudpack {
@@ -1007,6 +1035,10 @@ XRT_EXTERN_C_END
 
 #if defined(XRUDP_FEATURE_RUDP_TIMING)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_timing requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #define XRUDP_INITIAL_RTT_US UINT64_C(333000)
 #define XRUDP_TIMER_GRANULARITY_US UINT64_C(1000)
 #define XRUDP_ACK_DELAY_MAX_US 25000u
@@ -1057,6 +1089,10 @@ XRT_EXTERN_C_END
 
 
 #if defined(XRUDP_FEATURE_RUDP_SENT)
+
+#if !defined(XRUDP_FEATURE_RUDP_ACK)
+#error "rudp_sent requires rudp_ack (XRUDP_FEATURE_RUDP_ACK)"
+#endif
 
 #define XRUDP_SENT_CAPACITY_DEFAULT 256u
 #define XRUDP_SENT_CAPACITY_MAX 4096u
@@ -1208,6 +1244,10 @@ XRT_EXTERN_C_END
 
 #if defined(XRUDP_FEATURE_RUDP_CONGESTION)
 
+#if !defined(XRUDP_FEATURE_RUDP_SENT)
+#error "rudp_congestion requires rudp_sent (XRUDP_FEATURE_RUDP_SENT)"
+#endif
+
 #define XRUDP_CC_INITIAL_WINDOW (10u * XRUDP_PACKET_MAX)
 #define XRUDP_CC_MINIMUM_WINDOW (2u * XRUDP_PACKET_MAX)
 #define XRUDP_CC_DEFAULT_MAXIMUM (4u * 1024u * 1024u)
@@ -1285,6 +1325,10 @@ XRT_EXTERN_C_END
 
 
 #if defined(XRUDP_FEATURE_RUDP_RECEIVE)
+
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_receive requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
 
 #define XRUDP_RECEIVE_CAPACITY_DEFAULT 65536u
 #define XRUDP_RECEIVE_CAPACITY_MIN 256u
@@ -1424,6 +1468,10 @@ XRT_EXTERN_C_END
 
 
 #if defined(XRUDP_FEATURE_RUDP_TRANSMIT)
+
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_transmit requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
 
 #define XRUDP_TRANSMIT_CAPACITY_DEFAULT 65536u
 #define XRUDP_TRANSMIT_CAPACITY_MIN 256u
@@ -1591,6 +1639,10 @@ XRT_EXTERN_C_END
 
 #if defined(XRUDP_FEATURE_RUDP_DATAGRAM)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_datagram requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #define XRUDP_DATAGRAM_CHANNELS_MAX 64u
 #define XRUDP_DATAGRAM_QUEUE_MAX 256u
 #define XRUDP_DATAGRAM_OVERHEAD (XRUDP_HEADER_SIZE + XRUDP_TAG_SIZE + 16u + 8u)
@@ -1717,6 +1769,10 @@ XRT_EXTERN_C_END
 
 #if defined(XRUDP_FEATURE_RUDP_HANDSHAKE)
 
+#if !defined(XRUDP_FEATURE_RUDP_NOISE)
+#error "rudp_handshake requires rudp_noise (XRUDP_FEATURE_RUDP_NOISE)"
+#endif
+
 #if !defined(XRUDP_FEATURE_RUDP_COOKIE)
 #error "rudp_handshake requires rudp_cookie (XRUDP_FEATURE_RUDP_COOKIE)"
 #endif
@@ -1838,6 +1894,25 @@ XRT_EXTERN_C_END
 
 
 #if defined(XRUDP_FEATURE_RUDP_SESSION)
+
+#if !defined(XRUDP_FEATURE_RUDP_HANDSHAKE)
+#error "rudp_session requires rudp_handshake (XRUDP_FEATURE_RUDP_HANDSHAKE)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_CONGESTION)
+#error "rudp_session requires rudp_congestion (XRUDP_FEATURE_RUDP_CONGESTION)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_TIMING)
+#error "rudp_session requires rudp_timing (XRUDP_FEATURE_RUDP_TIMING)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_RECEIVE)
+#error "rudp_session requires rudp_receive (XRUDP_FEATURE_RUDP_RECEIVE)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_MESSAGE)
+#error "rudp_session requires rudp_message (XRUDP_FEATURE_RUDP_MESSAGE)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_DATAGRAM)
+#error "rudp_session requires rudp_datagram (XRUDP_FEATURE_RUDP_DATAGRAM)"
+#endif
 
 #define XRUDP_SESSION_PACKETS_MAX (XRUDP_REPLAY_BITS - XRUDP_SENT_PROBE_RESERVE)
 #define XRUDP_SESSION_POLL_BURST 8u
@@ -2151,6 +2226,16 @@ XRT_EXTERN_C_END
 
 #if defined(XRUDP_FEATURE_RUDP_ENDPOINT)
 
+#if !defined(XRUDP_FEATURE_RUDP_SESSION)
+#error "rudp_endpoint requires rudp_session (XRUDP_FEATURE_RUDP_SESSION)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_DISCOVERY)
+#error "rudp_endpoint requires rudp_discovery (XRUDP_FEATURE_RUDP_DISCOVERY)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_PUNCH)
+#error "rudp_endpoint requires rudp_punch (XRUDP_FEATURE_RUDP_PUNCH)"
+#endif
+
 #if !defined(XRT_FEATURE_NET_UDP)
 #error "rudp_endpoint requires net_udp (XRT_FEATURE_NET_UDP)"
 #endif
@@ -2456,6 +2541,13 @@ XRT_EXTERN_C_END
 
 
 #if defined(XRUDP_FEATURE_RUDP_ENDPOINT_FUTURE)
+
+#if !defined(XRUDP_FEATURE_RUDP_ENDPOINT)
+#error "rudp_endpoint_future requires rudp_endpoint (XRUDP_FEATURE_RUDP_ENDPOINT)"
+#endif
+#if !defined(XRT_FEATURE_FUTURE)
+#error "rudp_endpoint_future requires future (XRT_FEATURE_FUTURE)"
+#endif
 
 #define XRUDP_ASYNC_OPERATIONS_MAX 64u
 #define XRUDP_ASYNC_BYTES_MAX (16u * 1024u * 1024u)

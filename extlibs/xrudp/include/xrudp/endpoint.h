@@ -9,6 +9,16 @@
 
 #if defined(XRUDP_FEATURE_RUDP_ENDPOINT)
 
+#if !defined(XRUDP_FEATURE_RUDP_SESSION)
+#error "rudp_endpoint requires rudp_session (XRUDP_FEATURE_RUDP_SESSION)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_DISCOVERY)
+#error "rudp_endpoint requires rudp_discovery (XRUDP_FEATURE_RUDP_DISCOVERY)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_PUNCH)
+#error "rudp_endpoint requires rudp_punch (XRUDP_FEATURE_RUDP_PUNCH)"
+#endif
+
 #if !defined(XRT_FEATURE_NET_UDP)
 #error "rudp_endpoint requires net_udp (XRT_FEATURE_NET_UDP)"
 #endif

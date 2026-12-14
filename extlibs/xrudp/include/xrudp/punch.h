@@ -4,6 +4,10 @@
 #include <xrudp/stun.h>
 #if defined(XRUDP_FEATURE_RUDP_PUNCH)
 
+#if !defined(XRUDP_FEATURE_RUDP_STUN)
+#error "rudp_punch requires rudp_stun (XRUDP_FEATURE_RUDP_STUN)"
+#endif
+
 #if !defined(XRT_FEATURE_RANDOM_SECURE)
 #error "rudp_punch requires random_secure (XRT_FEATURE_RANDOM_SECURE)"
 #endif

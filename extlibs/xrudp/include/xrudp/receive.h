@@ -6,6 +6,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_RECEIVE)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_receive requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #define XRUDP_RECEIVE_CAPACITY_DEFAULT 65536u
 #define XRUDP_RECEIVE_CAPACITY_MIN 256u
 #define XRUDP_RECEIVE_CAPACITY_MAX (1024u * 1024u)

@@ -4,6 +4,13 @@
 #include <xrudp/endpoint.h>
 
 #if defined(XRUDP_FEATURE_RUDP_ENDPOINT_FUTURE)
+
+#if !defined(XRUDP_FEATURE_RUDP_ENDPOINT)
+#error "rudp_endpoint_future requires rudp_endpoint (XRUDP_FEATURE_RUDP_ENDPOINT)"
+#endif
+#if !defined(XRT_FEATURE_FUTURE)
+#error "rudp_endpoint_future requires future (XRT_FEATURE_FUTURE)"
+#endif
 #include <xrt/future.h>
 
 #define XRUDP_ASYNC_OPERATIONS_MAX 64u

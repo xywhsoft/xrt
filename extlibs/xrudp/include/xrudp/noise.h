@@ -6,6 +6,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_NOISE)
 
+#if !defined(XRUDP_FEATURE_RUDP_CRYPTO)
+#error "rudp_noise requires rudp_crypto (XRUDP_FEATURE_RUDP_CRYPTO)"
+#endif
+
 #if !defined(XRT_FEATURE_CRYPTO_X25519)
 #error "rudp_noise requires crypto_x25519 (XRT_FEATURE_CRYPTO_X25519)"
 #endif

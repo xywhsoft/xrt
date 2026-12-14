@@ -12,6 +12,25 @@
 
 #if defined(XRUDP_FEATURE_RUDP_SESSION)
 
+#if !defined(XRUDP_FEATURE_RUDP_HANDSHAKE)
+#error "rudp_session requires rudp_handshake (XRUDP_FEATURE_RUDP_HANDSHAKE)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_CONGESTION)
+#error "rudp_session requires rudp_congestion (XRUDP_FEATURE_RUDP_CONGESTION)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_TIMING)
+#error "rudp_session requires rudp_timing (XRUDP_FEATURE_RUDP_TIMING)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_RECEIVE)
+#error "rudp_session requires rudp_receive (XRUDP_FEATURE_RUDP_RECEIVE)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_MESSAGE)
+#error "rudp_session requires rudp_message (XRUDP_FEATURE_RUDP_MESSAGE)"
+#endif
+#if !defined(XRUDP_FEATURE_RUDP_DATAGRAM)
+#error "rudp_session requires rudp_datagram (XRUDP_FEATURE_RUDP_DATAGRAM)"
+#endif
+
 #define XRUDP_SESSION_PACKETS_MAX (XRUDP_REPLAY_BITS - XRUDP_SENT_PROBE_RESERVE)
 #define XRUDP_SESSION_POLL_BURST 8u
 #define XRUDP_SESSION_STREAM_CAPACITY_MAX 64u

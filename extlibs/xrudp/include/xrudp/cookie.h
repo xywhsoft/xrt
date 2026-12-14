@@ -6,6 +6,10 @@
 
 #if defined(XRUDP_FEATURE_RUDP_COOKIE)
 
+#if !defined(XRUDP_FEATURE_RUDP_WIRE)
+#error "rudp_cookie requires rudp_wire (XRUDP_FEATURE_RUDP_WIRE)"
+#endif
+
 #if !defined(XRT_FEATURE_CRYPTO_HMAC_SHA256)
 #error "rudp_cookie requires crypto_hmac_sha256 (XRT_FEATURE_CRYPTO_HMAC_SHA256)"
 #endif
