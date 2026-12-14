@@ -1398,7 +1398,7 @@ XRT_API bool xrtMapRemove(xmap* pMap, xbytesview Key)
 
 
 /* 将指定键的值字节移交给调用方后删除。 */
-XRT_API bool xrtMapTake(xmap* pMap, xbytesview Key, ptr pValue)
+static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, bool bExternal)
 {
 	xmapentry** pLink;
 	xmapentry* pEntry;
@@ -1417,7 +1417,7 @@ XRT_API bool xrtMapTake(xmap* pMap, xbytesview Key, ptr pValue)
 	if ( pEntry == NULL ) {
 		return false;
 	}
-	if ( __xrtMapOwnsRange(pMap, pValue, pMap->ValueSize) ) {
+	if ( bExternal && __xrtMapOwnsRange(pMap, pValue, pMap->ValueSize) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -1426,6 +1426,26 @@ XRT_API bool xrtMapTake(xmap* pMap, xbytesview Key, ptr pValue)
 	__xrtMapFreeEntry(pEntry);
 	return true;
 }
+
+
+
+XRT_API bool xrtMapTake(xmap* pMap, xbytesview Key, ptr pValue)
+{
+	return __xrtMapTakeTo(pMap, Key, pValue, true);
+}
+
+
+
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 仅写本函数的局部变量，无需遍历条目排除输出别名。 */
+ptr __xrtMapTakeStoredPtr(xmap* pMap, xbytesview Key)
+{
+	ptr pStored = NULL;
+	if ( !pMap || !__xrtMapPtrSizeValid(pMap) ||
+		!__xrtMapTakeTo(pMap, Key, &pStored, false) ) return NULL;
+	return pStored;
+}
+#endif
 
 
 

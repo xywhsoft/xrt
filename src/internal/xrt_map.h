@@ -87,6 +87,12 @@ ptr __xrtMapSetOrInit(
 
 
 
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+ptr __xrtMapTakeStoredPtr(xmap* pMap, xbytesview Key);
+#endif
+
+
+
 /* 使用类型移动器移出指定键的值，成功后删除映射条目。 */
 bool __xrtMapMoveOut(
 	xmap* pMap,

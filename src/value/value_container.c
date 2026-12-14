@@ -3924,7 +3924,6 @@ static xvalue* __xrtOwnershipBody_ValueObjectTake(xvalue* pObject, xstrview Key)
 		pObject,
 		XVALUE_OBJECT
 	);
-	xvalue* pItem = NULL;
 
 	if ( (pBacking == NULL) || !__xrtValueObjectKeyValid(Key) ) {
 		return NULL;
@@ -3935,15 +3934,13 @@ static xvalue* __xrtOwnershipBody_ValueObjectTake(xvalue* pObject, xstrview Key)
 	if ( !__xrtValueEnsureUnique(pObject) ) {
 		return NULL;
 	}
-	if ( !xrtMapTakePtr(
+	return __xrtMapTakeStoredPtr(
 		&((xvalueobjectbacking*)pObject->Data.Backing)->Items,
-		__xrtValueObjectKey(Key),
-		(ptr*)&pItem
-	) ) {
-		return NULL;
-	}
-	return pItem;
+		__xrtValueObjectKey(Key)
+	);
 }
+
+
 
 XRT_API xvalue* xrtValueObjectTake(xvalue* pObject, xstrview Key)
 {

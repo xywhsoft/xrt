@@ -402,6 +402,15 @@ static void testValueObjectOps(void)
 	}
 	xrtValueIterEnd(&tIterator);
 	testRequire(i == 3, "object iterator count mismatch");
+	xvalue* pCopy = xrtValueClone(pObject);
+	xstrview Binary = { arrBinaryKey, sizeof(arrBinaryKey) };
+	testRequire(pCopy && !xrtValueObjectTake(pCopy, XRT_STR_LITERAL("missing")), "missing key taken");
+	pItem = xrtValueObjectTake(pCopy, Binary);
+	testRequire(pItem && testValueReadInt(pItem) == 3 && xrtValueCount(pCopy) == 2 &&
+		xrtValueCount(pObject) == 3 && xrtValueObjectGet(pObject, Binary) == pItem,
+		"object take did not preserve the shared binary key");
+	xrtValueRelease(pCopy);
+	xrtValueRelease(pItem);
 	pItem = xrtValueObjectTake(pObject, XRT_STR_LITERAL("alpha"));
 	testRequire((pItem != NULL) && (testValueReadInt(pItem) == 1), "object take mismatch");
 	xrtValueRelease(pItem);
