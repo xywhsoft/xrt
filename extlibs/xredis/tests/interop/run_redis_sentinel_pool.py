@@ -173,6 +173,12 @@ def main():
    result['policy_checks']=tls.check_policy(sentinel,master)
    save()
   def stable():
+   # Startup stalls can leave Sentinel serving queries in TILT while it
+   # suspends elections. Wait before starting the probe and failover clock.
+   due=time.monotonic()+40
+   while b'sentinel_tilt:0' not in exchange(sentinel,['INFO','SENTINEL'])[0].splitlines():
+    assert time.monotonic()<due,'Sentinel did not leave TILT before failover'
+    time.sleep(.1)
    due=time.monotonic()+20
    while True:
     endpoint,_=exchange(sentinel,['SENTINEL','GET-MASTER-ADDR-BY-NAME','cache']);current=int(endpoint[1]);other=replica if current==master else master
