@@ -213,6 +213,37 @@ static void testJsonDuplicates(void)
 
 
 
+/* KEEP 的独立子树必须完成验证，REPLACE 则把新子树的唯一引用移交给父容器。 */
+static void testJsonNestedDuplicates(void)
+{
+	xjsonreadconfig Config;
+	xstrview Text = XRT_STR_LITERAL(
+		"[{\"x\":[{\"id\":1}],\"x\":[{\"id\":2,\"id\":3}],\"end\":true}]"
+	);
+	xrtJsonReadConfigInit(&Config);
+	for ( int i = 0; i < 2; ++i ) {
+		Config.Duplicate = i ? XJSON_DUPLICATE_REPLACE : XJSON_DUPLICATE_KEEP;
+		xvalue* pRoot = xrtJsonRead(Text, &Config);
+		testRequire(pRoot && xrtValueCount(pRoot) == 1, "nested duplicate read failed");
+		xvalue* pObject = xrtValueArrayGet(pRoot, 0);
+		xvalue* pArray = xrtValueObjectGet(pObject, XRT_STR_LITERAL("x"));
+		xvalue* pChild = xrtValueArrayGet(pArray, 0);
+		int64 Value;
+		testRequire(xrtValueCount(pObject) == 2 && xrtValueCount(pArray) == 1 &&
+			xrtValueGetInt(xrtValueObjectGet(pChild, XRT_STR_LITERAL("id")), &Value) &&
+			Value == (i ? 3 : 1), "wrong nested duplicate owner");
+		xrtValueRelease(pRoot);
+	}
+
+	Config.Duplicate = XJSON_DUPLICATE_KEEP;
+	xrtClearError();
+	testRequire(!xrtJsonRead(XRT_STR_LITERAL("{\"x\":0,\"x\":[{\"k\":4,\"k\":[1,]}]}"), &Config) &&
+		xrtGetError() != NULL, "discarded subtree bypassed validation");
+	xrtClearError();
+}
+
+
+
 /* 验证 int64/uint64 边界和显式有损大整数策略。 */
 static void testJsonNumbers(void)
 {
@@ -534,6 +565,7 @@ int main(void)
 	testJsonStrictSyntax();
 	testJsonExtensions();
 	testJsonDuplicates();
+	testJsonNestedDuplicates();
 	testJsonNumbers();
 	testJsonLimits();
 	testJsonReadConfig();

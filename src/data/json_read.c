@@ -163,7 +163,8 @@ static xvalue* __xrtJsonDomParent(
 
 
 
-/* 把新值挂入根、数组或对象，并报告重复键 KEEP 丢弃。 */
+/* 返回 0 时根或父容器接管新值，调用者只借用它填充子树。
+ * KEEP 返回 1，错误返回 -1，这两种情况都由调用者保留所有权。 */
 static int __xrtJsonDomAttach(
 	xjsondombuilder* pBuilder,
 	const xtextvalueevent* pEvent,
@@ -202,7 +203,7 @@ static int __xrtJsonDomAttach(
 	if ( Type == XVALUE_ARRAY ) {
 		if (
 			(pEvent->Key.Type != XVALUE_KEY_INDEX) ||
-			!xrtValueArrayAppend(pParent, pValue)
+			!xrtValueArrayAppendTake(pParent, &pValue)
 		) {
 			if ( pEvent->Key.Type != XVALUE_KEY_INDEX ) {
 				__xrtJsonError(
@@ -252,7 +253,7 @@ static int __xrtJsonDomAttach(
 			return 1;
 		}
 	}
-	return xrtValueObjectSet(pParent, pEvent->Key.String, pValue) ? 0 : -1;
+	return xrtValueObjectSetTake(pParent, pEvent->Key.String, &pValue) ? 0 : -1;
 }
 
 
@@ -338,11 +339,6 @@ static xtextvaluevisitaction __xrtJsonDomVisit(
 
 		pFrame->Value = pValue;
 		pFrame->Owned = iAttach > 0;
-		if ( (pEvent->Depth > 0) && (iAttach == 0) ) {
-			xrtValueRelease(pValue);
-		}
-	} else if ( pEvent->Depth > 0 ) {
-		xrtValueRelease(pValue);
 	} else if ( iAttach > 0 ) {
 		xrtValueRelease(pValue);
 	}
