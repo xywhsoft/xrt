@@ -306568,6 +306568,15 @@ static bool __xrtTextValueWriterEmit(
 			"output exceeds configured limit"
 		);
 	}
+	/* 内部缓冲区有余量时不会分配或调用用户代码，保留原有错误即可。 */
+	if ( (pWriter->Write == NULL) && !pWriter->Failed && (pData != NULL) &&
+		 (pWriter->Output.Size <= pWriter->Output.Capacity) &&
+		 (iSize <= pWriter->Output.Capacity - pWriter->Output.Size) ) {
+		memmove(pWriter->Output.Data + pWriter->Output.Size, pData, iSize);
+		pWriter->Output.Size += iSize;
+		pWriter->Written += iSize;
+		return true;
+	}
 	pPrevious = xrtGetError();
 	pHeld = xrtErrorRef(pPrevious);
 	if ( pWriter->Write == NULL ) {

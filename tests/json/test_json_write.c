@@ -100,6 +100,21 @@ static void testJsonStringify(void)
 		"\"u\":18446744073709551615}",
 		"compact JSON stringify mismatch"
 	);
+	xjsonwriteconfig Config;
+	xrtJsonWriteConfigInit(&Config);
+	Config.MaxOutputBytes = iSize;
+	xerror* pPrevious = xrtErrorCreate(XERR_VALUE, "test.json.previous", 1, "previous");
+	testRequire(pPrevious != NULL, "JSON previous error setup failed");
+	xrtSetError(pPrevious);
+	sText = testJsonWriteText(pRoot, &Config, &iSize);
+	testRequire(sText && iSize == Config.MaxOutputBytes && xrtGetError() == pPrevious,
+		"exact memory limit failed or replaced previous error");
+	xrtFree(sText);
+	xrtErrorFree(pPrevious);
+	Config.MaxOutputBytes--;
+	testRequire(!testJsonWriteText(pRoot, &Config, &iSize) &&
+		xrtErrorCode(xrtGetError()) == XJSON_ERROR_LIMIT, "memory writer missed final limit");
+	xrtClearError();
 	sText = xrtJsonStringify(pRoot, true, &iSize);
 	testJsonText(
 		sText,
