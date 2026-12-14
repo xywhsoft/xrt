@@ -19,6 +19,16 @@ XRT 使用模块清单驱动测试、裁剪、单头生成和库产物，避免�
 
 ## 局部验证
 
+Windows 实现依赖 SRWLock 和 FLS。使用 Windows SDK 或 MinGW 时，请在所有系统头之前
+设置 `_WIN32_WINNT` 至少为 `0x0600`。建议在编译命令中传入 `-D_WIN32_WINNT=0x0601`
+或项目需要的更高版本。这个要求针对核心同步声明，具体模块的系统要求可能更高。
+Windows x86 构建脚本和独立 MinGW i686 单头实现在未指定目标时默认使用 `0x0601`。
+如果先包含了系统头，请显式设置编译参数。声明头不改变使用方目标。
+
+```sh
+python tools/build.py --compiler i686-w64-mingw32-gcc --arch x86 --suite mutex,cond,sem,event,thread,spin --no-examples --jobs 4
+```
+
 Windows 内部线程存储退役及 DLL 卸载回归：
 
 ```powershell

@@ -23,6 +23,11 @@
  */
 
 /* 此文件由 tools/amalgamate.py 生成，请勿直接修改。 */
+#if defined(XRT_IMPLEMENTATION) && defined(__MINGW32__) && !defined(_WIN64)
+#if !defined(_WIN32_WINNT) && !defined(WINVER)
+#define _WIN32_WINNT 0x0601
+#endif
+#endif
 #if defined(XRT_IMPLEMENTATION) && defined(_MSC_VER) && \
 	!defined(_CRT_SECURE_NO_WARNINGS)
 	#define _CRT_SECURE_NO_WARNINGS
@@ -46031,6 +46036,9 @@ XRT_EXTERN_C_END
 			BOOL WINAPI CancelIoEx(HANDLE hFile, LPOVERLAPPED pOverlapped);
 		#endif
 	#else
+		#if (defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0600) || (defined(WINVER) && WINVER < 0x0600)
+			#error "XRT needs SRWLock and FLS. Set _WIN32_WINNT >= 0x0600 before system headers."
+		#endif
 		#if defined(XRT_FEATURE_NET)
 			#include <winsock2.h>
 			#include <ws2tcpip.h>

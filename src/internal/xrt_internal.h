@@ -88,6 +88,9 @@
 			BOOL WINAPI CancelIoEx(HANDLE hFile, LPOVERLAPPED pOverlapped);
 		#endif
 	#else
+		#if (defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0600) || (defined(WINVER) && WINVER < 0x0600)
+			#error "XRT needs SRWLock and FLS. Set _WIN32_WINNT >= 0x0600 before system headers."
+		#endif
 		#if defined(XRT_FEATURE_NET)
 			#include <winsock2.h>
 			#include <ws2tcpip.h>

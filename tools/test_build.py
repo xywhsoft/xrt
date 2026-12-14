@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -784,6 +785,33 @@ class SingleTestDefinesTest(unittest.TestCase):
 
 class CompilerFlagsTest(unittest.TestCase):
 	"""验证通用编译参数和链接专用参数保持清晰边界。"""
+
+	def test_mingw_x86_windows_target(self) -> None:
+		for arch, cc in (("x86", "gcc"), ("native", "i686-w64-mingw32-gcc")):
+			for flags in ([], ["-D_WIN32_WINNT=0x0A00"], ["-D_WIN32_WINNT=0x0501"]):
+				options = xrt_build._compile_options(cc, arch, [], flags, "windows")
+				self.assertEqual([f for f in options if f.startswith("-D_WIN32_WINNT")],
+					flags or ["-D_WIN32_WINNT=0x0601"])
+		for platform, arch in (("linux", "x86"), ("windows", "x64")):
+			self.assertNotIn("-D_WIN32_WINNT=0x0601",
+				xrt_build._compile_options("gcc", arch, [], [], platform))
+
+	@unittest.skipUnless(shutil.which("i686-w64-mingw32-gcc"), "MinGW i686 unavailable")
+	def test_i686_single_implementation_target(self) -> None:
+		source = '#define XRT_IMPLEMENTATION\n#include "single/xrt.h"\n'
+		for flags, mode in (([], "default"), (["-D_WIN32_WINNT=0x0A00"], "higher"),
+				(["-D_WIN32_WINNT=0x0501"], "unsupported")):
+			probe = source
+			if mode == "higher":
+				probe += "#if _WIN32_WINNT != 0x0A00\n#error target changed\n#endif\n"
+			result = subprocess.run(["i686-w64-mingw32-gcc", "-std=c11", "-Werror",
+				*flags, "-x", "c", "-fsyntax-only", "-"], input=probe, text=True,
+				cwd=xrt_build.ROOT, capture_output=True)
+			if mode == "unsupported":
+				self.assertNotEqual(result.returncode, 0)
+				self.assertIn("XRT needs SRWLock and FLS", result.stderr)
+			else:
+				self.assertEqual(result.returncode, 0, result.stderr)
 
 	def test_link_command_receives_both_flag_groups(self) -> None:
 		"""编译参数参与最终链接，链接参数只追加到链接命令。"""

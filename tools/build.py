@@ -366,6 +366,10 @@ def _compile_options(
 	if platform != "windows":
 		options.append("-pthread")
 	options.extend(extra_cflags or [])
+	if (platform == "windows" and "tcc" not in name
+			and (arch == "x86" or name.startswith("i686-"))
+			and not any(flag.startswith(("-D_WIN32_WINNT", "-DWINVER")) for flag in options)):
+		options.append("-D_WIN32_WINNT=0x0601")
 	return options
 
 

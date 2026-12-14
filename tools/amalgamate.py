@@ -513,6 +513,11 @@ def _content(overlays: list[Path] | None = None) -> tuple[Path, str]:
 		"\n",
 		"/* 此文件由 tools/amalgamate.py 生成，请勿直接修改。 */\n",
 		_dependency_notice(product),
+		# MinGW 的第一个标准头就可能把 i686 默认目标锁定到 XP。
+		("#if defined(XRT_IMPLEMENTATION) && defined(__MINGW32__) && !defined(_WIN64)\n"
+		 "#if !defined(_WIN32_WINNT) && !defined(WINVER)\n"
+		 "#define _WIN32_WINNT 0x0601\n"
+		 "#endif\n#endif\n" if not overlays else ""),
 		f"#if defined({implementation_macro}) && defined(_MSC_VER) && \\\n\t!defined(_CRT_SECURE_NO_WARNINGS)\n",
 		"\t#define _CRT_SECURE_NO_WARNINGS\n",
 		"#endif\n",
