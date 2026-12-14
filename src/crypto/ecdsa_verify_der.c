@@ -51,19 +51,18 @@ bool __xrtEcdsaVerifyDer(
 	size_t iScalarSize, size_t iPublicSize, cstr sOperation
 )
 {
-	xrt_crypto_check Result = __xrtEcdsaCheckDer(
-		iCurve, pHash, iHashSize, pDer, iDerSize, pPublic, iScalarSize, iPublicSize
-	);
-
-	if ( Result == XRT_CRYPTO_CHECK_VALID ) {
-		return true;
-	}
-	if ( Result == XRT_CRYPTO_CHECK_ARGUMENT ) {
+	/* The public API reports the failing stage. Internal check callers keep
+	 * the diagnostic-free path above. */
+	uint8 Signature[XRT_ECDSA_VERIFY_DER_RAW_MAX_SIZE];
+	if (!pHash || !iHashSize || !pPublic || iScalarSize > sizeof(Signature) / 2u) {
 		__xrtErrorSetInvalidArgument();
-	} else if ( Result != XRT_CRYPTO_CHECK_ERROR ) {
-		__xrtEcdsaError(sOperation, "the ECDSA signature verification failed");
+		return false;
 	}
-	return false;
+	if (!xrtEcdsaDerDecode(pDer, iDerSize, Signature, iScalarSize)) return false;
+	bool valid = __xrtEcdsaVerify(iCurve, pHash, iHashSize, Signature, pPublic,
+		iScalarSize, iPublicSize, sOperation);
+	xrtSecureZero(Signature, sizeof(Signature));
+	return valid;
 }
 
 #endif

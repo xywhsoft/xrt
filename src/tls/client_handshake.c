@@ -1544,7 +1544,7 @@ static bool __xrtTlsClientProof13(const xtlsclientstate* state, xtlstranscript* 
 	if (!auth->Selected) return true;
 	uint8 content[160];
 	size_t contentSize = xrtTls13CertificateVerifyContentSize(XTLS_CLIENT, state->HashSize);
-	size_t proof;
+	size_t proof = 0;
 	bool ok = contentSize && contentSize <= sizeof(content) &&
 		xrtTls13CertificateVerifyContentEncode(XTLS_CLIENT,
 			(xbytesview){ digest, state->HashSize }, content, sizeof(content)) &&
