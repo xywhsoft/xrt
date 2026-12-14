@@ -1258,7 +1258,10 @@ typedef struct xwork_mcp_environment {
 
 typedef enum xwork_mcp_transport {
     XWORK_MCP_TRANSPORT_STDIO = 0,
-    XWORK_MCP_TRANSPORT_STREAMABLE_HTTP = 1
+    XWORK_MCP_TRANSPORT_STREAMABLE_HTTP = 1,
+    XWORK_MCP_TRANSPORT_SSE = 2,
+    /* Explicitly selected private IPv4 transport without credentials. */
+    XWORK_MCP_TRANSPORT_LAN_HTTP = 3
 } xwork_mcp_transport;
 
 typedef struct xwork_mcp_http_header {
@@ -12100,6 +12103,21 @@ done:
 
 #define XWORK_MCP_PROTOCOL_LEGACY "2025-11-25"
 #define XWORK_MCP_PROTOCOL_MODERN "2026-07-28"
+#define XWORK_MCP_PROTOCOL_AUTO "auto"
+
+/* Only these revisions share the session-oriented request codec. Never
+ * interpret a new protocol as legacy by comparing date strings. */
+static const char *xwork__mcp_legacy_revision(const char *version)
+{
+    static const char *const revisions[] = {
+        XWORK_MCP_PROTOCOL_LEGACY, "2025-06-18", "2025-03-26", "2024-11-05"
+    };
+    for (size_t i = 0; version && i < sizeof(revisions) / sizeof(*revisions); ++i)
+        if (strcmp(version, revisions[i]) == 0)
+            return revisions[i];
+    return NULL;
+}
+
 #define XWORK_MCP_TIMEOUT_DEFAULT 30000u
 #define XWORK_MCP_MESSAGE_DEFAULT (4u * 1024u * 1024u)
 #define XWORK_MCP_TOOLS_DEFAULT 1024u
@@ -12123,6 +12141,7 @@ typedef struct xwork_mcp_tool_proxy
     char *sWireName;
     char *sDescription;
     char *sParametersJson;
+    char *sOriginalParametersJson;
     xwork_tool_effects uEffects;
     bool bPublished;
 } xwork_mcp_tool_proxy;
@@ -12154,7 +12173,10 @@ struct xwork_mcp_client
     size_t iArgumentCount;
     char *sWorkingDirectory;
     char *sRequestedProtocolVersion;
-    char *sNegotiatedProtocolVersion;
+    const char *sWireVersion;
+    const char *sNegotiatedProtocolVersion;
+    bool bLegacyAnswer;
+    struct xwork_mcp_events *pEvents;
     char *sToolSource;
     char *sRegistrySource;
     xprocessenv *pEnvironment;
@@ -12180,6 +12202,7 @@ struct xwork_mcp_client
     bool bServerSupportsToolListChanges;
     bool bFailed;
     bool bHttpHeaderMismatch;
+    bool bUseEventsOnReconnect;
     bool bSupportsTools;
     bool bSupportsResources;
     bool bSupportsPrompts;
@@ -12201,6 +12224,9 @@ struct xwork_mcp_client
     xprocess *pProcess;
     xwork_process_capture *pCapture;
     uint64_t uStdoutOffset;
+    unsigned uPreambleLines;
+    size_t iPreambleBytes;
+    bool bSawMessage;
     uint64_t uNextRequestId;
     uint64_t uRequestsCompleted;
     uint64_t uSchemaGeneration;
@@ -12427,7 +12453,29 @@ static bool xwork__mcp_http_headers_valid(const xwork_mcp_http_header *pHeaders,
     return true;
 }
 
-static bool xwork__mcp_http_endpoint_valid(const char *sEndpoint)
+static bool xwork__mcp_private_ipv4(xstrview Host)
+{
+    unsigned Parts[4] = {0};
+    size_t p = 0;
+    for (size_t i = 0; i < 4; ++i)
+    {
+        size_t start = p;
+        while (p < Host.Size && Host.Data[p] >= '0' && Host.Data[p] <= '9')
+        {
+            Parts[i] = Parts[i] * 10u + (unsigned)(Host.Data[p++] - '0');
+            if (Parts[i] > 255u || p - start > 3u)
+                return false;
+        }
+        if (p == start || (p - start > 1 && Host.Data[start] == '0') ||
+            (i < 3 && (p == Host.Size || Host.Data[p++] != '.')))
+            return false;
+    }
+    return p == Host.Size && (Parts[0] == 10 ||
+        (Parts[0] == 172 && Parts[1] >= 16 && Parts[1] <= 31) ||
+        (Parts[0] == 192 && Parts[1] == 168));
+}
+
+static bool xwork__mcp_http_endpoint_valid(const char *sEndpoint, bool bLan)
 {
     xurl tUrl;
     uint32_t uRequired = XURL_HAS_SCHEME | XURL_HAS_AUTHORITY | XURL_HAS_HOST;
@@ -12439,6 +12487,9 @@ static bool xwork__mcp_http_endpoint_valid(const char *sEndpoint)
         (tUrl.Flags & (XURL_HAS_USERINFO | XURL_HAS_FRAGMENT)) != 0u ||
         ((tUrl.Flags & XURL_HAS_PORT) != 0u && (tUrl.Flags & XURL_PORT_VALUE) == 0u))
         return false;
+    if (bLan)
+        return xrtUrlSchemeIs(&tUrl, XRT_STR_LITERAL("http")) && !strchr(sEndpoint, '?') &&
+               xwork__mcp_private_ipv4(tUrl.Host);
     if (xrtUrlSchemeIs(&tUrl, XRT_STR_LITERAL("https")))
         return true;
     if (!xrtUrlSchemeIs(&tUrl, XRT_STR_LITERAL("http")))
@@ -12499,6 +12550,7 @@ static void xwork__mcp_proxy_unit(xwork_mcp_tool_proxy *pTool)
     free(pTool->sWireName);
     free(pTool->sDescription);
     free(pTool->sParametersJson);
+    free(pTool->sOriginalParametersJson);
     memset(pTool, 0, sizeof(*pTool));
 }
 
@@ -12521,12 +12573,18 @@ static bool xwork__mcp_tools_published(const xwork_mcp_tool_proxy *pTools, size_
     return false;
 }
 
+static void xwork__mcp_events_close(xwork_mcp_client *client);
 static void xwork__mcp_process_unit(xwork_mcp_client *pClient)
 {
     if (!pClient)
         return;
-    if (pClient->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP)
+    /* Cached definitions may still be held by agents. A new transport must
+     * discover its own directory before these definitions can be reused. */
+    pClient->bToolsDiscovered = false;
+    pClient->bSchemaDirty = true;
+    if (pClient->eTransport != XWORK_MCP_TRANSPORT_STDIO)
     {
+        xwork__mcp_events_close(pClient);
         free(pClient->sHttpSessionId);
         pClient->sHttpSessionId = NULL;
         pClient->bConnected = false;
@@ -12965,7 +13023,7 @@ static bool xwork__mcp_http_add_param_headers(xwork_mcp_client *pClient, xhttpre
         xwork__set_error(pError, XWORK_ERROR_CONTEXT, "MCP HTTP tool schema is unavailable");
         return false;
     }
-    pSchema = xrtJsonParse((xstrview){pTool->sParametersJson, strlen(pTool->sParametersJson)});
+    pSchema = xrtJsonParse((xstrview){pTool->sOriginalParametersJson, strlen(pTool->sOriginalParametersJson)});
     pWire = xrtJsonParse((xstrview){sWire, strlen(sWire)});
     pParams = xwork__json_get(pWire, "params");
     pArguments = xwork__json_get(pParams, "arguments");
@@ -13033,6 +13091,7 @@ typedef struct xwork_mcp_stream_queue
     xwork_buf Body;
     size_t Limit;
     bool Sse;
+    unsigned status;
     char Session[1025];
 } xwork_mcp_stream_queue;
 
@@ -13043,6 +13102,7 @@ static bool xwork__mcp_stream_headers(xhttpcall *Call, const xhttpresponse *Resp
     const xhttpfield *Type = xrtHttpResponseHeader(Response, XRT_STR_LITERAL("Content-Type"));
     const xhttpfield *Session = xrtHttpResponseHeader(Response, XRT_STR_LITERAL("Mcp-Session-Id"));
     xrtMutexLock(Queue->Lock);
+    Queue->status = xrtHttpResponseStatus(Response);
     Queue->Sse = Type && xwork__mcp_view_case_prefix(Type->Value, "text/event-stream");
     if (Session && Session->Value.Size < sizeof(Queue->Session))
     {
@@ -13064,6 +13124,220 @@ static bool xwork__mcp_stream_body(xhttpcall *Call, const xhttpresponse *Respons
               xwork__buf_append(&Queue->Body, Bytes.Data, Bytes.Size);
     xrtMutexUnlock(Queue->Lock);
     return Ok;
+}
+
+
+/* Legacy HTTP+SSE: one cancellable GET per client, serialized RPC POSTs.
+ * The callback never runs tools, client methods or blocking I/O. */
+typedef struct xwork_mcp_events
+{
+    xwork_mcp_stream_queue queue;
+    xcancel *cancel;
+    xfuture *future;
+    xhttpsseparser parser;
+    bool initialized;
+    xwork_buf chunk;
+    size_t offset;
+    char *post;
+} xwork_mcp_events;
+
+static void xwork__mcp_events_close(xwork_mcp_client *client)
+{
+    xwork_mcp_events *ev = client->pEvents;
+    if (!ev)
+        return;
+    client->pEvents = NULL;
+    if (ev->future)
+    {
+        xrtCancelRequest(ev->cancel);
+        xrtFutureWait(ev->future);
+        xrtFutureDestroy(ev->future);
+    }
+    if (ev->initialized)
+        xrtHttpSseParserUnit(&ev->parser);
+    if (ev->queue.Lock)
+        xrtMutexDestroy(ev->queue.Lock);
+    if (ev->cancel)
+        xrtCancelDestroy(ev->cancel);
+    if (ev->post)
+        xrtSecureZero(ev->post, strlen(ev->post));
+    free(ev->post);
+    xwork__buf_unit(&ev->chunk);
+    xwork__buf_unit(&ev->queue.Body);
+    free(ev);
+}
+
+/* Credentials belong to the configured origin only. Resolve a relative
+ * endpoint against the original path, rejecting authority replacement. */
+static char *xwork__mcp_events_target(const char *url, xstrview data)
+{
+    if (!data.Size || data.Size > 8192 || memchr(data.Data, 0, data.Size))
+        return NULL;
+    const char *authority = strstr(url, "://");
+    if (!authority)
+        return NULL;
+    authority += 3;
+    size_t origin = (size_t)(authority - url) + strcspn(authority, "/?#");
+    size_t prefix = origin;
+    const char *s = data.Data;
+    for (size_t i = 0; i < data.Size; ++i)
+        if ((unsigned char)s[i] <= 32 || s[i] == '\\' || s[i] == '#')
+            return NULL;
+    if (s[0] == '/' && data.Size > 1 && s[1] == '/')
+        return NULL;
+    if (data.Size > origin && !memcmp(s, url, origin) && s[origin] == '/')
+        return xwork__mcp_view_dup(data);
+    if (s[0] != '/')
+    {
+        if (memchr(s, ':', data.Size))
+            return NULL;
+        prefix = strcspn(url, "?#");
+        if (s[0] != '?')
+            while (prefix > origin && url[prefix-1] != '/')
+                --prefix;
+    }
+    char *target = malloc(prefix + data.Size + 2);
+    if (!target)
+        return NULL;
+    memcpy(target, url, prefix);
+    if (prefix == origin && s[0] != '/')
+        target[prefix++] = '/';
+    memcpy(target + prefix, s, data.Size);
+    target[prefix + data.Size] = 0;
+    return target;
+}
+
+static char *xwork__mcp_events_read(xwork_mcp_client *client, const xcancel *cancel,
+                                    uint64_t deadline, xwork_error *error)
+{
+    xwork_mcp_events *ev = client->pEvents;
+    for (;;)
+    {
+        xwork_operation_status status = xwork__mcp_context_status(client, cancel, deadline);
+        if (status != XWORK_OPERATION_ACTIVE)
+        {
+            xwork__mcp_set_context_error(error, status);
+            return NULL;
+        }
+        if (ev->offset == ev->chunk.iLen)
+        {
+            xwork__buf_unit(&ev->chunk);
+            ev->offset = 0;
+            xrtMutexLock(ev->queue.Lock);
+            ev->chunk = ev->queue.Body;
+            memset(&ev->queue.Body, 0, sizeof(ev->queue.Body));
+            bool valid = ev->queue.Sse && ev->queue.status == 200;
+            unsigned code = ev->queue.status;
+            xrtMutexUnlock(ev->queue.Lock);
+            if (code && !valid)
+            {
+                xwork__set_error(error, XWORK_ERROR_IO, "MCP SSE endpoint did not return an event stream");
+                error->uHttpStatus = code;
+                return NULL;
+            }
+            if (!ev->chunk.iLen)
+            {
+                if (xrtFutureWaitFor(ev->future, 5) == XWAIT_TIMEOUT)
+                    continue;
+                xrtMutexLock(ev->queue.Lock);
+                bool tail = ev->queue.Body.iLen != 0;
+                xrtMutexUnlock(ev->queue.Lock);
+                if (tail)
+                    continue;
+                xwork__set_error(error, XWORK_ERROR_IO, "MCP event stream disconnected");
+                return NULL;
+            }
+        }
+        xhttpsseitem item;
+        xhttpsseerrorinfo info;
+        size_t used = 0;
+        xhttpsseparsestatus state = xrtHttpSseParserRead(&ev->parser,
+            (xbytesview){(uint8 *)ev->chunk.pData + ev->offset, ev->chunk.iLen - ev->offset},
+            false, &used, &item, &info);
+        ev->offset += used;
+        if (state == XHTTP_SSE_PARSE_ITEM)
+        {
+            if (item.Kind != XHTTP_SSE_ITEM_EVENT || !item.Message.Data.Size)
+                continue;
+            if (xwork__mcp_ascii_view_equal(item.Message.Type, "endpoint"))
+            {
+                if (!ev->post)
+                    return xwork__mcp_events_target(client->sEndpoint, item.Message.Data);
+                break;
+            }
+            if (ev->post && (!item.Message.Type.Size ||
+                             xwork__mcp_ascii_view_equal(item.Message.Type, "message")))
+                return xwork__mcp_view_dup(item.Message.Data);
+        }
+        else if (!used || state != XHTTP_SSE_PARSE_MORE)
+            break;
+    }
+    xwork__set_error(error, XWORK_ERROR_TOOL, "MCP event stream is malformed");
+    return NULL;
+}
+
+static bool xwork__mcp_events_open(xwork_mcp_client *client, const xcancel *cancel,
+                                    uint64_t deadline, xwork_error *error)
+{
+    xhttpclient *http = xwork__mcp_http_client_get(client, error);
+    xwork_mcp_events *ev = calloc(1, sizeof(*ev));
+    client->pEvents = ev;
+    xhttprequest *request = NULL;
+    char authorization[8192] = {0};
+    uint64_t until = xllmClockUs() + (uint64_t)client->uStartupTimeoutMs * 1000u;
+    if (!deadline || deadline > until)
+        deadline = until;
+    if (!http || !ev || !(ev->queue.Lock = xrtMutexCreate()) || !(ev->cancel = xrtCancelCreate()))
+        goto failed;
+    ev->queue.Limit = client->iMaxMessageBytes * 2;
+    xhttpsseparserconfig cfg;
+    xrtHttpSseParserConfigInit(&cfg);
+    cfg.DataLimit = cfg.LineLimit = client->iMaxMessageBytes;
+    ev->initialized = xrtHttpSseParserInit(&ev->parser, &cfg);
+    request = xrtHttpRequestCreate(XRT_STR_LITERAL("GET"), xrtStrView(client->sEndpoint));
+    if (!ev->initialized || !request ||
+        !xrtHttpRequestSetHeader(request, XRT_STR_LITERAL("Accept"), XRT_STR_LITERAL("text/event-stream")))
+        goto failed;
+    if (client->eTransport != XWORK_MCP_TRANSPORT_LAN_HTTP && client->pRuntime->OnMcpAuthorize && !client->pRuntime->OnMcpAuthorize(
+        client->pRuntime->pMcpAuthorizationData, client->sServerName, client->sEndpoint, false,
+        (xcancel *)(cancel ? cancel : client->pCancel), deadline, authorization, sizeof(authorization), error))
+        goto failed;
+    if (authorization[0] && !xrtHttpRequestSetHeader(request, XRT_STR_LITERAL("Authorization"),
+                                                      xrtStrView(authorization)))
+        goto failed;
+    for (size_t i = 0; i < client->iHttpHeaderCount; ++i)
+    {
+        const xwork_mcp_http_header_owned *h = &client->pHttpHeaders[i];
+        if ((authorization[0] && !xwork__mcp_ascii_casecmp(h->sName, "Authorization")) ||
+            !xrtHttpRequestAddHeader(request, xrtStrView(h->sName), xrtStrView(h->sValue)))
+            goto failed;
+    }
+    xhttpcalloptions options;
+    xrtHttpCallOptionsInit(&options);
+    options.Timeout = UINT64_MAX;
+    options.IdleTimeout = UINT64_MAX;
+    options.Cancel = ev->cancel;
+    options.Events.Headers = xwork__mcp_stream_headers;
+    options.Events.Body = xwork__mcp_stream_body;
+    options.Events.Data = &ev->queue;
+    options.ResponseBodyLimit = UINT64_MAX;
+    ev->future = xrtHttpClientDoAsync(http, request, &options);
+    if (ev->future)
+        ev->post = xwork__mcp_events_read(client, cancel, deadline, error);
+    if (ev->post)
+    {
+        xrtSecureZero(authorization, sizeof(authorization));
+        xrtHttpRequestDestroy(request);
+        return true;
+    }
+failed:
+    xrtSecureZero(authorization, sizeof(authorization));
+    if (request)
+        xrtHttpRequestDestroy(request);
+    if (error->eCode == XWORK_ERROR_NONE)
+        xwork__set_error(error, XWORK_ERROR_TOOL, "MCP SSE endpoint is missing or outside the configured origin");
+    xwork__mcp_events_close(client);
+    return false;
 }
 
 /* Network callbacks only copy bounded bytes. The ordinary request thread
@@ -13195,7 +13469,7 @@ static xhttpresult *xwork__mcp_http_do_authorized(xwork_mcp_client *pClient,
         return NULL;
     if (uOperationDeadline == 0u || uOperationDeadline > uRequestDeadline)
         uOperationDeadline = uRequestDeadline;
-    if (pClient->pRuntime->OnMcpAuthorize &&
+    if (pClient->eTransport != XWORK_MCP_TRANSPORT_LAN_HTTP && pClient->pRuntime->OnMcpAuthorize &&
         !pClient->pRuntime->OnMcpAuthorize(
             pClient->pRuntime->pMcpAuthorizationData, pClient->sServerName, pClient->sEndpoint,
             bRefreshAuthorization,
@@ -13206,19 +13480,19 @@ static xhttpresult *xwork__mcp_http_do_authorized(xwork_mcp_client *pClient,
         return NULL;
     }
     pRequest = xrtHttpRequestCreate((xstrview){sHttpMethod, strlen(sHttpMethod)},
-                                    (xstrview){pClient->sEndpoint, strlen(pClient->sEndpoint)});
+                                    xrtStrView(pClient->pEvents ? pClient->pEvents->post : pClient->sEndpoint));
     if (!pRequest)
         goto failed;
     if (!xrtHttpRequestSetHeader(pRequest, XRT_STR_LITERAL("Accept"),
                                  XRT_STR_LITERAL("application/json, text/event-stream")) ||
         !xrtHttpRequestSetHeader(pRequest, XRT_STR_LITERAL("MCP-Protocol-Version"),
-                                 (xstrview){pClient->sRequestedProtocolVersion,
-                                            strlen(pClient->sRequestedProtocolVersion)}))
+                                 (xstrview){pClient->sWireVersion,
+                                            strlen(pClient->sWireVersion)}))
         goto failed;
-    if (sRpcMethod && !xrtHttpRequestSetHeader(pRequest, XRT_STR_LITERAL("Mcp-Method"),
+    if (sRpcMethod && pClient->bModernProtocol && !xrtHttpRequestSetHeader(pRequest, XRT_STR_LITERAL("Mcp-Method"),
                                                (xstrview){sRpcMethod, strlen(sRpcMethod)}))
         goto failed;
-    if (sRpcName)
+    if (sRpcName && pClient->bModernProtocol)
     {
         sEncodedName = xwork__mcp_http_header_encode(sRpcName);
         if (!sEncodedName ||
@@ -13226,7 +13500,7 @@ static xhttpresult *xwork__mcp_http_do_authorized(xwork_mcp_client *pClient,
                                      (xstrview){sEncodedName, strlen(sEncodedName)}))
             goto failed;
     }
-    if (sRpcName && sBody && strcmp(sRpcMethod, "tools/call") == 0 &&
+    if (pClient->bModernProtocol && sRpcName && sBody && strcmp(sRpcMethod, "tools/call") == 0 &&
         !xwork__mcp_http_add_param_headers(pClient, pRequest, sRpcName, sBody, pError))
         goto failed_set;
     if (pClient->sHttpSessionId &&
@@ -13353,7 +13627,8 @@ static void xwork__mcp_http_terminate(xwork_mcp_client *pClient)
 {
     xwork_error tError;
     xhttpresult *pResult;
-    if (!pClient || pClient->eTransport != XWORK_MCP_TRANSPORT_STREAMABLE_HTTP ||
+    if (!pClient || pClient->pEvents || (pClient->eTransport != XWORK_MCP_TRANSPORT_STREAMABLE_HTTP &&
+        pClient->eTransport != XWORK_MCP_TRANSPORT_LAN_HTTP) ||
         pClient->bModernProtocol || !pClient->sHttpSessionId)
         return;
     xworkErrorInit(&tError);
@@ -13753,6 +14028,53 @@ static char *xwork__mcp_http_request_message(xwork_mcp_client *pClient, const ch
 {
     char *sLastEventId = NULL;
     size_t iAttempt;
+    if (pClient->pEvents)
+    {
+        uint64_t until = xllmClockUs() + (uint64_t)uTimeoutMs * 1000u;
+        if (uOperationDeadline && until > uOperationDeadline)
+            until = uOperationDeadline;
+        xhttpresult *post = xwork__mcp_http_do(pClient, "POST", NULL, NULL, sWire,
+            NULL, pOperationCancel, until, uTimeoutMs, pError);
+        if (!post)
+            return NULL;
+        const xhttpresponse *head = xrtHttpResultResponse(post);
+        unsigned code = head ? xrtHttpResponseStatus(head) : 0;
+        xrtHttpResultDestroy(post);
+        if (code != 202 && code != 200 && code != 204)
+        {
+            xwork__mcp_http_status_error(pError, code);
+            return NULL;
+        }
+        for (size_t count = 0; count < 512; ++count)
+        {
+            char *wire = xwork__mcp_events_read(pClient, pOperationCancel, until, pError);
+            if (!wire)
+                return NULL;
+            xvalue *message = xrtJsonParse(xrtStrView(wire));
+            xvalue *id = xwork__json_get(message, "id");
+            int64 number = 0;
+            if (xwork__json_text(message, "method"))
+            {
+                if (!id)
+                    xwork__mcp_notification(pClient, message);
+                else if (!xwork__mcp_server_message(pClient, message, until, pError))
+                {
+                    xrtValueRelease(message);
+                    free(wire);
+                    return NULL;
+                }
+            }
+            else if (id && xrtValueGetInt(id, &number) && (uint64_t)number == uRequestId)
+            {
+                xrtValueRelease(message);
+                return wire;
+            }
+            xrtValueRelease(message);
+            free(wire);
+        }
+        xwork__set_error(pError, XWORK_ERROR_LIMIT, "Too many unrelated MCP events");
+        return NULL;
+    }
     for (iAttempt = 0u; iAttempt <= XWORK_MCP_HTTP_RESUME_LIMIT; ++iAttempt)
     {
         const char *sHttpMethod = iAttempt == 0u ? "POST" : "GET";
@@ -13798,6 +14120,15 @@ static char *xwork__mcp_http_request_message(xwork_mcp_client *pClient, const ch
         if (iStatus != 200u)
         {
             pContentType = xrtHttpResponseHeader(pResponse, XRT_STR_LITERAL("Content-Type"));
+            if (!strcmp(sMethod, "server/discover") &&
+                (iStatus == 400u || iStatus == 404u || iStatus == 405u))
+            {
+                xvalue *Reply = tBody.Size ? xrtJsonParse((xstrview){(const char *)tBody.Data, tBody.Size}) : NULL;
+                int64 Code = 0;
+                xrtValueGetInt(xwork__json_get(xwork__json_get(Reply, "error"), "code"), &Code);
+                pClient->bLegacyAnswer = !Code || Code == -32601 || Code == -32600 || Code == -32602;
+                xrtValueRelease(Reply);
+            }
             pClient->bHttpHeaderMismatch =
                 iStatus == 400u && pClient->bModernProtocol && pContentType && tBody.Size &&
                 xwork__mcp_view_case_prefix(pContentType->Value, "application/json") &&
@@ -13892,7 +14223,7 @@ static bool xwork__mcp_send_notification(xwork_mcp_client *pClient, const char *
     xworkErrorInit(pError);
     if (!bOk)
         xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to build MCP notification");
-    if (bOk && pClient->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP)
+    if (bOk && pClient->eTransport != XWORK_MCP_TRANSPORT_STDIO)
     {
         xhttpresult *pResult;
         const xhttpresponse *pResponse;
@@ -13900,7 +14231,8 @@ static bool xwork__mcp_send_notification(xwork_mcp_client *pClient, const char *
                                      NULL, tWire.pData, NULL, NULL, XLLM_DEADLINE_NEVER,
                                      pClient->uRequestTimeoutMs, pError);
         pResponse = pResult ? xrtHttpResultResponse(pResult) : NULL;
-        bOk = pResponse && xrtHttpResponseStatus(pResponse) == 202u;
+        bOk = pResponse && (xrtHttpResponseStatus(pResponse) == 202u ||
+              xrtHttpResponseStatus(pResponse) == 204u || xrtHttpResponseStatus(pResponse) == 200u);
         if (pResponse && !bOk)
             xwork__mcp_http_status_error(pError, xrtHttpResponseStatus(pResponse));
         if (pResult)
@@ -14028,13 +14360,29 @@ static char *xwork__mcp_read_message(xwork_mcp_client *pClient, const xcancel *p
         xwork_operation_status eContextStatus;
         if (sLine)
         {
-            if (!sLine[0])
+            /* Accept a short startup banner, not malformed JSON or arbitrary
+             * output interleaved with established JSON-RPC traffic. */
+            size_t length = strlen(sLine);
+            if (!pClient->bSawMessage && !pClient->uPreambleLines && length >= 3 &&
+                !memcmp(sLine, "\xef\xbb\xbf", 3))
+                memmove(sLine, sLine + 3, length - 2);
+            const char *first = sLine + strspn(sLine, " \t\r");
+            if (!*first || (!pClient->bSawMessage && !strpbrk(first, "{}[]\"") &&
+                ((*first >= 'A' && *first <= 'Z') || (*first >= 'a' && *first <= 'z')) &&
+                strncmp(first, "null", 4) && strncmp(first, "true", 4) && strncmp(first, "false", 5)))
             {
                 free(sLine);
-                xwork__set_error(pError, XWORK_ERROR_TOOL,
-                                 "MCP stdout contained an empty non-message line");
-                return NULL;
+                pClient->iPreambleBytes += length + 1;
+                if (++pClient->uPreambleLines > 8 || pClient->iPreambleBytes > 4096)
+                {
+                    xwork__set_error(pError, XWORK_ERROR_TOOL, "MCP stdout exceeded startup noise limit");
+                    return NULL;
+                }
+                continue;
             }
+            pClient->bSawMessage = true;
+            pClient->uPreambleLines = 0;
+            pClient->iPreambleBytes = 0;
             return sLine;
         }
         if (pClient->tReadBuffer.iLen > pClient->iMaxMessageBytes)
@@ -14131,7 +14479,7 @@ static bool xwork__mcp_append_request_params(xwork_mcp_client *pClient, xwork_bu
         return false;
     if (!xwork__buf_append_cstr(pWire,
                                 "{\"_meta\":{\"io.modelcontextprotocol/protocolVersion\":") ||
-        !xwork__json_string(pWire, pClient->sRequestedProtocolVersion) ||
+        !xwork__json_string(pWire, pClient->sWireVersion) ||
         !xwork__buf_append_cstr(
             pWire, ",\"io.modelcontextprotocol/"
                    "clientInfo\":{\"name\":\"xwork\",\"version\":\"" XWORK_VERSION_TEXT "\"},"
@@ -14214,7 +14562,7 @@ static xvalue *xwork__mcp_request(xwork_mcp_client *pClient, const char *sMethod
         return NULL;
     }
     xrtFree(sProgressParams);
-    if (pClient->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP &&
+    if (pClient->eTransport != XWORK_MCP_TRANSPORT_STDIO &&
         (strcmp(sMethod, "tools/call") == 0 || strcmp(sMethod, "resources/read") == 0 ||
          strcmp(sMethod, "prompts/get") == 0))
     {
@@ -14248,7 +14596,7 @@ static xvalue *xwork__mcp_request(xwork_mcp_client *pClient, const char *sMethod
         xvalue *tError;
         int64 iId = -1;
         const char *sJsonRpc;
-        if (pClient->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP)
+        if (pClient->eTransport != XWORK_MCP_TRANSPORT_STDIO)
         {
             if (bHttpDelivered)
             {
@@ -14342,8 +14690,10 @@ static xvalue *xwork__mcp_request(xwork_mcp_client *pClient, const char *sMethod
             const char *sRemoteMessage = xwork__json_text(tError, "message");
             xvalue *tCode = xwork__json_get(tError, "code");
             int64 iCode = 0;
+            if (!strcmp(sMethod, "server/discover") && tCode && xrtValueGetInt(tCode, &iCode))
+                pClient->bLegacyAnswer = iCode == -32601 || iCode == -32600 || iCode == -32602;
             pClient->bHttpHeaderMismatch =
-                pClient->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP &&
+                pClient->eTransport != XWORK_MCP_TRANSPORT_STDIO &&
                 pClient->bModernProtocol && xrtValueType(tError) == XVALUE_OBJECT &&
                 !xwork__json_get(tRoot, "result") && tCode && xrtValueGetInt(tCode, &iCode) &&
                 iCode == -32020;
@@ -14369,6 +14719,9 @@ static xvalue *xwork__mcp_request(xwork_mcp_client *pClient, const char *sMethod
         {
             xvalue *tResult = xwork__json_get(tRoot, "result");
             const char *sResultType = xwork__json_text(tResult, "resultType");
+            if (!sResultType && !strcmp(sMethod, "server/discover") && tResult &&
+                xrtValueType(tResult) == XVALUE_OBJECT && !xwork__json_get(tResult, "supportedVersions"))
+                pClient->bLegacyAnswer = true;
             if (!tResult || xrtValueType(tResult) != XVALUE_OBJECT || !sResultType ||
                 strcmp(sResultType, "complete") != 0)
             {
@@ -14493,7 +14846,7 @@ static bool xwork__mcp_append_proxy(xwork_mcp_client *pClient, xwork_mcp_tool_pr
                                          "Excluded tool: missing name or object inputSchema.\n");
         return true;
     }
-    if (pClient->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP && pClient->bModernProtocol &&
+    if (pClient->eTransport != XWORK_MCP_TRANSPORT_STDIO && pClient->bModernProtocol &&
         !xwork__mcp_http_schema_headers_valid(tSchema))
     {
         /* 2026-07-28 requires clients to exclude malformed header-routing
@@ -14512,8 +14865,11 @@ static bool xwork__mcp_append_proxy(xwork_mcp_client *pClient, xwork_mcp_tool_pr
     }
     if (*piCount >= pClient->iMaxTools)
     {
-        xwork__set_error(pError, XWORK_ERROR_TOOL, "MCP tool count exceeds configured limit");
-        return false;
+        ++pClient->uRejectedTools;
+        if (pClient->tToolDiagnostics.iLen < 8192u)
+            (void)xwork__buf_append_cstr(&pClient->tToolDiagnostics,
+                                         "Excluded tool: configured tool limit reached.\n");
+        return true;
     }
     if (*piCount == *piCap)
     {
@@ -14537,9 +14893,26 @@ static bool xwork__mcp_append_proxy(xwork_mcp_client *pClient, xwork_mcp_tool_pr
     pProxy->sDescription = xwork__strdup(sDescription ? sDescription : "MCP tool");
     sSchema = xrtJsonStringify(tSchema, NULL, &iSchema);
     if (sSchema)
-        pProxy->sParametersJson = xwork__strdup(sSchema);
-    if (sSchema)
+    {
+        pProxy->sOriginalParametersJson = xwork__strdup(sSchema);
         xrtFree(sSchema);
+    }
+    /* The response tree is private to discovery. Preserve the original for
+     * HTTP routing and argument checks. Keep refs and combinators intact. */
+    bool bProjected = true;
+    if (xwork__json_get(tSchema, "$schema"))
+        bProjected = xrtValueObjectRemove(tSchema, XRT_STR_LITERAL("$schema"));
+    if (bProjected && !xwork__json_get(tSchema, "type"))
+        bProjected = xrtValueObjectSetNew(tSchema, XRT_STR_LITERAL("type"),
+                                          xrtValueString(XRT_STR_LITERAL("object")));
+    if (bProjected && !xwork__json_get(tSchema, "properties"))
+        bProjected = xrtValueObjectSetNew(tSchema, XRT_STR_LITERAL("properties"), xrtValueObject());
+    sSchema = bProjected ? xrtJsonStringify(tSchema, NULL, &iSchema) : NULL;
+    if (sSchema)
+    {
+        pProxy->sParametersJson = xwork__strdup(sSchema);
+        xrtFree(sSchema);
+    }
     pProxy->sWireName = xwork__mcp_wire_name(pClient->sServerName, sRemoteName, 0u);
     if (pProxy->sWireName && xwork__mcp_proxy_name_exists(*ppTools, *piCount, pProxy->sWireName))
     {
@@ -14555,7 +14928,7 @@ static bool xwork__mcp_append_proxy(xwork_mcp_client *pClient, xwork_mcp_tool_pr
     pProxy->uEffects =
         bValid && bReadOnly ? XWORK_TOOL_EFFECT_READ_ONLY : pClient->uDefaultToolEffects;
     if (!pProxy->sRemoteName || !pProxy->sWireName || !pProxy->sDescription ||
-        !pProxy->sParametersJson)
+        !pProxy->sParametersJson || !pProxy->sOriginalParametersJson)
     {
         xwork__mcp_proxy_unit(pProxy);
         xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to copy MCP tool definition");
@@ -14649,6 +15022,13 @@ static bool xwork__mcp_discover_tools(xwork_mcp_client *pClient, xwork_mcp_tool_
             }
         }
         sNextCursor = xwork__json_text(tResult, "nextCursor");
+        if (sNextCursor && sNextCursor[0] && *piCount >= pClient->iMaxTools)
+        {
+            if (pClient->tToolDiagnostics.iLen < 8192u)
+                (void)xwork__buf_append_cstr(&pClient->tToolDiagnostics,
+                                             "More pages available beyond configured tool limit.\n");
+            sNextCursor = NULL;
+        }
         if (!sNextCursor || !sNextCursor[0])
         {
             if (pClient->bModernProtocol)
@@ -14868,8 +15248,9 @@ xwork_mcp_client *xworkMcpClientCreate(const xwork_mcp_stdio_config *pConfig, xw
     pClient->iMaxTools = pConfig->iMaxTools ? pConfig->iMaxTools : XWORK_MCP_TOOLS_DEFAULT;
     pClient->uDefaultToolEffects = pConfig->uDefaultToolEffects;
     pClient->bTrustReadOnlyAnnotations = pConfig->bTrustReadOnlyAnnotations;
-    pClient->bModernProtocol =
-        strcmp(pClient->sRequestedProtocolVersion, XWORK_MCP_PROTOCOL_MODERN) == 0;
+    pClient->sWireVersion = pClient->sRequestedProtocolVersion;
+    pClient->bModernProtocol = pClient->sWireVersion &&
+        strcmp(pClient->sWireVersion, XWORK_MCP_PROTOCOL_MODERN) == 0;
     pClient->bInheritEnvironment = true;
     pClient->iEnabled = 1;
     pClient->pCancel = pConfig->pCancel;
@@ -14918,11 +15299,27 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
     }
     if (pClient->bConnected)
     {
-        bOk = true;
-        goto cleanup;
+        bool bClosed = (pClient->pProcess && !xwork__process_running(pClient->pProcess)) ||
+                       (pClient->pEvents && pClient->pEvents->future &&
+                        xrtFutureWaitFor(pClient->pEvents->future, 0) != XWAIT_TIMEOUT);
+        if (!bClosed)
+        {
+            bOk = true;
+            goto cleanup;
+        }
+        if (!pClient->bAutoReconnect)
+        {
+            xwork__set_error(pError, XWORK_ERROR_IO, "MCP server disconnected");
+            goto cleanup;
+        }
     }
+    bool bLegacyRestart = false;
+start_transport:
     xwork__mcp_process_unit(pClient);
     pClient->uStdoutOffset = 0u;
+    pClient->uPreambleLines = 0;
+    pClient->iPreambleBytes = 0;
+    pClient->bSawMessage = false;
     pClient->uNextRequestId = 0u;
     pClient->tReadBuffer.iLen = 0u;
     if (pClient->eTransport == XWORK_MCP_TRANSPORT_STDIO)
@@ -14962,12 +15359,47 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
     {
         goto cleanup;
     }
+    const bool Automatic = !strcmp(pClient->sRequestedProtocolVersion, XWORK_MCP_PROTOCOL_AUTO);
+    pClient->sWireVersion = !Automatic ? pClient->sRequestedProtocolVersion :
+        bLegacyRestart ? XWORK_MCP_PROTOCOL_LEGACY :
+        pClient->sNegotiatedProtocolVersion ? pClient->sNegotiatedProtocolVersion : XWORK_MCP_PROTOCOL_MODERN;
+    pClient->bModernProtocol = !strcmp(pClient->sWireVersion, XWORK_MCP_PROTOCOL_MODERN);
+    pClient->bLegacyAnswer = false;
+    if (pClient->eTransport == XWORK_MCP_TRANSPORT_SSE ||
+        (Automatic && pClient->bUseEventsOnReconnect))
+        goto open_events;
     if (pClient->bModernProtocol)
     {
         uint32_t i;
         bool bSupported = false;
+        const bool bProbeStdio = Automatic && pClient->eTransport == XWORK_MCP_TRANSPORT_STDIO;
+        uint32_t uProbe = pClient->uStartupTimeoutMs;
+        if (bProbeStdio && uProbe > 3000u)
+            uProbe = 3000u;
         tRoot = xwork__mcp_request(pClient, "server/discover", "{}", pCancel, uDeadline,
-                                   pClient->uStartupTimeoutMs, false, pError);
+                                   uProbe, false, pError);
+        /* Some older programs silently ignore all traffic before initialize.
+         * Restart one clean process, without replaying any tools/call. */
+        if (!tRoot && bProbeStdio && !bLegacyRestart &&
+            (pError->eCode == XWORK_ERROR_TIMEOUT ||
+             (pError->eCode == XWORK_ERROR_IO && !xwork__process_running(pClient->pProcess))) &&
+            xwork__mcp_context_status(pClient, pCancel, uDeadline) == XWORK_OPERATION_ACTIVE)
+        {
+            bLegacyRestart = true;
+            xworkErrorInit(pError);
+            goto start_transport;
+        }
+        /* Only discovery can select another codec. A tool call, 401, timeout
+         * or busy response never initiates a version retry. */
+        if (!tRoot && Automatic && pClient->bLegacyAnswer)
+        {
+            free(pClient->sHttpSessionId);
+            pClient->sHttpSessionId = NULL;
+            pClient->sWireVersion = XWORK_MCP_PROTOCOL_LEGACY;
+            pClient->bModernProtocol = false;
+            xworkErrorInit(pError);
+            goto legacy_initialize;
+        }
         if (!tRoot)
             goto cleanup;
         tResult = xwork__json_get(tRoot, "result");
@@ -14999,8 +15431,8 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
             xvalue *tVersion = xrtValueArrayGet(tSupportedVersions, i);
             xstrview tText = {0};
             if (tVersion && xrtValueGetString(tVersion, &tText) && tText.Data &&
-                strlen(pClient->sRequestedProtocolVersion) == tText.Size &&
-                memcmp(tText.Data, pClient->sRequestedProtocolVersion, tText.Size) == 0)
+                strlen(pClient->sWireVersion) == tText.Size &&
+                memcmp(tText.Data, pClient->sWireVersion, tText.Size) == 0)
             {
                 bSupported = true;
                 break;
@@ -15012,12 +15444,13 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
                              "modern MCP server does not support the configured revision");
             goto cleanup;
         }
-        sProtocol = pClient->sRequestedProtocolVersion;
+        sProtocol = pClient->sWireVersion;
     }
     else
     {
+legacy_initialize:
         if (!xwork__buf_append_cstr(&tParams, "{\"protocolVersion\":") ||
-            !xwork__json_string(&tParams, pClient->sRequestedProtocolVersion) ||
+            !xwork__json_string(&tParams, pClient->sWireVersion) ||
             !xwork__buf_append_cstr(
                 &tParams,
                 ",\"capabilities\":{\"roots\":{},\"elicitation\":{\"form\":{}}},\"clientInfo\":{"
@@ -15029,6 +15462,19 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
         }
         tRoot = xwork__mcp_request(pClient, "initialize", tParams.pData, pCancel, uDeadline,
                                    pClient->uStartupTimeoutMs, false, pError);
+        if (!tRoot && Automatic && !pClient->pEvents &&
+            pClient->eTransport != XWORK_MCP_TRANSPORT_STDIO &&
+            (pError->uHttpStatus == 404 || pError->uHttpStatus == 405 || pError->uHttpStatus == 400))
+        {
+open_events:
+            xworkErrorInit(pError);
+            xwork__buf_unit(&tParams);
+            pClient->bModernProtocol = false;
+            pClient->sWireVersion = "2024-11-05";
+            if (!xwork__mcp_events_open(pClient, pCancel, uDeadline, pError))
+                goto cleanup;
+            goto legacy_initialize;
+        }
         if (!tRoot)
             goto cleanup;
         tResult = xwork__json_get(tRoot, "result");
@@ -15042,19 +15488,16 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
                              "MCP initialize response lacks protocolVersion or tools capability");
             goto cleanup;
         }
-        if (strcmp(sProtocol, pClient->sRequestedProtocolVersion) != 0)
+        sProtocol = xwork__mcp_legacy_revision(sProtocol);
+        if (!sProtocol)
         {
             xwork__set_error(pError, XWORK_ERROR_TOOL,
                              "MCP server selected an unsupported protocol version");
             goto cleanup;
         }
     }
-    if (!xwork__replace(&pClient->sNegotiatedProtocolVersion, sProtocol))
-    {
-        xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
-                         "failed to copy negotiated MCP version");
-        goto cleanup;
-    }
+    pClient->sWireVersion = sProtocol;
+
     pClient->bSupportsTools = tToolsCapability && xrtValueType(tToolsCapability) == XVALUE_OBJECT;
     pClient->bSupportsResources = xwork__json_get(tCapabilities, "resources") != NULL;
     pClient->bSupportsPrompts = xwork__json_get(tCapabilities, "prompts") != NULL;
@@ -15077,6 +15520,8 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
         goto cleanup;
     }
     pClient->bConnected = true;
+    pClient->bUseEventsOnReconnect = pClient->pEvents != NULL;
+    pClient->sNegotiatedProtocolVersion = sProtocol;
     pClient->bFailed = false;
     bOk = true;
 
@@ -15087,6 +15532,8 @@ cleanup:
     if (!bOk)
     {
         pClient->bFailed = true;
+        pClient->bUseEventsOnReconnect = false;
+        pClient->sNegotiatedProtocolVersion = NULL;
         xwork__mcp_process_unit(pClient);
     }
     xwork__mcp_unlock(pClient);
@@ -15240,23 +15687,31 @@ static bool xwork__mcp_refresh_cache(xwork_mcp_client *pClient, const xcancel *p
 {
     bool bOk;
     xworkErrorInit(pError);
-    if (!pClient || !pClient->bConnected)
+    for (unsigned attempt = 0; ; ++attempt)
     {
-        xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT, "connected MCP client is required");
-        return false;
+        if (!pClient || !xwork__mcp_lock_scoped(pClient, pCancel, uDeadline, pError))
+            return false;
+        if (!pClient->bConnected)
+            xwork__set_error(pError, XWORK_ERROR_IO, "MCP transport disconnected before discovery");
+        bOk = pClient->bConnected &&
+              xwork__mcp_refresh_cache_locked(pClient, pCancel, uDeadline, pError);
+        /* Only repeat read-only discovery on a lost session or broken pipe.
+         * Rate limits, server errors and user cancellations belong to the caller. */
+        bool retry = !bOk && !attempt && pClient->bAutoReconnect &&
+                     pError->eCode == XWORK_ERROR_IO &&
+                     (!pError->uHttpStatus || pError->uHttpStatus == 404) &&
+                     xwork__mcp_context_status(pClient, pCancel, uDeadline) == XWORK_OPERATION_ACTIVE;
+        if (!bOk)
+        {
+            pClient->bFailed = true;
+            xwork__mcp_process_unit(pClient);
+        }
+        xwork__mcp_unlock(pClient);
+        if (!retry)
+            return bOk;
+        if (!xwork__mcp_connect_scoped(pClient, pCancel, uDeadline, pError))
+            return false;
     }
-    if (!xwork__mcp_lock_scoped(pClient, pCancel, uDeadline, pError))
-    {
-        return false;
-    }
-    bOk = xwork__mcp_refresh_cache_locked(pClient, pCancel, uDeadline, pError);
-    if (!bOk)
-    {
-        pClient->bFailed = true;
-        xwork__mcp_process_unit(pClient);
-    }
-    xwork__mcp_unlock(pClient);
-    return bOk;
 }
 
 static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *sRemoteToolName,
@@ -15309,6 +15764,30 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
             "MCP transport became unavailable while waiting; reconnect before calling again");
         goto cleanup;
     }
+    const xwork_mcp_tool_proxy *pKnown = xwork__mcp_http_tool_schema(pClient, sRemoteToolName);
+    if (pKnown)
+    {
+        xvalue *Schema = xwork__json_parse_object(pKnown->sOriginalParametersJson);
+        if (!Schema)
+            goto oom;
+        xvalue *Required = xwork__json_get(Schema, "required");
+        for (size_t n = 0; n < xrtValueCount(Required); ++n)
+        {
+            xstrview Name = {0};
+            if (xrtValueGetString(xrtValueArrayGet(Required, n), &Name) &&
+                !xrtValueObjectHas(tArguments, Name))
+            {
+                char Reason[256];
+                snprintf(Reason, sizeof(Reason), "Missing required MCP argument: %.*s",
+                         (int)(Name.Size < 180 ? Name.Size : 180), Name.Data);
+                xrtValueRelease(Schema);
+                if (xworkToolOutputSet(pOutput, false, Reason))
+                    eResult = XWORK_RESULT_OK;
+                goto cleanup;
+            }
+        }
+        xrtValueRelease(Schema);
+    }
     sCompactArguments = xrtJsonStringify(tArguments, NULL, &iCompactArguments);
     if (!sCompactArguments)
     {
@@ -15343,6 +15822,12 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
     }
     if (!tRoot)
     {
+        /* Late replies on stdio or SSE must never enter the next request. */
+        if (pError->eCode == XWORK_ERROR_CANCELLED || pError->eCode == XWORK_ERROR_TIMEOUT)
+        {
+            pClient->bFailed = true;
+            xwork__mcp_process_unit(pClient);
+        }
         if (pError->eCode == XWORK_ERROR_CANCELLED)
         {
             eResult = XWORK_RESULT_CANCELLED;
@@ -15373,8 +15858,8 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
         *psRawResult = xrtJsonStringify(tResult, NULL, NULL);
     tContent = xwork__json_get(tResult, "content");
     tStructured = xwork__json_get(tResult, "structuredContent");
-    if (!tResult || xrtValueType(tResult) != XVALUE_OBJECT || !tContent ||
-        xrtValueType(tContent) != XVALUE_ARRAY)
+    if (!tResult || xrtValueType(tResult) != XVALUE_OBJECT ||
+        (!tContent && !tStructured) || (tContent && xrtValueType(tContent) != XVALUE_ARRAY))
     {
         if (!xworkToolOutputSet(pOutput, false, "MCP tools/call result has no content array"))
             goto cleanup;
@@ -15448,6 +15933,16 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
     }
     if (!tRendered.iLen && !xwork__buf_append_cstr(&tRendered, "MCP tool returned no content"))
         goto oom;
+    /* Keep the full result for the existing artifact path. Bound the inline
+     * model payload on a UTF-8 boundary, including structured-only replies. */
+    if (tRendered.iLen > 128u * 1024u)
+    {
+        tRendered.iLen = 128u * 1024u;
+        while (tRendered.iLen && (tRendered.pData[tRendered.iLen] & 0xc0) == 0x80)
+            --tRendered.iLen;
+        if (!xwork__buf_append_cstr(&tRendered, "\n[MCP output truncated at 128 KiB]"))
+            goto oom;
+    }
     if (!xworkToolOutputSet(pOutput, !bIsError, tRendered.pData))
         goto oom;
     for (i = 0; i < xrtValueCount(tContent); i++)
@@ -15507,9 +16002,9 @@ bool xworkMcpClientGetInfo(const xwork_mcp_client *pClient, xwork_mcp_info *pInf
         return false;
     memset(pInfo, 0, sizeof(*pInfo));
     pInfo->sServerName = pClient->sServerName;
-    /* Runtime registrations pin one supported revision, so the immutable
-     * requested string is also the negotiated diagnostic value. */
-    pInfo->sProtocolVersion = pClient->sRequestedProtocolVersion;
+    pInfo->sProtocolVersion = pClient->sNegotiatedProtocolVersion
+                                  ? pClient->sNegotiatedProtocolVersion
+                                  : pClient->sRequestedProtocolVersion;
     pInfo->sToolSource = pClient->sToolSource;
     pInfo->iToolCount = pClient->iToolCount;
     pInfo->uRequestsCompleted = pClient->uRequestsCompleted;
@@ -15568,7 +16063,6 @@ void xworkMcpClientDestroy(xwork_mcp_client *pClient)
     free(pClient->sHttpSessionId);
     free(pClient->sWorkingDirectory);
     free(pClient->sRequestedProtocolVersion);
-    free(pClient->sNegotiatedProtocolVersion);
     free(pClient->sToolSource);
     free(pClient->sRegistrySource);
     xwork__buf_unit(&pClient->tReadBuffer);
@@ -15720,12 +16214,16 @@ static xwork_mcp_client *xwork__mcp_registered_create(xwork_runtime *pRuntime,
         !pConfig->sSummary || !pConfig->sSummary[0] || strlen(pConfig->sSummary) > 2048u ||
         strchr(pConfig->sSummary, '\n') || strchr(pConfig->sSummary, '\r') ||
         (pConfig->eTransport != XWORK_MCP_TRANSPORT_STDIO &&
-         pConfig->eTransport != XWORK_MCP_TRANSPORT_STREAMABLE_HTTP) ||
+         pConfig->eTransport != XWORK_MCP_TRANSPORT_STREAMABLE_HTTP &&
+         pConfig->eTransport != XWORK_MCP_TRANSPORT_SSE &&
+         pConfig->eTransport != XWORK_MCP_TRANSPORT_LAN_HTTP) ||
+        (pConfig->eTransport == XWORK_MCP_TRANSPORT_LAN_HTTP && pConfig->iHttpHeaderCount) ||
         (pConfig->eTransport == XWORK_MCP_TRANSPORT_STDIO &&
          (!pConfig->sProgram || !pConfig->sProgram[0] ||
           (pConfig->sEndpoint && pConfig->sEndpoint[0]) || pConfig->iHttpHeaderCount != 0u)) ||
-        (pConfig->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP &&
-         (!xwork__mcp_http_endpoint_valid(pConfig->sEndpoint) ||
+        (pConfig->eTransport != XWORK_MCP_TRANSPORT_STDIO &&
+         (!xwork__mcp_http_endpoint_valid(pConfig->sEndpoint,
+                                                  pConfig->eTransport == XWORK_MCP_TRANSPORT_LAN_HTTP) ||
           (pConfig->sProgram && pConfig->sProgram[0]) || pConfig->iArgumentCount != 0u ||
           (pConfig->sWorkingDirectory && pConfig->sWorkingDirectory[0]) ||
           pConfig->iEnvironmentCount != 0u ||
@@ -15735,7 +16233,8 @@ static xwork_mcp_client *xwork__mcp_registered_create(xwork_runtime *pRuntime,
         !xwork__mcp_string_array_valid(pConfig->psAllowedTools, pConfig->iAllowedToolCount) ||
         !xwork__mcp_string_array_valid(pConfig->psDeniedTools, pConfig->iDeniedToolCount) ||
         !pConfig->sProtocolVersion ||
-        (strcmp(pConfig->sProtocolVersion, XWORK_MCP_PROTOCOL_LEGACY) != 0 &&
+        (!xwork__mcp_legacy_revision(pConfig->sProtocolVersion) &&
+         strcmp(pConfig->sProtocolVersion, XWORK_MCP_PROTOCOL_AUTO) != 0 &&
          strcmp(pConfig->sProtocolVersion, XWORK_MCP_PROTOCOL_MODERN) != 0) ||
         !xwork__mcp_effect_valid(pConfig->uDefaultToolEffects) || pConfig->iMaxTools > 4096u ||
         (sRegistrySource && (!sRegistrySource[0] || strlen(sRegistrySource) > 128u)))
@@ -15765,7 +16264,7 @@ static xwork_mcp_client *xwork__mcp_registered_create(xwork_runtime *pRuntime,
         return NULL;
     pClient->pRuntime = pRuntime;
     pClient->eTransport = pConfig->eTransport;
-    if (pConfig->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP)
+    if (pConfig->eTransport != XWORK_MCP_TRANSPORT_STDIO)
     {
         free(pClient->sProgram);
         pClient->sProgram = NULL;
@@ -15779,7 +16278,7 @@ static xwork_mcp_client *xwork__mcp_registered_create(xwork_runtime *pRuntime,
     pClient->iEnabled = pConfig->bEnabled ? 1 : 0;
     pClient->bAutoReconnect = pConfig->bAutoReconnect;
     if (pClient->sSummary && (!sRegistrySource || pClient->sRegistrySource) &&
-        (pConfig->eTransport != XWORK_MCP_TRANSPORT_STREAMABLE_HTTP ||
+        (pConfig->eTransport == XWORK_MCP_TRANSPORT_STDIO ||
          (pClient->sEndpoint && xwork__mcp_http_headers_copy(pClient, pConfig->pHttpHeaders,
                                                              pConfig->iHttpHeaderCount))) &&
         xwork__mcp_environment_copy(pClient, pConfig->pEnvironment, pConfig->iEnvironmentCount) &&
@@ -15790,7 +16289,7 @@ static xwork_mcp_client *xwork__mcp_registered_create(xwork_runtime *pRuntime,
     }
     if (!pClient->sSummary || (sRegistrySource && !pClient->sRegistrySource) ||
         pClient->iEnvironmentCount != pConfig->iEnvironmentCount ||
-        (pConfig->eTransport == XWORK_MCP_TRANSPORT_STREAMABLE_HTTP &&
+        (pConfig->eTransport != XWORK_MCP_TRANSPORT_STDIO &&
          pClient->iHttpHeaderCount != pConfig->iHttpHeaderCount) ||
         pClient->iAllowedToolCount != pConfig->iAllowedToolCount ||
         !xwork__mcp_string_array_copy(&pClient->psDeniedTools, pConfig->psDeniedTools,
@@ -16289,7 +16788,9 @@ bool xworkRuntimeMcpServerGetInfo(xwork_runtime *pRuntime, const char *sServerId
     pInfo->sSummary = pClient->sSummary;
     /* Exact negotiation is required, so the immutable configured revision is
      * also the negotiated revision and remains stable for the runtime lifetime. */
-    pInfo->sProtocolVersion = pClient->sRequestedProtocolVersion;
+    pInfo->sProtocolVersion = pClient->sNegotiatedProtocolVersion
+                                  ? pClient->sNegotiatedProtocolVersion
+                                  : pClient->sRequestedProtocolVersion;
     pInfo->sToolSource = pClient->sToolSource;
     pInfo->eState = xwork__atomic_load(&pClient->iEnabled) == 0 ? XWORK_MCP_SERVER_DISABLED
                     : pClient->bFailed                          ? XWORK_MCP_SERVER_FAILED
@@ -16303,7 +16804,7 @@ bool xworkRuntimeMcpServerGetInfo(xwork_runtime *pRuntime, const char *sServerId
     pInfo->bConnected = pClient->bConnected;
     pInfo->bToolsDiscovered = pClient->bToolsDiscovered;
     pInfo->bServerSupportsToolListChanges = pClient->bServerSupportsToolListChanges;
-    pInfo->eTransport = pClient->eTransport;
+    pInfo->eTransport = pClient->pEvents ? XWORK_MCP_TRANSPORT_SSE : pClient->eTransport;
     pInfo->sEndpoint = pClient->sEndpoint;
     xwork__mcp_unlock(pClient);
     (void)xrtMutexUnlock(pRuntime->pLock);
@@ -16518,6 +17019,8 @@ static bool xwork__mcp_prepare_lazy(xwork_mcp_client *pClient, bool bRefresh,
     bDiscovered = pClient->bToolsDiscovered;
     if (!xwork__mcp_poll_notifications(pClient, pError))
     {
+        pClient->bFailed = true;
+        xwork__mcp_process_unit(pClient);
         xwork__mcp_unlock(pClient);
         return false;
     }

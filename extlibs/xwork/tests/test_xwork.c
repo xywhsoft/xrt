@@ -4,6 +4,12 @@
 #include "../../xllm-session/src/internal/xllm_session_internal.h"
 #include "../src/internal/xwork_internal.h"
 
+/* Built against the modular API and the generated implementation header. */
+_Static_assert(XWORK_MCP_TRANSPORT_STDIO == 0 &&
+    XWORK_MCP_TRANSPORT_STREAMABLE_HTTP == 1 &&
+    XWORK_MCP_TRANSPORT_SSE == 2 &&
+    XWORK_MCP_TRANSPORT_LAN_HTTP == 3, "MCP transport API mismatch");
+
 
 static int test_task_id(const char* text, void* id)
 {
@@ -609,7 +615,7 @@ static void test_agent_loop(void)
             uint64_t uElapsedMs;
             xworkToolOutputInit(&tMcpOutput);
             eMcpDeadlineResult = xworkMcpClientCallTool(
-                pMcpClient, "echo", "{\"delay\":true}", NULL,xllmDeadlineAfterUs(100000u), &tMcpOutput, &tError);
+                pMcpClient, "echo", "{\"text\":\"delay\"}", NULL,xllmDeadlineAfterUs(100000u), &tMcpOutput, &tError);
             uElapsedMs = (xrtTimer() - uStartedMs) * 1000.0;
             if ( eMcpDeadlineResult != XWORK_RESULT_TIMEOUT ||
                  tError.eCode != XWORK_ERROR_TIMEOUT || uElapsedMs >= 2000u ) {
@@ -1929,7 +1935,7 @@ static int run_mcp_test_server(void)
             printf("{\"jsonrpc\":\"2.0\",\"id\":%llu,\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo test text.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"],\"additionalProperties\":false},\"annotations\":{\"readOnlyHint\":true}}]}}\n", uId);
             fflush(stdout);
         } else if ( strstr(sLine, "\"method\":\"tools/call\"") ) {
-            if ( strstr(sLine, "\"delay\":true") ) xrtSleep(3000u);
+            if ( strstr(sLine, "\"text\":\"delay\"") ) xrtSleep(3000u);
             printf("{\"jsonrpc\":\"2.0\",\"id\":%llu,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"echo: hello mcp\"}],\"structuredContent\":{\"echoed\":true},\"isError\":false}}\n", uId);
             fflush(stdout);
         }

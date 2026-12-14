@@ -1806,7 +1806,7 @@ static void test_agent_loop(void)
             uint64_t uElapsedMs;
             xworkToolOutputInit(&tMcpOutput);
             eMcpDeadlineResult =
-                xworkMcpClientCallTool(pMcpClient, "echo", "{\"delay\":true}", NULL,
+                xworkMcpClientCallTool(pMcpClient, "echo", "{\"text\":\"delay\"}", NULL,
                                        xllmDeadlineAfterUs(UINT64_C(100000)), &tMcpOutput, &tError);
             uElapsedMs = xllmClockUs() / UINT64_C(1000) - uStartedMs;
             if (eMcpDeadlineResult != XWORK_RESULT_TIMEOUT || tError.eCode != XWORK_ERROR_TIMEOUT ||
@@ -6309,7 +6309,7 @@ static int run_mcp_test_server(int iMode)
         }
         else if (strstr(sLine, "\"method\":\"tools/call\""))
         {
-            if (strstr(sLine, "\"delay\":true"))
+            if (strstr(sLine, "\"text\":\"delay\""))
                 mdo_test_sleep_ms(3000u);
             printf("{\"jsonrpc\":\"2.0\",\"id\":%llu,\"result\":{%s\"content\":[{\"type\":\"text\","
                    "\"text\":\"echo: hello "
