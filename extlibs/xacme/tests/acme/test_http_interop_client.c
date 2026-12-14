@@ -431,6 +431,9 @@ int main(int argc, char** argv)
 	/* The 8 MiB extension workload checks memory bounds, including -O0 coverage.
 	 * Keep its budget finite and separate from the deadline cases below. */
 	if(bounded) timeout_ms = 15000;
+	/* The first localhost handshake verifies identity and copied fields.
+	 * Leave time for address fallback on cold runners. Budget cases set their own limit. */
+	if(headers) timeout_ms = 10000;
 	if(argc == 5) {
 		char* end;
 		unsigned long long parsed;
