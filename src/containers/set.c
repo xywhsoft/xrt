@@ -1328,7 +1328,7 @@ XRT_API bool xrtSetRemove(xset* pSet, const void* pItem)
 
 
 /* 把规范元素移交给调用方后删除，不调用资源释放器。 */
-XRT_API bool xrtSetTake(xset* pSet, const void* pItem, ptr pValue)
+static bool __xrtSetTakeTo(xset* pSet, const void* pItem, ptr pValue, bool bExternal)
 {
 	xsetentry** pLink;
 	xsetentry* pEntry;
@@ -1348,7 +1348,7 @@ XRT_API bool xrtSetTake(xset* pSet, const void* pItem, ptr pValue)
 	if ( pEntry == NULL ) {
 		return false;
 	}
-	if ( __xrtSetOwnsRange(pSet, pValue, pSet->ItemSize) ) {
+	if ( bExternal && __xrtSetOwnsRange(pSet, pValue, pSet->ItemSize) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -1357,6 +1357,26 @@ XRT_API bool xrtSetTake(xset* pSet, const void* pItem, ptr pValue)
 	xrtFree(pEntry->Allocation);
 	return true;
 }
+
+
+
+XRT_API bool xrtSetTake(xset* pSet, const void* pItem, ptr pValue)
+{
+	return __xrtSetTakeTo(pSet, pItem, pValue, true);
+}
+
+
+
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 只返回规范指针，不接收外部输出地址。 */
+ptr __xrtSetTakeStoredPtr(xset* pSet, const void* pItem)
+{
+	ptr pStored = NULL;
+	if ( !pSet || pSet->ItemSize != sizeof(pStored) ||
+		!__xrtSetTakeTo(pSet, pItem, &pStored, false) ) return NULL;
+	return pStored;
+}
+#endif
 
 
 

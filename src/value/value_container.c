@@ -4106,17 +4106,14 @@ static xvalue* __xrtOwnershipBody_ValueSetTake(xvalue* pSet, const xvalue* pItem
 		return NULL;
 	}
 	pSet->Flags |= XRT_VALUE_FLAG_BUSY;
-	bResult = xrtSetTake(
-		&((xvaluesetbacking*)pSet->Data.Backing)->Items,
-		&pKey,
-		&pStored
+	pStored = __xrtSetTakeStoredPtr(
+		&((xvaluesetbacking*)pSet->Data.Backing)->Items, &pKey
 	);
 	pSet->Flags &= ~XRT_VALUE_FLAG_BUSY;
-	if ( !bResult ) {
-		return NULL;
-	}
 	return pStored;
 }
+
+
 
 XRT_API xvalue* xrtValueSetTake(xvalue* pSet, const xvalue* pItem)
 {

@@ -51,6 +51,12 @@ void __xrtSetCallbackEnd(const xset* pSet);
 
 
 
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+ptr __xrtSetTakeStoredPtr(xset* pSet, const void* pItem);
+#endif
+
+
+
 /* 使用类型移动器移出规范元素，成功后删除集合条目。 */
 bool __xrtSetMoveOut(
 	xset* pSet,

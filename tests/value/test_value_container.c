@@ -435,6 +435,14 @@ static void testValueSetOps(void)
 	xrtClearError();
 	testRequire(!xrtValueSetAdd(pSet, pArray), "value set accepted container");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_TYPE, "unhashable set error mismatch");
+	xvalue* pCopy = xrtValueClone(pSet);
+	testRequire(pCopy != NULL, "set clone failed");
+	pStored = xrtValueSetTake(pCopy, pFloat);
+	testRequire(pStored == pInt && !xrtValueCount(pCopy) && xrtValueSetHas(pSet, pInt),
+		"shared set did not transfer its canonical element");
+	testRequire(!xrtValueSetTake(pCopy, pFloat), "removed equivalent key was taken twice");
+	xrtValueRelease(pCopy);
+	xrtValueRelease(pStored);
 	pStored = xrtValueSetTake(pSet, pFloat);
 	testRequire((pStored == pInt) && (xrtValueCount(pSet) == 0), "value set canonical take mismatch");
 	xrtValueRelease(pStored);
