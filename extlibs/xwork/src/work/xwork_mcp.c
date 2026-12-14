@@ -107,6 +107,7 @@ struct xwork_mcp_client
     bool bServerSupportsToolListChanges;
     bool bFailed;
     bool bHttpHeaderMismatch;
+    bool bUseEventsOnReconnect;
     bool bSupportsTools;
     bool bSupportsResources;
     bool bSupportsPrompts;
@@ -357,7 +358,29 @@ static bool xwork__mcp_http_headers_valid(const xwork_mcp_http_header *pHeaders,
     return true;
 }
 
-static bool xwork__mcp_http_endpoint_valid(const char *sEndpoint)
+static bool xwork__mcp_private_ipv4(xstrview Host)
+{
+    unsigned Parts[4] = {0};
+    size_t p = 0;
+    for (size_t i = 0; i < 4; ++i)
+    {
+        size_t start = p;
+        while (p < Host.Size && Host.Data[p] >= '0' && Host.Data[p] <= '9')
+        {
+            Parts[i] = Parts[i] * 10u + (unsigned)(Host.Data[p++] - '0');
+            if (Parts[i] > 255u || p - start > 3u)
+                return false;
+        }
+        if (p == start || (p - start > 1 && Host.Data[start] == '0') ||
+            (i < 3 && (p == Host.Size || Host.Data[p++] != '.')))
+            return false;
+    }
+    return p == Host.Size && (Parts[0] == 10 ||
+        (Parts[0] == 172 && Parts[1] >= 16 && Parts[1] <= 31) ||
+        (Parts[0] == 192 && Parts[1] == 168));
+}
+
+static bool xwork__mcp_http_endpoint_valid(const char *sEndpoint, bool bLan)
 {
     xurl tUrl;
     uint32_t uRequired = XURL_HAS_SCHEME | XURL_HAS_AUTHORITY | XURL_HAS_HOST;
@@ -369,6 +392,9 @@ static bool xwork__mcp_http_endpoint_valid(const char *sEndpoint)
         (tUrl.Flags & (XURL_HAS_USERINFO | XURL_HAS_FRAGMENT)) != 0u ||
         ((tUrl.Flags & XURL_HAS_PORT) != 0u && (tUrl.Flags & XURL_PORT_VALUE) == 0u))
         return false;
+    if (bLan)
+        return xrtUrlSchemeIs(&tUrl, XRT_STR_LITERAL("http")) && !strchr(sEndpoint, '?') &&
+               xwork__mcp_private_ipv4(tUrl.Host);
     if (xrtUrlSchemeIs(&tUrl, XRT_STR_LITERAL("https")))
         return true;
     if (!xrtUrlSchemeIs(&tUrl, XRT_STR_LITERAL("http")))
@@ -457,6 +483,10 @@ static void xwork__mcp_process_unit(xwork_mcp_client *pClient)
 {
     if (!pClient)
         return;
+    /* Cached definitions may still be held by agents. A new transport must
+     * discover its own directory before these definitions can be reused. */
+    pClient->bToolsDiscovered = false;
+    pClient->bSchemaDirty = true;
     if (pClient->eTransport != XWORK_MCP_TRANSPORT_STDIO)
     {
         xwork__mcp_events_close(pClient);
@@ -1173,7 +1203,7 @@ static bool xwork__mcp_events_open(xwork_mcp_client *client, const xcancel *canc
     if (!ev->initialized || !request ||
         !xrtHttpRequestSetHeader(request, XRT_STR_LITERAL("Accept"), XRT_STR_LITERAL("text/event-stream")))
         goto failed;
-    if (client->pRuntime->OnMcpAuthorize && !client->pRuntime->OnMcpAuthorize(
+    if (client->eTransport != XWORK_MCP_TRANSPORT_LAN_HTTP && client->pRuntime->OnMcpAuthorize && !client->pRuntime->OnMcpAuthorize(
         client->pRuntime->pMcpAuthorizationData, client->sServerName, client->sEndpoint, false,
         (xcancel *)(cancel ? cancel : client->pCancel), deadline, authorization, sizeof(authorization), error))
         goto failed;
@@ -1344,7 +1374,7 @@ static xhttpresult *xwork__mcp_http_do_authorized(xwork_mcp_client *pClient,
         return NULL;
     if (uOperationDeadline == 0u || uOperationDeadline > uRequestDeadline)
         uOperationDeadline = uRequestDeadline;
-    if (pClient->pRuntime->OnMcpAuthorize &&
+    if (pClient->eTransport != XWORK_MCP_TRANSPORT_LAN_HTTP && pClient->pRuntime->OnMcpAuthorize &&
         !pClient->pRuntime->OnMcpAuthorize(
             pClient->pRuntime->pMcpAuthorizationData, pClient->sServerName, pClient->sEndpoint,
             bRefreshAuthorization,
@@ -1502,7 +1532,8 @@ static void xwork__mcp_http_terminate(xwork_mcp_client *pClient)
 {
     xwork_error tError;
     xhttpresult *pResult;
-    if (!pClient || pClient->eTransport != XWORK_MCP_TRANSPORT_STREAMABLE_HTTP ||
+    if (!pClient || pClient->pEvents || (pClient->eTransport != XWORK_MCP_TRANSPORT_STREAMABLE_HTTP &&
+        pClient->eTransport != XWORK_MCP_TRANSPORT_LAN_HTTP) ||
         pClient->bModernProtocol || !pClient->sHttpSessionId)
         return;
     xworkErrorInit(&tError);
@@ -3173,9 +3204,22 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
     }
     if (pClient->bConnected)
     {
-        bOk = true;
-        goto cleanup;
+        bool bClosed = (pClient->pProcess && !xwork__process_running(pClient->pProcess)) ||
+                       (pClient->pEvents && pClient->pEvents->future &&
+                        xrtFutureWaitFor(pClient->pEvents->future, 0) != XWAIT_TIMEOUT);
+        if (!bClosed)
+        {
+            bOk = true;
+            goto cleanup;
+        }
+        if (!pClient->bAutoReconnect)
+        {
+            xwork__set_error(pError, XWORK_ERROR_IO, "MCP server disconnected");
+            goto cleanup;
+        }
     }
+    bool bLegacyRestart = false;
+start_transport:
     xwork__mcp_process_unit(pClient);
     pClient->uStdoutOffset = 0u;
     pClient->uPreambleLines = 0;
@@ -3221,17 +3265,35 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
         goto cleanup;
     }
     const bool Automatic = !strcmp(pClient->sRequestedProtocolVersion, XWORK_MCP_PROTOCOL_AUTO);
-    pClient->sWireVersion = Automatic ? XWORK_MCP_PROTOCOL_MODERN : pClient->sRequestedProtocolVersion;
+    pClient->sWireVersion = !Automatic ? pClient->sRequestedProtocolVersion :
+        bLegacyRestart ? XWORK_MCP_PROTOCOL_LEGACY :
+        pClient->sNegotiatedProtocolVersion ? pClient->sNegotiatedProtocolVersion : XWORK_MCP_PROTOCOL_MODERN;
     pClient->bModernProtocol = !strcmp(pClient->sWireVersion, XWORK_MCP_PROTOCOL_MODERN);
     pClient->bLegacyAnswer = false;
-    if (pClient->eTransport == XWORK_MCP_TRANSPORT_SSE)
+    if (pClient->eTransport == XWORK_MCP_TRANSPORT_SSE ||
+        (Automatic && pClient->bUseEventsOnReconnect))
         goto open_events;
     if (pClient->bModernProtocol)
     {
         uint32_t i;
         bool bSupported = false;
+        const bool bProbeStdio = Automatic && pClient->eTransport == XWORK_MCP_TRANSPORT_STDIO;
+        uint32_t uProbe = pClient->uStartupTimeoutMs;
+        if (bProbeStdio && uProbe > 3000u)
+            uProbe = 3000u;
         tRoot = xwork__mcp_request(pClient, "server/discover", "{}", pCancel, uDeadline,
-                                   pClient->uStartupTimeoutMs, false, pError);
+                                   uProbe, false, pError);
+        /* Some older programs silently ignore all traffic before initialize.
+         * Restart one clean process, without replaying any tools/call. */
+        if (!tRoot && bProbeStdio && !bLegacyRestart &&
+            (pError->eCode == XWORK_ERROR_TIMEOUT ||
+             (pError->eCode == XWORK_ERROR_IO && !xwork__process_running(pClient->pProcess))) &&
+            xwork__mcp_context_status(pClient, pCancel, uDeadline) == XWORK_OPERATION_ACTIVE)
+        {
+            bLegacyRestart = true;
+            xworkErrorInit(pError);
+            goto start_transport;
+        }
         /* Only discovery can select another codec. A tool call, 401, timeout
          * or busy response never initiates a version retry. */
         if (!tRoot && Automatic && pClient->bLegacyAnswer)
@@ -3340,7 +3402,7 @@ open_events:
         }
     }
     pClient->sWireVersion = sProtocol;
-    pClient->sNegotiatedProtocolVersion = sProtocol;
+
     pClient->bSupportsTools = tToolsCapability && xrtValueType(tToolsCapability) == XVALUE_OBJECT;
     pClient->bSupportsResources = xwork__json_get(tCapabilities, "resources") != NULL;
     pClient->bSupportsPrompts = xwork__json_get(tCapabilities, "prompts") != NULL;
@@ -3363,6 +3425,8 @@ open_events:
         goto cleanup;
     }
     pClient->bConnected = true;
+    pClient->bUseEventsOnReconnect = pClient->pEvents != NULL;
+    pClient->sNegotiatedProtocolVersion = sProtocol;
     pClient->bFailed = false;
     bOk = true;
 
@@ -3373,6 +3437,8 @@ cleanup:
     if (!bOk)
     {
         pClient->bFailed = true;
+        pClient->bUseEventsOnReconnect = false;
+        pClient->sNegotiatedProtocolVersion = NULL;
         xwork__mcp_process_unit(pClient);
     }
     xwork__mcp_unlock(pClient);
@@ -3526,23 +3592,31 @@ static bool xwork__mcp_refresh_cache(xwork_mcp_client *pClient, const xcancel *p
 {
     bool bOk;
     xworkErrorInit(pError);
-    if (!pClient || !pClient->bConnected)
+    for (unsigned attempt = 0; ; ++attempt)
     {
-        xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT, "connected MCP client is required");
-        return false;
+        if (!pClient || !xwork__mcp_lock_scoped(pClient, pCancel, uDeadline, pError))
+            return false;
+        if (!pClient->bConnected)
+            xwork__set_error(pError, XWORK_ERROR_IO, "MCP transport disconnected before discovery");
+        bOk = pClient->bConnected &&
+              xwork__mcp_refresh_cache_locked(pClient, pCancel, uDeadline, pError);
+        /* Only repeat read-only discovery on a lost session or broken pipe.
+         * Rate limits, server errors and user cancellations belong to the caller. */
+        bool retry = !bOk && !attempt && pClient->bAutoReconnect &&
+                     pError->eCode == XWORK_ERROR_IO &&
+                     (!pError->uHttpStatus || pError->uHttpStatus == 404) &&
+                     xwork__mcp_context_status(pClient, pCancel, uDeadline) == XWORK_OPERATION_ACTIVE;
+        if (!bOk)
+        {
+            pClient->bFailed = true;
+            xwork__mcp_process_unit(pClient);
+        }
+        xwork__mcp_unlock(pClient);
+        if (!retry)
+            return bOk;
+        if (!xwork__mcp_connect_scoped(pClient, pCancel, uDeadline, pError))
+            return false;
     }
-    if (!xwork__mcp_lock_scoped(pClient, pCancel, uDeadline, pError))
-    {
-        return false;
-    }
-    bOk = xwork__mcp_refresh_cache_locked(pClient, pCancel, uDeadline, pError);
-    if (!bOk)
-    {
-        pClient->bFailed = true;
-        xwork__mcp_process_unit(pClient);
-    }
-    xwork__mcp_unlock(pClient);
-    return bOk;
 }
 
 static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *sRemoteToolName,
@@ -3653,6 +3727,12 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
     }
     if (!tRoot)
     {
+        /* Late replies on stdio or SSE must never enter the next request. */
+        if (pError->eCode == XWORK_ERROR_CANCELLED || pError->eCode == XWORK_ERROR_TIMEOUT)
+        {
+            pClient->bFailed = true;
+            xwork__mcp_process_unit(pClient);
+        }
         if (pError->eCode == XWORK_ERROR_CANCELLED)
         {
             eResult = XWORK_RESULT_CANCELLED;
@@ -4040,12 +4120,15 @@ static xwork_mcp_client *xwork__mcp_registered_create(xwork_runtime *pRuntime,
         strchr(pConfig->sSummary, '\n') || strchr(pConfig->sSummary, '\r') ||
         (pConfig->eTransport != XWORK_MCP_TRANSPORT_STDIO &&
          pConfig->eTransport != XWORK_MCP_TRANSPORT_STREAMABLE_HTTP &&
-         pConfig->eTransport != XWORK_MCP_TRANSPORT_SSE) ||
+         pConfig->eTransport != XWORK_MCP_TRANSPORT_SSE &&
+         pConfig->eTransport != XWORK_MCP_TRANSPORT_LAN_HTTP) ||
+        (pConfig->eTransport == XWORK_MCP_TRANSPORT_LAN_HTTP && pConfig->iHttpHeaderCount) ||
         (pConfig->eTransport == XWORK_MCP_TRANSPORT_STDIO &&
          (!pConfig->sProgram || !pConfig->sProgram[0] ||
           (pConfig->sEndpoint && pConfig->sEndpoint[0]) || pConfig->iHttpHeaderCount != 0u)) ||
         (pConfig->eTransport != XWORK_MCP_TRANSPORT_STDIO &&
-         (!xwork__mcp_http_endpoint_valid(pConfig->sEndpoint) ||
+         (!xwork__mcp_http_endpoint_valid(pConfig->sEndpoint,
+                                                  pConfig->eTransport == XWORK_MCP_TRANSPORT_LAN_HTTP) ||
           (pConfig->sProgram && pConfig->sProgram[0]) || pConfig->iArgumentCount != 0u ||
           (pConfig->sWorkingDirectory && pConfig->sWorkingDirectory[0]) ||
           pConfig->iEnvironmentCount != 0u ||
@@ -4841,6 +4924,8 @@ static bool xwork__mcp_prepare_lazy(xwork_mcp_client *pClient, bool bRefresh,
     bDiscovered = pClient->bToolsDiscovered;
     if (!xwork__mcp_poll_notifications(pClient, pError))
     {
+        pClient->bFailed = true;
+        xwork__mcp_process_unit(pClient);
         xwork__mcp_unlock(pClient);
         return false;
     }
