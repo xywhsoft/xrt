@@ -1877,11 +1877,7 @@ xnetresolveopstate xrtNetResolveOpState(
 [network/resolve_tour · 状态机](../../examples/network/resolve_tour/main.c) · 提交时未完成、回调后已解析
 
 ```c
-if ( (pOperation == NULL) ||
-	(xrtNetResolveOpState(pOperation) ==
-		XNET_RESOLVE_RESOLVED) ) {
-	goto Cleanup;
-}
+xrtNetResolveOpState(pOperation);
 ```
 
 
@@ -2150,9 +2146,7 @@ bool xrtNetAddrParseEndpoint(xnetaddr* pAddr, cstr sEndpoint, uint16 iDefaultPor
 [network/address · 基础范例](../../examples/network/address/main.c) · 带 Scope 的 IPv6 端点
 
 ```c
-if ( !xrtNetAddrParseEndpoint(&Addr, "[fe80::1%3]:8080", 0) ) {
-	return 1;
-}
+xrtNetAddrParseEndpoint(&Addr, "[fe80::1%3]:8080", 0)
 ```
 
 
@@ -4962,12 +4956,11 @@ xnetresult xrtNetSocketSendMsg(xnetsocket Socket, const void* pData, size_t iSiz
 
 #### 范例
 
-[socket_tour](../../examples/network/socket_tour/main.c) · 多播自收一包（SendTo 同型路径）
+[socket_tour](../../examples/network/socket_tour/main.c) · 同一多播目标的发送，改用消息接口时按其参数表指定负载。
 
 ```c
-McResult = xrtNetSocketSendTo(A, "m", 1u, &iSent, &Group);
+xrtNetSocketSendTo(M, "m", 1u, &iSent, &Group);
 ```
-
 
 ### `xrtNetSocketSendMsgVec`
 聚集发送带逐包控制的数据报；Span 数量不能超过 64。
@@ -5432,8 +5425,7 @@ bool xrtNetSocketMulticastLeave(xnetsocket Socket, const xnetaddr* pGroup, const
 [socket_tour](../../examples/network/socket_tour/main.c) · 自收验证后移出
 
 ```c
-if ( !xrtNetSocketMulticastLeave(B, &Group, &Iface) ||
-	!xrtNetSocketMulticastInterface(A, NULL) ) {
+xrtNetSocketMulticastLeave(B, &Group, &Iface)
 ```
 
 
@@ -5467,7 +5459,7 @@ bool xrtNetSocketMulticastLoop(xnetsocket Socket, bool bEnabled);
 [socket_tour](../../examples/network/socket_tour/main.c) · 自收前提
 
 ```c
-!xrtNetSocketMulticastLoop(A, true) ||
+xrtNetSocketMulticastLoop(M, true)
 ```
 
 
@@ -5501,7 +5493,7 @@ bool xrtNetSocketMulticastHopLimit(xnetsocket Socket, int iHopLimit);
 [socket_tour](../../examples/network/socket_tour/main.c) · 单跳自收
 
 ```c
-!xrtNetSocketMulticastHopLimit(A, 1) ||
+xrtNetSocketMulticastHopLimit(M, 1)
 ```
 
 
@@ -5536,7 +5528,7 @@ bool xrtNetSocketMulticastInterface(xnetsocket Socket, const xnetaddr* pInterfac
 [socket_tour](../../examples/network/socket_tour/main.c) · 设环回接口并在收尾恢复默认
 
 ```c
-!xrtNetSocketMulticastInterface(A, &Iface) ||
+xrtNetSocketMulticastInterface(M, &Iface)
 ```
 
 
@@ -6738,11 +6730,7 @@ bool xrtNetPostInit(xnetpost* pPost);
 [network/engine_tour · 嵌入式 Post](../../examples/network/engine_tour/main.c) · 初始化后立即投递
 
 ```c
-if ( !xrtNetPostInit(&Post) ||
-	!xrtNetPost(pWorker0, &Post,
-		exampleSimpleTask, (ptr)&bTaskDone) ) {
-	goto Cleanup;
-}
+xrtNetPostInit(&BarrierPost)
 ```
 
 
@@ -6776,13 +6764,7 @@ bool xrtNetPostPending(const xnetpost* pPost);
 [network/engine_tour · 嵌入式 Post](../../examples/network/engine_tour/main.c) · 受理为真，执行后为假
 
 ```c
-if ( !xrtNetPostPending(&Post) ) {
-	goto Cleanup;
-}
-if ( !exampleSpinUntil(&bTaskDone, 2000u) ||
-	xrtNetPostPending(&Post) ) {
-	goto Cleanup;
-}
+xrtNetPostPending(&Post)
 ```
 
 
@@ -6825,11 +6807,7 @@ bool xrtNetPost(
 [network/engine_tour · 嵌入式 Post](../../examples/network/engine_tour/main.c) · 投递固定任务并自旋等待
 
 ```c
-if ( !xrtNetPostInit(&Post) ||
-	!xrtNetPost(pWorker0, &Post,
-		exampleSimpleTask, (ptr)&bTaskDone) ) {
-	goto Cleanup;
-}
+xrtNetPost(pWorker0, &BarrierPost, examplePostBarrier, &Barrier)
 ```
 
 
@@ -7010,14 +6988,11 @@ bool xrtNetEngineDestroy(xnetengine* pEngine);
 
 #### 范例
 
-[network/engine_tour · 收尾](../../examples/network/engine_tour/main.c) · Stop 之后再 Destroy
+[network/engine_tour · 收尾](../../examples/network/engine_tour/main.c) · 示例在停止后尝试销毁引擎并检查退役状态。
 
 ```c
-if ( pEngine != NULL ) {
-	xrtNetEngineDestroy(pEngine);
-}
+xrtNetEngineTryDestroy(pEngine);
 ```
-
 
 ### `xrtNetEngineState`
 返回当前生命周期状态，可安全跨线程查询。
@@ -7546,9 +7521,8 @@ bool xrtNetEnginePost(xnetengine* pEngine,
 [network/engine_tour · 任务](../../examples/network/engine_tour/main.c) · 投递到 0 号亲和并自旋等待
 
 ```c
-if ( !xrtNetEnginePost(pEngine, 0u, exampleWorkerTask,
-		(ptr)&Task) ||
-	!exampleSpinUntil(&Task.bDone, 2000u) ||
+xrtNetEnginePost(pEngine, 0u, exampleWorkerTask,
+			(ptr)&Task)
 ```
 
 
@@ -7715,8 +7689,7 @@ bool xrtNetEngineTimerCancelCurrent(
 [network/engine_tour · CancelCurrent](../../examples/network/engine_tour/main.c) · 同亲和回调内取消另一个 Timer
 
 ```c
-pTimers->bCancelCurrentOk = xrtNetEngineTimerCancelCurrent(
-	xrtNetWorkerEngine(pWorker), pTimers->iLongId);
+xrtNetEngineTimerCancelCurrent(xrtNetWorkerEngine(pWorker), pTimers->iLongId)
 ```
 
 
@@ -7752,7 +7725,7 @@ void xrtNetCompletionInit(xnetcompletion* pCompletion,
 
 ```c
 xrtNetCompletionInit(&Completion, exampleCompletionProc,
-	(ptr)&bTaskDone);
+		(ptr)&TaskDone);
 ```
 
 
@@ -9317,3 +9290,123 @@ const xrtownershipquiescencev1* xrtNetResolverOwnershipQuiescenceV1Get(void);
 #### 范例
 
 [同模块资源的基础组合示例](../../examples/network/resolver/main.c)。本接口的策略身份、回调及生命周期限制见上述契约。
+
+## 数字地址、定时器和传输配置
+
+### `xrtNetAddrTryParse`
+
+仅解析计数形式的数字地址，不查询系统、不分配内存。
+
+```c
+bool xrtNetAddrTryParse(xnetaddr* pAddr, xstrview IP, uint16 iPort);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pAddr` | 输出 | 不与输入重叠 | 解析成功的地址 |
+| `IP` | 输入 | 有效计数视图 | 数字 IPv4 或 IPv6 地址，只接受数字作用域 |
+| `iPort` | 输入 | 16 位端口 | 地址的端口号 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 写入地址与端口 | — |
+| `false` | 输出保持原值 | 见下文 |
+
+#### 错误
+
+输入无效或作用域不是数字时静默失败，不读取错误槽或通知处理器。
+
+#### 范例
+
+[network/address](../../examples/network/address/main.c) · 按计数地址解析。
+
+```c
+xrtNetAddrTryParse(&Numeric, XRT_STR_LITERAL("fe80::1%3"), 8080)
+```
+
+### `xrtNetEngineEvery`
+
+在同一工作线程用同一标识周期触发。错过的周期不逐次补发，取消或停止后以一次非正常结果终结。
+
+```c
+uint64 xrtNetEngineEvery(
+    xnetengine* pEngine,
+    uint64 iAffinity,
+    int64 iPeriod,
+    xnettimerproc pProc,
+    ptr pData
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 有效引用 | 所属网络引擎 |
+| `iAffinity` | 输入 | 引擎亲和键 | 用于选择工作线程 |
+| `iPeriod` | 输入 | 1 至 UINT32_MAX 毫秒 | 重复触发的间隔 |
+| `pProc` | 输入 | 非空 | 在同一工作线程执行的定时器回调 |
+| `pData` | 输入 | 借用 | 保持有效直到唯一终结回调返回 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非零` | 定时器标识，重复触发只占一个定时器额度 | — |
+| `0` | 未登记定时器 | 见下文 |
+
+#### 错误
+
+检查周期范围、引擎状态和可用额度。
+
+#### 范例
+
+[network/engine_tour](../../examples/network/engine_tour/main.c) · 周期定时器的注册。
+
+```c
+xrtNetEngineEvery(pEngine, 1u, 3600000, exampleLongTimer,
+	(ptr)&Timers);
+```
+
+### `xrtNetEngineSetTcpSocketBuffersV1`
+
+设置后续 TCP 连接与监听器的内核缓存默认值。已存在的监听器仍使用原值接入新连接。
+
+```c
+bool xrtNetEngineSetTcpSocketBuffersV1(
+    xnetengine* pEngine,
+    uint32 iSendBytes,
+    uint32 iReceiveBytes
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 有效引用 | 所属网络引擎 |
+| `iSendBytes` | 输入 | 字节，零沿用系统值 | 后续 TCP 套接字的发送缓存 |
+| `iReceiveBytes` | 输入 | 字节，零沿用系统值 | 后续 TCP 套接字的接收缓存 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 保存两方向的配置 | — |
+| `false` | 配置未成功应用 | 见下文 |
+
+#### 错误
+
+引擎或缓存参数无效时通过 `xrtGetError()` 查询。
+
+#### 范例
+
+[network/tcp_server_sync](../../examples/network/tcp_server_sync/main.c) · 引擎启动前的套接字配置。
+
+```c
+xrtNetEngineSetTcpSocketBuffersV1(pState->Engine, 0, 0)
+```

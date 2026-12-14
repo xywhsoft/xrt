@@ -4025,7 +4025,7 @@ bool xrtTlsStreamSetEvents(
 
 ```c
 xrtTlsStreamSetEvents(pStream,
-		&g_SwappedEvents, pClient);
+		&SwappedEvents, pClient);
 ```
 ### `xrtTlsStreamState`
 
@@ -6665,3 +6665,2299 @@ const xrtownershipquiescencev1* xrtFutureOwnershipQuiescenceV1Get(void);
 #### 范例
 
 [同模块资源的基础组合示例](../../examples/concurrency/future/main.c)。本接口的策略身份、回调及生命周期限制见上述契约。
+
+## 补充类型
+
+### `xtlsdialownershipv1`
+
+同一上下文覆盖拨号结果和连接事件。完成回调取得成功连接的引用。
+
+```c
+typedef struct xtlsdialownershipv1 {
+	size_t size;
+	xtlsstreamevents StreamEvents;
+	xtlsdialproc Done;
+	void (*Drop)(const void* pData);
+	const xrtownershipops* Ops;
+} xtlsdialownershipv1;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `size` | `size_t` | 描述符字节数 |
+| `StreamEvents` | `xtlsstreamevents` | 新连接事件回调表 |
+| `Done` | `xtlsdialproc` | 拨号完成回调 |
+| `Drop` | `void (*)(const void* pData)` | 释放一个已接管的上下文引用 |
+| `Ops` | `const xrtownershipops*` | 拥有图计数与遍历操作 |
+
+### `xtlslistenerownershipv1`
+
+监听器及其新连接共同使用的回调与上下文策略。
+
+```c
+typedef struct xtlslistenerownershipv1 {
+	size_t size;
+	xtlslistenerevents Events;
+	xtlsstreamevents StreamEvents;
+	void (*Drop)(const void* pData);
+	const xrtownershipops* Ops;
+} xtlslistenerownershipv1;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `size` | `size_t` | 描述符字节数 |
+| `Events` | `xtlslistenerevents` | 事件回调表 |
+| `StreamEvents` | `xtlsstreamevents` | 新连接事件回调表 |
+| `Drop` | `void (*)(const void* pData)` | 释放一个已接管的上下文引用 |
+| `Ops` | `const xrtownershipops*` | 拥有图计数与遍历操作 |
+
+### `xtlsstreambindingv1`
+
+事件上下文和策略组成的精确绑定。成功交换后调用方接管旧引用，组合工厂返回后再释放。
+
+```c
+typedef struct xtlsstreambindingv1 {
+	ptr Data;
+	const xtlsstreamownershipv1* Policy;
+} xtlsstreambindingv1;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `Data` | `ptr` | 事件上下文引用 |
+| `Policy` | `const xtlsstreamownershipv1*` | 对应的常驻策略 |
+
+### `xtlsstreamownershipv1`
+
+描述 TLS 流事件上下文的真实拥有边。普通会话构造不会自动取得此策略。
+
+```c
+typedef struct xtlsstreamownershipv1 {
+	size_t size;
+	xtlsstreamevents Events;
+	void (*Drop)(const void* pData);
+	const xrtownershipops* Ops;
+} xtlsstreamownershipv1;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `size` | `size_t` | 描述符字节数 |
+| `Events` | `xtlsstreamevents` | 事件回调表 |
+| `Drop` | `void (*)(const void* pData)` | 释放一个已接管的上下文引用 |
+| `Ops` | `const xrtownershipops*` | 拥有图计数与遍历操作 |
+
+### `xtlsstreamwriteproc`
+
+所属 Worker 合并派发的写进度通知。收到通知后重新读取计数，不能据此判定对端已收到数据。
+
+```c
+typedef void (*xtlsstreamwriteproc)(xtlsstream* pStream, ptr pData);
+```
+
+### `xtlswriteprogress`
+
+传输层写进度快照，包含握手和控制记录。计数单位为字节。
+
+```c
+typedef struct xtlswriteprogress {
+	size_t Size;
+	uint64 Produced;
+	uint64 Completed;
+} xtlswriteprogress;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `Size` | `size_t` | 调用前填入结构体字节数 |
+| `Produced` | `uint64` | 截至快照已计入的累计输出字节 |
+| `Completed` | `uint64` | 原生传输已完成的累计字节 |
+
+## TLS 异步连接与流的所有权
+
+### `xrtTlsDialAsyncOwnedV1`
+
+用 Future 接收异步 TLS 拨号结果。上下文必须覆盖借用的回调及配置。
+
+```c
+xfuture* xrtTlsDialAsyncOwnedV1(
+    xnetengine* pEngine,
+    xnetresolver* pResolver,
+    cstr sHost,
+    uint16 iPort,
+    const xtlsclientconfig* pTls,
+    const xtlsdialconfig* pConfig,
+    ptr pData,
+    const xtlsstreamownershipv1* pPolicy
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 有效引用 | 所属网络引擎 |
+| `pResolver` | 输入 | 匹配引擎 | 主机名解析器 |
+| `sHost` | 输入 | 有效主机名 | 最终连接目标 |
+| `iPort` | 输入 | 16 位端口 | 地址的端口号 |
+| `pTls` | 输入 | 与角色一致 | 握手配置及其回调上下文 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 交付一个调用方引用并消费一个上下文引用 | — |
+| `NULL` | 不消费上下文引用 | 见下文 |
+
+#### 错误
+
+提交错误检查 `xrtGetError()`。异步结果在 Future 终态读取，完成可先于提交返回。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialFutureCancelPolicyV1Get`
+
+取得TLS 拨号 Future使用的取消观察器策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xcancelwatchownershipv1* xrtTlsDialFutureCancelPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialFutureContextOwnershipAdapterV1`
+
+在拥有图冻结期间检查TLS 拨号 Future 的上下文的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtTlsDialFutureContextOwnershipAdapterV1(
+    xrtownershipref Reference,
+    const xtlsstreamownershipv1* const* pPolicies,
+    size_t iPolicyCount,
+    const xrtownershippreparationv1** ppPreparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Reference` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `pPolicies` | 输入 | 与数量匹配 | 按地址精确匹配的已登记常驻策略数组 |
+| `iPolicyCount` | 输入 | 元素数 | 传入的策略数量 |
+| `ppPreparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialFutureContextOwnershipQuiescenceV1Get`
+
+取得TLS 拨号 Future 的上下文使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtTlsDialFutureContextOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialFutureDialPolicyV1Get`
+
+取得TLS 拨号 Future使用的拨号回调策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xtlsdialownershipv1* xrtTlsDialFutureDialPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialFutureDialPushPolicyV1Get`
+
+取得TLS 拨号 Future使用的推送模式拨号策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xtlsdialownershipv1* xrtTlsDialFutureDialPushPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialFutureOwnershipAdapterV1`
+
+在拥有图冻结期间检查TLS 拨号 Future的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtTlsDialFutureOwnershipAdapterV1(
+    xrtownershipref Reference,
+    const xrtownershippreparationv1** ppPreparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Reference` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `ppPreparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialFutureOwnershipQuiescenceV1Get`
+
+取得TLS 拨号 Future使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtTlsDialFutureOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialFuturePayloadPolicyV1Get`
+
+取得TLS 拨号 Future使用的结果载荷策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xfuturepayloadownershipv1* xrtTlsDialFuturePayloadPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialFutureProducerPolicyV1Get`
+
+取得TLS 拨号 Future使用的生产者上下文策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xfutureproducerownershipv1* xrtTlsDialFutureProducerPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialOwnedV1`
+
+解析目标并竞争 TCP 地址，在连接所属 Worker 上安装 TLS 上下文。上下文必须覆盖借用的回调及配置。
+
+```c
+xtlsdial* xrtTlsDialOwnedV1(
+    xnetengine* pEngine,
+    xnetresolver* pResolver,
+    cstr sHost,
+    uint16 iPort,
+    const xtlsclientconfig* pTls,
+    const xtlsdialconfig* pConfig,
+    ptr pData,
+    const xtlsdialownershipv1* pPolicy
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 有效引用 | 所属网络引擎 |
+| `pResolver` | 输入 | 匹配引擎 | 主机名解析器 |
+| `sHost` | 输入 | 有效主机名 | 最终连接目标 |
+| `iPort` | 输入 | 16 位端口 | 地址的端口号 |
+| `pTls` | 输入 | 与角色一致 | 握手配置及其回调上下文 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 交付一个调用方引用并消费一个上下文引用 | — |
+| `NULL` | 不消费上下文引用 | 见下文 |
+
+#### 错误
+
+提交错误检查 `xrtGetError()`。后续事件由登记的回调报告。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialOwnership`
+
+取得TLS 拨号在拥有图中的借用引用，不改变原对象引用计数。
+
+```c
+xrtownershipref xrtTlsDialOwnership(const xtlsdial* pDial);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pDial` | 输入 | 有效引用 | 拨号对象 |
+
+#### 返回值
+
+按值返回对象和操作表。调用方必须保持原对象存活，缺少操作表的引用不能作为可遍历节点。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialOwnershipAdapterV1`
+
+在拥有图冻结期间检查TLS 拨号的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtTlsDialOwnershipAdapterV1(
+    xrtownershipref Reference,
+    const xtlsdialownershipv1* const* pPolicies,
+    size_t iPolicyCount,
+    const xrtownershippreparationv1** ppPreparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Reference` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `pPolicies` | 输入 | 与数量匹配 | 按地址精确匹配的已登记常驻策略数组 |
+| `iPolicyCount` | 输入 | 元素数 | 传入的策略数量 |
+| `ppPreparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialOwnershipQuiescenceV1Get`
+
+取得TLS 拨号使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtTlsDialOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialProxyAsyncOwnedV1`
+
+用 Future 接收代理隧道上的 TLS 拨号结果。上下文必须覆盖借用的回调及配置。
+
+```c
+xfuture* xrtTlsDialProxyAsyncOwnedV1(
+    xnetengine* pEngine,
+    xnetresolver* pResolver,
+    const xnetproxy* pProxy,
+    cstr sHost,
+    uint16 iPort,
+    const xtlsclientconfig* pTls,
+    const xtlsdialconfig* pConfig,
+    ptr pData,
+    const xtlsstreamownershipv1* pPolicy
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 有效引用 | 所属网络引擎 |
+| `pResolver` | 输入 | 匹配引擎 | 主机名解析器 |
+| `pProxy` | 输入 | 有效配置 | 目标之前的代理服务器 |
+| `sHost` | 输入 | 有效主机名 | 最终连接目标 |
+| `iPort` | 输入 | 16 位端口 | 地址的端口号 |
+| `pTls` | 输入 | 与角色一致 | 握手配置及其回调上下文 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 交付一个调用方引用并消费一个上下文引用 | — |
+| `NULL` | 不消费上下文引用 | 见下文 |
+
+#### 错误
+
+提交错误检查 `xrtGetError()`。异步结果在 Future 终态读取，完成可先于提交返回。
+
+#### 范例
+
+[tls/dial_future](../../examples/tls/dial_future/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDialAsync(
+	pEngine,
+	pResolver,
+	sHost,
+	(uint16)iPort,
+	&TlsConfig,
+	&DialConfig,
+	NULL,
+	NULL
+	);
+```
+
+### `xrtTlsDialProxyOwnedV1`
+
+通过代理建立目标连接并握手。上下文必须覆盖借用的回调及配置。
+
+```c
+xtlsdial* xrtTlsDialProxyOwnedV1(
+    xnetengine* pEngine,
+    xnetresolver* pResolver,
+    const xnetproxy* pProxy,
+    cstr sHost,
+    uint16 iPort,
+    const xtlsclientconfig* pTls,
+    const xtlsdialconfig* pConfig,
+    ptr pData,
+    const xtlsdialownershipv1* pPolicy
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 有效引用 | 所属网络引擎 |
+| `pResolver` | 输入 | 匹配引擎 | 主机名解析器 |
+| `pProxy` | 输入 | 有效配置 | 目标之前的代理服务器 |
+| `sHost` | 输入 | 有效主机名 | 最终连接目标 |
+| `iPort` | 输入 | 16 位端口 | 地址的端口号 |
+| `pTls` | 输入 | 与角色一致 | 握手配置及其回调上下文 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 交付一个调用方引用并消费一个上下文引用 | — |
+| `NULL` | 不消费上下文引用 | 见下文 |
+
+#### 错误
+
+提交错误检查 `xrtGetError()`。后续事件由登记的回调报告。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialProxyTransportOwnershipV1Get`
+
+取得TLS 拨号使用的代理传输上下文策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetproxydialownershipv1* xrtTlsDialProxyTransportOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialRuntimeOwnershipV1Get`
+
+取得TLS 拨号使用的运行时登记策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetruntimeownershipv1* xrtTlsDialRuntimeOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialStreamOwnershipV1Get`
+
+取得TLS 拨号使用的新建流的事件策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xtlsstreamownershipv1* xrtTlsDialStreamOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialStreamPushOwnershipV1Get`
+
+取得TLS 拨号使用的推送模式的流事件策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xtlsstreamownershipv1* xrtTlsDialStreamPushOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialTimerOwnershipV1Get`
+
+取得TLS 拨号使用的计时器上下文策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnettimerownershipv1* xrtTlsDialTimerOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsDialTransportOwnershipV1Get`
+
+取得TLS 拨号使用的底层传输回调策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetdialownershipv1* xrtTlsDialTransportOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/dial](../../examples/tls/dial/main.c) · 拨号提交位置，拥有型接口还需登记上下文策略。
+
+```c
+xrtTlsDial(pEngine, pResolver, sHost, (uint16)iPort,
+	&TlsConfig, &DialConfig, &Events, &Example,
+	exampleTlsDialDone, &Example);
+```
+
+### `xrtTlsListenerFutureCancelPolicyV1Get`
+
+取得TLS 监听 Future使用的取消观察器策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xcancelwatchownershipv1* xrtTlsListenerFutureCancelPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerFutureOwnershipAdapterV1`
+
+在拥有图冻结期间检查TLS 监听 Future的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtTlsListenerFutureOwnershipAdapterV1(
+    xrtownershipref Reference,
+    const xrtownershippreparationv1** ppPreparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Reference` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `ppPreparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerFutureOwnershipQuiescenceV1Get`
+
+取得TLS 监听 Future使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtTlsListenerFutureOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerFutureProducerPolicyV1Get`
+
+取得TLS 监听 Future使用的生产者上下文策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xfutureproducerownershipv1* xrtTlsListenerFutureProducerPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerFutureStreamPayloadPolicyV1Get`
+
+取得TLS 监听 Future使用的结果流引用策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xfuturepayloadownershipv1* xrtTlsListenerFutureStreamPayloadPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerOwnership`
+
+取得TLS 监听器在拥有图中的借用引用，不改变原对象引用计数。
+
+```c
+xrtownershipref xrtTlsListenerOwnership(const xtlslistener* pListener);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pListener` | 输入 | 有效引用 | 监听器对象 |
+
+#### 返回值
+
+按值返回对象和操作表。调用方必须保持原对象存活，缺少操作表的引用不能作为可遍历节点。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerOwnershipAdapterV1`
+
+在拥有图冻结期间检查TLS 监听器的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtTlsListenerOwnershipAdapterV1(
+    xrtownershipref Reference,
+    const xtlslistenerownershipv1* const* pPolicies,
+    size_t iPolicyCount,
+    const xrtownershippreparationv1** ppPreparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Reference` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `pPolicies` | 输入 | 与数量匹配 | 按地址精确匹配的已登记常驻策略数组 |
+| `iPolicyCount` | 输入 | 元素数 | 传入的策略数量 |
+| `ppPreparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerOwnershipQuiescenceV1Get`
+
+取得TLS 监听器使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtTlsListenerOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerRuntimeOwnershipV1Get`
+
+取得TLS 监听器使用的运行时登记策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetruntimeownershipv1* xrtTlsListenerRuntimeOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerStartOwnedV1`
+
+绑定监听地址并开始异步接入。上下文必须覆盖借用的回调及配置。
+
+```c
+xtlslistener* xrtTlsListenerStartOwnedV1(
+    xnetengine* pEngine,
+    const xtlslistenerconfig* pConfig,
+    ptr pData,
+    const xtlslistenerownershipv1* pPolicy
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 有效引用 | 所属网络引擎 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 交付一个调用方引用并消费一个上下文引用 | — |
+| `NULL` | 不消费上下文引用 | 见下文 |
+
+#### 错误
+
+提交错误检查 `xrtGetError()`。后续事件由登记的回调报告。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerStreamOwnershipV1Get`
+
+取得TLS 监听器使用的新建流的事件策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xtlsstreamownershipv1* xrtTlsListenerStreamOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerStreamPushOwnershipV1Get`
+
+取得TLS 监听器使用的推送模式的流事件策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xtlsstreamownershipv1* xrtTlsListenerStreamPushOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerStreamRecordOwnershipAdapterV1`
+
+在拥有图冻结期间检查TLS 接入流记录的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtTlsListenerStreamRecordOwnershipAdapterV1(
+    xrtownershipref Reference,
+    const xrtownershippreparationv1** ppPreparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Reference` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `ppPreparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerStreamRecordOwnershipQuiescenceV1Get`
+
+取得TLS 接入流记录使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtTlsListenerStreamRecordOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsListenerTransportOwnershipV1Get`
+
+取得TLS 监听器使用的底层传输回调策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetlistenereventsownershipv1* xrtTlsListenerTransportOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/listener_tour](../../examples/tls/listener_tour/main.c) · 监听器启动与回调安装位置。
+
+```c
+xrtTlsListenerStart(pEngine, &ListenerConfig, NULL,
+	NULL, &EngineConfig);
+```
+
+### `xrtTlsStreamAcceptOwnedV1`
+
+在 TCP 接入回调内接管连接并建立服务端 TLS 会话，直接把返回值交给接入回调。
+
+```c
+bool xrtTlsStreamAcceptOwnedV1(
+    xnetstream* pTransport,
+    const xtlsserverconfig* pTls,
+    const xtlsstreamconfig* pConfig,
+    ptr pData,
+    const xtlsstreamownershipv1* pPolicy,
+    xtlsstream** ppStream
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pTransport` | 输入 | 所属 Worker 独占 | 要接管的底层流 |
+| `pTls` | 输入 | 与角色一致 | 握手配置及其回调上下文 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+| `ppStream` | 输出 | 独立可写 | 成功时接收 TLS 流引用 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 交付流并消费一个上下文引用 | — |
+| `false` | 不消费上下文引用，输出槽为空 | 见下文 |
+
+#### 错误
+
+检查策略、底层传输状态及会话配置。失败原因由 `xrtGetError()` 提供。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamAttachOwnedV1`
+
+把独占访问的已有会话及 TCP 流接入 TLS。
+
+```c
+bool xrtTlsStreamAttachOwnedV1(
+    xnetstream* pTransport,
+    xtlssession* pSession,
+    const xtlsstreamconfig* pConfig,
+    ptr pData,
+    const xtlsstreamownershipv1* pPolicy,
+    xtlsstream** ppStream
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pTransport` | 输入 | 所属 Worker 独占 | 要接管的底层流 |
+| `pSession` | 输入 | 有效引用 | TLS 会话 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+| `ppStream` | 输出 | 独立可写 | 成功时接收 TLS 流引用 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 交付流并消费一个上下文引用 | — |
+| `false` | 不消费上下文引用，输出槽为空 | 见下文 |
+
+#### 错误
+
+检查策略、底层传输状态及会话配置。失败原因由 `xrtGetError()` 提供。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamBindEventsOwnedV1`
+
+在所属 Worker 上为已打开且空闲的流一次性接管额外事件上下文，保留原会话配置。
+
+```c
+bool xrtTlsStreamBindEventsOwnedV1(
+    xtlsstream* pStream,
+    ptr pData,
+    const xtlsstreamownershipv1* pPolicy
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 消费一个额外上下文引用 | — |
+| `false` | 未消费新引用 | 见下文 |
+
+#### 错误
+
+已有绑定、回调未退出或读取未结束时拒绝。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamClientOwnedV1`
+
+在现有 TCP 流上建立客户端 TLS 会话。
+
+```c
+bool xrtTlsStreamClientOwnedV1(
+    xnetstream* pTransport,
+    const xtlsclientconfig* pTls,
+    const xtlsstreamconfig* pConfig,
+    ptr pData,
+    const xtlsstreamownershipv1* pPolicy,
+    xtlsstream** ppStream
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pTransport` | 输入 | 所属 Worker 独占 | 要接管的底层流 |
+| `pTls` | 输入 | 与角色一致 | 握手配置及其回调上下文 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+| `ppStream` | 输出 | 独立可写 | 成功时接收 TLS 流引用 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 交付流并消费一个上下文引用 | — |
+| `false` | 不消费上下文引用，输出槽为空 | 见下文 |
+
+#### 错误
+
+检查策略、底层传输状态及会话配置。失败原因由 `xrtGetError()` 提供。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamConnectOwnedV1`
+
+按数字地址启动 TCP 连接及 TLS 握手。上下文必须覆盖借用的回调及配置。
+
+```c
+xtlsstream* xrtTlsStreamConnectOwnedV1(
+    xnetengine* pEngine,
+    const xnetaddr* pRemote,
+    uint64 iAffinity,
+    const xnetstreamconfig* pTransport,
+    const xtlsclientconfig* pTls,
+    const xtlsstreamconfig* pConfig,
+    ptr pData,
+    const xtlsstreamownershipv1* pPolicy
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 有效引用 | 所属网络引擎 |
+| `pRemote` | 输入 | 非空 | 数字地址和端口 |
+| `iAffinity` | 输入 | 引擎亲和键 | 用于选择工作线程 |
+| `pTransport` | 输入 | 连接配置 | 底层 TCP 的连接参数 |
+| `pTls` | 输入 | 与角色一致 | 握手配置及其回调上下文 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 交付一个调用方引用并消费一个上下文引用 | — |
+| `NULL` | 不消费上下文引用 | 见下文 |
+
+#### 错误
+
+提交错误检查 `xrtGetError()`。后续事件由登记的回调报告。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamExchangeEventsOwnedV1`
+
+在空闲的打开流上精确匹配并交换额外事件绑定，不重放输入。
+
+```c
+bool xrtTlsStreamExchangeEventsOwnedV1(
+    xtlsstream* pStream,
+    const xtlsstreambindingv1* pExpected,
+    ptr pNewData,
+    const xtlsstreamownershipv1* pPolicy,
+    xtlsstreambindingv1* pPrevious
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+| `pExpected` | 输入 | 精确匹配 | 当前额外事件绑定 |
+| `pNewData` | 输入 | 一个拥有引用 | 新事件上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+| `pPrevious` | 输出 | 独立且不重叠 | 成功时接管原事件上下文引用 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 接管新引用并交还旧引用，组合接管结束后再释放旧引用 | — |
+| `false` | 绑定和输出不变，不消费新引用 | 见下文 |
+
+#### 错误
+
+当前绑定不匹配、存在未完成读写或输出与输入重叠时拒绝。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamFlush`
+
+在所属 Worker 上向 TCP 提交已排队的握手或控制密文，不写入应用数据。
+
+```c
+xtlsresult xrtTlsStreamFlush(xtlsstream* pStream);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `XTLS_OK` | 队列为空或 TCP 已接受，未保证对端收到 |
+| `XTLS_AGAIN` | 密文仍排队，等待传输驱动重试，勿重复产生密文 |
+| `XTLS_CLOSED` | 流已关闭 |
+| `XTLS_ERROR` | 检查状态和调用线程 |
+
+#### 错误
+
+流的拥有权已被认领时拒绝新的提交。
+
+#### 范例
+
+[websocket/tls_ticket](../../examples/websocket/tls_ticket/main.c) · 刷新握手控制记录。
+
+```c
+xrtTlsStreamFlush(T)
+```
+
+### `xrtTlsStreamFutureBytesPayloadPolicyV1Get`
+
+取得TLS 流 Future使用的字节结果的释放与遍历策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xfuturepayloadownershipv1* xrtTlsStreamFutureBytesPayloadPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/stream_future](../../examples/tls/stream_future/main.c) · 异步提交和结果观察的边界。
+
+```c
+xrtTlsStreamSendAsync(
+	pStream,
+	pData,
+	iSize
+	)
+```
+
+### `xrtTlsStreamFutureCancelPolicyV1Get`
+
+取得TLS 流 Future使用的取消观察器策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xcancelwatchownershipv1* xrtTlsStreamFutureCancelPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/stream_future](../../examples/tls/stream_future/main.c) · 异步提交和结果观察的边界。
+
+```c
+xrtTlsStreamSendAsync(
+	pStream,
+	pData,
+	iSize
+	)
+```
+
+### `xrtTlsStreamFutureOwnershipAdapterV1`
+
+在拥有图冻结期间检查TLS 流 Future的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtTlsStreamFutureOwnershipAdapterV1(
+    xrtownershipref Reference,
+    const xrtownershippreparationv1** ppPreparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Reference` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `ppPreparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[tls/stream_future](../../examples/tls/stream_future/main.c) · 异步提交和结果观察的边界。
+
+```c
+xrtTlsStreamSendAsync(
+	pStream,
+	pData,
+	iSize
+	)
+```
+
+### `xrtTlsStreamFutureOwnershipQuiescenceV1Get`
+
+取得TLS 流 Future使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtTlsStreamFutureOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/stream_future](../../examples/tls/stream_future/main.c) · 异步提交和结果观察的边界。
+
+```c
+xrtTlsStreamSendAsync(
+	pStream,
+	pData,
+	iSize
+	)
+```
+
+### `xrtTlsStreamFutureProducerPolicyV1Get`
+
+取得TLS 流 Future使用的生产者上下文策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xfutureproducerownershipv1* xrtTlsStreamFutureProducerPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/stream_future](../../examples/tls/stream_future/main.c) · 异步提交和结果观察的边界。
+
+```c
+xrtTlsStreamSendAsync(
+	pStream,
+	pData,
+	iSize
+	)
+```
+
+### `xrtTlsStreamOwnership`
+
+取得TLS 流在拥有图中的借用引用，不改变原对象引用计数。
+
+```c
+xrtownershipref xrtTlsStreamOwnership(const xtlsstream* pStream);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+
+#### 返回值
+
+按值返回对象和操作表。调用方必须保持原对象存活，缺少操作表的引用不能作为可遍历节点。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamOwnershipAdapterV1`
+
+在拥有图冻结期间检查TLS 流的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtTlsStreamOwnershipAdapterV1(
+    xrtownershipref Reference,
+    const xtlsstreamownershipv1* const* pPolicies,
+    size_t iPolicyCount,
+    const xrtownershippreparationv1** ppPreparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Reference` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `pPolicies` | 输入 | 与数量匹配 | 按地址精确匹配的已登记常驻策略数组 |
+| `iPolicyCount` | 输入 | 元素数 | 传入的策略数量 |
+| `ppPreparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamOwnershipQuiescenceV1Get`
+
+取得TLS 流使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtTlsStreamOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamPollRetired`
+
+非阻塞检查回调与底层引用是否已退役，可在工作线程调用。保持调用方唯一引用稳定，检查本身不关闭或释放流。
+
+```c
+xwaitresult xrtTlsStreamPollRetired(xtlsstream* pStream);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `XWAIT_OK` | 已退役 |
+| `XWAIT_TIMEOUT` | 尚未退役，保留引用 |
+| `XWAIT_ERROR` | 参数或调用环境无效，读取线程错误 |
+
+#### 错误
+
+正常超时无需清空错误槽。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 等待型退役检查，在所属 Worker 上改用轮询。
+
+```c
+xrtTlsStreamWaitRetired(Client,5000)
+```
+
+### `xrtTlsStreamRuntimeOwnershipV1Get`
+
+取得TLS 流使用的运行时登记策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetruntimeownershipv1* xrtTlsStreamRuntimeOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamSetWriteProgress`
+
+在 TCP 打开后由所属 Worker 启用累计计数。替换或移除通知不会重置计数，也不补发历史进度。
+
+```c
+bool xrtTlsStreamSetWriteProgress(xtlsstream* pStream, xtlsstreamwriteproc pProgress);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+| `pProgress` | 输入 | 可空 | 进度通知，空指针启用轮询 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 启用写进度观测 | — |
+| `false` | 未成功登记 | 见下文 |
+
+#### 错误
+
+连接状态或调用线程不符时拒绝。观察器移除后才可进行拥有图准入。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamTransportOwnershipV1Get`
+
+取得TLS 流使用的底层传输回调策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetstreameventsownershipv1* xrtTlsStreamTransportOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```
+
+### `xrtTlsStreamWaitRetired`
+
+使用同一个单调时限等待实际退役，禁止从同一引擎的工作线程调用。保持调用方唯一引用稳定，检查本身不关闭或释放流。
+
+```c
+xwaitresult xrtTlsStreamWaitRetired(xtlsstream* pStream, int64 Timeout);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+| `Timeout` | 输入 | 毫秒，最小为 -1 | 负一无限等待，零仅检查当前状态 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `XWAIT_OK` | 已退役 |
+| `XWAIT_TIMEOUT` | 尚未退役，保留引用 |
+| `XWAIT_ERROR` | 参数或调用环境无效，读取线程错误 |
+
+#### 错误
+
+正常超时无需清空错误槽。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 等待底层传输退役。
+
+```c
+xrtTlsStreamWaitRetired(Client,5000)
+```
+
+### `xrtTlsStreamWriteProgress`
+
+读取密文队列和 TCP 输出的累计进度。异步明文要先等写入成功才能计入。
+
+```c
+bool xrtTlsStreamWriteProgress(xtlsstream* pStream, xtlswriteprogress* pProgress);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+| `pProgress` | 输入输出 | Size 必须匹配 | 接收密文写进度 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 写入当前快照 | — |
+| `false` | 输出字节全部不变 | 见下文 |
+
+#### 错误
+
+未启用、结构大小不符、线程不符或计数溢出时失败。关闭后原快照不可用于确认成功。
+
+#### 范例
+
+[tls/stream_retire](../../examples/tls/stream_retire/main.c) · 流的接入和生命周期，策略仅适用于显式拥有型上下文。
+
+```c
+xrtTlsStreamAccept(S,&ServerConfig,NULL,&Events,NULL,&TLS)
+```

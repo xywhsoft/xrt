@@ -1592,6 +1592,31 @@ Windows 使用 `LockFileEx`。Linux 使用 `F_OFD_SETLK`，要求内核及文件
 bool xrtFileTryLockExclusiveUntilClose(xfile File);
 ```
 
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `File` | 输入 | 可写且同步 | 独立打开的原生文件句柄 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 取得整文件独占锁，关闭当前句柄时释放 | — |
+| `false` | 没有取得新锁 | 见下文 |
+
+#### 错误
+
+竞争返回 `XERR_AGAIN`，通过 `xrtGetError()` 区分竞争和平台错误。
+
+#### 范例
+
+[file/lock](../../examples/file/lock/main.c) · 关闭持锁句柄，整文件独占锁也在此时释放。
+
+```c
+xrtClose(File);
+```
+
 ### `xrtFileLock`
 
 锁定整个文件；`bWait` 决定冲突时阻塞或立即失败。
@@ -5319,4 +5344,40 @@ typedef enum xfilecapability {
     XFILE_CAP_NATIVE_CONTROL = 0x200,
     XFILE_CAP_ASYNC_BIND = 0x400
 } xfilecapability;
+```
+
+## 原子替换
+
+### `xrtFileWriteAtomicRename`
+
+先写临时文件，再用重命名替换目标。POSIX 保留目标模式，Windows 要求支持 POSIX 替换，新文件继承目录安全设置。
+
+```c
+bool xrtFileWriteAtomicRename(cstr sPath, xbytesview Data);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `sPath` | 输入 | 非空 | 待替换文件的路径 |
+| `Data` | 输入 | 有效字节视图 | 整文件的新内容 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 替换成功 | — |
+| `false` | 未确认替换成功，通过错误槽检查失败阶段 | 见下文 |
+
+#### 错误
+
+路径无效、临时文件写入失败或系统拒绝重命名时检查 `xrtGetError()`。
+
+#### 范例
+
+[file/whole](../../examples/file/whole/main.c) · 整文件原子写入的调用位置，需要重命名语义时改用本节接口。
+
+```c
+xrtFileWriteAtomic(sSource, XRT_BYTES_LITERAL("published"))
 ```

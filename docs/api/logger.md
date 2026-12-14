@@ -4253,3 +4253,373 @@ retry. Native payload Drop is physical release, not a new user finalizer.
 physical counts, internal-root reachability, real pins, claim admission,
 at-most-once Finish and Async/Ring worker-state ownership. The ordinary logger
 thread, reentry and allocation-failure suites remain required.
+
+## 补充类型
+
+### `xlogsinkownershipv1`
+
+在发布 Sink 前一次性绑定，策略和代码在 Sink 使用期间保持常驻。
+
+```c
+typedef struct xlogsinkownershipv1 {
+ size_t size;
+ bool (*Trace)(const void* pUserData,xrtownershipvisitor pVisit,ptr pContext);
+ bool (*WorkerSafe)(const void* pUserData);
+} xlogsinkownershipv1;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `size` | `size_t` | 描述符字节数 |
+| `Trace` | `bool (*)(const void* pUserData,xrtownershipvisitor pVisit,ptr pContext)` | 逐一访问用户数据持有的引用 |
+| `WorkerSafe` | `bool (*)(const void* pUserData)` | 检查是否允许在工作线程使用此上下文 |
+
+## 日志对象所有权
+
+### `xrtLogAsyncOwnershipAdapterV1`
+
+在拥有图冻结期间检查异步日志目标的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtLogAsyncOwnershipAdapterV1(xrtownershipref);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xrtownershipref` | 输入 | 冻结期间稳定 | 待检查的原生节点引用 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogAsyncSinkOwnershipV1Get`
+
+取得异步日志目标使用的输出目标策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xlogsinkownershipv1* xrtLogAsyncSinkOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogOwnership`
+
+取得日志器在拥有图中的借用引用，不改变原对象引用计数。
+
+```c
+xrtownershipref xrtLogOwnership(const xlogger*);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xlogger` | 输入 | 有效引用 | 日志器 |
+
+#### 返回值
+
+按值返回对象和操作表。调用方必须保持原对象存活，缺少操作表的引用不能作为可遍历节点。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogOwnershipAdapterV1`
+
+在拥有图冻结期间检查日志器的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtLogOwnershipAdapterV1(xrtownershipref);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xrtownershipref` | 输入 | 冻结期间稳定 | 待检查的原生节点引用 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogRingOwnershipAdapterV1`
+
+在拥有图冻结期间检查环形日志目标的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtLogRingOwnershipAdapterV1(xrtownershipref);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xrtownershipref` | 输入 | 冻结期间稳定 | 待检查的原生节点引用 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogRingSinkOwnershipV1Get`
+
+取得环形日志目标使用的输出目标策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xlogsinkownershipv1* xrtLogRingSinkOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogSinkBindOwnershipV1`
+
+在 Sink 尚未发布且只有一个引用时绑定一次拥有关系策略。
+
+```c
+bool xrtLogSinkBindOwnershipV1(xlogsink*,const xlogsinkownershipv1*);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xlogsink` | 输入 | 有效引用 | 日志输出目标 |
+| `xlogsinkownershipv1` | 输入 | 常驻 | 目标的拥有关系与线程检查策略 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 策略已绑定 | — |
+| `false` | 保留原策略 | 见下文 |
+
+#### 错误
+
+描述符无效报参数错误。已绑定、被认领、已清除或存在其他引用时拒绝。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogSinkOwnership`
+
+取得日志目标在拥有图中的借用引用，不改变原对象引用计数。
+
+```c
+xrtownershipref xrtLogSinkOwnership(const xlogsink*);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xlogsink` | 输入 | 有效引用 | 日志输出目标 |
+
+#### 返回值
+
+按值返回对象和操作表。调用方必须保持原对象存活，缺少操作表的引用不能作为可遍历节点。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogSinkOwnershipAdapterV1`
+
+在拥有图冻结期间检查日志目标的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtLogSinkOwnershipAdapterV1(xrtownershipref, const xlogsinkownershipv1* const*,size_t);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xrtownershipref` | 输入 | 冻结期间稳定 | 待检查的原生节点引用 |
+| `const` | 输入 | 与数量一致 | 第二个形参，已登记的常驻 Sink 策略指针数组 |
+| `size_t` | 输入 | 元素数 | 第三个形参，策略数组长度 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogSinkOwnershipPolicyV1Get`
+
+借用日志目标已绑定的常驻策略。
+
+```c
+const xlogsinkownershipv1* xrtLogSinkOwnershipPolicyV1Get(const xlogsink*);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xlogsink` | 输入 | 有效引用 | 日志输出目标 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 当前策略，不转移所有权 | — |
+| `NULL` | 目标为空或尚未绑定 | 见下文 |
+
+#### 错误
+
+无策略是普通查询结果，不创建诊断。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```
+
+### `xrtLogSinkWorkerSafe`
+
+由绑定策略检查目标能否用于工作线程。
+
+```c
+bool xrtLogSinkWorkerSafe(const xlogsink*);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xlogsink` | 输入 | 有效引用 | 日志输出目标 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 策略明确允许 | — |
+| `false` | 目标、策略或检查函数缺失，或策略拒绝 | 见下文 |
+
+#### 错误
+
+这是能力查询。返回否时不要将目标交给工作线程，查询本身不安装策略。
+
+#### 范例
+
+[logging/sink_tour](../../examples/logging/sink_tour/main.c) · 目标创建。检查或绑定策略应在发布目标之前完成。
+
+```c
+xrtLogConsole(&ConsoleConfig);
+```

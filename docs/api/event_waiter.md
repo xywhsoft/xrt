@@ -128,3 +128,189 @@ fallback and prove strict rejection/default behavior. Modular/single, sanitizer,
 static/shared consumer, trim, size and timing evidence are recorded separately.
 This prerequisite does not itself integrate xcron, qualify native Linux, or
 complete pinned throughput/P99/CPU/power/72h production acceptance.
+
+## 补充类型
+
+### `xeventwaiter`
+
+调用方提供的等待上下文。初始化后保持地址稳定，销毁前保持借用事件有效。
+
+```c
+typedef union xeventwaiter {uint64 Alignment;uint8 Storage[XRT_EVENT_WAITER_STORAGE_SIZE];} xeventwaiter;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `Alignment` | `uint64` | 保证上下文所需对齐 |
+| `Storage` | `uint8[XRT_EVENT_WAITER_STORAGE_SIZE]` | 后端私有存储，调用方不得解释 |
+
+### `xeventwaiterbackend`
+
+由等待上下文的能力查询报告实际采用的计时后端。
+
+```c
+typedef enum xeventwaiterbackend {
+    XEVENT_WAITER_PLATFORM=0,XEVENT_WAITER_WINDOWS_HIGH_RESOLUTION,
+    XEVENT_WAITER_WINDOWS_STANDARD,XEVENT_WAITER_POSIX_MONOTONIC
+} xeventwaiterbackend;
+```
+
+| 值 | 语义 |
+|---|---|
+| `XEVENT_WAITER_PLATFORM` | 平台默认等待 |
+| `XEVENT_WAITER_WINDOWS_HIGH_RESOLUTION` | Windows 高分辨率定时器 |
+| `XEVENT_WAITER_WINDOWS_STANDARD` | Windows 标准定时器 |
+| `XEVENT_WAITER_POSIX_MONOTONIC` | POSIX 单调时钟条件等待 |
+
+### `xeventwaiterinfo`
+
+等待上下文的只读能力快照。选择精细定时器不保证线程的调度延迟。
+
+```c
+typedef struct xeventwaiterinfo {size_t StorageBytes;xeventwaiterbackend Backend;uint32 NativeTimers;} xeventwaiterinfo;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `StorageBytes` | `size_t` | 上下文存储字节数 |
+| `Backend` | `xeventwaiterbackend` | 实际后端 |
+| `NativeTimers` | `uint32` | 持有的原生定时器数量 |
+
+## 等待上下文操作
+
+### `xrtEventWaiterGet`
+
+读取实际后端和存储能力，可与所有者的等待并发。
+
+```c
+bool xrtEventWaiterGet(const xeventwaiter* Waiter,xeventwaiterinfo* Info);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Waiter` | 输入 | 已初始化 | 允许与等待并发，禁止并发销毁 |
+| `Info` | 输出 | 独立可写 | 接收布局与计时能力 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 写入能力快照 | — |
+| `false` | 不发布快照 | 见下文 |
+
+#### 错误
+
+`XERR_ARGUMENT` 表示输出无效或重叠，`XERR_STATE` 表示上下文状态无效。
+
+#### 范例
+
+[concurrency/event_waiter](../../examples/concurrency/event_waiter/main.c) · 同一事件与等待上下文的生命周期。
+
+```c
+xrtEventWaiterGet(&Waiter,&Info)
+```
+
+### `xrtEventWaiterInit`
+
+借用事件并建立可复用的单调时限等待上下文，后续等待由初始化线程执行。
+
+```c
+bool xrtEventWaiterInit(xeventwaiter* Waiter,xevent* Event,uint32 Flags);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Waiter` | 输出 | 未初始化 | 为等待上下文预留的独立存储 |
+| `Event` | 输入 | 已初始化 | 借用到上下文销毁，不与其重叠 |
+| `Flags` | 输入 | 0 或 `XRT_EVENT_WAITER_REQUIRE_PRECISE` | 控制是否允许后端回退 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 已选择后端并完成初始化 | — |
+| `false` | 保持原存储和事件不变，释放新增资源 | 见下文 |
+
+#### 错误
+
+`XERR_ARGUMENT` 表示标志或存储无效。要求精细后端而系统不支持时报 `XERR_UNSUPPORTED`。
+
+#### 范例
+
+[concurrency/event_waiter](../../examples/concurrency/event_waiter/main.c) · 同一事件与等待上下文的生命周期。
+
+```c
+xrtEventWaiterInit(&Waiter,&Event,0)
+```
+
+### `xrtEventWaiterUnit`
+
+在全部等待退出后独占销毁上下文。完成线程交接后可由其他线程执行。
+
+```c
+bool xrtEventWaiterUnit(xeventwaiter* Waiter);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Waiter` | 输入输出 | 独占存储 | 调用方持有的等待上下文 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 释放原生计时资源并清空存储，事件仍由调用方持有 | — |
+| `false` | 未成功销毁，不能复用存储 | 见下文 |
+
+#### 错误
+
+等待期间重入会被拒绝。无效上下文报参数或状态错误。
+
+#### 范例
+
+[concurrency/event_waiter](../../examples/concurrency/event_waiter/main.c) · 同一事件与等待上下文的生命周期。
+
+```c
+xrtEventWaiterUnit(&Waiter)
+```
+
+### `xrtEventWaiterWaitFor`
+
+在初始化线程按单调时限等待。就绪优先于超时，自动复位事件只消费一个信号。
+
+```c
+xwaitresult xrtEventWaiterWaitFor(xeventwaiter* Waiter,int64 Timeout);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Waiter` | 输入输出 | 独占存储 | 调用方持有的等待上下文 |
+| `Timeout` | 输入 | 毫秒，最小为 -1 | 负一无限等待，零仅检查当前状态 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `XWAIT_OK` | 已收到信号 |
+| `XWAIT_TIMEOUT` | 预算耗尽，未收到信号 |
+| `XWAIT_ERROR` | 检查参数、线程归属和原生后端错误 |
+
+#### 错误
+
+无效超时或线程不符不会消费信号。原生后端失败时信号可已被消费。
+
+#### 范例
+
+[concurrency/event_waiter](../../examples/concurrency/event_waiter/main.c) · 同一事件与等待上下文的生命周期。
+
+```c
+xrtEventWaiterWaitFor(&Waiter,0)
+```

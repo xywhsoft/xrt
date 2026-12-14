@@ -289,3 +289,604 @@ static void start(xnetworker* pWorker, ptr pData)
 | `XERR_UNSUPPORTED` | Worker 端口后端无原生文件 I/O 能力 |
 | `xrt.net` / `XNET_ERROR_PORT_SUBMIT` | 提交失败（`RANGE`/`UNSUPPORTED` 等 kind） |
 | `xrt.file` 域错误 | 打开失败（同 `xrtFileOpen`） |
+
+## 补充类型
+
+### `xnetfile`
+
+绑定到已启动 Worker 的异步文件句柄。显式提交关闭后再释放调用方引用。
+
+```c
+typedef struct xnetfile xnetfile;
+```
+
+### `xnetfiledataownershipv1`
+
+为异步写入提供不可变数据的所有者。已接收的操作须保留数据至实际终态，包括取消竞争期间。
+
+```c
+typedef struct xnetfiledataownershipv1 {
+    size_t size;
+    void (*Drop)(ptr Data);
+    const xrtownershipops* Ops;
+} xnetfiledataownershipv1;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `size` | `size_t` | 描述符字节数 |
+| `Drop` | `void (*)(ptr Data)` | 释放一个已接管的上下文引用 |
+| `Ops` | `const xrtownershipops*` | 拥有图计数与遍历操作 |
+
+## 异步文件与拥有关系
+
+### `xrtNetFileCloseFuture`
+
+停止接收新操作并请求取消在途读写。实际关闭等待所有原生终态。
+
+```c
+xfuture* xrtNetFileCloseFuture(xnetfile* File);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `File` | 输入 | 非空 | 本次操作的文件句柄 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 同一个预分配关闭 Future 的引用 | — |
+| `NULL` | 调度被拒绝，可再次提交关闭 | 见下文 |
+
+#### 错误
+
+提交失败检查 `xrtGetError()`。实际清理失败由关闭 Future 报告。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileCloseProducerPolicyV1Get`
+
+取得异步文件使用的关闭操作的生产者策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xfutureproducerownershipv1* xrtNetFileCloseProducerPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileCreate`
+
+在创建或截断前核对目标 Worker 的文件能力。无后备线程，必须显式请求关闭。
+
+```c
+xnetfile* xrtNetFileCreate(
+    xnetengine* Engine,
+    uint32 Worker,
+    cstr Path,
+    const xfileoptions* Options
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Engine` | 输入 | 有效引用 | 所属网络引擎 |
+| `Worker` | 输入 | 已启动且支持文件读写 | 文件绑定的工作线程索引 |
+| `Path` | 输入 | 有效路径 | 要打开的文件名 |
+| `Options` | 输入 | 符合打开模式 | 打开标志与访问权限 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 调用方拥有一个文件引用 | — |
+| `NULL` | 未获得句柄 | 见下文 |
+
+#### 错误
+
+后端不支持文件操作、配置错误或打开失败时读取错误槽。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileDestroy`
+
+只释放一个文件引用，不发起关闭，也不等待底层操作。
+
+```c
+void xrtNetFileDestroy(xnetfile* File);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `File` | 输入 | 非空 | 本次操作的文件句柄 |
+
+#### 返回值
+
+无返回值。先提交显式关闭并单独处理其结果。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileFutureBytesPayloadPolicyV1Get`
+
+取得文件读写 Future使用的字节结果的释放与遍历策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xfuturepayloadownershipv1* xrtNetFileFutureBytesPayloadPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileFutureCancelPolicyV1Get`
+
+取得文件读写 Future使用的取消观察器策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xcancelwatchownershipv1* xrtNetFileFutureCancelPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileFutureOwnershipAdapterV1`
+
+在拥有图冻结期间检查文件读写 Future的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtNetFileFutureOwnershipAdapterV1(
+    xrtownershipref Ref,
+    const xnetfiledataownershipv1* const* Policies,
+    size_t Count,
+    const xrtownershippreparationv1** Preparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Ref` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `Policies` | 输入 | 与数量匹配 | 按地址精确匹配的已登记常驻策略数组 |
+| `Count` | 输入 | 元素数 | 传入的策略数量 |
+| `Preparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileFutureOwnershipQuiescenceV1Get`
+
+取得文件读写 Future使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtNetFileFutureOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileFutureProducerPolicyV1Get`
+
+取得文件读写 Future使用的生产者上下文策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xfutureproducerownershipv1* xrtNetFileFutureProducerPolicyV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileOwnership`
+
+取得异步文件在拥有图中的借用引用，不改变原对象引用计数。
+
+```c
+xrtownershipref xrtNetFileOwnership(const xnetfile* File);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `File` | 输入 | 非空 | 本次操作的文件句柄 |
+
+#### 返回值
+
+按值返回对象和操作表。调用方必须保持原对象存活，缺少操作表的引用不能作为可遍历节点。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileOwnershipAdapterV1`
+
+在拥有图冻结期间检查异步文件的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtNetFileOwnershipAdapterV1(
+    xrtownershipref Ref,
+    const xrtownershippreparationv1** Preparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Ref` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `Preparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileOwnershipQuiescenceV1Get`
+
+取得异步文件使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtNetFileOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileReadFuture`
+
+从明确偏移读取。结果是 Future 拥有的缓冲区，文件末尾返回空缓冲区。取消与原生完成竞争，必须等待实际终态。
+
+```c
+xfuture* xrtNetFileReadFuture(xnetfile* File, uint64 Offset, size_t Size, xcancel* Cancel);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `File` | 输入 | 非空 | 本次操作的文件句柄 |
+| `Offset` | 输入 | 字节，范围不得溢出 | 相对文件开头的偏移 |
+| `Size` | 输入 | 字节 | 最大读取长度 |
+| `Cancel` | 输入 | 可空 | 取消源，提交前已取消则不执行读写 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 调用方拥有的操作 Future，结果由终态决定 | — |
+| `NULL` | 未交付 Future | 见下文 |
+
+#### 错误
+
+零长度仍检查权限、状态和偏移。提交失败读取线程错误，已提交的操作读取 Future 结果。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileRef`
+
+增加文件引用计数，不改变关闭进度。
+
+```c
+xnetfile* xrtNetFileRef(xnetfile* File);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `File` | 输入 | 非空 | 本次操作的文件句柄 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 同一文件的新引用 | — |
+| `NULL` | 未取得新引用 | 见下文 |
+
+#### 错误
+
+传入存活的文件对象，失败后不得按新增引用释放。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileRuntimeOwnershipV1Get`
+
+取得异步文件使用的运行时登记策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetruntimeownershipv1* xrtNetFileRuntimeOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileWriteFuture`
+
+复制输入并按偏移写入。成功载荷表示写入字节数，不共享文件游标。取消与原生完成竞争，必须等待实际终态。
+
+```c
+xfuture* xrtNetFileWriteFuture(xnetfile* File, uint64 Offset, xbytesview Input, xcancel* Cancel);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `File` | 输入 | 非空 | 本次操作的文件句柄 |
+| `Offset` | 输入 | 字节，范围不得溢出 | 相对文件开头的偏移 |
+| `Input` | 输入 | 有效视图 | 待写入的字节区间 |
+| `Cancel` | 输入 | 可空 | 取消源，提交前已取消则不执行读写 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 调用方拥有的操作 Future，结果由终态决定 | — |
+| `NULL` | 未交付 Future | 见下文 |
+
+#### 错误
+
+零长度仍检查权限、状态和偏移。提交失败读取线程错误，已提交的操作读取 Future 结果。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```
+
+### `xrtNetFileWriteRefPolicyV1`
+
+按策略引用原始输入。成功消费一个 Owner 引用，失败不消费，完成载荷为写入字节数。取消与原生完成竞争，必须等待实际终态。
+
+```c
+xfuture* xrtNetFileWriteRefPolicyV1(
+    xnetfile* File,
+    uint64 Offset,
+    xbytesview Input,
+    ptr Owner,
+    const xnetfiledataownershipv1* Policy,
+    xcancel* Cancel
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `File` | 输入 | 非空 | 本次操作的文件句柄 |
+| `Offset` | 输入 | 字节，范围不得溢出 | 相对文件开头的偏移 |
+| `Input` | 输入 | 保持到实际终态 | 由 Owner 维持有效的不可变输入区间 |
+| `Owner` | 输入 | 非空 | 维持输入区间有效的一个拥有引用 |
+| `Policy` | 输入 | 常驻 | 输入数据的遍历与释放策略 |
+| `Cancel` | 输入 | 可空 | 取消源，提交前已取消则不执行读写 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 调用方拥有的操作 Future，结果由终态决定 | — |
+| `NULL` | 未交付 Future | 见下文 |
+
+#### 错误
+
+零长度仍检查权限、状态和偏移。提交失败读取线程错误，已提交的操作读取 Future 结果。
+
+#### 范例
+
+[network/file_tour](../../examples/network/file_tour/main.c) · 同一引擎的底层文件操作。Future 接口改由绑定文件对象发起。
+
+```c
+xrtNetFileOpen(sFile, &Options);
+```

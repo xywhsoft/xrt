@@ -3154,3 +3154,38 @@ typedef struct xtasknetdataownershipv1 {
 非阻塞清理驱动应先检查该身份，在所属工作线程上保留未完成状态，交给外部控制线程继续清理。语言任务的活动计数结束不代表系统线程已经退出。`xrtTaskPoolTryJoinV1` 的原有约束保持不变：同池线程直接尝试 join 自身仍是调用错误；该查询不把错误静默转换成成功。
 
 原生 `test_task_pool_worker_exit.c` 保留自 join 拒绝测试，并验证退出回调仍具有工作线程身份。
+
+## 工作线程归属
+
+### `xrtTaskPoolIsCurrentWorkerV1`
+
+查询当前线程是否属于给定任务池，不加入线程也不转移资源。
+
+```c
+bool xrtTaskPoolIsCurrentWorkerV1(const xtaskpool* pPool);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pPool` | 输入 | 持有真实引用 | 要检查的任务池 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 当前线程是该池的工作线程 | — |
+| `false` | 当前线程不属于该池，或池无效 | 见下文 |
+
+#### 错误
+
+正常的否定结果不代表调用失败。传入无效池时检查 `xrtGetError()`。
+
+#### 范例
+
+[concurrency/task_pool](../../examples/concurrency/task_pool/main.c) · 保持池引用直到工作线程检查结束。
+
+```c
+xrtTaskPoolCreate(&tConfig);
+```

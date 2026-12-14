@@ -2831,17 +2831,11 @@ xerror* xrtErrorBuildView(const xerrordescview* pDesc);
 
 #### 范例
 
-原因链和拥有引用的完整使用流程见已注册的 [错误范例](../../examples/core/error/main.c)。精确文本可以按同一回收流程构造：
+[错误范例](../../examples/core/error/main.c) · 使用本节构造器时将带长度的文本放入描述符。精确文本中的内嵌零字节不会截短内容，释放方式与普通错误对象相同。
 
 ```c
-const char message[] = { 'a', 0, 'b' };
-xerrordescview desc = {0};
-desc.Kind = XERR_IO;
-desc.Message = (xstrview){message, sizeof(message)};
-xerror* error = xrtErrorBuildView(&desc);
-/* 检查 error；使用其视图后调用 xrtErrorFree(error)。 */
+xrtErrorFree(pCause);
 ```
-
 
 ### `xrtErrorBuildViewAt`
 
@@ -2871,17 +2865,11 @@ xerror* xrtErrorBuildViewAt(const xerrordescview* pDesc, const xerrorlocationvie
 
 #### 范例
 
-原因链和拥有引用的完整使用流程见已注册的 [错误范例](../../examples/core/error/main.c)。精确文本可以按同一回收流程构造：
+[错误范例](../../examples/core/error/main.c) · 使用本节构造器时将带长度的文本放入描述符。精确文本中的内嵌零字节不会截短内容，释放方式与普通错误对象相同。
 
 ```c
-const char message[] = { 'a', 0, 'b' };
-xerrordescview desc = {0};
-desc.Kind = XERR_IO;
-desc.Message = (xstrview){message, sizeof(message)};
-xerror* error = xrtErrorBuildViewAt(&desc, NULL);
-/* 检查 error；使用其视图后调用 xrtErrorFree(error)。 */
+xrtErrorFree(pCause);
 ```
-
 
 ### `xrtErrorDomainView`
 
@@ -2903,13 +2891,11 @@ xstrview xrtErrorDomainView(const xerror* pError);
 
 #### 范例
 
-对象获取和释放见已注册的 [错误范例](../../examples/core/error/main.c)；完整文本读取方式如下：
+[错误范例](../../examples/core/error/main.c) · 将下列借用结果传给 `xrtErrorDomainView`，按返回视图的 `Size` 读取字节，取用期间保留原对象。
 
 ```c
-xstrview view = xrtErrorDomainView(pError);
-/* 按 view.Size 消费 view.Data；不要用 strlen 推断完整长度。 */
+xrtGetError()
 ```
-
 
 ### `xrtErrorOperationView`
 
@@ -2931,13 +2917,11 @@ xstrview xrtErrorOperationView(const xerror* pError);
 
 #### 范例
 
-对象获取和释放见已注册的 [错误范例](../../examples/core/error/main.c)；完整文本读取方式如下：
+[错误范例](../../examples/core/error/main.c) · 将下列借用结果传给 `xrtErrorOperationView`，按返回视图的 `Size` 读取字节，取用期间保留原对象。
 
 ```c
-xstrview view = xrtErrorOperationView(pError);
-/* 按 view.Size 消费 view.Data；不要用 strlen 推断完整长度。 */
+xrtGetError()
 ```
-
 
 ### `xrtErrorMessageView`
 
@@ -2959,13 +2943,11 @@ xstrview xrtErrorMessageView(const xerror* pError);
 
 #### 范例
 
-对象获取和释放见已注册的 [错误范例](../../examples/core/error/main.c)；完整文本读取方式如下：
+[错误范例](../../examples/core/error/main.c) · 将下列借用结果传给 `xrtErrorMessageView`，按返回视图的 `Size` 读取字节，取用期间保留原对象。
 
 ```c
-xstrview view = xrtErrorMessageView(pError);
-/* 按 view.Size 消费 view.Data；不要用 strlen 推断完整长度。 */
+xrtGetError()
 ```
-
 
 ### `xrtErrorDataView`
 
@@ -2987,13 +2969,11 @@ xstrview xrtErrorDataView(const xerror* pError);
 
 #### 范例
 
-对象获取和释放见已注册的 [错误范例](../../examples/core/error/main.c)；完整文本读取方式如下：
+[错误范例](../../examples/core/error/main.c) · 将下列借用结果传给 `xrtErrorDataView`，按返回视图的 `Size` 读取字节，取用期间保留原对象。
 
 ```c
-xstrview view = xrtErrorDataView(pError);
-/* 按 view.Size 消费 view.Data；不要用 strlen 推断完整长度。 */
+xrtGetError()
 ```
-
 
 ### `xrtErrorFileView`
 
@@ -3015,13 +2995,11 @@ xstrview xrtErrorFileView(const xerror* pError);
 
 #### 范例
 
-对象获取和释放见已注册的 [错误范例](../../examples/core/error/main.c)；完整文本读取方式如下：
+[错误范例](../../examples/core/error/main.c) · 将下列借用结果传给 `xrtErrorFileView`，按返回视图的 `Size` 读取字节，取用期间保留原对象。
 
 ```c
-xstrview view = xrtErrorFileView(pError);
-/* 按 view.Size 消费 view.Data；不要用 strlen 推断完整长度。 */
+xrtGetError()
 ```
-
 
 ### `xerrordescview`
 
@@ -3399,3 +3377,88 @@ typedef struct xrtownershipquiescencev1 {
 ```
 
 字段、回调签名和版本布局如上；须与本模块相应操作的所有权、静止及精确策略身份契约配对。
+
+## 补充类型
+
+### `xrtownershipfinalizationv1`
+
+为特定适配器登记分步终结协议。调用方必须保持令牌、对象和实现代码有效，依据完成标记决定后续步骤。
+
+```c
+typedef struct xrtownershipfinalizationv1 {
+	size_t size;
+	uint64 AbiTag;
+	const xrtownershipadapterv1* Adapter;
+	bool (*CanStep)(const void* pData, const void* pToken);
+	bool (*Step)(const void* pData, const void* pToken, bool* pComplete);
+} xrtownershipfinalizationv1;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `size` | `size_t` | 描述符字节数 |
+| `AbiTag` | `uint64` | 对应版本的 ABI 标签 |
+| `Adapter` | `const xrtownershipadapterv1*` | 与协议配套的适配器 |
+| `CanStep` | `bool (*)(const void* pData, const void* pToken)` | 检查当前对象和令牌是否允许推进 |
+| `Step` | `bool (*)(const void* pData, const void* pToken, bool* pComplete)` | 推进终结并写回完成标记 |
+
+### `xrtownershipfinishv2`
+
+保持 V1 前缀。先在冻结期对所有持有节点执行无副作用的 DropReady，再在冻结期外调用 DropChecked。即使清理失败，引用也已消费，禁止重试。
+
+```c
+typedef struct xrtownershipfinishv2 {
+	xrtownershipfinishv1 V1;
+	uint64 AbiTag;
+	bool (*DropChecked)(const void* pData);
+	bool (*DropReady)(const void* pData);
+} xrtownershipfinishv2;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `V1` | `xrtownershipfinishv1` | V1 前缀，size 填写完整 V2 描述符大小 |
+| `AbiTag` | `uint64` | 对应版本的 ABI 标签 |
+| `DropChecked` | `bool (*)(const void* pData)` | 消费一个持有引用并报告清理结果 |
+| `DropReady` | `bool (*)(const void* pData)` | 检查当前线程能否执行释放 |
+
+| 常量 | 值 | 语义 |
+|---|---|---|
+| `XRT_OWNERSHIP_FINALIZATION_V1_TAG` | `UINT64_C(0x5852544F574E5331)` | 分步终结描述符版本 |
+| `XRT_OWNERSHIP_FINISH_V2_TAG` | `UINT64_C(0x5852544F574E4632)` | 带释放预检的完成描述符版本 |
+
+## 错误槽所有权
+
+### `xrtTrySwapErrorTake`
+
+静默交换当前执行上下文的错误槽，不调用错误处理器，也不增减引用计数。
+
+```c
+bool xrtTrySwapErrorTake(xerror* Error,xerror** Previous);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Error` | 输入 | 可空 | 交入的拥有引用，空指针清空当前槽 |
+| `Previous` | 输出 | 独立可写 | 成功时接收旧引用，后续需释放或转移 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 接管输入并交出原槽的拥有引用 | — |
+| `false` | 错误槽、输入所有权和输出保持原状 | 见下文 |
+
+#### 错误
+
+无效输出或原生线程局部存储失败时不写新诊断。借用错误须先取得拥有引用。
+
+#### 范例
+
+[core/error](../../examples/core/error/main.c) · 错误槽的读取方式，交换前先区分借用与拥有引用。
+
+```c
+xrtGetError()
+```

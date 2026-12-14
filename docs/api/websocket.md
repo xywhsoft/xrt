@@ -5324,3 +5324,748 @@ See the [runnable local example](../../examples/websocket/tls_ticket/README.md)
 and the separate protocol, ownership, allocation and callback/native lifetime
 tests in `websocket_stream_tls_ticket_tests`. Full MQTT WSS credential integration
 and the broader four-product release gates remain separate required work.
+
+## 补充类型
+
+### `xwsstreamownershipv1`
+
+协议接管时绑定的常驻事件和上下文策略。保持描述符与代码有效直至回调全部退役。
+
+```c
+typedef struct xwsstreamownershipv1 {
+	size_t size;
+	xwsstreamevents Events;
+	void (*Drop)(const void* pData);
+	const xrtownershipops* Ops;
+	void (*Retire)(const void* pData);
+} xwsstreamownershipv1;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `size` | `size_t` | 描述符字节数 |
+| `Events` | `xwsstreamevents` | 事件回调表 |
+| `Drop` | `void (*)(const void* pData)` | 释放一个已接管的上下文引用 |
+| `Ops` | `const xrtownershipops*` | 拥有图计数与遍历操作 |
+| `Retire` | `void (*)(const void* pData)` | 上下文退役通知 |
+
+### `xwsstreamtlsticketproc`
+
+WSS 客户端票据到达通知。回调在连接所属 Worker 上从 TLS 会话取出票据，注册时不回放。
+
+```c
+typedef void (*xwsstreamtlsticketproc)(xwsstream*, ptr);
+```
+
+### `xwsstreamwriteproc`
+
+所属 Worker 上合并派发的可写进度通知，借用当前事件上下文。
+
+```c
+typedef void (*xwsstreamwriteproc)(xwsstream*,ptr);
+```
+
+### `xwswriteprogress`
+
+原生传输的字节进度。暂存后缀排空后再保存整条消息的完成目标。
+
+```c
+typedef struct xwswriteprogress {size_t Size;uint64 Produced,Completed;bool Staged;} xwswriteprogress;
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `Size` | `size_t` | 调用前填入结构体字节数 |
+| `Produced` | `uint64` | 截至快照已计入的累计输出字节 |
+| `Completed` | `uint64` | 原生传输已完成的累计字节 |
+| `Staged` | `bool` | 仍有未计入输出的本地帧后缀 |
+
+## 流接管、写进度与退役
+
+### `xrtWsStreamAttachBuffered`
+
+在所属 Worker 接管 TCP 流，先交付升级后缓冲的输入，再读取传输数据。
+
+```c
+xwsstream* xrtWsStreamAttachBuffered(
+    xnetstream* pTransport,
+    xnetbuf* pInitial,
+    const xwsstreamconfig* pConfig,
+    const xwsstreamevents* pEvents,
+    ptr pData
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pTransport` | 输入 | 所属 Worker 独占 | 要接管的底层流 |
+| `pInitial` | 输入输出 | 独占 | 升级响应之后的输入，成功转移缓冲块 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pEvents` | 输入 | 回调表 | 接管后的事件处理器 |
+| `pData` | 输入 | 借用 | 事件回调上下文，保持至回调退役 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 返回流引用，接管底层引用和输入缓冲块 | — |
+| `NULL` | 不转移输入块和引用 | 见下文 |
+
+#### 错误
+
+传输状态、回调绑定或缓冲条件不符时检查 `xrtGetError()`。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamAttachOwnedV1`
+
+在所属 Worker 接管 TCP 流，先交付升级后缓冲的输入，再读取传输数据。
+
+```c
+xwsstream* xrtWsStreamAttachOwnedV1(
+    xnetstream* pTransport,
+    xnetbuf* pInitial,
+    const xwsstreamconfig* pConfig,
+    ptr pData,
+    const xwsstreamownershipv1* pPolicy
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pTransport` | 输入 | 所属 Worker 独占 | 要接管的底层流 |
+| `pInitial` | 输入输出 | 可空，非空时独占 | 升级后剩余输入，成功转移缓冲块 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 返回流引用，接管底层引用和输入缓冲块，并消费一个上下文引用 | — |
+| `NULL` | 不转移输入块和引用 | 见下文 |
+
+#### 错误
+
+传输状态、回调绑定或缓冲条件不符时检查 `xrtGetError()`。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamAttachTlsBuffered`
+
+在所属 Worker 接管 TLS 流，先交付升级后缓冲的输入，再读取传输数据。
+
+```c
+xwsstream* xrtWsStreamAttachTlsBuffered(
+    xtlsstream* pTransport,
+    xnetbuf* pInitial,
+    const xwsstreamconfig* pConfig,
+    const xwsstreamevents* pEvents,
+    ptr pData
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pTransport` | 输入 | 所属 Worker 独占 | 要接管的底层流 |
+| `pInitial` | 输入输出 | 独占 | 升级响应之后的输入，成功转移缓冲块 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pEvents` | 输入 | 回调表 | 接管后的事件处理器 |
+| `pData` | 输入 | 借用 | 事件回调上下文，保持至回调退役 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 返回流引用，接管底层引用和输入缓冲块 | — |
+| `NULL` | 不转移输入块和引用 | 见下文 |
+
+#### 错误
+
+传输状态、回调绑定或缓冲条件不符时检查 `xrtGetError()`。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamAttachTlsExchangeOwnedV1`
+
+在所属 Worker 接管 TLS 流，先交付升级后缓冲的输入，再读取传输数据。精确匹配旧 TLS 绑定并交回原上下文。
+
+```c
+xwsstream* xrtWsStreamAttachTlsExchangeOwnedV1(
+    xtlsstream* pTransport,
+    xnetbuf* pInitial,
+    const xwsstreamconfig* pConfig,
+    ptr pData,
+    const xwsstreamownershipv1* pPolicy,
+    const xtlsstreambindingv1* pExpected,
+    xtlsstreambindingv1* pPrevious
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pTransport` | 输入 | 所属 Worker 独占 | 要接管的底层流 |
+| `pInitial` | 输入输出 | 可空，非空时独占 | 升级后剩余输入，成功转移缓冲块 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+| `pExpected` | 输入 | 精确匹配 | 当前额外事件绑定 |
+| `pPrevious` | 输出 | 独立且不重叠 | 成功时接管原事件上下文引用 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 返回流引用，接管底层引用和输入缓冲块，并消费一个上下文引用 | — |
+| `NULL` | 不转移输入块和引用 | 见下文 |
+
+#### 错误
+
+传输状态、回调绑定或缓冲条件不符时检查 `xrtGetError()`。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamAttachTlsOwnedV1`
+
+在所属 Worker 接管 TLS 流，先交付升级后缓冲的输入，再读取传输数据。
+
+```c
+xwsstream* xrtWsStreamAttachTlsOwnedV1(
+    xtlsstream* pTransport,
+    xnetbuf* pInitial,
+    const xwsstreamconfig* pConfig,
+    ptr pData,
+    const xwsstreamownershipv1* pPolicy
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pTransport` | 输入 | 所属 Worker 独占 | 要接管的底层流 |
+| `pInitial` | 输入输出 | 可空，非空时独占 | 升级后剩余输入，成功转移缓冲块 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 返回流引用，接管底层引用和输入缓冲块，并消费一个上下文引用 | — |
+| `NULL` | 不转移输入块和引用 | 见下文 |
+
+#### 错误
+
+传输状态、回调绑定或缓冲条件不符时检查 `xrtGetError()`。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamOwnership`
+
+取得WebSocket 流在拥有图中的借用引用，不改变原对象引用计数。
+
+```c
+xrtownershipref xrtWsStreamOwnership(const xwsstream* pStream);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+
+#### 返回值
+
+按值返回对象和操作表。调用方必须保持原对象存活，缺少操作表的引用不能作为可遍历节点。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamOwnershipAdapterV1`
+
+在拥有图冻结期间检查WebSocket 流的原生身份和准入条件。对外部策略按常驻地址匹配。
+
+```c
+const xrtownershipadapterv1* xrtWsStreamOwnershipAdapterV1(
+    xrtownershipref Reference,
+    const xwsstreamownershipv1* const* pPolicies,
+    size_t iPolicyCount,
+    const xrtownershippreparationv1** ppPreparation
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Reference` | 输入 | 冻结期间稳定 | 待检查的原生拥有图引用 |
+| `pPolicies` | 输入 | 与数量匹配 | 按地址精确匹配的已登记常驻策略数组 |
+| `iPolicyCount` | 输入 | 元素数 | 传入的策略数量 |
+| `ppPreparation` | 输出 | 独立可写 | 准入时接收准备协议，拒绝时保持原值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用匹配的适配器，不增加引用 | — |
+| `NULL` | 拒绝准入，不能据此清理节点 | 见下文 |
+
+#### 错误
+
+未识别的节点或不满足约束的状态均不能取得适配器。准入不代表已取得所有传递子节点的清理权。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamOwnershipQuiescenceV1Get`
+
+取得WebSocket 流使用的静止状态检查协议。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xrtownershipquiescencev1* xrtWsStreamOwnershipQuiescenceV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamPollRetired`
+
+非阻塞检查回调与底层引用是否已退役，可在工作线程调用。保持调用方唯一引用稳定，检查本身不关闭或释放流。
+
+```c
+xwaitresult xrtWsStreamPollRetired(xwsstream* Stream);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Stream` | 输入 | 稳定引用 | 本次操作的流对象 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `XWAIT_OK` | 已退役 |
+| `XWAIT_TIMEOUT` | 尚未退役，保留引用 |
+| `XWAIT_ERROR` | 参数或调用环境无效，读取线程错误 |
+
+#### 错误
+
+正常超时无需清空错误槽。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamPollRetired(S)
+```
+
+### `xrtWsStreamRuntimeOwnershipV1Get`
+
+取得WebSocket 流使用的运行时登记策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetruntimeownershipv1* xrtWsStreamRuntimeOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamSendBytes`
+
+在所属 Worker 发送不可变对象的指定区间。空区间仍发送空消息，调用方保留自己的引用。
+
+```c
+xnetresult xrtWsStreamSendBytes(
+    xwsstream* pStream,
+    xwsopcode Opcode,
+    xnetbytes* pBytes,
+    size_t iOffset,
+    size_t iSize
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+| `Opcode` | 输入 | 数据消息操作码 | 消息类型 |
+| `pBytes` | 输入 | 有效引用 | 不可变字节对象，调用方保留自己的引用 |
+| `iOffset` | 输入 | 字节 | 对象内的起始偏移 |
+| `iSize` | 输入 | 字节 | 从偏移处发送的长度 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `XNET_RESULT_OK` | 已接收消息，未掩码的 TCP 服务端保留负载引用 |
+| `XNET_RESULT_AGAIN` | 存在背压，稍后重试 |
+| `XNET_RESULT_CLOSED` | 底层传输已关闭 |
+| `XNET_RESULT_ERROR` | 区间、消息或发送状态无效 |
+
+#### 错误
+
+偏移或长度越界时报 `XERR_RANGE`。仅成功时保留所需引用。
+
+#### 范例
+
+[websocket/write_progress](../../examples/websocket/write_progress/main.c) · 消息提交后的写进度读取。
+
+```c
+xrtWsStreamWriteProgress(S,&W)
+```
+
+### `xrtWsStreamSendSize`
+
+按发送路径相同的帧头、掩码和 TLS 规则估算完整消息所需预算。
+
+```c
+bool xrtWsStreamSendSize(const xwsstream* pStream, size_t iPayload, size_t* pRequired);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+| `iPayload` | 输入 | 字节 | 待发送的消息负载长度 |
+| `pRequired` | 输出 | 可写 | 包含协议开销的发送预算，单位为字节 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 输出所需字节数 | — |
+| `false` | 没有可用估算值 | 见下文 |
+
+#### 错误
+
+流或输出参数无效，或长度无法表示时拒绝。
+
+#### 范例
+
+[websocket/write_progress](../../examples/websocket/write_progress/main.c) · 消息提交后的写进度读取。
+
+```c
+xrtWsStreamWriteProgress(S,&W)
+```
+
+### `xrtWsStreamSetTlsTicket`
+
+在打开的 WSS 客户端所属 Worker 上登记票据通知，不回放现有票据。
+
+```c
+bool xrtWsStreamSetTlsTicket(xwsstream*, xwsstreamtlsticketproc);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xwsstream` | 输入 | 所属 Worker | 已打开的 WebSocket 流 |
+| `xwsstreamtlsticketproc` | 输入 | 可空 | 新票据通知，空指针移除观察器 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 已更新观察器 | — |
+| `false` | 保留原观察器 | 见下文 |
+
+#### 错误
+
+角色、连接状态或调用线程不符时拒绝。回调借用当前事件上下文。
+
+#### 范例
+
+[websocket/tls_ticket](../../examples/websocket/tls_ticket/main.c) · 登记票据观察器。
+
+```c
+xrtWsStreamSetTlsTicket(S,NULL)
+```
+
+### `xrtWsStreamSetWriteProgress`
+
+在打开流的所属 Worker 上启用累计写进度。通知合并派发，移除通知后仍可轮询。
+
+```c
+bool xrtWsStreamSetWriteProgress(xwsstream*,xwsstreamwriteproc);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xwsstream` | 输入 | 所属 Worker | 已打开的 WebSocket 流 |
+| `xwsstreamwriteproc` | 输入 | 可空 | 写进度通知，空指针只轮询 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 已启用计数或更新通知 | — |
+| `false` | 未成功更新 | 见下文 |
+
+#### 错误
+
+检查所属线程、传输状态和 WSS 写进度特性。
+
+#### 范例
+
+[websocket/write_progress](../../examples/websocket/write_progress/main.c) · 注册写通知。
+
+```c
+xrtWsStreamSetWriteProgress(S,writeDemoProgress)
+```
+
+### `xrtWsStreamTcpEventsOwnershipV1Get`
+
+取得WebSocket 流使用的底层 TCP 事件策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xnetstreameventsownershipv1* xrtWsStreamTcpEventsOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamTlsEventsOwnershipV1Get`
+
+取得WebSocket 流使用的底层 TLS 事件策略。以描述符地址识别原生策略，勿复制后替代原指针。
+
+```c
+const xtlsstreamownershipv1* xrtWsStreamTlsEventsOwnershipV1Get(void);
+```
+
+#### 参数
+
+无。
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `非空` | 借用只读常驻描述符，调用方无需释放 | — |
+| `NULL` | 此接口无空返回路径 | 无失败路径 |
+
+#### 错误
+
+纯查询，不创建实例、执行回调或取得对象引用。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamAttachOwnedV1(S,NULL,&K,C,&ExamplePolicy);
+```
+
+### `xrtWsStreamWaitRetired`
+
+使用同一个单调时限等待实际退役，禁止从同一引擎的工作线程调用。保持调用方唯一引用稳定，检查本身不关闭或释放流。
+
+```c
+xwaitresult xrtWsStreamWaitRetired(xwsstream* Stream,int64 Timeout);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `Stream` | 输入 | 稳定引用 | 本次操作的流对象 |
+| `Timeout` | 输入 | 毫秒，最小为 -1 | 负一无限等待，零仅检查当前状态 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `XWAIT_OK` | 已退役 |
+| `XWAIT_TIMEOUT` | 尚未退役，保留引用 |
+| `XWAIT_ERROR` | 参数或调用环境无效，读取线程错误 |
+
+#### 错误
+
+正常超时无需清空错误槽。
+
+#### 范例
+
+[websocket/stream_retire](../../examples/websocket/stream_retire/main.c) · 协议接管与事件退役。
+
+```c
+xrtWsStreamWaitRetired(Client,20)
+```
+
+### `xrtWsStreamWriteLimit`
+
+查询扣除控制帧预留后的普通数据写入上限，受 TCP 硬上限约束。
+
+```c
+size_t xrtWsStreamWriteLimit(const xwsstream* pStream);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+
+#### 返回值
+
+以字节为单位的长期上限。瞬时可写容量需另行查询。
+
+#### 范例
+
+[websocket/write_progress](../../examples/websocket/write_progress/main.c) · 按原生写进度确认累计输出。
+
+```c
+xrtWsStreamWriteProgress(S,&W)
+```
+
+### `xrtWsStreamWriteProgress`
+
+读取当前原生写进度。若仍有暂存后缀，暂停普通写入并等待暂存排空后再保存消息的完成目标。
+
+```c
+xnetresult xrtWsStreamWriteProgress(xwsstream*,xwswriteprogress* Output);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `xwsstream` | 输入 | 所属 Worker | 已打开的 WebSocket 流 |
+| `Output` | 输入输出 | Size 必须匹配 | 接收原生写进度和暂存标记 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `XNET_RESULT_OK` | 快照已更新，计数包含控制流量 |
+| `XNET_RESULT_CLOSED` | 连接已关闭，旧快照不可再用于确认成功 |
+| `XNET_RESULT_ERROR` | 线程、能力、绑定、大小或计数无效 |
+
+#### 错误
+
+所有未成功返回均保持输出不变。
+
+#### 范例
+
+[websocket/write_progress](../../examples/websocket/write_progress/main.c) · 按原生写进度确认累计输出。
+
+```c
+xrtWsStreamWriteProgress(S,&W)
+```

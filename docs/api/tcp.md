@@ -4509,11 +4509,7 @@ bool xrtNetProxyInfo(
 [proxy_tour](../../examples/network/proxy_tour/main.c) · 信息视图
 
 ```c
-	if ( !xrtNetProxyInfo(pProxy, &Info) ||
-		(Info.Type != XNET_PROXY_SOCKS5) ||
-		(Info.Host.Size != 12u) ||
-		(memcmp(Info.Host.Data, "socks5.local", 12u) != 0) ||
-		(Info.Port != 1080u) ) {
+xrtNetProxyInfo(pProxy, &Info)
 ```
 
 
@@ -7640,6 +7636,15 @@ xnetstream* xrtNetStreamConnectOwnedV1(xnetengine* pEngine,
 
 #### 参数
 
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 有效引用 | 所属网络引擎 |
+| `pRemote` | 输入 | 非空 | 数字地址和端口 |
+| `iAffinity` | 输入 | 引擎亲和键 | 用于选择工作线程 |
+| `pConfig` | 输入 | 匹配当前接口 | 连接或协议配置 |
+| `pData` | 输入 | 一个拥有引用 | 回调及所借用配置的上下文 |
+| `pPolicy` | 输入 | 有效且常驻 | 与上下文匹配的回调和所有权描述符 |
+
 Engine、Remote、Affinity、Config 与 `xrtNetStreamConnect` 相同。Data 必须为
 非空的一个真实拥有引用；Policy 必须常驻、size 精确匹配，并提供有效的
 Drop 和拥有图 Count／Trace。事件表来自 Policy，而非可变的调用方临时表。
@@ -7658,6 +7663,12 @@ checked 错误。失败回滚不调用 Data 的 Drop；成功后的替换／关�
 才 Drop，不在拥有图 Freeze 内调用用户清理。
 
 #### 范例
+
+[network/tcp_retire_poll](../../examples/network/tcp_retire_poll/main.c) · 连接终止后等待实际退役。
+
+```c
+xrtNetStreamWaitRetired(S,5000)
+```
 
 见 [拥有型 TCP／TLS 交接用例](../../tests/tls/test_tls_transport_handoff.c) 与
 [交接合同](../design/tls-transport-handoff.md)。此入口只建立真实 TCP 拥有边，
@@ -7768,3 +7779,40 @@ try-lock、原子谓词读取和 unlock，并非无同步操作。没有增加�
 
 [tcp_retire_poll](../../examples/network/tcp_retire_poll/main.c) 使用两个 Worker，
 演示真实别名仍使 CLOSED 对象 pending，释放别名后另一个 Worker 观察 ready。
+
+## 等待连接退役
+
+### `xrtNetStreamWaitRetired`
+
+使用同一个单调时限等待实际退役，禁止从同一引擎的工作线程调用。保持调用方唯一引用稳定，检查本身不关闭或释放流。
+
+```c
+xwaitresult xrtNetStreamWaitRetired(xnetstream* pStream,int64 iTimeout);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pStream` | 输入 | 稳定引用 | 本次操作的流对象 |
+| `iTimeout` | 输入 | 毫秒，最小为 -1 | 负一无限等待，零仅检查当前状态 |
+
+#### 返回值
+
+| 返回 | 含义 |
+|---|---|
+| `XWAIT_OK` | 已退役 |
+| `XWAIT_TIMEOUT` | 尚未退役，保留引用 |
+| `XWAIT_ERROR` | 参数或调用环境无效，读取线程错误 |
+
+#### 错误
+
+正常超时无需清空错误槽。
+
+#### 范例
+
+[network/tcp_retire_poll](../../examples/network/tcp_retire_poll/main.c) · 连接终止后等待实际退役。
+
+```c
+xrtNetStreamWaitRetired(S,5000)
+```
