@@ -127,6 +127,9 @@ struct xwork_mcp_client
     xprocess *pProcess;
     xwork_process_capture *pCapture;
     uint64_t uStdoutOffset;
+    unsigned uPreambleLines;
+    size_t iPreambleBytes;
+    bool bSawMessage;
     uint64_t uNextRequestId;
     uint64_t uRequestsCompleted;
     uint64_t uSchemaGeneration;
@@ -2229,13 +2232,29 @@ static char *xwork__mcp_read_message(xwork_mcp_client *pClient, const xcancel *p
         xwork_operation_status eContextStatus;
         if (sLine)
         {
-            if (!sLine[0])
+            /* Accept a short startup banner, not malformed JSON or arbitrary
+             * output interleaved with established JSON-RPC traffic. */
+            size_t length = strlen(sLine);
+            if (!pClient->bSawMessage && !pClient->uPreambleLines && length >= 3 &&
+                !memcmp(sLine, "\xef\xbb\xbf", 3))
+                memmove(sLine, sLine + 3, length - 2);
+            const char *first = sLine + strspn(sLine, " \t\r");
+            if (!*first || (!pClient->bSawMessage && !strpbrk(first, "{}[]\"") &&
+                ((*first >= 'A' && *first <= 'Z') || (*first >= 'a' && *first <= 'z')) &&
+                strncmp(first, "null", 4) && strncmp(first, "true", 4) && strncmp(first, "false", 5)))
             {
                 free(sLine);
-                xwork__set_error(pError, XWORK_ERROR_TOOL,
-                                 "MCP stdout contained an empty non-message line");
-                return NULL;
+                pClient->iPreambleBytes += length + 1;
+                if (++pClient->uPreambleLines > 8 || pClient->iPreambleBytes > 4096)
+                {
+                    xwork__set_error(pError, XWORK_ERROR_TOOL, "MCP stdout exceeded startup noise limit");
+                    return NULL;
+                }
+                continue;
             }
+            pClient->bSawMessage = true;
+            pClient->uPreambleLines = 0;
+            pClient->iPreambleBytes = 0;
             return sLine;
         }
         if (pClient->tReadBuffer.iLen > pClient->iMaxMessageBytes)
@@ -3130,6 +3149,9 @@ static bool xwork__mcp_connect_scoped(xwork_mcp_client *pClient, const xcancel *
     }
     xwork__mcp_process_unit(pClient);
     pClient->uStdoutOffset = 0u;
+    pClient->uPreambleLines = 0;
+    pClient->iPreambleBytes = 0;
+    pClient->bSawMessage = false;
     pClient->uNextRequestId = 0u;
     pClient->tReadBuffer.iLen = 0u;
     if (pClient->eTransport == XWORK_MCP_TRANSPORT_STDIO)
