@@ -26,31 +26,6 @@ struct Scene {
     xrtownershipref refs[64];const xrtownershipadapterv1* adapters[64];
     const xrtownershippreparationv1* preparations[64];size_t nodes;
 };
-/* A verifier is a real child of its client Session. Give its callback context
- * an actual independently counted leaf; never certify a legacy opaque verifier. */
-typedef struct TrustOwner {volatile int32 refs;const void* claim;bool cleared;} TrustOwner;
-static bool trustCount(const void* data,size_t* count)
-{const TrustOwner* t=data;if(!t||!count||t->cleared)return false;int32 n=__xrtAtomicRefLoad(&t->refs);if(n<=0)return false;*count=(size_t)n;return true;}
-static bool trustTrace(const void* data,xrtownershipvisitor visit,ptr user)
-{(void)user;size_t n;return visit&&trustCount(data,&n);}
-static const xrtownershipops trustOps={trustCount,trustTrace};
-static bool trustHold(const void* data)
-{TrustOwner* t=(TrustOwner*)data;xrtownershipscope m={0};if(!xrtOwnershipMutationBegin(&m))return false;bool ok=!t->cleared&&xrtRefRetain(&t->refs)>=0;CHECK(xrtOwnershipScopeEnd(&m));return ok;}
-static void trustDrop(ptr data)
-{TrustOwner* t=data;int32 n=xrtOwnershipRefRelease(&t->refs);CHECK(n>=0);if(!n)xrtFree(t);}
-static void trustAdapterDrop(const void* data){trustDrop((ptr)data);}
-static bool trustClaim(const void* data,const void* token)
-{TrustOwner* t=(TrustOwner*)data;size_t n;if(!token||(t->claim&&t->claim!=token)||!trustCount(t,&n))return false;t->claim=token;return true;}
-static void trustRestore(const void* data,const void* token)
-{TrustOwner* t=(TrustOwner*)data;CHECK(t->claim==token&&!t->cleared);t->claim=NULL;}
-static void trustClear(const void* data,const void* token)
-{TrustOwner* t=(TrustOwner*)data;CHECK(t->claim==token&&!t->cleared);t->cleared=true;}
-static bool trustFinish(const void* data,const void* token)
-{const TrustOwner* t=data;return t&&t->claim==token&&t->cleared;}
-static const xrtownershipadapterv1 trustAdapter={sizeof(trustAdapter),trustHold,trustAdapterDrop,trustClaim,trustRestore,NULL,trustClear,trustFinish};
-static xtlsverifydecision trustVerify(const xtlspeer* peer,ptr data)
-{(void)data;return testTlsServerAccept(peer,NULL);}
-static const xtlsverifiercontextownershipv1 trustPolicy={sizeof(trustPolicy),trustVerify,NULL,NULL,trustDrop,&trustOps};
 static unsigned cases,refusals,finishedFailures;
 static bool ownerCount(const void* data,size_t* count)
 {const Owner* o=data;if(!o||!count||o->cleared)return false;int32 n=__xrtAtomicRefLoad(&o->refs);if(n<=0)return false;*count=(size_t)n;return true;}
@@ -109,8 +84,11 @@ static bool acceptStream(xnetlistener* listener,xnetstream* stream,ptr data)
     if(!ok)ownerDrop(s->serverOwner);
     return ok;
 }
+#include "../fixtures/tls_verifier_owner.h"
 static const xrtownershipadapterv1* resolve(xrtownershipref ref,const xrtownershippreparationv1** prepare)
 {
+    const xrtownershipadapterv1* trust = testTlsTrustAdapter(ref, prepare);
+    if (trust) return trust;
     const xnetruntimeownershipv1* runtimes[]={xrtNetStreamRuntimeOwnershipV1Get(),xrtNetListenerRuntimeOwnershipV1Get(),xrtTlsStreamRuntimeOwnershipV1Get()};
     const xtlsstreamownershipv1* owners[]={&streamPolicy};
     const xnetstreameventsownershipv1* events[]={xrtTlsStreamTransportOwnershipV1Get()};
@@ -121,11 +99,6 @@ static const xrtownershipadapterv1* resolve(xrtownershipref ref,const xrtownersh
     if(ref.Ops==xrtTlsStreamOwnershipQuiescenceV1Get()->Ops)return xrtTlsStreamOwnershipAdapterV1(ref,owners,1,prepare);
     if(ref.Ops==xrtNetBufPoolOwnershipQuiescenceV1Get()->Ops)return xrtNetBufPoolOwnershipAdapterV1(ref,prepare);
     if(ref.Ops==&ownerOps)return &ownerAdapter;
-    if(ref.Ops==&trustOps)return &trustAdapter;
-    if(ref.Ops==xrtTlsVerifierOwnershipQuiescenceV1Get()->Ops){
-        const xtlsverifiercontextownershipv1* policies[]={&trustPolicy};
-        return xrtTlsVerifierOwnershipAdapterV1(ref,policies,1,prepare);
-    }
     const xrtownershipadapterv1* adapter=xrtNetBytesOwnershipAdapterV1(ref);
     return adapter?adapter:xrtErrorOwnershipAdapterV1(ref);
 }
@@ -173,9 +146,7 @@ static void lifecycle(xnetportbackend backend,bool failure)
     xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);Scene s={0};s.failCleanup=failure;
     xrtAtomic32Init(&s.opened,0);xrtAtomic32Init(&s.closed,0);xrtAtomic32Init(&s.drops,0);xrtAtomic32Init(&s.frees,0);
     xtlscontext* context=testTlsServerContext();xtlsidentity* identity=testTlsServerIdentity();CHECK(context&&identity);
-    TrustOwner* trust=xrtCalloc(1,sizeof(*trust));CHECK(trust);trust->refs=1;
-    xtlsverifierconfig v;xrtTlsVerifierConfigInit(&v);v.Verify=trustVerify;v.Release=trustDrop;v.Context=trust;
-    xtlsverifylimits limits;xrtTlsVerifyLimitsInit(&limits);xtlsverifier* verifier=xrtTlsVerifierCreateOwnedV1(&v,&limits,&trustPolicy);CHECK(verifier);
+    xtlsverifier* verifier=testTlsOwnedVerifier();
     xtlsclientconfig client;xrtTlsClientConfigInit(&client);client.Context=context;client.Verifier=verifier;client.ServerName=XRT_STR_LITERAL("example.com");
     xrtTlsServerConfigInit(&s.serverConfig);s.serverConfig.Context=context;s.serverConfig.Identity=identity;
     xnetengineconfig config;xrtNetEngineConfigInit(&config);config.Workers=1;config.NodeCacheBytes=0;config.Backend=backend;

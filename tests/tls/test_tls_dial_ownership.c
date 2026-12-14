@@ -70,8 +70,11 @@ static const xtlsdialownershipv1 pullPolicy={sizeof(pullPolicy),{opened,NULL,NUL
 static const xtlsdialownershipv1 pushPolicy={sizeof(pushPolicy),{opened,readClient,NULL,NULL,NULL,closed,NULL},done,dataDrop,&contextOps};
 static const xtlslistenerownershipv1 listenerPolicy={sizeof(listenerPolicy),{acceptTls,NULL,NULL,NULL},{0},dataDrop,&contextOps};
 static const xnetlistenereventsownershipv1 plainPolicy={sizeof(plainPolicy),{acceptPlain,NULL,NULL},dataDrop,&contextOps};
+#include "../fixtures/tls_verifier_owner.h"
 static const xrtownershipadapterv1* resolve(xrtownershipref ref,const xrtownershippreparationv1** prepare)
 {
+    const xrtownershipadapterv1* trust = testTlsTrustAdapter(ref, prepare);
+    if (trust) return trust;
     *prepare=NULL;
     const xnetruntimeownershipv1* runtimes[]={xrtNetStreamRuntimeOwnershipV1Get(),xrtNetListenerRuntimeOwnershipV1Get(),xrtNetDialRuntimeOwnershipV1Get(),xrtTlsStreamRuntimeOwnershipV1Get(),xrtTlsListenerRuntimeOwnershipV1Get(),xrtTlsDialRuntimeOwnershipV1Get()};
     const xnettimerownershipv1* timers[]={xrtTlsDialTimerOwnershipV1Get()};
@@ -140,7 +143,7 @@ static bool runCase(xnetportbackend backend,unsigned mode,bool failure,size_t al
     xnetengineconfig cfg;xrtNetEngineConfigInit(&cfg);cfg.Workers=2;cfg.Backend=backend;cfg.NodeCacheBytes=4096;
     s.engine=xrtNetEngineCreate(&cfg);CHECK(s.engine&&xrtNetEngineStart(s.engine));s.resolver=xrtNetResolverCreate(NULL);CHECK(s.resolver);
     xtlscontext* tls=testTlsServerContext();xtlsidentity* identity=testTlsServerIdentity();CHECK(tls&&identity);
-    xtlsverifierconfig v;xrtTlsVerifierConfigInit(&v);v.Verify=testTlsServerAccept;xtlsverifier* verifier=xrtTlsVerifierCreate(&v);CHECK(verifier);
+    xtlsverifier* verifier=testTlsOwnedVerifier();
     xnetaddr address;Context* server=context(&s,false);
     if(mode<2){xtlslistenerconfig listen;xrtTlsListenerConfigInit(&listen);listen.Tls.Context=tls;listen.Tls.Identity=identity;
         CHECK(xrtNetAddrLoopback(&listen.Listen.Address,XNET_FAMILY_IPV4,0));s.listener=xrtTlsListenerStartOwnedV1(s.engine,&listen,server,&listenerPolicy);CHECK(s.listener&&xrtTlsListenerLocal(s.listener,&address));}
@@ -160,6 +163,8 @@ static bool runCase(xnetportbackend backend,unsigned mode,bool failure,size_t al
     else if(mode!=2){waitValue(&s.done,1);CHECK(s.result==(mode==3?XNET_RESULT_TIMEOUT:XNET_RESULT_OK));}
     else {TLS_DIAL_TEST_DEADLINE due=__xrtWaitAfter(10000);while(xrtTlsDialState(s.dial)!=XTLS_DIAL_HANDSHAKE){CHECK(!__xrtWaitExpired(due));xrtThreadYield();}}
     if(mode==1){xfuture* sent=xrtTlsStreamSendAsync(s.server,"t\0x",3);CHECK(sent&&xrtFutureWaitFor(sent,5000)==XWAIT_OK&&xrtFutureState(sent)==XFUTURE_RESOLVED);xrtFutureDestroy(sent);waitValue(&s.read,3);}}
+    /* Only the client session may retain the verifier during graph collection. */
+    xrtTlsVerifierRelease(verifier);
     xrtownershipscope freeze={0};xrtownershipsnapshot* proof=snapshot(&s,&freeze);proofs++;
     xtlsdialownershipv1 copy=pullPolicy;const xtlsdialownershipv1* unknown[]={&copy};
     const xrtownershippreparationv1* sentinel=(const xrtownershippreparationv1*)&s;const xrtownershippreparationv1* out=sentinel;
@@ -185,7 +190,7 @@ static bool runCase(xnetportbackend backend,unsigned mode,bool failure,size_t al
     xrtTlsStreamDestroy(s.client);xrtTlsStreamDestroy(s.server);xrtNetStreamDestroy(s.plain);xrtTlsDialDestroy(s.dial);
     xrtTlsListenerDestroy(s.listener);xrtNetListenerDestroy(s.plainListener);xrtNetResolverDestroy(s.resolver);
     CHECK(xrtNetEngineTryDestroy(s.engine)==XNET_RETIRE_READY);for(size_t i=0;i<s.count;i++)s.nodes[i].adapter->Drop(s.nodes[i].ref.Data);
-    CHECK(xrtAtomic32Load(&s.frees,XMEMORY_ACQUIRE)==2);xrtTlsVerifierRelease(verifier);xrtTlsIdentityRelease(identity);xrtTlsContextRelease(tls);balanced(before);cases++;return submitted;
+    CHECK(xrtAtomic32Load(&s.frees,XMEMORY_ACQUIRE)==2);xrtTlsIdentityRelease(identity);xrtTlsContextRelease(tls);balanced(before);cases++;return submitted;
 }
 int main(int argc,char** argv)
 {
