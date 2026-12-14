@@ -1107,6 +1107,115 @@
 					}
 				}
 			]
+		},
+		{
+			"name": "core_memory",
+			"system": "foundation",
+			"description": "堆分配、Value 所有权移交和对象池批量裁剪",
+			"benchmarks": [
+				{
+					"name": "heap_pairs",
+					"source": "dev/bench/bench_memglobal_small.c",
+					"suite": "thread,atomic,time",
+					"args": [
+						"240000"
+					],
+					"smoke_args": [
+						"6000"
+					],
+					"metrics": {
+						"heap64_1": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"heap64_8": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"heap1024_1": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"heap1024_8": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"heap1025_1": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"heap1025_8": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"mixed_1": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"mixed_8": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						}
+					}
+				},
+				{
+					"name": "container_churn",
+					"source": "dev/bench/bench_container_churn.c",
+					"suite": "time,value_container,pool",
+					"args": [],
+					"smoke_args": [],
+					"metrics": {
+						"object_128": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"object_512": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"object_2048": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"object_8192": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"set_128": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"set_512": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"set_2048": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"set_8192": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"trim_128": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"trim_512": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"trim_2048": {
+							"direction": "lower",
+							"unit": "us"
+						},
+						"trim_8192": {
+							"direction": "lower",
+							"unit": "us"
+						}
+					}
+				}
+			]
 		}
 	]
 }
