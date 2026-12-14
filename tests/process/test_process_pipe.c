@@ -217,7 +217,8 @@ static void pipeConstructorFailures(cstr Program,testprocessoomallocator* Alloca
     /* Give the constructor room for stdin, then fail while opening stdout. */
     int Fd=open("/dev/null",O_RDONLY);
     struct rlimit Normal,Small;
-    testRequire(Fd>=0 && getrlimit(RLIMIT_NOFILE,&Normal)==0,"read fd budget");
+    testRequire(Fd>=0,"open descriptor for fd budget");
+    testRequire(getrlimit(RLIMIT_NOFILE,&Normal)==0,"read fd budget");
     Small=Normal;
     Small.rlim_cur=(rlim_t)Fd+4u;
     testRequire(Small.rlim_cur<Normal.rlim_cur && setrlimit(RLIMIT_NOFILE,&Small)==0,
