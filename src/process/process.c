@@ -854,6 +854,13 @@ static bool __xrtProcessStop(
 	(void)xrtMutexLock(&pProcess->Lock);
 	if ( pProcess->State == XPROCESS_EXITED ) {
 		(void)xrtMutexUnlock(&pProcess->Lock);
+#if defined(_WIN32) || defined(_WIN64)
+		/* A retained Job still owns descendants after the root has exited.
+		 * Leave the published root status intact. Never signal a recycled PID. */
+		if ( Stop == XPROCESS_STOP_KILL_TREE && pProcess->Job != NULL ) {
+			return pProc(pProcess);
+		}
+#endif
 		return true;
 	}
 	(void)xrtMutexUnlock(&pProcess->Lock);

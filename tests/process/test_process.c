@@ -5,6 +5,7 @@
 #if defined(_WIN32) || defined(_WIN64)
 	#include <fcntl.h>
 	#include <io.h>
+	#include <windows.h>
 #else
 	#include <fcntl.h>
 	#include <unistd.h>
@@ -23,6 +24,23 @@ static int testProcessChild(int argc, char** argv)
 	if ( (argc < 3) || (strcmp(argv[1], "--xrt-process-child") != 0) ) {
 		return -1;
 	}
+#if defined(_WIN32) || defined(_WIN64)
+	if ( strcmp(argv[2], "leave-child") == 0 ) {
+		wchar_t program[32768];
+		wchar_t command[] = L"child --xrt-process-child sleep 15000";
+		STARTUPINFOW startup = {0};
+		PROCESS_INFORMATION child = {0};
+		DWORD length = GetModuleFileNameW(NULL, program, 32768);
+		startup.cb = sizeof(startup);
+		if ( !length || length >= 32768 ||
+		     !CreateProcessW(program, command, NULL, NULL, FALSE, CREATE_NO_WINDOW,
+		                     NULL, NULL, &startup, &child) ) return 90;
+		printf("%lu", (unsigned long)child.dwProcessId);
+		CloseHandle(child.hThread);
+		CloseHandle(child.hProcess);
+		return 7;
+	}
+#endif
 	if ( strcmp(argv[2], "exit") == 0 ) {
 		return argc >= 4 ? atoi(argv[3]) : 0;
 	}
@@ -422,6 +440,31 @@ int main(int argc, char** argv)
 		);
 		xrtProcessDestroy(pProcess);
 	}
+
+#if defined(_WIN32) || defined(_WIN64)
+	/* The group can outlive its root. Observe the descendant before releasing
+	 * the process object so closing the Job cannot mask a no-op KillTree. */
+	{
+		const cstr args[] = {"--xrt-process-child", "leave-child"};
+		HANDLE child;
+		testProcessSelf(&Config, argv[0], args, 2u);
+		Config.NewGroup = true;
+		Config.Stdout.Mode = XPROCESS_IO_PIPE;
+		pProcess = xrtProcessSpawn(&Config);
+		testRequire(pProcess != NULL, "group root spawn failed");
+		testRequire(xrtProcessWaitFor(pProcess, 5000) == XWAIT_OK, "group root wait failed");
+		testProcessReadAll(pProcess, XPROCESS_STDOUT, pStdout, sizeof(pStdout));
+		child = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)strtoul(pStdout, NULL, 10));
+		testRequire(child && WaitForSingleObject(child, 0) == WAIT_TIMEOUT, "missing live descendant");
+		testRequire(xrtProcessKillTree(pProcess), "late tree stop failed");
+		testRequire(WaitForSingleObject(child, 3000) == WAIT_OBJECT_0, "descendant survived late tree stop");
+		CloseHandle(child);
+		testRequire(xrtProcessKillTree(pProcess), "repeated tree stop failed");
+		testRequire(xrtProcessStatus(pProcess, &Status) && Status.Kind == XPROCESS_EXIT_CODE &&
+		            Status.Code == 7 && Status.Stop == XPROCESS_STOP_NONE, "root exit status changed");
+		xrtProcessDestroy(pProcess);
+	}
+#endif
 
 	{
 		testRequire(xrtProcessConfigInit(&Config), "invalid config init failed");
