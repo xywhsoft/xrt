@@ -68661,7 +68661,14 @@ void __xrtBackingFree(ptr pMemory)
 #define XRT_HEAP_SPAN_MAX_BLOCKS	128u
 #define XRT_HEAP_CLASS_BACKING	UINT16_MAX
 #define XRT_HEAP_CACHE_LIMIT		32u
-#define XRT_HEAP_CACHE_REFILL		16u
+#if defined(XRT_HEAP_CACHE_BYTES)
+	#if XRT_HEAP_CACHE_BYTES < 0
+		#error "XRT_HEAP_CACHE_BYTES must be nonnegative"
+	#endif
+	#define XRT_HEAP_CLASS_LIMIT(c) __xrtHeap.CacheLimit[c]
+#else
+	#define XRT_HEAP_CLASS_LIMIT(c) XRT_HEAP_CACHE_LIMIT
+#endif
 
 
 
@@ -68709,6 +68716,9 @@ typedef struct xrt_heap_state {
 	xrt_heap_span* Spans;
 	xrt_heap_class Classes[XRT_HEAP_CLASS_COUNT];
 	uint8 SizeClass[XRT_HEAP_CLASS_CUTOFF + 1];
+	#if defined(XRT_HEAP_CACHE_BYTES)
+		uint8 CacheLimit[XRT_HEAP_CLASS_COUNT];
+	#endif
 } xrt_heap_state;
 
 
@@ -69018,6 +69028,12 @@ static void __xrtHeapInit(void)
 {
 	for ( uint32 i = 0; i < XRT_HEAP_CLASS_COUNT; i++ ) {
 		__xrtSpinInit(&__xrtHeap.Classes[i].Lock);
+		#if defined(XRT_HEAP_CACHE_BYTES)
+			/* 静态平分上限，无需在每次分配或跨线程释放时维护字节计数。 */
+			size_t stride = __xrtHeapAlign(__xrtHeapHeaderSize() + __xrtHeapClassCapacity((uint16)i));
+			uint64 slots = (uint64)XRT_HEAP_CACHE_BYTES / XRT_HEAP_CLASS_COUNT / stride;
+			__xrtHeap.CacheLimit[i] = (uint8)(slots < XRT_HEAP_CACHE_LIMIT ? slots : XRT_HEAP_CACHE_LIMIT);
+		#endif
 	}
 	__xrtSpinInit(&__xrtHeap.SpanLock);
 	for ( uint32 i = 1; i <= XRT_HEAP_CLASS_CUTOFF; i++ ) {
@@ -69288,7 +69304,8 @@ static xrt_heap_cache* __xrtHeapCacheGet(void)
 /* 优先从线程缓存取得小块，空缓存按批从中央链补给。 */
 static xrt_heap_free* __xrtHeapTake(uint16 iClass)
 {
-	xrt_heap_cache* pCache = __xrtHeapCacheGet();
+	uint32 limit = XRT_HEAP_CLASS_LIMIT(iClass);
+	xrt_heap_cache* pCache = limit ? __xrtHeapCacheGet() : NULL;
 	xrt_heap_free* pNode;
 
 	if ( pCache == NULL ) {
@@ -69299,7 +69316,7 @@ static xrt_heap_free* __xrtHeapTake(uint16 iClass)
 
 		pCache->Free[iClass] = __xrtHeapPopBatch(
 			iClass,
-			XRT_HEAP_CACHE_REFILL,
+			(limit + 1u) / 2u,
 			&iCount
 		);
 		pCache->Count[iClass] = (uint16)iCount;
@@ -69319,7 +69336,8 @@ static xrt_heap_free* __xrtHeapTake(uint16 iClass)
 /* 将小块放回线程缓存，超过上限时批量归还一半。 */
 static void __xrtHeapReturn(uint16 iClass, xrt_heap_free* pNode)
 {
-	xrt_heap_cache* pCache = __xrtHeapCacheGet();
+	uint32 limit = XRT_HEAP_CLASS_LIMIT(iClass);
+	xrt_heap_cache* pCache = limit ? __xrtHeapCacheGet() : NULL;
 
 	if ( pCache == NULL ) {
 		pNode->Next = NULL;
@@ -69329,11 +69347,11 @@ static void __xrtHeapReturn(uint16 iClass, xrt_heap_free* pNode)
 	pNode->Next = pCache->Free[iClass];
 	pCache->Free[iClass] = pNode;
 	pCache->Count[iClass]++;
-	if ( pCache->Count[iClass] > XRT_HEAP_CACHE_LIMIT ) {
+	if ( pCache->Count[iClass] > limit ) {
 		__xrtHeapCacheDrain(
 			pCache,
 			iClass,
-			XRT_HEAP_CACHE_LIMIT / 2u
+			(uint16)(limit / 2u)
 		);
 	}
 }

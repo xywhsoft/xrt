@@ -772,6 +772,7 @@
 			"single_tests": [
 				"tests/single/test_single.c",
 				"tests/single/test_single_allocation_budget.c",
+				"tests/single/test_single_heap_cache.c",
 				"tests/single/test_single_module_selection.c",
 				"tests/single/test_single_runtime_retire.c"
 			],

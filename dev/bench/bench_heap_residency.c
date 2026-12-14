@@ -7,16 +7,23 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "%s failed\n", #expr); exit(1); } } while (0)
 
+/* 第一批工作线程空闲并等待下一批，只有最内层线程在操作堆。 */
+static const xrt_heap_cache* caches[8];
+static unsigned depth;
+static unsigned workers = 1;
+static size_t count = 65536;
+static void startWorker(void);
+
 static size_t stride(uint16 c)
 {
 	return __xrtHeapAlign(__xrtHeapHeaderSize() + __xrtHeapClassCapacity(c));
 }
 
 /* 线程缓存与中央链是 span 的子集，不能重复计入后备总量。 */
-static void sample(const char* phase, size_t live, const xrt_heap_cache* cache)
+static void sample(const char* phase, size_t live)
 {
 	size_t spans = 0, slots = 0, bytes = 0;
-	size_t local = 0, central = 0, localBytes = 0, centralBytes = 0;
+	size_t local = 0, central = 0, localBytes = 0, centralBytes = 0, metadata = 0;
 	xmemstats stats;
 
 	xrtMemStatsGet(&stats);
@@ -27,17 +34,28 @@ static void sample(const char* phase, size_t live, const xrt_heap_cache* cache)
 			XRT_HEAP_ALIGNMENT - 1;
 	}
 	for (uint16 c = 0; c < XRT_HEAP_CLASS_COUNT; ++c) {
-		size_t count = cache ? cache->Count[c] : 0;
-		local += count;
-		localBytes += count * stride(c);
+		for (unsigned i = 0; i < depth; ++i) {
+			if (!caches[i]) continue;
+			local += caches[i]->Count[c];
+			localBytes += caches[i]->Count[c] * stride(c);
+		}
 		central += __xrtHeap.Classes[c].FreeCount;
 		centralBytes += __xrtHeap.Classes[c].FreeCount * stride(c);
+	}
+	for (unsigned i = 0; i < depth; ++i) {
+		if (!caches[i]) continue;
+		metadata += sizeof(xrt_heap_cache);
+		#ifdef XRT_HEAP_CACHE_BYTES
+		size_t held = 0;
+		for (uint16 c = 0; c < XRT_HEAP_CLASS_COUNT; ++c) held += caches[i]->Count[c] * stride(c);
+		CHECK(held <= (uint64)XRT_HEAP_CACHE_BYTES);
+		#endif
 	}
 	CHECK(slots == live + local + central);
 	CHECK(stats.BlockAllocCalls - stats.BlockFreeCalls == live);
 	CHECK(stats.BackingReallocCalls == 0);
 	printf("%s,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%zu,%llu,%llu,%llu\n", phase, live, spans,
-		bytes, local, localBytes, central, centralBytes, cache ? sizeof(*cache) : 0,
+		bytes, local, localBytes, central, centralBytes, metadata,
 		(unsigned long long)stats.BackingAllocCalls, (unsigned long long)stats.BackingAllocBytes,
 		(unsigned long long)stats.BackingFreeCalls);
 }
@@ -48,7 +66,8 @@ static DWORD WINAPI waves(void* arg)
 static void* waves(void* arg)
 #endif
 {
-	const size_t count = *(const size_t*)arg;
+	(void)arg;
+	++depth;
 	ptr* items = calloc(count, sizeof(*items));
 	CHECK(items);
 	for (unsigned wave = 0; wave < 2; ++wave) {
@@ -58,36 +77,48 @@ static void* waves(void* arg)
 			CHECK(items[i]);
 			*(unsigned char*)items[i] = (unsigned char)i;
 		}
-		xrt_heap_cache* cache = __xrtHeapCacheGet();
-		CHECK(cache);
-		sample(wave ? "peak2" : "peak1", count, cache);
+		#if defined(_WIN32) || defined(_WIN64)
+			if (__xrtHeapCacheTlsState == 2) caches[depth - 1] = FlsGetValue(__xrtHeapCacheTls);
+		#else
+			if (__xrtHeapCacheTlsReady) caches[depth - 1] = pthread_getspecific(__xrtHeapCacheTls);
+		#endif
+		sample(wave ? "peak2" : "peak1", count);
 		for (size_t i = 0; i < count; ++i) {
 			CHECK(*(unsigned char*)items[i] == (unsigned char)i);
 			xrtFree(items[i]);
 		}
-		sample(wave ? "idle2" : "idle1", 0, cache);
+		sample(wave ? "idle2" : "idle1", 0);
 	}
 	free(items);
+	if (depth < workers) startWorker();
+	caches[--depth] = NULL;
 	return 0;
 }
 
-int main(int argc, char** argv)
+static void startWorker(void)
 {
-	size_t count = 65536;
-	if (argc == 2 && !strcmp(argv[1], "classes")) count = XRT_HEAP_CLASS_COUNT * 32;
-	else CHECK(argc == 1);
-	xrtMemStatsEnable(true);
-	puts("phase,live,spans,span_bytes,local_slots,local_bytes,central_slots,central_bytes,"
-		"cache_metadata,backing_allocs,backing_bytes,backing_frees");
 	#if defined(_WIN32) || defined(_WIN64)
-		HANDLE thread = CreateThread(NULL, 0, waves, &count, 0, NULL);
+		HANDLE thread = CreateThread(NULL, 0, waves, NULL, 0, NULL);
 		CHECK(thread && WaitForSingleObject(thread, INFINITE) == WAIT_OBJECT_0);
 		CHECK(CloseHandle(thread));
 	#else
 		pthread_t thread;
-		CHECK(pthread_create(&thread, NULL, waves, &count) == 0);
+		CHECK(pthread_create(&thread, NULL, waves, NULL) == 0);
 		CHECK(pthread_join(thread, NULL) == 0);
 	#endif
-	sample("exit", 0, NULL);
+}
+
+int main(int argc, char** argv)
+{
+	if (argc == 2 && !strcmp(argv[1], "classes")) count = XRT_HEAP_CLASS_COUNT * 32;
+	else if (argc == 2 && !strcmp(argv[1], "handoff")) {
+		count = XRT_HEAP_CLASS_COUNT * 32;
+		workers = 8;
+	} else CHECK(argc == 1);
+	xrtMemStatsEnable(true);
+	puts("phase,live,spans,span_bytes,local_slots,local_bytes,central_slots,central_bytes,"
+		"cache_metadata,backing_allocs,backing_bytes,backing_frees");
+	startWorker();
+	sample("exit", 0);
 	return 0;
 }
