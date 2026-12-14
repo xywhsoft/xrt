@@ -215,16 +215,9 @@ XRT_API xwaitresult __xrtCondWaitUntil(
 			int iResult;
 
 			if ( iDeadline != INFINITY ) {
-				if ( __xrtWaitExpired(iDeadline) ) {
-					return XWAIT_TIMEOUT;
-				}
-				if ( !__xrtSyncDeadlineTime(
-					iDeadline,
-					pCondImpl->Monotonic,
-					&tDeadline
-				) ) {
-					return XWAIT_ERROR;
-				}
+				xwaitresult Status = __xrtWaitPosixDeadline(iDeadline,
+					pCondImpl->Monotonic, &tDeadline, __xrtSyncSetSystemError);
+				if ( Status != XWAIT_OK ) return Status;
 			}
 			__xrtMutexOwnerStore(pMutexImpl, 0);
 			if ( iDeadline == INFINITY ) {

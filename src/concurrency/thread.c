@@ -160,28 +160,6 @@ static void __xrtThreadCurrentSet(xthread* pThread)
 
 
 
-#if !defined(_WIN32) && !defined(_WIN64)
-/* 把 XRT 截止时间转换为线程条件变量实际使用的绝对时钟。 */
-static bool __xrtThreadDeadlineTime(const xthread* pThread, int64 Remaining, struct timespec* pTime)
-{
-    int64 Seconds, Nanoseconds;
-    time_t NativeSeconds;
-    if ( clock_gettime(pThread->ConditionMonotonic ? CLOCK_MONOTONIC : CLOCK_REALTIME, pTime) != 0 ) {
-        __xrtThreadSetSystemError("timer", errno, "condition clock is unavailable"); return false;
-    }
-    if ( Remaining > INT64_C(86400000) ) { Remaining = INT64_C(86400000); }
-    Nanoseconds = (int64)pTime->tv_nsec + (Remaining % 1000) * INT64_C(1000000);
-    Seconds = (int64)pTime->tv_sec + Remaining / 1000 + Nanoseconds / INT64_C(1000000000);
-    NativeSeconds = (time_t)Seconds;
-    if ( (int64)NativeSeconds != Seconds ) { __xrtErrorSetInvalidArgument(); return false; }
-    pTime->tv_sec = NativeSeconds;
-    pTime->tv_nsec = (long)(Nanoseconds % INT64_C(1000000000));
-    return true;
-}
-#endif
-
-
-
 /* 释放已经没有外部引用和运行引用的线程对象。 */
 static void __xrtThreadFree(xthread* pThread)
 {
@@ -343,15 +321,11 @@ static xwaitresult __xrtThreadWaitDeadline(xthread* pThread, double iDeadline)
 			iResult = pthread_cond_wait(&pThread->Condition, &pThread->Lock);
 		} else {
 			struct timespec tDeadline;
-			int64 iRemaining = __xrtWaitRemaining(iDeadline);
-
-			if ( iRemaining <= 0 ) {
+			xwaitresult Status = __xrtWaitPosixDeadline(iDeadline,
+				pThread->ConditionMonotonic, &tDeadline, __xrtThreadSetSystemError);
+			if ( Status != XWAIT_OK ) {
 				(void)pthread_mutex_unlock(&pThread->Lock);
-				return iRemaining == 0 ? XWAIT_TIMEOUT : XWAIT_ERROR;
-			}
-			if ( !__xrtThreadDeadlineTime(pThread, iRemaining, &tDeadline) ) {
-				(void)pthread_mutex_unlock(&pThread->Lock);
-				return XWAIT_ERROR;
+				return Status;
 			}
 			iResult = pthread_cond_timedwait(&pThread->Condition, &pThread->Lock, &tDeadline);
 		}

@@ -239,13 +239,11 @@ XRT_API xwaitresult __xrtSemWaitUntil(xsem* pSem, double iDeadline)
 				} else {
 					struct timespec tDeadline;
 
-					if ( __xrtWaitExpired(iDeadline) ) {
+					xwaitresult Status = __xrtWaitPosixDeadline(iDeadline,
+						pImpl->Monotonic, &tDeadline, __xrtSyncSetSystemError);
+					if ( Status != XWAIT_OK ) {
 						(void)pthread_mutex_unlock(&pImpl->Lock);
-						return XWAIT_TIMEOUT;
-					}
-					if ( !__xrtSyncDeadlineTime(iDeadline, pImpl->Monotonic, &tDeadline) ) {
-						(void)pthread_mutex_unlock(&pImpl->Lock);
-						return XWAIT_ERROR;
+						return Status;
 					}
 					iResult = pthread_cond_timedwait(
 						&pImpl->Condition,
