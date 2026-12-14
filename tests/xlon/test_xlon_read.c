@@ -575,6 +575,13 @@ static void testXlonDuplicates(void)
 	testXlonInt(xrtValueIntMapGet(pRoot, 1), 2, "XLON duplicate keep mismatch");
 	xrtValueRelease(pRoot);
 
+	/* 先结束独立子树，再复用同一深度并在另一棵 KEEP 子树中途失败。 */
+	xrtClearError();
+	testRequire(!xrtXlonRead(XRT_STR_LITERAL(
+		"intmap{1:0,1:[bytes(\"YQ==\")],2:[],2:{\"x\":0,\"x\":[intmap{3:4,}]}}"
+	), &Config), "XLON accepted malformed discarded subtree");
+	testXlonError(XXLON_ERROR_SYNTAX, "XLON cleanup lost the parse error");
+
 	Config.Duplicate = XXLON_DUPLICATE_REPLACE;
 	pRoot = xrtXlonRead(XRT_STR_LITERAL("{\"a\":2,\"a\":3}"), &Config);
 	testRequire(pRoot != NULL, "XLON duplicate replace failed");

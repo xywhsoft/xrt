@@ -350,6 +350,28 @@ static void testJsonLimits(void)
 
 
 
+/* 最深容器占用最后一个栈槽，叶子标量无需额外栈槽。 */
+static void testJsonDomStackLimit(void)
+{
+	xjsonreadconfig Config;
+	char Text[2 * (XRT_VALUE_DEPTH_MAX + 1u) + 1u];
+	size_t Depth = XRT_VALUE_DEPTH_MAX + 1u;
+	xrtJsonReadConfigInit(&Config);
+	Config.MaxDepth = XRT_VALUE_DEPTH_MAX;
+	memset(Text, '[', Depth);
+	Text[Depth] = '1';
+	memset(Text + Depth + 1u, ']', Depth);
+	xvalue* pRoot = xrtJsonRead((xstrview){Text + 1, sizeof(Text) - 2u}, &Config);
+	testRequire(pRoot != NULL, "deepest allowed DOM failed");
+	xrtValueRelease(pRoot);
+	testRequire(!xrtJsonRead((xstrview){Text, sizeof(Text)}, &Config),
+		"DOM exceeded maximum depth");
+	testJsonError(XJSON_ERROR_LIMIT, "wrong DOM depth error");
+	testRequire(!xrtJsonRead((xstrview){Text + 1, Depth}, &Config),
+		"unterminated deepest DOM succeeded");
+	xrtClearError();
+}
+
 /* 验证读取配置拒绝零初始化、未知标志和非零保留字段。 */
 static void testJsonReadConfig(void)
 {
@@ -566,6 +588,7 @@ int main(void)
 	testJsonExtensions();
 	testJsonDuplicates();
 	testJsonNestedDuplicates();
+	testJsonDomStackLimit();
 	testJsonNumbers();
 	testJsonLimits();
 	testJsonReadConfig();

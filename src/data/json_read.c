@@ -6,19 +6,11 @@
 #if defined(XRT_FEATURE_JSON_SCAN)
 
 #if defined(XRT_FEATURE_JSON_READ)
-/* DOM 栈帧借用已挂入父容器的值，只拥有 KEEP 策略丢弃的临时子树。 */
-typedef struct xjsondomframe {
-	xvalue* Value;
-	bool Owned;
-} xjsondomframe;
-
-
-
 /* DOM 构建器使用固定深度栈，避免每层重复分配。 */
 typedef struct xjsondombuilder {
 	xjsonreadconfig Config;
 	xvalue* Root;
-	xjsondomframe Frames[XRT_VALUE_DEPTH_MAX];
+	xtextdomstack Stack;
 } xjsondombuilder;
 #endif
 
@@ -149,20 +141,6 @@ static xtextvaluereadconfig __xrtJsonReadTextConfig(
 
 
 #if defined(XRT_FEATURE_JSON_READ)
-/* 返回 DOM 事件应挂入的父容器。 */
-static xvalue* __xrtJsonDomParent(
-	xjsondombuilder* pBuilder,
-	const xtextvalueevent* pEvent
-)
-{
-	if ( pEvent->Depth == 0 ) {
-		return NULL;
-	}
-	return pBuilder->Frames[pEvent->Depth - 1u].Value;
-}
-
-
-
 /* 返回 0 时根或父容器接管新值，调用者只借用它填充子树。
  * KEEP 返回 1，错误返回 -1，这两种情况都由调用者保留所有权。 */
 static int __xrtJsonDomAttach(
@@ -171,7 +149,7 @@ static int __xrtJsonDomAttach(
 	xvalue* pValue
 )
 {
-	xvalue* pParent = __xrtJsonDomParent(pBuilder, pEvent);
+	xvalue* pParent = __xrtTextDomParent(&pBuilder->Stack, pEvent->Depth);
 	xvaluetype Type;
 	xjsonlocation Location = __xrtJsonLocation(&pEvent->Location);
 
@@ -296,9 +274,7 @@ static xtextvaluevisitaction __xrtJsonDomVisit(
 		(pEvent->Type == XTEXT_VALUE_EVENT_ARRAY_END) ||
 		(pEvent->Type == XTEXT_VALUE_EVENT_OBJECT_END)
 	) {
-		xjsondomframe* pFrame = &pBuilder->Frames[pEvent->Depth];
-
-		if ( pFrame->Value == NULL ) {
+		if ( !__xrtTextDomPop(&pBuilder->Stack, pEvent->Depth) ) {
 			xjsonlocation Location = __xrtJsonLocation(&pEvent->Location);
 
 			__xrtJsonError(
@@ -310,10 +286,6 @@ static xtextvaluevisitaction __xrtJsonDomVisit(
 			);
 			return XTEXT_VALUE_VISIT_FAIL;
 		}
-		if ( pFrame->Owned ) {
-			xrtValueRelease(pFrame->Value);
-		}
-		memset(pFrame, 0, sizeof(*pFrame));
 		return XTEXT_VALUE_VISIT_NEXT;
 	}
 	if ( pEvent->Type == XTEXT_VALUE_EVENT_ARRAY_BEGIN ) {
@@ -335,10 +307,7 @@ static xtextvaluevisitaction __xrtJsonDomVisit(
 		(pEvent->Type == XTEXT_VALUE_EVENT_ARRAY_BEGIN) ||
 		(pEvent->Type == XTEXT_VALUE_EVENT_OBJECT_BEGIN)
 	) {
-		xjsondomframe* pFrame = &pBuilder->Frames[pEvent->Depth];
-
-		pFrame->Value = pValue;
-		pFrame->Owned = iAttach > 0;
+		__xrtTextDomPush(&pBuilder->Stack, pValue, iAttach > 0);
 	} else if ( iAttach > 0 ) {
 		xrtValueRelease(pValue);
 	}
@@ -347,17 +316,6 @@ static xtextvaluevisitaction __xrtJsonDomVisit(
 
 
 
-/* 释放失败解析留下的根和栈独立所有权。 */
-static void __xrtJsonDomCleanup(xjsondombuilder* pBuilder)
-{
-	for ( size_t i = 0; i < XRT_VALUE_DEPTH_MAX; i++ ) {
-		if ( pBuilder->Frames[i].Owned ) {
-			xrtValueRelease(pBuilder->Frames[i].Value);
-		}
-	}
-	xrtValueRelease(pBuilder->Root);
-	pBuilder->Root = NULL;
-}
 #endif
 
 
@@ -510,7 +468,8 @@ xvalue* __xrtJsonReadBudget(
 	if ( !__xrtJsonReadConfigValid(pConfig) ) {
 		return NULL;
 	}
-	memset(&Builder, 0, sizeof(Builder));
+	Builder.Root = NULL;
+	Builder.Stack.Depth = 0;
 	Builder.Config = *pConfig;
 	TextConfig = __xrtJsonReadTextConfig(pConfig);
 	TextConfig.Budget = pBudget;
@@ -525,7 +484,7 @@ xvalue* __xrtJsonReadBudget(
 	);
 	if ( Result != XTEXT_VALUE_VISIT_DONE ) {
 		xerror* pError = xrtTakeError();
-		__xrtJsonDomCleanup(&Builder);
+		__xrtTextDomCleanup(&Builder.Stack, Builder.Root);
 		xrtSetErrorTake(pError);
 		return NULL;
 	}

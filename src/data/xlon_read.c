@@ -9,20 +9,12 @@
 #if defined(XRT_FEATURE_XLON_SCAN)
 
 #if defined(XRT_FEATURE_XLON_READ)
-/* DOM 栈帧只拥有因 KEEP 策略未挂入父容器的临时子树。 */
-typedef struct xlondomframe {
-	xvalue* Value;
-	bool Owned;
-} xlondomframe;
-
-
-
 /* DOM 构建器保存重复策略、自定义解码器和复用的二进制缓冲。 */
 typedef struct xlondombuilder {
 	xxlonreadconfig Config;
 	xtextvaluebudget* Budget;
 	xvalue* Root;
-	xlondomframe Frames[XRT_VALUE_DEPTH_MAX];
+	xtextdomstack Stack;
 	xbuffer Bytes;
 } xlondombuilder;
 #endif
@@ -428,20 +420,6 @@ static xtextvaluereadconfig __xrtXlonReadTextConfig(
 
 
 #if defined(XRT_FEATURE_XLON_READ)
-/* 返回当前 DOM 事件的父容器。 */
-static xvalue* __xrtXlonDomParent(
-	xlondombuilder* pBuilder,
-	const xxlonevent* pEvent
-)
-{
-	if ( pEvent->Depth == 0 ) {
-		return NULL;
-	}
-	return pBuilder->Frames[pEvent->Depth - 1u].Value;
-}
-
-
-
 /* 返回 0 时将新值移交给根、数组或映射。返回 1 时调用者仍有一份引用
  * （KEEP 丢弃的子树，或按值去重的集合元素）。失败返回 -1，不移交。 */
 static int __xrtXlonDomAttach(
@@ -450,7 +428,7 @@ static int __xrtXlonDomAttach(
 	xvalue* pValue
 )
 {
-	xvalue* pParent = __xrtXlonDomParent(pBuilder, pEvent);
+	xvalue* pParent = __xrtTextDomParent(&pBuilder->Stack, pEvent->Depth);
 	xvaluetype Type;
 
 	if ( pEvent->Depth == 0 ) {
@@ -634,7 +612,6 @@ static xtextvaluevisitaction __xrtXlonDomVisit(
 {
 	xlondombuilder* pBuilder = (xlondombuilder*)pUserData;
 	xxlonevent Event;
-	xlondomframe* pFrame;
 	xvalue* pValue;
 	int iAttach;
 	bool bBegin;
@@ -660,8 +637,7 @@ static xtextvaluevisitaction __xrtXlonDomVisit(
 		(Event.Type == XXLON_EVENT_SET_END) ||
 		(Event.Type == XXLON_EVENT_OBJECT_END);
 	if ( bEnd ) {
-		pFrame = &pBuilder->Frames[Event.Depth];
-		if ( pFrame->Value == NULL ) {
+		if ( !__xrtTextDomPop(&pBuilder->Stack, Event.Depth) ) {
 			__xrtXlonError(
 				XERR_STATE,
 				XXLON_ERROR_STATE,
@@ -671,10 +647,6 @@ static xtextvaluevisitaction __xrtXlonDomVisit(
 			);
 			return XTEXT_VALUE_VISIT_FAIL;
 		}
-		if ( pFrame->Owned ) {
-			xrtValueRelease(pFrame->Value);
-		}
-		memset(pFrame, 0, sizeof(*pFrame));
 		return XTEXT_VALUE_VISIT_NEXT;
 	}
 	if ( Event.Type == XXLON_EVENT_ARRAY_BEGIN ) {
@@ -697,9 +669,7 @@ static xtextvaluevisitaction __xrtXlonDomVisit(
 		return XTEXT_VALUE_VISIT_FAIL;
 	}
 	if ( bBegin ) {
-		pFrame = &pBuilder->Frames[Event.Depth];
-		pFrame->Value = pValue;
-		pFrame->Owned = iAttach > 0;
+		__xrtTextDomPush(&pBuilder->Stack, pValue, iAttach > 0);
 	} else if ( iAttach > 0 ) {
 		xrtValueRelease(pValue);
 	}
@@ -708,18 +678,6 @@ static xtextvaluevisitaction __xrtXlonDomVisit(
 
 
 
-/* 释放失败解析留下的根、栈所有权和临时二进制缓冲。 */
-static void __xrtXlonDomCleanup(xlondombuilder* pBuilder)
-{
-	for ( size_t i = 0; i < XRT_VALUE_DEPTH_MAX; i++ ) {
-		if ( pBuilder->Frames[i].Owned ) {
-			xrtValueRelease(pBuilder->Frames[i].Value);
-		}
-	}
-	xrtValueRelease(pBuilder->Root);
-	pBuilder->Root = NULL;
-	xrtBufferUnit(&pBuilder->Bytes);
-}
 #endif
 
 
@@ -798,7 +756,8 @@ xvalue* __xrtXlonReadBudget(
 	if ( !__xrtXlonReadConfigValid(pConfig) ) {
 		return NULL;
 	}
-	memset(&Builder, 0, sizeof(Builder));
+	Builder.Root = NULL;
+	Builder.Stack.Depth = 0;
 	Builder.Config = *pConfig;
 	Builder.Budget = pBudget;
 	if ( !xrtBufferInit(&Builder.Bytes) ) {
@@ -817,7 +776,8 @@ xvalue* __xrtXlonReadBudget(
 	);
 	if ( Result != XTEXT_VALUE_VISIT_DONE ) {
 		xerror* pError = xrtTakeError();
-		__xrtXlonDomCleanup(&Builder);
+		__xrtTextDomCleanup(&Builder.Stack, Builder.Root);
+		xrtBufferUnit(&Builder.Bytes);
 		xrtSetErrorTake(pError);
 		return NULL;
 	}

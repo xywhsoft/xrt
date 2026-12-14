@@ -63,6 +63,55 @@ bool __xrtTextValueFileWriteAll(
 
 
 
+#if defined(XRT_FEATURE_JSON_READ) || defined(XRT_FEATURE_XLON_READ)
+
+/* 共享解析器在发出容器开始事件前检查深度上限。只有 [0, Depth) 已初始化。
+ * 分开保存指针与标志，避免每层的对齐填充。只有 KEEP 丢弃的子树独立持有引用。 */
+typedef struct xtextdomstack {
+	size_t Depth;
+	xvalue* Values[XRT_VALUE_DEPTH_MAX];
+	bool Owned[XRT_VALUE_DEPTH_MAX];
+} xtextdomstack;
+
+static inline xvalue* __xrtTextDomParent(const xtextdomstack* pStack, size_t iDepth)
+{
+	return iDepth && iDepth == pStack->Depth ? pStack->Values[iDepth - 1u] : NULL;
+}
+
+static inline void __xrtTextDomPush(xtextdomstack* pStack, xvalue* pValue, bool bOwned)
+{
+	pStack->Values[pStack->Depth] = pValue;
+	pStack->Owned[pStack->Depth] = bOwned;
+	++pStack->Depth;
+}
+
+static inline bool __xrtTextDomPop(xtextdomstack* pStack, size_t iDepth)
+{
+	if ( !pStack->Depth || iDepth != pStack->Depth - 1u ) {
+		return false;
+	}
+	--pStack->Depth;
+	if ( pStack->Owned[iDepth] ) {
+		xrtValueRelease(pStack->Values[iDepth]);
+	}
+	return true;
+}
+
+/* 失败时保持从外到内释放独立子树、最后释放根的顺序。 */
+static inline void __xrtTextDomCleanup(const xtextdomstack* pStack, xvalue* pRoot)
+{
+	for ( size_t i = 0; i < pStack->Depth; ++i ) {
+		if ( pStack->Owned[i] ) {
+			xrtValueRelease(pStack->Values[i]);
+		}
+	}
+	xrtValueRelease(pRoot);
+}
+
+#endif
+
+
+
 #if defined(XRT_FEATURE_JSON_SCAN) || defined(XRT_FEATURE_XLON_SCAN)
 
 /* 文本值读取器支持严格 JSON，以及由 XLON 显式开启的类型标签。 */
