@@ -54,7 +54,10 @@ XRT_API bool xrtProcessPipeSpawn(const xprocessconfig* Config,size_t ChunkBytes,
 
 #### 返回值
 
-成功写出两个独立拥有的对象并返回 true。失败保留两个输出槽。
+| 返回 | 含义 | 输出状态 |
+|---|---|---|
+| `true` | 子进程启动成功 | 调用方分别拥有 `Process` 和 `Pipe` 指向的两个对象 |
+| `false` | 配置、分配、管道创建或进程启动失败 | 两个输出槽保持原值 |
 
 #### 错误
 
@@ -173,7 +176,10 @@ XRT_API bool xrtProcessPipeWake(xprocesspipe* Pipe);
 
 #### 返回值
 
-成功返回 true。
+| 返回 | 含义 | 说明 |
+|---|---|---|
+| `true` | 唤醒信号已提交或合并 | 多次调用可能只触发一次唤醒 |
+| `false` | 管道为空或平台唤醒失败 | 可用 `xrtGetError()` 读取错误 |
 
 #### 错误
 
@@ -201,7 +207,10 @@ XRT_API bool xrtProcessPipeCloseInput(xprocesspipe* Pipe);
 
 #### 返回值
 
-完成关闭后返回 true。
+| 返回 | 含义 | 说明 |
+|---|---|---|
+| `true` | 输入已关闭，包括重复关闭 | 仍可读取输出 |
+| `false` | 管道为空或平台关闭失败 | 可用 `xrtGetError()` 读取错误 |
 
 #### 错误
 

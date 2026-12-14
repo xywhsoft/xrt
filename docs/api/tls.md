@@ -10802,7 +10802,10 @@ bool xrtTlsPeerVerifyLimited(const xtlspeer* pPeer, const xx509store* pStore, co
 
 #### 返回值
 
-仅完整验证与附加策略均通过时返回 `true`。路径失败不调用附加策略，不发布半成品。
+| 返回 | 含义 | 说明 |
+|---|---|---|
+| `true` | 完整验证通过 | 若提供附加策略，该策略也已通过 |
+| `false` | 参数、资源、路径验证或附加策略失败 | 路径验证失败时不会调用附加策略 |
 
 #### 错误
 
@@ -13897,8 +13900,10 @@ bool xrtTlsClientCertificateQueuedV1(const xtlssession* pSession)
 
 #### 返回值
 
-非空本地 Certificate／proof 已交给会话队列时为 true。普通客户端、服务端
-和空链为 false；不代表传输完成或服务器已经接受身份。
+| 返回 | 含义 | 说明 |
+|---|---|---|
+| `true` | 非空的本地证书和证明已交给会话队列 | 传输完成和服务器接受身份都需要另外确认 |
+| `false` | 尚未入队或不适用 | 包括普通客户端、服务端、空链和空会话指针，查询不设置错误 |
 
 #### 错误
 
