@@ -82,8 +82,8 @@ static void testUdpFutureWaitQueued(xnetudp* pUdp, size_t iCount)
 
 
 
-/* 等待消费式接收 Future 数量到达目标。 */
-static void testUdpFutureWaitWaiters(xnetudp* pUdp, size_t iCount)
+/* Worker 先摘除等待节点，再取走数据包。两个计数归零才表示配对完成。 */
+static void testUdpFutureWaitConsumed(xnetudp* pUdp)
 {
 	double iDeadline = __xrtWaitAfter(INT64_C(5000));
 	xnetudpstats Stats;
@@ -91,11 +91,11 @@ static void testUdpFutureWaitWaiters(xnetudp* pUdp, size_t iCount)
 	for ( ;; ) {
 		testRequire(xrtNetUdpStats(pUdp, &Stats),
 			"UDP Future waiter stats failed");
-		if ( Stats.ReceiveWaiters == iCount ) {
+		if ( Stats.ReceiveWaiters == 0 && xrtNetUdpQueued(pUdp) == 0 ) {
 			return;
 		}
 		testRequire(!__xrtWaitExpired(iDeadline),
-			"UDP Future waiter count timed out");
+			"UDP abandoned Future left a waiter or queued packet");
 		xrtThreadYield();
 	}
 }
@@ -410,14 +410,13 @@ int main(void)
 
 	/* 调用方提前释放 Future 不释放内部操作；到包后结果会自动清理。 */
 	pReceive = xrtNetUdpReceiveAsync(pServer);
-	testRequire(pReceive != NULL,
-		"UDP abandoned receive Future create failed");
+	testRequire(pReceive != NULL && xrtNetUdpStats(pServer, &Stats) &&
+		Stats.ReceiveWaiters == 1 && Stats.ReceiveQueued == 0,
+		"UDP abandoned receive Future did not register its waiter");
 	xrtFutureDestroy(pReceive);
 	testRequire(xrtNetUdpSend(pClient, "abandoned", 9) == XNET_RESULT_OK,
 		"UDP abandoned receive send failed");
-	testUdpFutureWaitWaiters(pServer, 0);
-	testRequire(xrtNetUdpQueued(pServer) == 0,
-		"UDP abandoned Future left a consumed packet queued");
+	testUdpFutureWaitConsumed(pServer);
 
 	pReceive = xrtNetUdpReceiveAsync(pServer);
 	testRequire((pReceive != NULL) &&
