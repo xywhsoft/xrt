@@ -143239,10 +143239,13 @@ XRT_API bool xrtMemDebugReport(
 #if defined(XRT_FEATURE_MEMORY_STATS)
 
 #define XRT_MEM_STATS_STRIPE_COUNT 16u
+#ifndef XRT_MEM_STATS_STRIPED_CLASSES
+	#define XRT_MEM_STATS_STRIPED_CLASSES 0
+#endif
 
 
 
-/* 高频计数按线程哈希分散，避免所有线程争用同一缓存行。 */
+/* 高频计数按线程分槽，避免所有线程争用同一缓存行。 */
 typedef struct xrt_mem_stats_counter {
 	uint64 MallocCalls;
 	uint64 MallocBytes;
@@ -143268,6 +143271,10 @@ typedef struct xrt_mem_stats_counter {
 	uint64 BackingReallocCalls;
 	uint64 BackingReallocBytes;
 	uint64 BackingFreeCalls;
+	#if XRT_MEM_STATS_STRIPED_CLASSES
+		uint64 ClassCalls[XRT_MEM_STATS_CLASS_COUNT];
+		uint64 ClassBytes[XRT_MEM_STATS_CLASS_COUNT];
+	#endif
 } xrt_mem_stats_counter;
 
 
@@ -143280,14 +143287,16 @@ typedef struct xrt_mem_stats_stripe {
 
 
 
-/* 尺寸类计数较冷，按尺寸类分别加锁以控制静态体积。 */
+/* 默认共享尺寸类直方图以控制静态体积，按槽统计时复用已有槽锁。 */
 typedef struct xrt_mem_stats_state {
 	volatile int32 InitState;
 	volatile int32 Enabled;
 	xrt_mem_stats_stripe Stripes[XRT_MEM_STATS_STRIPE_COUNT];
-	xrt_spinlock ClassLocks[XRT_MEM_STATS_CLASS_COUNT];
-	uint64 ClassCalls[XRT_MEM_STATS_CLASS_COUNT];
-	uint64 ClassBytes[XRT_MEM_STATS_CLASS_COUNT];
+	#if !XRT_MEM_STATS_STRIPED_CLASSES
+		xrt_spinlock ClassLocks[XRT_MEM_STATS_CLASS_COUNT];
+		uint64 ClassCalls[XRT_MEM_STATS_CLASS_COUNT];
+		uint64 ClassBytes[XRT_MEM_STATS_CLASS_COUNT];
+	#endif
 } xrt_mem_stats_state;
 
 
@@ -143311,9 +143320,11 @@ static void __xrtMemStatsInit(void)
 	for ( uint32 i = 0; i < XRT_MEM_STATS_STRIPE_COUNT; i++ ) {
 		__xrtSpinInit(&__xrtMemStats.Stripes[i].Lock);
 	}
-	for ( uint32 i = 0; i < XRT_MEM_STATS_CLASS_COUNT; i++ ) {
-		__xrtSpinInit(&__xrtMemStats.ClassLocks[i]);
-	}
+	#if !XRT_MEM_STATS_STRIPED_CLASSES
+		for ( uint32 i = 0; i < XRT_MEM_STATS_CLASS_COUNT; i++ ) {
+			__xrtSpinInit(&__xrtMemStats.ClassLocks[i]);
+		}
+	#endif
 }
 
 
@@ -143455,6 +143466,16 @@ static void __xrtMemStatsAccumulate(xmemstats* pStats, const xrt_mem_stats_count
 	__xrtMemStatsAdd(&pStats->BackingReallocCalls, pCounter->BackingReallocCalls);
 	__xrtMemStatsAdd(&pStats->BackingReallocBytes, pCounter->BackingReallocBytes);
 	__xrtMemStatsAdd(&pStats->BackingFreeCalls, pCounter->BackingFreeCalls);
+	#if XRT_MEM_STATS_STRIPED_CLASSES
+		if ( pCounter->PooledAllocCalls != 0 ) {
+			for ( uint32 i = 0; i < XRT_MEM_STATS_CLASS_COUNT; i++ ) {
+				if ( pCounter->ClassCalls[i] != 0 ) {
+					__xrtMemStatsAdd(&pStats->ClassCalls[i], pCounter->ClassCalls[i]);
+					__xrtMemStatsAdd(&pStats->ClassBytes[i], pCounter->ClassBytes[i]);
+				}
+			}
+		}
+	#endif
 }
 
 
@@ -143529,10 +143550,15 @@ void __xrtMemStatsBlockAlloc(size_t iSize, uint16 iClass, bool bPooled)
 			__xrtMemStatsAdd(&pStripe->Counter.PooledAllocCalls, 1);
 			__xrtMemStatsAdd(&pStripe->Counter.PooledAllocBytes, (uint64)iSize);
 			if ( iClass < XRT_MEM_STATS_CLASS_COUNT ) {
-				__xrtSpinLock(&__xrtMemStats.ClassLocks[iClass]);
-				__xrtMemStatsAdd(&__xrtMemStats.ClassCalls[iClass], 1);
-				__xrtMemStatsAdd(&__xrtMemStats.ClassBytes[iClass], (uint64)iSize);
-				__xrtSpinUnlock(&__xrtMemStats.ClassLocks[iClass]);
+				#if XRT_MEM_STATS_STRIPED_CLASSES
+					__xrtMemStatsAdd(&pStripe->Counter.ClassCalls[iClass], 1);
+					__xrtMemStatsAdd(&pStripe->Counter.ClassBytes[iClass], (uint64)iSize);
+				#else
+					__xrtSpinLock(&__xrtMemStats.ClassLocks[iClass]);
+					__xrtMemStatsAdd(&__xrtMemStats.ClassCalls[iClass], 1);
+					__xrtMemStatsAdd(&__xrtMemStats.ClassBytes[iClass], (uint64)iSize);
+					__xrtSpinUnlock(&__xrtMemStats.ClassLocks[iClass]);
+				#endif
 			}
 		} else {
 			__xrtMemStatsAdd(&pStripe->Counter.DirectAllocCalls, 1);
@@ -143623,8 +143649,10 @@ XRT_API void xrtMemStatsReset(void)
 	for ( uint32 i = 0; i < XRT_MEM_STATS_STRIPE_COUNT; i++ ) {
 		memset(&__xrtMemStats.Stripes[i].Counter, 0, sizeof(xrt_mem_stats_counter));
 	}
-	memset(__xrtMemStats.ClassCalls, 0, sizeof(__xrtMemStats.ClassCalls));
-	memset(__xrtMemStats.ClassBytes, 0, sizeof(__xrtMemStats.ClassBytes));
+	#if !XRT_MEM_STATS_STRIPED_CLASSES
+		memset(__xrtMemStats.ClassCalls, 0, sizeof(__xrtMemStats.ClassCalls));
+		memset(__xrtMemStats.ClassBytes, 0, sizeof(__xrtMemStats.ClassBytes));
+	#endif
 	__xrtMemStatsUnlockAll();
 }
 
@@ -143648,10 +143676,12 @@ XRT_API void xrtMemStatsGet(xmemstats* pStats)
 	for ( uint32 i = 0; i < XRT_MEM_STATS_STRIPE_COUNT; i++ ) {
 		__xrtMemStatsAccumulate(pStats, &__xrtMemStats.Stripes[i].Counter);
 	}
-	for ( uint32 i = 0; i < XRT_MEM_STATS_CLASS_COUNT; i++ ) {
-		pStats->ClassCalls[i] = __xrtMemStats.ClassCalls[i];
-		pStats->ClassBytes[i] = __xrtMemStats.ClassBytes[i];
-	}
+	#if !XRT_MEM_STATS_STRIPED_CLASSES
+		for ( uint32 i = 0; i < XRT_MEM_STATS_CLASS_COUNT; i++ ) {
+			pStats->ClassCalls[i] = __xrtMemStats.ClassCalls[i];
+			pStats->ClassBytes[i] = __xrtMemStats.ClassBytes[i];
+		}
+	#endif
 	__xrtMemStatsUnlockAll();
 }
 

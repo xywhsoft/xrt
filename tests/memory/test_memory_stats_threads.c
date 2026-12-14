@@ -14,6 +14,8 @@
 static volatile LONG testMemColdEntered;
 #else
 static int testMemColdEntered;
+static pthread_mutex_t testMemColdLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t testMemColdReady = PTHREAD_COND_INITIALIZER;
 #endif
 static void testMemColdStart(void)
 {
@@ -21,8 +23,14 @@ static void testMemColdStart(void)
     (void)InterlockedIncrement(&testMemColdEntered);
     while(InterlockedCompareExchange(&testMemColdEntered,0,0)!=TEST_MEM_STATS_THREAD_COUNT)testThreadYield();
 #else
-    (void)__sync_fetch_and_add(&testMemColdEntered,1);
-    while(__sync_val_compare_and_swap(&testMemColdEntered,0,0)!=TEST_MEM_STATS_THREAD_COUNT)testThreadYield();
+    pthread_mutex_lock(&testMemColdLock);
+    if (++testMemColdEntered == TEST_MEM_STATS_THREAD_COUNT) {
+        pthread_cond_broadcast(&testMemColdReady);
+    }
+    while (testMemColdEntered != TEST_MEM_STATS_THREAD_COUNT) {
+        pthread_cond_wait(&testMemColdReady, &testMemColdLock);
+    }
+    pthread_mutex_unlock(&testMemColdLock);
 #endif
 }
 
@@ -52,6 +60,21 @@ static int testMemStatsThreadRun(ptr pData)
 	#if defined(XRT_SINGLE_HEADER) && !defined(__TINYC__)
 		*(uint32*)pData = __xrtMemStatsSlot;
 	#endif
+	return 0;
+}
+
+
+
+/* 同一线程在不同尺寸档之间迁移，线程退出后复用统计槽。 */
+static int testMemStatsPhases(ptr pData)
+{
+	(void)pData;
+	for ( unsigned i = 0; i < 128; ++i ) {
+		size_t size = (i < 32) ? 64u : (i < 64) ? 1024u : (i - 63u) * 16u;
+		ptr p = xrtMalloc(size);
+		if ( p == NULL ) return 1;
+		xrtFree(p);
+	}
 	return 0;
 }
 
@@ -108,6 +131,37 @@ int main(void)
 	for ( int i = 0; i < TEST_MEM_STATS_THREAD_COUNT; ++i ) {
 		testRequire(arrThread[i].Result == 0, "toggle worker failed");
 	}
+	xrtMemStatsEnable(true);
+	xrtMemStatsReset();
+	for ( unsigned i = 0; i < 32; ++i ) {
+		testthread worker = {0};
+		worker.Proc = testMemStatsPhases;
+		testThreadsStart(&worker, 1);
+		testThreadsJoin(&worker, 1);
+		testRequire(worker.Result == 0, "stats phase worker failed");
+	}
+	xrtMemStatsGet(&tStats);
+	for ( unsigned i = 0; i < XRT_MEM_STATS_CLASS_COUNT; ++i ) {
+		uint64 calls = (i == 3 || i == 63) ? 32u * 33u : 32u;
+		testRequire(tStats.ClassCalls[i] == calls && tStats.ClassBytes[i] == calls * (i + 1) * 16,
+			"stats phase changed per-class totals");
+	}
+	#if defined(XRT_SINGLE_HEADER) && XRT_MEM_STATS_STRIPED_CLASSES
+		/* 写入者已退出，在两个槽中构造跨槽相加恰好溢出的情况。 */
+		xrtMemStatsReset();
+		for ( unsigned i = 0; i < 2; ++i ) {
+			xrt_mem_stats_counter* p = &__xrtMemStats.Stripes[i].Counter;
+			p->PooledAllocCalls = p->ClassCalls[0] = i ? 1 : UINT64_MAX;
+			p->PooledAllocBytes = p->ClassBytes[0] = i ? 16 : UINT64_MAX - 1;
+		}
+		xrtMemStatsGet(&tStats);
+		testRequire(tStats.ClassCalls[0] == UINT64_MAX && tStats.ClassBytes[0] == UINT64_MAX &&
+			tStats.PooledAllocCalls == UINT64_MAX && tStats.PooledAllocBytes == UINT64_MAX,
+			"striped class totals wrapped");
+		xrtMemStatsReset();
+		xrtMemStatsGet(&tStats);
+		testRequire(!tStats.ClassCalls[0] && !tStats.ClassBytes[0], "reset left saturated classes");
+	#endif
 	xrtMemStatsEnable(false);
 	printf("[PASS] memory_stats_threads\n");
 	return 0;
