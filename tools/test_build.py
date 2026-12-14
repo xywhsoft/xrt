@@ -802,6 +802,27 @@ class CompilerFlagsTest(unittest.TestCase):
 			self.assertNotIn("-D_WIN32_WINNT=0x0601",
 				xrt_build._compile_options("gcc", arch, [], [], platform))
 
+	@unittest.skipUnless(sys.platform.startswith("linux") and shutil.which("gcc"),
+		"Linux GCC unavailable")
+	def test_linux_single_implementation_include_order(self) -> None:
+		stdio = "#include <stdio.h>\n"
+		impl = '#define XRT_IMPLEMENTATION\n#include "single/xrt.h"\n'
+		full = "#define XRT_MODULE_JSON\n"
+		only_io = "#define XRT_MODULE_JSON_READ\n#define XRT_MODULE_JSON_WRITE\n"
+		decl = ('#include "single/xrt_decl.h"\n'
+			'#ifdef _GNU_SOURCE\n#error declaration header changed feature selection\n#endif\n')
+		for mode, source, flags in (
+			("implementation first", full + impl + stdio, []),
+			("system first", stdio + full + impl, ["-D_GNU_SOURCE", "-D_FILE_OFFSET_BITS=64"]),
+			("memory only", stdio + only_io + impl, []),
+			("declarations", stdio + decl, []),
+		):
+			with self.subTest(mode=mode):
+				result = subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror",
+					"-pthread", *flags, "-x", "c", "-fsyntax-only", "-"], input=source,
+					text=True, cwd=xrt_build.ROOT, capture_output=True)
+				self.assertEqual(result.returncode, 0, result.stderr)
+
 	@unittest.skipUnless(shutil.which("i686-w64-mingw32-gcc"), "MinGW i686 unavailable")
 	def test_i686_single_implementation_target(self) -> None:
 		source = '#define XRT_IMPLEMENTATION\n#include "single/xrt.h"\n'

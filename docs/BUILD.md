@@ -19,6 +19,25 @@ XRT 使用模块清单驱动测试、裁剪、单头生成和库产物，避免�
 
 ## 局部验证
 
+### Linux 单头实现的包含顺序
+
+建议把实现放在独立的 C 翻译单元中，先选择模块，再包含实现头。所有系统头（包括间接包含的头）放在其后，确保 libc 首次读取特性宏时能看到完整的目标设置。
+
+```c
+#define XRT_MODULE_JSON
+#define XRT_IMPLEMENTATION
+#include "single/xrt.h"
+```
+
+如果预编译头或其他依赖已经包含了 `<stdio.h>` 等系统头，在编译实现文件时传入
+`-D_GNU_SOURCE -D_FILE_OFFSET_BITS=64`，并让相关翻译单元使用一致的文件偏移类型。
+完整的 `XRT_MODULE_JSON` 会引入文件相关依赖。在严格 C11 的 glibc 构建中，只设置
+`_POSIX_C_SOURCE=200809L` 可能仍缺少所需声明。仅需内存读写时可以同时选择
+`XRT_MODULE_JSON_READ` 和 `XRT_MODULE_JSON_WRITE`。其他翻译单元可包含
+`single/xrt_decl.h` 获取声明，声明头不会为应用设置 `_GNU_SOURCE`。
+
+### Windows 目标版本
+
 Windows 实现依赖 SRWLock 和 FLS。使用 Windows SDK 或 MinGW 时，请在所有系统头之前
 设置 `_WIN32_WINNT` 至少为 `0x0600`。建议在编译命令中传入 `-D_WIN32_WINNT=0x0601`
 或项目需要的更高版本。这个要求针对核心同步声明，具体模块的系统要求可能更高。
