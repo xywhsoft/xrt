@@ -98,6 +98,20 @@ static xtlsverifydecision exampleAcceptAll(
 	return XTLS_VERIFY_ACCEPT;
 }
 
+/* 投递成功后，任务仍借用栈上的参数。必须等到它交回结果，再根据
+ * 结果决定底层引用归谁，不能因本地等待超时而提前释放。 */
+static bool examplePostAndWait(xnetworker* pWorker, xnetpost* pPost,
+	xnettaskproc pProc, ptr pTask, const xatomic32* pDone)
+{
+	if ( !xrtNetPost(pWorker, pPost, pProc, pTask) ) {
+		return false;
+	}
+	while ( xrtAtomic32Load(pDone, XMEMORY_ACQUIRE) == 0u ) {
+		xrtThreadYield();
+	}
+	return true;
+}
+
 static bool exampleSpinUntil(const xatomic32* pFlag)
 {
 	double iDeadline = exampleTimerLimit(EXAMPLE_DEADLINE_MS);
@@ -366,6 +380,7 @@ int main(void)
 	xtlslistener* pListener = NULL;
 	xnetstream* pTcpA = NULL;
 	xnetstream* pTcpB = NULL;
+	xnetworker* pWorkerB;
 	xtlssession* pSessionB = NULL;
 	xtlsstream* pClientA = NULL;
 	xtlsstream* pClientB = NULL;
@@ -450,14 +465,14 @@ int main(void)
 	TaskA.pStream = &StreamConfig;
 	TaskA.pEvents = &g_ClientEvents;
 	TaskA.pData = &ClientA;
-	if ( !xrtNetPostInit(&Post) || !xrtNetPost(
+	if ( !xrtNetPostInit(&Post) || !examplePostAndWait(
 		xrtNetStreamWorker(pTcpA), &Post, exampleUpgradeTask,
-		&TaskA) || !exampleSpinUntil(&TaskA.Done) ||
-		!TaskA.bOk ) {
+		&TaskA, &TaskA.Done) || !TaskA.bOk ) {
 		iResult = 3;
 		goto Cleanup;
 	}
 	pClientA = TaskA.pTls;
+	pTcpA = NULL;  /* 接管成功，底层连接由 TLS 流持有。 */
 
 	/* 形态二（Attach）：显式会话 + 裸 TCP → Worker 上 Attach 组合。 */
 	pSessionB = xrtTlsClientCreate(&ClientConfig, NULL);
@@ -470,18 +485,19 @@ int main(void)
 	}
 	memset(&TaskB, 0, sizeof(TaskB));
 	TaskB.pTcp = pTcpB;
+	pWorkerB = xrtNetStreamWorker(pTcpB);
 	TaskB.pSession = pSessionB;
 	TaskB.pStream = &StreamConfig;
 	TaskB.pEvents = &g_ClientEvents;
 	TaskB.pData = &ClientB;
-	if ( !xrtNetPostInit(&Post) || !xrtNetPost(
-		xrtNetStreamWorker(pTcpB), &Post, exampleUpgradeTask,
-		&TaskB) || !exampleSpinUntil(&TaskB.Done) ||
-		!TaskB.bOk ) {
+	if ( !examplePostAndWait(
+		pWorkerB, &Post, exampleUpgradeTask,
+		&TaskB, &TaskB.Done) || !TaskB.bOk ) {
 		iResult = 4;
 		goto Cleanup;
 	}
 	pClientB = TaskB.pTls;
+	pTcpB = NULL;  /* 接管成功，底层连接由 TLS 流持有。 */
 	/* Attach 成功即接管调用方的 Session 引用；这里不能再 Destroy。 */
 	pSessionB = NULL;
 
@@ -591,9 +607,8 @@ int main(void)
 
 		memset(&Send, 0, sizeof(Send));
 		Send.pStream = pClientB;
-		if ( !xrtNetPost(xrtNetStreamWorker(pTcpB), &Post,
-				exampleHttpSendTask, &Send) ||
-			!exampleSpinUntil(&Send.Done) || !Send.bOk ) {
+		if ( !examplePostAndWait(pWorkerB, &Post, exampleHttpSendTask,
+			&Send, &Send.Done) || !Send.bOk ) {
 			iResult = 9;
 			goto Cleanup;
 		}
