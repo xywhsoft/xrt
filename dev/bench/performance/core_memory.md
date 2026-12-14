@@ -13,3 +13,19 @@
 
 这两个基准使用当前单头接口。旧版 MEMORY_POOL_BENCH_20260316.md 中同名程序的参数与口径只适用于历史提交。
 可用 `size` 分别检查 heap_pairs、container_churn 的 text、data 和 bss，比较时固定工具链和链接选项。
+
+## 堆驻留诊断
+
+在仓库根目录单独编译运行。Linux 链接时增加 `-pthread -lm`，文件名按平台调整。
+
+```sh
+gcc -std=c11 -Wall -Wextra -Werror -O2 dev/bench/bench_heap_residency.c -o out/residency.exe
+out/residency.exe
+out/residency.exe classes
+```
+
+默认分配 65,536 个 64 B 块。classes 对每档分配 32 块。每次独立进程包含两轮峰值和全释放，
+最后等待原生线程彻底退出。各静止点校验活动、线程缓存和中央链槽数之和等于全部槽数。
+span_bytes 为仍在堆中的整页请求字节，含页头和对齐余量。idle 和 exit 的页均无活动对象，
+部分空闲槽仍可能被线程缓存引用。backing_bytes 是累计请求量，不代表 RSS。
+本探针不加入库，不支持与其他分配线程并行读取。
