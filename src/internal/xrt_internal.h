@@ -430,7 +430,10 @@ static inline void __xrtSpinUnlock(xrt_spinlock* pLock)
 /* 原子读取 32 位引用计数。 */
 static inline int32 __xrtAtomicRefLoad(const volatile int32* pValue)
 {
-	#if defined(_MSC_VER)
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		/* 保留顺序一致性，无需通过 CAS 写回相同值。 */
+		return __atomic_load_n(pValue, __ATOMIC_SEQ_CST);
+	#elif defined(_MSC_VER)
 		return (int32)_InterlockedCompareExchange((volatile long*)pValue, 0, 0);
 	#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
 		return (int32)InterlockedCompareExchange((volatile LONG*)pValue, 0, 0);

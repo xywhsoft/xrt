@@ -298,10 +298,9 @@ static int32 __xrtRefRetainUnfenced(volatile int32* pCount)
 				return -1;
 			}
 			iNext = iOld + 1;
-			if ( __xrtAtomicRefCompareExchange(pCount, iNext, iOld) == iOld ) {
-				return iNext;
-			}
-			iOld = __xrtAtomicRefLoad(pCount);
+			int32 iActual = __xrtAtomicRefCompareExchange(pCount, iNext, iOld);
+			if ( iActual == iOld ) return iNext;
+			iOld = iActual;
 		}
 	#endif
 }
@@ -335,10 +334,9 @@ static int32 __xrtRefReleaseUnfenced(volatile int32* pCount)
 				return -1;
 			}
 			iNext = iOld - 1;
-			if ( __xrtAtomicRefCompareExchange(pCount, iNext, iOld) == iOld ) {
-				return iNext;
-			}
-			iOld = __xrtAtomicRefLoad(pCount);
+			int32 iActual = __xrtAtomicRefCompareExchange(pCount, iNext, iOld);
+			if ( iActual == iOld ) return iNext;
+			iOld = iActual;
 		}
 	#endif
 }
