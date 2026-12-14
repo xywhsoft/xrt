@@ -3,7 +3,7 @@
 此文件由 `tools/generate_example_index.py` 从 `config/modules.json` 生成，
 不要手工维护第二份示例清单。构建器会按所属模块的真实依赖闭包编译并运行示例。
 
-当前共登记 `427` 个可运行示例。
+当前共登记 `428` 个可运行示例。
 
 ## asn1 (5)
 
@@ -167,11 +167,12 @@
 - [crypto/x25519](../examples/crypto/x25519/main.c) - `crypto_x25519_keypair`
 - [crypto/x448](../examples/crypto/x448/main.c) - `crypto_x448_keypair`
 
-## data (8)
+## data (9)
 
 - [data/buffer_base64](../examples/data/buffer_base64/main.c) - `buffer_base64`
 - [data/buffer_hex](../examples/data/buffer_hex/main.c) - `buffer_hex`
 - [data/json](../examples/data/json/main.c) - `json`
+- [data/json_scan](../examples/data/json_scan/main.c) - `json_scan`
 - [data/json_tour](../examples/data/json_tour/main.c) - `json`
 - [data/jsonl](../examples/data/jsonl/main.c) - `jsonl`
 - [data/xlon](../examples/data/xlon/main.c) - `xlon`

@@ -14005,7 +14005,9 @@
 			"single_tests": [
 				"tests/single/test_single_json_scan.c"
 			],
-			"examples": [],
+			"examples": [
+				"examples/data/json_scan/main.c"
+			],
 			"benchmarks": [
 				"dev/bench/json/bench_json_scan.c"
 			],
