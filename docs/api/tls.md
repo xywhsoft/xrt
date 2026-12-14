@@ -9569,6 +9569,37 @@ bool xrtTlsClientPsks(xbytesview Data, xtlspskcursor* pCursor)
 ```
 
 
+### `xrtTlsClientResumeCapacity`
+
+```c
+size_t xrtTlsClientResumeCapacity(const xtlssession* pSession)
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `pSession` | 输入 | 非空 | 按会话同步约定借用已创建的客户端 |
+
+#### 返回值
+
+返回创建时确定的票据队列容量。V1 认证会话和未选择恢复的 V2 会话返回零。
+正数不保证能收到票据。查询无需分配、复制或消费队列，当前数量由
+`xrtTlsClientResumeCount` 提供。
+
+#### 错误
+
+有效输入保留原有线程错误。空指针或错误角色会设置错误并返回零。
+
+#### 范例
+
+在[恢复流程示例](../../examples/tls/resume_tour/main.c)中可分别查询容量和待取数量。
+
+```c
+size_t capacity = xrtTlsClientResumeCapacity(pClient);
+size_t pending = xrtTlsClientResumeCount(pClient);
+```
+
 ### `xrtTlsClientResumeCount`
 
 返回等待调用方接管的恢复对象数量。
@@ -9581,30 +9612,30 @@ size_t xrtTlsClientResumeCount(const xtlssession* pSession)
 
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
-| `pSession` | 输入/输出 | 非空 | TLS 会话 |
+| `pSession` | 输入 | 非空 | 借用的客户端会话 |
 
 #### 返回值
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
-| `>= 0` | 数量或字节数 | — |
+| `>= 0` | 当前可接管的票据数量 | 无效输入返回零 |
 
 #### 错误
 
-- 无 — 纯查询，不设置错误
+空指针设置 `XERR_ARGUMENT`，非客户端会话设置 `XERR_STATE`。
 
 #### 范例
 
 [resume_tour](../../examples/tls/resume_tour/main.c) · context
 
 ```c
-		(xrtTlsClientResumeCount(pClient) == 0u); i++ ) {
+size_t pending = xrtTlsClientResumeCount(pClient);
 ```
 
 
 ### `xrtTlsClientResumeDropped`
 
-返回因队列关闭、容量淘汰或可选缓存 OOM 而未保留的有效票据总数。
+统计因关闭保留、身份策略、容量淘汰或可选缓存分配失败而丢弃的有效票据。
 
 ```c
 uint64 xrtTlsClientResumeDropped(const xtlssession* pSession)
@@ -9614,25 +9645,24 @@ uint64 xrtTlsClientResumeDropped(const xtlssession* pSession)
 
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
-| `pSession` | 输入/输出 | 非空 | TLS 会话 |
+| `pSession` | 输入 | 非空 | 借用的客户端会话 |
 
 #### 返回值
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
-| 数值 | 当前取值 | — |
+| 数值 | 当前会话未保留的有效票据总数 | 无效输入返回零 |
 
 #### 错误
 
-- `XERR_ARGUMENT` — 指针为空或参数非法
+空指针设置 `XERR_ARGUMENT`，非客户端会话设置 `XERR_STATE`。
 
 #### 范例
 
 [resume_tour](../../examples/tls/resume_tour/main.c) · context
 
 ```c
-			(xrtTlsClientResumeDropped(pClient2) !=
-				xrtTlsClientResumeDropped(pClient2)) ) {
+uint64 dropped = xrtTlsClientResumeDropped(pClient2);
 ```
 
 
@@ -13790,7 +13820,100 @@ Listener 都明确拒绝两种查找配置；同时提供两种回调则是参�
 
 带 `XTLS_VERIFY_RESUME_PEER_V1` 的不可变验证器在恢复时重新验证票据共享的
 实际证书链。缺链凭据按可选／required 分别完整握手／checked 拒绝；允许显式
-复制补链但不将导入当作认证。参见 [恢复凭据与当前策略](../design/tls-resume-peer.md)。
+为普通票据复制补链。绑定本地身份的票据只能沿用原有对端证书链。
+参见[恢复凭据与当前策略](../design/tls-resume-peer.md)。
+
+### `xrtTlsResumeWithPeerCertificatesV1`
+
+```c
+xtlsresume* xrtTlsResumeWithPeerCertificatesV1(const xtlsresume* pResume, const xbytesview* pCertificates, size_t iCount, const xtlsverifylimits* pLimits)
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `pResume` | 输入 | 非空 | 未绑定本地身份的原始票据 |
+| `pCertificates` | 输入 | 非空 | 按叶证书在前的顺序借用 DER 视图 |
+| `iCount` | 输入 | 大于零 | 证书数量 |
+| `pLimits` | 输入 | 非空 | 数量和字节上限分别由 `MaxPeerCertificates` 和 `MaxPeerBytes` 指定，零表示不限制 |
+
+#### 返回值
+
+成功时返回拥有新证书链副本的不可变票据，调用方用 `xrtTlsResumeRelease` 释放。
+原票据和输入均保持不变。导入本身不建立信任。
+
+#### 错误
+
+身份绑定的票据会被拒绝。无效参数、超过限制、解析或分配失败均返回 NULL 并设置错误。
+
+#### 范例
+
+[普通票据创建示例](../../examples/tls/client_resume/main.c)中的票据可以配合应用持有的原始证书链使用。
+
+```c
+xtlsresume* copy = xrtTlsResumeWithPeerCertificatesV1(pResume, chain, count, &limits);
+if (copy) xrtTlsResumeRelease(copy);
+```
+
+### `xrtTlsResumePeerCertificateCountV1`
+
+```c
+size_t xrtTlsResumePeerCertificateCountV1(const xtlsresume* pResume)
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `pResume` | 输入 | 非空 | 借用的恢复票据 |
+
+#### 返回值
+
+返回票据持有的对端证书数量。有效票据没有证书链时返回零。
+
+#### 错误
+
+传入 NULL 时返回零并设置参数错误。
+
+#### 范例
+
+在[恢复流程示例](../../examples/tls/resume_tour/main.c)中取出客户端票据后可查询证书数量。
+
+```c
+size_t count = xrtTlsResumePeerCertificateCountV1(pResume);
+```
+
+### `xrtTlsResumePeerCertificateV1`
+
+```c
+const xx509cert* xrtTlsResumePeerCertificateV1(const xtlsresume* pResume, size_t iIndex)
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `pResume` | 输入 | 非空 | 借用的恢复票据 |
+| `iIndex` | 输入 | 小于证书数量 | 索引从零开始 |
+
+#### 返回值
+
+返回票据持有的只读证书指针。访问期间保持票据引用存活。证书来自原始握手或显式导入，
+读取证书不表示当前会话已经验证对端。
+
+#### 错误
+
+空票据、缺少证书链或索引越界时设置错误并返回 NULL。
+
+#### 范例
+
+从[恢复流程示例](../../examples/tls/resume_tour/main.c)取出的票据中借用叶证书。
+
+```c
+const xx509cert* leaf = xrtTlsResumePeerCertificateCountV1(pResume)
+    ? xrtTlsResumePeerCertificateV1(pResume, 0) : NULL;
+```
 
 ## 客户端证书认证
 
@@ -13925,6 +14048,9 @@ xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession, const xt
 
 #### 范例
 
+[可运行的 V2 客户端示例](../../examples/tls/client_auth/main.c) 演示如何开启握手后认证。
+若只需要身份绑定的会话恢复，可以这样创建会话。
+
 ```c
 client_config.Resume = ticket; /* 首次为 NULL，后续使用上述取出的票据 */
 xtlssession* session = xrtTlsClientCreateAuthV2(&client_config, &auth,
@@ -14058,12 +14184,3 @@ fixture-pinned TLS handshake. Tests separately hold actual close callbacks,
 TLS/TCP aliases and each predicate mutex, exercise concurrent waiters and timeout,
 certificate rejection, owned event handoff, exact context drops and allocation-
 free ambient-preserving poll. These local tests are not production/72h acceptance.
-
-
-`xrtTlsClientResumeCapacity` reads the actual immutable native client queue
-capacity, independently of `xrtTlsClientResumeCount`. Zero reflects disabled
-capture, including ClientAuth construction policy. It allocates/copies/consumes
-nothing, preserves ambient error for valid clients, and follows existing
-Count/Take checked role/null errors. Capacity is not a handshake/version/trust
-claim and does not promise ticket arrival. Borrow a live Session under its
-normal synchronization.
