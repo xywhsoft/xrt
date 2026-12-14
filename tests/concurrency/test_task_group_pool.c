@@ -208,13 +208,13 @@ static void testTaskGroupPoolStartBlocked(
 		pContext,
 		TEST_GROUP_POOL_ENTERED,
 		false,
-		UINT64_C(2000000)
+		INT64_C(2000)
 	), "task group pool submit thread did not enter");
 	testRequire(!testTaskGroupPoolWaitState(
 		pContext,
 		TEST_GROUP_POOL_DONE,
 		false,
-		UINT64_C(50000)
+		INT64_C(50)
 	), "task group pool capacity wait returned early");
 }
 
@@ -299,7 +299,7 @@ static void testTaskGroupPoolBackpressure(void)
 		&tContext,
 		0,
 		true,
-		UINT64_C(2000000)
+		INT64_C(2000)
 	), "task group pool blocking task failed");
 	pQueued = xrtTaskSubmit(
 		tContext.Pool,
@@ -340,7 +340,7 @@ static void testTaskGroupPoolBackpressure(void)
 		&tContext,
 		TEST_GROUP_POOL_DONE,
 		false,
-		UINT64_C(2000000)
+		INT64_C(2000)
 	), "group caller cancel did not wake submitter");
 	testThreadsJoin(&tThread, 1);
 	testRequire((tContext.Submitted == NULL) &&
@@ -357,7 +357,7 @@ static void testTaskGroupPoolBackpressure(void)
 		&tContext,
 		TEST_GROUP_POOL_DONE,
 		false,
-		UINT64_C(2000000)
+		INT64_C(2000)
 	), "group cancellation did not wake capacity wait");
 	testThreadsJoin(&tThread, 1);
 	testRequire((tContext.Submitted == NULL) &&
