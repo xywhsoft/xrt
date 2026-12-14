@@ -15,8 +15,10 @@ static xnetportbackend fileBackend(void)
 {
 #if defined(_WIN32)
     return XNET_PORT_IOCP;
-#else
+#elif defined(__linux__) && !defined(__ANDROID__)
     return XNET_PORT_URING;
+#else
+    return XNET_PORT_AUTO;
 #endif
 }
 static xnetfile* fileOpen(xnetengine* engine, const char* path)
@@ -120,11 +122,11 @@ static void fileBasic(void)
     fileStop(engine);
     assert(remove(path)==0); xrtClearError();
 }
-static void fileUnsupported(void)
+static void fileUnsupported(xnetportbackend backend)
 {
     const char* path="owned-file-unsupported.bin";
     FILE* seed=fopen(path,"wb"); assert(seed); assert(fwrite("keep",1,4,seed)==4&&fclose(seed)==0);
-    xnetengine* engine=fileEngine(XNET_PORT_SELECT);
+    xnetengine* engine=fileEngine(backend);
     assert(!fileOpen(engine,path)&&xrtErrorKind(xrtGetError())==XERR_UNSUPPORTED); xrtClearError();
     fileStop(engine);
     seed=fopen(path,"rb"); char value[5]={0}; assert(seed&&fread(value,1,5,seed)==4&&fclose(seed)==0&&!strcmp(value,"keep"));
@@ -340,11 +342,18 @@ static void fileOom(unsigned kind,unsigned budget)
 #endif
 int main(void)
 {
+    /* Only IOCP and io_uring implement native file requests. */
+    if (fileBackend()==XNET_PORT_AUTO) {
+        fileUnsupported(XNET_PORT_AUTO);
+        fileUnsupported(XNET_PORT_SELECT);
+        puts("[PASS] owned file Future capability boundary");
+        return 0;
+    }
 #if defined(XRT_FEATURE_MEMORY_DEBUG)
     fileBackendOom();
     assert(xrtMemDebugEnable(true));
 #endif
-    fileBasic(); fileUnsupported(); fileCancellation(); fileReferenceInput(); fileRaces(); fileUnreachablePreparation();
+    fileBasic(); fileUnsupported(XNET_PORT_SELECT); fileCancellation(); fileReferenceInput(); fileRaces(); fileUnreachablePreparation();
 #if defined(XRT_FEATURE_MEMORY_DEBUG)
     assert(xrtMemDebugReset());
     for (unsigned kind=0;kind<4;++kind) for (unsigned budget=0;budget<32;++budget) fileOom(kind,budget);

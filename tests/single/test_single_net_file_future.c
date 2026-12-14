@@ -3,7 +3,7 @@
 #define XRT_MODULE_MEMORY_DEBUG
 #if defined(_WIN32)
 #define XRT_MODULE_NET_PORT_IOCP
-#else
+#elif defined(__linux__) && !defined(__ANDROID__)
 #define XRT_MODULE_NET_PORT_URING
 #endif
 #define XRT_IMPLEMENTATION
