@@ -826,7 +826,7 @@ static bool __xrtTemplateWriteText(
 		case XVALUE_LONG_CURRENCY:
 		{
 			char NumberText[XRT_INT128_TEXT_CAPACITY];
-			size_t Size;
+			size_t Size = 0;
 			bool bWritten;
 			if ( pValue->Type == XVALUE_INT128 ) {
 				xint128 Value;
