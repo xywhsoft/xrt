@@ -2175,6 +2175,7 @@ static void __xrtWsStreamProtocolFail(
 static void __xrtWsStreamRead(xwsstream* pConnection)
 {
 	uint8 Scratch[__XRT_WS_MASK_CHUNK];
+	bool bPaused = false;
 
 	if ( pConnection->Reading ||
 		pConnection->ProtocolFailed ||
@@ -2192,16 +2193,13 @@ static void __xrtWsStreamRead(xwsstream* pConnection)
 		return;
 	}
 	pConnection->Reading = true;
-	while ( (xrtWsStreamState(pConnection) !=
-		 XWS_STREAM_CLOSED) &&
-		!xrtAtomic32Load(
-			&pConnection->ReadPaused,
-			XMEMORY_ACQUIRE
-		) ) {
+	while ( xrtWsStreamState(pConnection) != XWS_STREAM_CLOSED ) {
 		const xnetbuf* pBuffer;
 		xnetspan Span;
 		size_t iChunk;
 
+		bPaused = xrtAtomic32Load(&pConnection->ReadPaused, XMEMORY_ACQUIRE) != 0;
+		if ( bPaused ) break;
 		if ( !pConnection->FrameActive ) {
 			int iBegin = __xrtWsStreamFrameBegin(pConnection);
 
@@ -2234,12 +2232,8 @@ static void __xrtWsStreamRead(xwsstream* pConnection)
 				}
 				break;
 			}
-			if ( xrtAtomic32Load(
-				&pConnection->ReadPaused,
-				XMEMORY_ACQUIRE
-			) ) {
-				break;
-			}
+			/* MessageBegin can pause or close the stream. */
+			continue;
 		}
 		if ( pConnection->FrameRemaining == 0 ) {
 			if ( !__xrtWsStreamFrameEnd(pConnection) ) {
@@ -2316,7 +2310,9 @@ static void __xrtWsStreamRead(xwsstream* pConnection)
 		pConnection->FrameOffset += iChunk;
 	}
 	pConnection->Reading = false;
-	__xrtWsStreamInputFinish(pConnection);
+	/* Resume can clear ReadPaused on another thread after we observed it.
+	 * Only the next drive can finish the interrupted frame before EOF. */
+	if ( !bPaused ) __xrtWsStreamInputFinish(pConnection);
 	xrtWsStreamDestroy(pConnection);
 }
 
@@ -2937,9 +2933,11 @@ static void __xrtWsStreamTlsClose(
 	 * finishes parsing. Errors and explicit abort always terminate promptly. */
 	if ( (Result == XNET_RESULT_OK) && (pError == NULL) &&
 		(xrtWsStreamState(pConnection) == XWS_STREAM_OPEN) &&
-		(pConnection->Reading || xrtWsStreamPaused(pConnection)) ) {
+		!pConnection->TransportClosing && !pConnection->ProtocolFailed ) {
 		pConnection->InputEnded = true;
 		pConnection->NativeCloseDeferred = true;
+		/* Resume may already be posted but not yet applied on this Worker. */
+		__xrtWsStreamRead(pConnection);
 		return;
 	}
 	__xrtWsStreamTransportClose(

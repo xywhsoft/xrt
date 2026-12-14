@@ -6,8 +6,10 @@ typedef struct wsEof {
     xnetengine* Engine;xnetlistener* Listener;xnetstream* Raw;xwsstream* WS;
     xatomic32 Begun,Bytes,Ended,Closed,Ready;bool Mask;
 } wsEof;
+/* Resume as soon as callbacks publish their progress, including before the
+ * Worker has returned from the paused reader. */
 static void wsEofAwait(xatomic32* A,uint32 Value)
-{double End=xrtTimer()+5;while(xrtAtomic32Load(A,XMEMORY_ACQUIRE)<Value){testRequire(xrtTimer()<End,"buffered EOF callback missing");xrtSleep(1);}}
+{double End=xrtTimer()+5;while(xrtAtomic32Load(A,XMEMORY_ACQUIRE)<Value){testRequire(xrtTimer()<End,"buffered EOF callback missing");xrtThreadYield();}}
 static void wsEofBegin(xwsstream* S,const xwsmessageinfo* M,ptr Data)
 {wsEof* T=Data;testRequire(M->Opcode==XWS_OPCODE_TEXT,"EOF Text opcode");xrtWsStreamPause(S);xrtAtomic32FetchAdd(&T->Begun,1,XMEMORY_RELEASE);}
 static void wsEofData(xwsstream* S,xbytesview B,ptr Data)
