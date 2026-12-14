@@ -6997,6 +6997,40 @@ if ( (pEngine == NULL) ||
 ```
 
 
+### `xrtNetEngineSetTcpSocketBuffersV1`
+
+为之后发起的 TCP 连接和创建的监听器设置内核收发缓冲区默认值。
+已有连接不受影响。已有监听器后续接受的连接仍采用该监听器创建时的设置。
+
+```c
+bool xrtNetEngineSetTcpSocketBuffersV1(
+	xnetengine* pEngine, uint32 iSendBytes, uint32 iReceiveBytes
+);
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+|---|---|---|---|
+| `pEngine` | 输入 | 非空 | 有效的 Engine |
+| `iSendBytes` | 输入 | 0 到 `INT_MAX` | 发送缓冲区字节数，0 沿用系统默认值 |
+| `iReceiveBytes` | 输入 | 0 到 `INT_MAX` | 接收缓冲区字节数，0 沿用系统默认值 |
+
+#### 返回值
+
+| 返回 | 含义 | 失败时状态 |
+|---|---|---|
+| `true` | 两个默认值已一起更新，实际缓冲区大小由系统决定 | — |
+| `false` | 参数非法 | 保留原设置 |
+
+#### 错误
+
+Engine 为空或任一字节数超过 `INT_MAX` 时设置 `XERR_ARGUMENT` 和 `XNET_ERROR_STREAM_CONFIG`。
+
+#### 范例
+
+[TCP 服务端和客户端](../../examples/network/tcp_server_sync/main.c) 在创建监听器和连接之前显式选择系统默认值。
+
 ### `xrtNetEngineStart`
 
 建立全部 Worker、端口和线程；已经运行时幂等成功。部分启动失败会完整回滚到 `STOPPED`，允许重试。

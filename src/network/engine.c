@@ -1836,7 +1836,7 @@ static void __xrtNetEngineDropExitContext(xnetengine* pEngine)
 	if (pPolicy) pPolicy->Drop(pData, NULL);
 }
 
-/* 建立全部 Worker、端口和线程。 */
+/* 成对更新后续 TCP 连接和监听器的内核收发缓冲区默认值。 */
 XRT_API bool xrtNetEngineSetTcpSocketBuffersV1(
 	xnetengine* pEngine, uint32 iSendBytes, uint32 iReceiveBytes
 )

@@ -66,7 +66,9 @@ static bool exampleTcpServerWaitStart(example_tcp_server_wait* pState)
 	xrtNetEngineConfigInit(&EngineConfig);
 	EngineConfig.Workers = 2u;
 	pState->Engine = xrtNetEngineCreate(&EngineConfig);
+	/* 在创建监听器和连接前设置默认值。两个方向均沿用系统配置。 */
 	if ( (pState->Engine == NULL) ||
+		!xrtNetEngineSetTcpSocketBuffersV1(pState->Engine, 0, 0) ||
 		!xrtNetEngineStart(pState->Engine) ) {
 		return false;
 	}

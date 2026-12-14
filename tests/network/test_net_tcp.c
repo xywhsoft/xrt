@@ -554,6 +554,9 @@ static int testTcpLifecycle(int64 ConnectTimeout)
 	ListenConfig.Stream.ReadMode = XNET_STREAM_READ_PROBE;
 	testRequire(!xrtNetEngineSetTcpSocketBuffersV1(pEngine, UINT32_MAX, 0),
 		"TCP kernel buffer settings must fit in an int");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
+		xrtErrorCode(xrtGetError()) == XNET_ERROR_STREAM_CONFIG,
+		"TCP kernel buffer configuration error mismatch");
 	xrtSetError(NULL);
 	testRequire(xrtNetEngineSetTcpSocketBuffersV1(pEngine, 16384, 32768),
 		"set kernel buffers before listening");
