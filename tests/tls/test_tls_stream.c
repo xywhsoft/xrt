@@ -225,6 +225,42 @@ static void testTlsStreamSendMore(
 
 
 
+#if defined(TEST_TLS_STREAM_ABORT_FAILED)
+/* Wait for both peers to open before aborting. Client Open can precede
+ * delivery of the final handshake flight to the server. */
+static void testTlsStreamFailAndAbort(xnetworker* pWorker, ptr pData)
+{
+	xtlsstream* pStream = (xtlsstream*)pData;
+	testRequire(pWorker == xrtNetStreamWorker(xrtTlsStreamTransport(pStream)),
+		"TLS stream abort worker mismatch");
+	testRequire(pStream->Error == NULL,
+		"TLS stream abort fixture already has an error");
+	pStream->Error = xrtErrorCreate(
+		XERR_PROTOCOL,
+		"xrt.tls",
+		XTLS_ERROR_RECORD_TYPE,
+		"TLS stream abort root cause"
+	);
+	testRequire(pStream->Error != NULL,
+		"TLS stream abort root cause creation failed");
+	xrtAtomic32Store(
+		&pStream->TerminalResult,
+		XNET_RESULT_ERROR,
+		XMEMORY_RELEASE
+	);
+	xrtAtomic32Store(
+		&pStream->State,
+		XTLS_STREAM_FAILED,
+		XMEMORY_RELEASE
+	);
+	pStream->Failing = true;
+	testRequire(xrtTlsStreamAbort(pStream),
+		"TLS stream failed-state abort request failed");
+}
+#endif
+
+
+
 /* Open 必须位于 TCP Worker，并已经发布协商后的 http/1.1。 */
 static void testTlsStreamOpen(xtlsstream* pStream, ptr pData)
 {
@@ -320,29 +356,6 @@ static void testTlsStreamOpen(xtlsstream* pStream, ptr pData)
 	}
 	#if defined(TEST_TLS_STREAM_ABORT_FAILED)
 		if ( !pEndpoint->Server ) {
-			testRequire(pStream->Error == NULL,
-				"TLS stream abort fixture already has an error");
-			pStream->Error = xrtErrorCreate(
-				XERR_PROTOCOL,
-				"xrt.tls",
-				XTLS_ERROR_RECORD_TYPE,
-				"TLS stream abort root cause"
-			);
-			testRequire(pStream->Error != NULL,
-				"TLS stream abort root cause creation failed");
-			xrtAtomic32Store(
-				&pStream->TerminalResult,
-				XNET_RESULT_ERROR,
-				XMEMORY_RELEASE
-			);
-			xrtAtomic32Store(
-				&pStream->State,
-				XTLS_STREAM_FAILED,
-				XMEMORY_RELEASE
-			);
-			pStream->Failing = true;
-			testRequire(xrtTlsStreamAbort(pStream),
-				"TLS stream failed-state abort request failed");
 			return;
 		}
 	#endif
@@ -873,6 +886,11 @@ int main(void)
 	testTlsStreamWait(&Test.Server.Open, 1u,
 		"TLS stream server Open callback missing");
 	#if defined(TEST_TLS_STREAM_ABORT_FAILED)
+		xnetpost AbortPost;
+		testRequire(xrtNetPostInit(&AbortPost) && xrtNetPost(
+			xrtNetStreamWorker(xrtTlsStreamTransport(Test.Client.Stream)),
+			&AbortPost, testTlsStreamFailAndAbort, Test.Client.Stream
+		), "TLS stream abort dispatch failed");
 		testTlsStreamWait(&Test.Client.Close, 1u,
 			"TLS stream failed-state Abort did not close the client");
 		testTlsStreamWait(&Test.Server.Close, 1u,

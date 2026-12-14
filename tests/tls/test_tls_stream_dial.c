@@ -388,7 +388,9 @@ int main(void)
 		"TLS dial listener creation failed");
 	xrtTlsDialConfigInit(&DialConfig);
 	DialConfig.Transport.Affinity = 1u;
-	DialConfig.Transport.FallbackDelay = 1;
+	/* This case checks a completed refusal before the IPv4 retry. A
+	 * speculative fallback can win while the IPv6 connect is still pending. */
+	DialConfig.Transport.FallbackDelay = 10000;
 	DialConfig.Transport.MaxAttempts = 2u;
 	DialConfig.Timeout = 10000;
 	pDial = xrtTlsDial(
