@@ -387,6 +387,24 @@ static void testXlonCustom(void)
 	);
 	testRequire(iCalls == 1, "XLON custom decoder call count mismatch");
 	xrtValueRelease(pValue);
+
+	/* 即使 KEEP 丢弃子树或集合去重，解码产生的引用也只释放一次。 */
+	for ( int i = 0; i < 2; ++i ) {
+		Config.Duplicate = i ? XXLON_DUPLICATE_REPLACE : XXLON_DUPLICATE_KEEP;
+		iCalls = 0;
+		pValue = xrtXlonRead(XRT_STR_LITERAL(
+			"[intmap{7:{\"x\":demo(\"a\")},7:{\"x\":demo(\"b\")}},"
+			"set[demo(\"c\"),demo(\"c\")]]"), &Config);
+		testRequire(pValue && iCalls == 4 && xrtValueCount(pValue) == 2,
+			"XLON nested decoder calls mismatch");
+		xvalue* pMap = xrtValueArrayGet(pValue, 0);
+		xvalue* pObject = xrtValueIntMapGet(pMap, 7);
+		xvalue* pSet = xrtValueArrayGet(pValue, 1);
+		testRequire(xrtValueGetString(xrtValueObjectGet(pObject, XRT_STR_LITERAL("x")), &Text) &&
+			Text.Size == 1 && Text.Data[0] == (i ? 'b' : 'a') && xrtValueCount(pSet) == 1,
+			"XLON nested transfer or duplicate policy mismatch");
+		xrtValueRelease(pValue);
+	}
 }
 
 

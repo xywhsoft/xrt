@@ -442,7 +442,8 @@ static xvalue* __xrtXlonDomParent(
 
 
 
-/* 按父容器类型挂入值，并执行对象与整数映射重复键策略。 */
+/* 返回 0 时将新值移交给根、数组或映射。返回 1 时调用者仍有一份引用
+ * （KEEP 丢弃的子树，或按值去重的集合元素）。失败返回 -1，不移交。 */
 static int __xrtXlonDomAttach(
 	xlondombuilder* pBuilder,
 	const xxlonevent* pEvent,
@@ -480,7 +481,7 @@ static int __xrtXlonDomAttach(
 	if ( Type == XVALUE_ARRAY ) {
 		return
 			(pEvent->Key.Type == XVALUE_KEY_INDEX) &&
-			xrtValueArrayAppend(pParent, pValue)
+			xrtValueArrayAppendTake(pParent, &pValue)
 			? 0
 			: -1;
 	}
@@ -488,7 +489,7 @@ static int __xrtXlonDomAttach(
 		return
 			(pEvent->Key.Type == XVALUE_KEY_NONE) &&
 			xrtValueSetAdd(pParent, pValue)
-			? 0
+			? 1
 			: -1;
 	}
 	if ( Type == XVALUE_INT_MAP ) {
@@ -510,7 +511,7 @@ static int __xrtXlonDomAttach(
 				return 1;
 			}
 		}
-		return xrtValueIntMapSet(pParent, pEvent->Key.Integer, pValue)
+		return xrtValueIntMapSetTake(pParent, pEvent->Key.Integer, &pValue)
 			? 0
 			: -1;
 	}
@@ -535,7 +536,7 @@ static int __xrtXlonDomAttach(
 			return 1;
 		}
 	}
-	return xrtValueObjectSet(pParent, pEvent->Key.String, pValue) ? 0 : -1;
+	return xrtValueObjectSetTake(pParent, pEvent->Key.String, &pValue) ? 0 : -1;
 }
 
 
@@ -699,11 +700,6 @@ static xtextvaluevisitaction __xrtXlonDomVisit(
 		pFrame = &pBuilder->Frames[Event.Depth];
 		pFrame->Value = pValue;
 		pFrame->Owned = iAttach > 0;
-		if ( (Event.Depth > 0) && (iAttach == 0) ) {
-			xrtValueRelease(pValue);
-		}
-	} else if ( Event.Depth > 0 ) {
-		xrtValueRelease(pValue);
 	} else if ( iAttach > 0 ) {
 		xrtValueRelease(pValue);
 	}
