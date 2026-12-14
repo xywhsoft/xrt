@@ -113,7 +113,7 @@ static void fileBasic(void)
     assert(adapter&&prep&&prep->Ready(file));
     assert(xrtOwnershipScopeEnd(&freeze));
     assert(adapter->Hold(file)); fileFreeze(file,&freeze,2);
-    int token; assert(adapter->Claim(file,&token)); adapter->Clear(file,&token);
+    int token = 0; assert(adapter->Claim(file,&token)); adapter->Clear(file,&token);
     assert(xrtOwnershipScopeEnd(&freeze));
     assert(adapter->Finish(file,&token)); adapter->Drop(file);
     xrtFutureDestroy(close); xrtNetFileDestroy(file); ++graphs;
@@ -139,7 +139,7 @@ static void fileUnreachablePreparation(void)
     const xrtownershipadapterv1* adapter=xrtNetFileOwnershipAdapterV1(xrtNetFileOwnership(file),&prep);
     assert(adapter&&prep&&!prep->Ready(file)); assert(xrtOwnershipScopeEnd(&freeze));
     assert(adapter->Hold(file)); fileFreeze(file,&freeze,4);
-    int token; assert(adapter->Claim(file,&token)); assert(xrtOwnershipScopeEnd(&freeze));
+    int token = 0; assert(adapter->Claim(file,&token)); assert(xrtOwnershipScopeEnd(&freeze));
     /* The adapter caller authorizes this native duty. A separate XLIR planner
      * fixture proves actual unreachability/closed-graph ordering end to end. */
     assert(prep->Prepare(file,&token)==XRT_OWNERSHIP_PREPARE_BUSY);
