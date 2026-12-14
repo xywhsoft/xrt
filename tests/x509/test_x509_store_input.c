@@ -42,7 +42,7 @@ static void sweep(xbytesview input,cstr path)
 
 int main(int argc,char** argv)
 {
-	testRequire(argc==2 && strlen(argv[1])<3900,"owned output path prefix required");
+	testRequire(argc==1 || (argc==2 && strlen(argv[1])<3900),"owned output path prefix required");
 	xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);
 	str mid=xrtPemEncodeNew("CERTIFICATE",X509_PATH_INTERMEDIATE,sizeof(X509_PATH_INTERMEDIATE));
 	str leaf=xrtPemEncodeNew("CERTIFICATE",X509_PATH_LEAF,sizeof(X509_PATH_LEAF));
@@ -65,8 +65,19 @@ int main(int argc,char** argv)
 	testRequire(!xrtX509StoreAddData(store,(xbytesview){NULL,0},&added) && added==73 &&
 		xrtErrorKind(xrtGetError())==XERR_PROTOCOL && xrtX509StoreCount(store)==3,"empty encoded input is a format failure");xrtClearError();
 	xrtX509StoreFree(store);
-	char derPath[4096],pemPath[4096];
-	testRequire(snprintf(derPath,sizeof(derPath),"%s.der",argv[1])>0 && snprintf(pemPath,sizeof(pemPath),"%s.pem",argv[1])>0,"format owned paths");
+	char derName[4096], pemName[4096];
+	str derPath = NULL, pemPath = NULL;
+	if (argc == 1) {
+		xfile der = xrtFileTemp(NULL, "xrt-store-", ".der", &derPath);
+		testRequire(der && xrtClose(der), "reserve temporary DER file");
+		xfile pemFile = xrtFileTemp(NULL, "xrt-store-", ".pem", &pemPath);
+		testRequire(pemFile && xrtClose(pemFile), "reserve temporary PEM file");
+	} else {
+		testRequire(snprintf(derName, sizeof(derName), "%s.der", argv[1]) > 0 &&
+			snprintf(pemName, sizeof(pemName), "%s.pem", argv[1]) > 0, "format owned paths");
+		derPath = derName;
+		pemPath = pemName;
+	}
 	testRequire(xrtFileWriteAll(derPath,Root) && xrtFileWriteAll(pemPath,input),"write normal owned files");
 	store=xrtX509StoreCreate();testRequire(store!=NULL,"file store");
 	testRequire(xrtX509StoreAddFile(store,derPath,&added) && added==1 &&
@@ -74,6 +85,11 @@ int main(int argc,char** argv)
 		xrtX509StoreAddFile(store,pemPath,&added) && added==0 && xrtX509StoreCount(store)==3,"file and byte input share format and duplicate rules");
 	xrtX509StoreFree(store);
 	sweep(input,NULL);sweep(input,pemPath);
+	if (argc == 1) {
+		testRequire(xrtFileDelete(derPath) && xrtFileDelete(pemPath), "remove temporary inputs");
+		xrtFree(derPath);
+		xrtFree(pemPath);
+	}
 	xrtFree(exact);xrtBufferUnit(&pem);balanced(before);testRequire(xrtMemDebugReset(),"store input memory drain");
 	printf("[PASS] x509_store_input: 3 normal certificates; %zu allocation budgets; %zu failures; data/file parity; balanced\n",Budgets,Failures);
 	return 0;

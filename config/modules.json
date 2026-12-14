@@ -16569,7 +16569,7 @@
 			"name": "x509_store_input_tests",
 			"state": "implemented",
 			"feature": null,
-			"depends": ["x509_store_file", "memory_debug"],
+			"depends": ["x509_store_file", "file_temp", "memory_debug"],
 			"public_headers": [],
 			"internal_headers": [],
 			"sources": [],
