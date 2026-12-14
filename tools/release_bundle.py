@@ -95,7 +95,8 @@ def _smoke(root, compiler, family, arch, links, static_name, shared_name, import
                     cmd.append('/Zc:preprocessor')
                 if kind == 'shared':
                     cmd.append('/DXRT_USE_SHARED')
-                cmd += [str(source), str(library), *[item + '.lib' for item in links]]
+                # Keep /TC from treating archives and import libraries as C sources.
+                cmd += [str(source), '/link', str(library), *[item + '.lib' for item in links]]
             else:
                 cmd = [compiler, '-std=c11', '-I', str(root / 'include'), '-I', str(root / 'single')]
                 if arch != 'native':

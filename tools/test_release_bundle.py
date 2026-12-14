@@ -10,6 +10,22 @@ import release_bundle
 
 
 class BundleTest(unittest.TestCase):
+    def test_msvc_libraries_are_linker_inputs(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            for compiler in ('cl.exe', 'clang-cl.exe'):
+                with self.subTest(compiler=compiler), patch.object(release_bundle.subprocess, 'run') as run, \
+                        patch.object(release_bundle.shutil, 'copyfile'):
+                    release_bundle._smoke(root, compiler, 'msvc', 'x64', ['ws2_32'],
+                                          'xrt.lib', 'xrt.dll', 'xrt.lib', '2.0.0')
+                    commands = [call.args[0] for call in run.call_args_list if call.args[0][0] == compiler]
+                    self.assertEqual(len(commands), 4)
+                    for cmd, kind in zip(commands, ('static', 'shared') * 2):
+                        link = cmd.index('/link')
+                        self.assertTrue(cmd[link - 1].endswith('.c'))
+                        self.assertFalse(any(arg.endswith('.lib') for arg in cmd[:link]))
+                        self.assertEqual(cmd[link + 1:], [str(root/'lib'/kind/'xrt.lib'), 'ws2_32.lib'])
+
     def test_archive_is_deterministic_and_checks_all_members(self):
         members = {'include/xrt/core.h': b'header', 'LICENSE': b'license'}
         with tempfile.TemporaryDirectory() as scratch:
