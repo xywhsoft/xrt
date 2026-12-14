@@ -4709,7 +4709,7 @@ bool xworkRuntimeMcpServerGetInfo(xwork_runtime *pRuntime, const char *sServerId
     pInfo->bConnected = pClient->bConnected;
     pInfo->bToolsDiscovered = pClient->bToolsDiscovered;
     pInfo->bServerSupportsToolListChanges = pClient->bServerSupportsToolListChanges;
-    pInfo->eTransport = pClient->eTransport;
+    pInfo->eTransport = pClient->pEvents ? XWORK_MCP_TRANSPORT_SSE : pClient->eTransport;
     pInfo->sEndpoint = pClient->sEndpoint;
     xwork__mcp_unlock(pClient);
     (void)xrtMutexUnlock(pRuntime->pLock);
