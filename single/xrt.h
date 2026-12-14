@@ -46562,6 +46562,49 @@ xrt_error_context* __xrtErrorContextSwap(xrt_error_context* pContext);
 
 
 
+#if !defined(__TINYC__) || defined(_WIN32) || defined(_WIN64)
+/* 私有对齐状态字。热路径只读，发布前的写入对观察者可见。 */
+static inline int32 __xrtMemoryLoad(const volatile int32* pState)
+{
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		return __atomic_load_n(pState, __ATOMIC_ACQUIRE);
+	#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
+		int32 iState = *pState;
+		_ReadWriteBarrier();
+		return iState;
+	#else
+		return __xrtAtomicRefLoad(pState);
+	#endif
+}
+
+static inline void __xrtMemoryPublish(volatile int32* pState, int32 iState)
+{
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		__atomic_store_n(pState, iState, __ATOMIC_RELEASE);
+	#else
+		(void)InterlockedExchange((volatile LONG*)pState, (LONG)iState);
+	#endif
+}
+
+/* 仅初始化者得到 0，其他线程等待成功 (2) 或终止失败 (3)。 */
+static inline int32 __xrtMemoryInitBegin(volatile int32* pState)
+{
+	int32 iState = __xrtMemoryLoad(pState);
+	if ( iState == 0 ) iState = __xrtAtomicRefCompareExchange(pState, 1, 0);
+	while ( iState == 1 ) {
+		#if defined(_WIN32) || defined(_WIN64)
+			(void)SwitchToThread();
+		#else
+			(void)sched_yield();
+		#endif
+		iState = __xrtMemoryLoad(pState);
+	}
+	return iState;
+}
+#endif
+
+
+
 /* 全局堆块头的稳定内部标识。 */
 #define XRT_HEAP_ALIGNMENT		16u
 #define XRT_HEAP_MAGIC			0x584D454Du
@@ -68622,7 +68665,7 @@ static xrt_heap_state __xrtHeap;
 #if defined(_WIN32) || defined(_WIN64)
 static DWORD __xrtHeapCacheTls = FLS_OUT_OF_INDEXES;
 static DWORD __xrtHeapCacheGuardTls = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtHeapCacheTlsState = 0;
+static volatile int32 __xrtHeapCacheTlsState = 0;
 static xrt_local_slot __xrtHeapCacheSlot, __xrtHeapCacheGuardSlot;
 #else
 static pthread_key_t __xrtHeapCacheTls;
@@ -68905,35 +68948,9 @@ static void __xrtHeapEnsure(void)
 	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
 		(void)pthread_once(&__xrtHeapOnce, __xrtHeapInit);
 	#else
-		int32 iState;
-
-		#if defined(_MSC_VER)
-			iState = (int32)_InterlockedCompareExchange((volatile long*)&__xrtHeap.InitState, 1, 0);
-		#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-			iState = (int32)InterlockedCompareExchange((volatile LONG*)&__xrtHeap.InitState, 1, 0);
-		#else
-			iState = (int32)__sync_val_compare_and_swap(&__xrtHeap.InitState, 0, 1);
-		#endif
-
-		if ( iState == 0 ) {
+		if ( __xrtMemoryInitBegin(&__xrtHeap.InitState) == 0 ) {
 			__xrtHeapInit();
-			#if defined(_MSC_VER)
-				(void)_InterlockedExchange((volatile long*)&__xrtHeap.InitState, 2);
-			#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-				(void)InterlockedExchange((volatile LONG*)&__xrtHeap.InitState, 2);
-			#else
-				/* Publish every initialized class/table entry to acquire readers. */
-				__atomic_store_n(&__xrtHeap.InitState, 2, __ATOMIC_RELEASE);
-			#endif
-			return;
-		}
-
-		while ( __xrtAtomicRefLoad(&__xrtHeap.InitState) != 2 ) {
-			#if defined(_WIN32) || defined(_WIN64)
-				(void)SwitchToThread();
-			#else
-				(void)sched_yield();
-			#endif
+			__xrtMemoryPublish(&__xrtHeap.InitState, 2);
 		}
 	#endif
 }
@@ -69075,7 +69092,7 @@ static VOID WINAPI __xrtHeapCacheDestroy(PVOID pValue)
 /* 初始化缓存槽与无析构的退出保护槽。 */
 static bool __xrtHeapCacheTlsEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtHeapCacheTlsState, 1, 0);
+	int32 iState = __xrtMemoryInitBegin(&__xrtHeapCacheTlsState);
 
 	if ( iState == 0 ) {
 		__xrtHeapCacheTls = __xrtLocalSlotAlloc(&__xrtHeapCacheSlot,
@@ -69092,16 +69109,12 @@ static bool __xrtHeapCacheTlsEnsure(void)
 			}
 			__xrtHeapCacheTls = FLS_OUT_OF_INDEXES;
 			__xrtHeapCacheGuardTls = FLS_OUT_OF_INDEXES;
-			(void)InterlockedExchange(&__xrtHeapCacheTlsState, 3);
+			__xrtMemoryPublish(&__xrtHeapCacheTlsState, 3);
 			return false;
 		}
-		(void)InterlockedExchange(&__xrtHeapCacheTlsState, 2);
+		__xrtMemoryPublish(&__xrtHeapCacheTlsState, 2);
 		return true;
 	}
-	while ( (iState = InterlockedCompareExchange(&__xrtHeapCacheTlsState, 0, 0)) == 1 ) {
-		(void)SwitchToThread();
-	}
-
 	return iState == 2;
 }
 

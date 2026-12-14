@@ -68,7 +68,7 @@ static xrt_heap_state __xrtHeap;
 #if defined(_WIN32) || defined(_WIN64)
 static DWORD __xrtHeapCacheTls = FLS_OUT_OF_INDEXES;
 static DWORD __xrtHeapCacheGuardTls = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtHeapCacheTlsState = 0;
+static volatile int32 __xrtHeapCacheTlsState = 0;
 static xrt_local_slot __xrtHeapCacheSlot, __xrtHeapCacheGuardSlot;
 #else
 static pthread_key_t __xrtHeapCacheTls;
@@ -351,35 +351,9 @@ static void __xrtHeapEnsure(void)
 	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
 		(void)pthread_once(&__xrtHeapOnce, __xrtHeapInit);
 	#else
-		int32 iState;
-
-		#if defined(_MSC_VER)
-			iState = (int32)_InterlockedCompareExchange((volatile long*)&__xrtHeap.InitState, 1, 0);
-		#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-			iState = (int32)InterlockedCompareExchange((volatile LONG*)&__xrtHeap.InitState, 1, 0);
-		#else
-			iState = (int32)__sync_val_compare_and_swap(&__xrtHeap.InitState, 0, 1);
-		#endif
-
-		if ( iState == 0 ) {
+		if ( __xrtMemoryInitBegin(&__xrtHeap.InitState) == 0 ) {
 			__xrtHeapInit();
-			#if defined(_MSC_VER)
-				(void)_InterlockedExchange((volatile long*)&__xrtHeap.InitState, 2);
-			#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-				(void)InterlockedExchange((volatile LONG*)&__xrtHeap.InitState, 2);
-			#else
-				/* Publish every initialized class/table entry to acquire readers. */
-				__atomic_store_n(&__xrtHeap.InitState, 2, __ATOMIC_RELEASE);
-			#endif
-			return;
-		}
-
-		while ( __xrtAtomicRefLoad(&__xrtHeap.InitState) != 2 ) {
-			#if defined(_WIN32) || defined(_WIN64)
-				(void)SwitchToThread();
-			#else
-				(void)sched_yield();
-			#endif
+			__xrtMemoryPublish(&__xrtHeap.InitState, 2);
 		}
 	#endif
 }
@@ -521,7 +495,7 @@ static VOID WINAPI __xrtHeapCacheDestroy(PVOID pValue)
 /* 初始化缓存槽与无析构的退出保护槽。 */
 static bool __xrtHeapCacheTlsEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtHeapCacheTlsState, 1, 0);
+	int32 iState = __xrtMemoryInitBegin(&__xrtHeapCacheTlsState);
 
 	if ( iState == 0 ) {
 		__xrtHeapCacheTls = __xrtLocalSlotAlloc(&__xrtHeapCacheSlot,
@@ -538,16 +512,12 @@ static bool __xrtHeapCacheTlsEnsure(void)
 			}
 			__xrtHeapCacheTls = FLS_OUT_OF_INDEXES;
 			__xrtHeapCacheGuardTls = FLS_OUT_OF_INDEXES;
-			(void)InterlockedExchange(&__xrtHeapCacheTlsState, 3);
+			__xrtMemoryPublish(&__xrtHeapCacheTlsState, 3);
 			return false;
 		}
-		(void)InterlockedExchange(&__xrtHeapCacheTlsState, 2);
+		__xrtMemoryPublish(&__xrtHeapCacheTlsState, 2);
 		return true;
 	}
-	while ( (iState = InterlockedCompareExchange(&__xrtHeapCacheTlsState, 0, 0)) == 1 ) {
-		(void)SwitchToThread();
-	}
-
 	return iState == 2;
 }
 

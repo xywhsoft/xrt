@@ -101,6 +101,7 @@ static size_t testHeapActiveCount(test_heap_allocator* pAllocator)
 /* 每个原生线程独立记录压力测试失败。 */
 typedef struct test_heap_thread_context {
 	int Index;
+	unsigned char* Handoff;
 } test_heap_thread_context;
 
 
@@ -146,6 +147,9 @@ static int testHeapThreadRun(ptr pData)
 		xrtFree(pMemory);
 	}
 
+	pContext->Handoff = (unsigned char*)xrtMalloc(64);
+	if ( !pContext->Handoff ) return 5;
+	pContext->Handoff[63] = (unsigned char)pContext->Index;
 	return 0;
 }
 
@@ -212,6 +216,9 @@ int main(void)
 			);
 		}
 		testRequire(arrThread[i].Result == 0, "heap worker failed");
+		testRequire(arrContext[i].Handoff[63] == (unsigned char)arrContext[i].Index,
+			"handoff lost after producer exit");
+		xrtFree(arrContext[i].Handoff);
 	}
 
 	/* 顺序线程不应把线程缓存元数据或空闲块永久留在线程中。 */

@@ -5,6 +5,49 @@
 
 
 
+#if !defined(__TINYC__) || defined(_WIN32) || defined(_WIN64)
+/* 私有对齐状态字。热路径只读，发布前的写入对观察者可见。 */
+static inline int32 __xrtMemoryLoad(const volatile int32* pState)
+{
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		return __atomic_load_n(pState, __ATOMIC_ACQUIRE);
+	#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
+		int32 iState = *pState;
+		_ReadWriteBarrier();
+		return iState;
+	#else
+		return __xrtAtomicRefLoad(pState);
+	#endif
+}
+
+static inline void __xrtMemoryPublish(volatile int32* pState, int32 iState)
+{
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		__atomic_store_n(pState, iState, __ATOMIC_RELEASE);
+	#else
+		(void)InterlockedExchange((volatile LONG*)pState, (LONG)iState);
+	#endif
+}
+
+/* 仅初始化者得到 0，其他线程等待成功 (2) 或终止失败 (3)。 */
+static inline int32 __xrtMemoryInitBegin(volatile int32* pState)
+{
+	int32 iState = __xrtMemoryLoad(pState);
+	if ( iState == 0 ) iState = __xrtAtomicRefCompareExchange(pState, 1, 0);
+	while ( iState == 1 ) {
+		#if defined(_WIN32) || defined(_WIN64)
+			(void)SwitchToThread();
+		#else
+			(void)sched_yield();
+		#endif
+		iState = __xrtMemoryLoad(pState);
+	}
+	return iState;
+}
+#endif
+
+
+
 /* 全局堆块头的稳定内部标识。 */
 #define XRT_HEAP_ALIGNMENT		16u
 #define XRT_HEAP_MAGIC			0x584D454Du
