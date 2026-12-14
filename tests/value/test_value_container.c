@@ -509,6 +509,35 @@ static void testValueIdentitySetOps(void)
 
 
 
+/* 去重集合切换到堆存储前后，共享边和活动路径仍然独立。 */
+static void testValueVisitBounds(void)
+{
+	xvalue* pRoot = xrtValueArray();
+	xvalue* pLeaf = pRoot;
+	xvalue* pTarget = xrtValueArray();
+
+	testRequire(pRoot && pTarget, "visit bounds fixture failed");
+	for ( size_t i = 1; i <= XRT_VALUE_DEPTH_MAX; i++ ) {
+		testRequire(xrtValueArrayAppendNew(pLeaf, xrtValueArray()), "chain append failed");
+		pLeaf = xrtValueArrayGet(pLeaf, 0);
+		if ( i == 31 || i == 32 || i == XRT_VALUE_DEPTH_MAX - 1 ) {
+			testRequire(xrtValueArrayAppend(pTarget, pRoot) &&
+				xrtValueArrayAppend(pTarget, pRoot), "shared path rejected at boundary");
+			xrtClearError();
+			testRequire(!xrtValueArrayAppend(pLeaf, pTarget) &&
+				xrtErrorKind(xrtGetError()) == XERR_VALUE && !xrtValueCount(pLeaf),
+				"cycle or excessive depth accepted");
+		}
+	}
+	xrtClearError();
+	testRequire(!xrtValueArrayAppend(pTarget, pRoot) && xrtValueCount(pTarget) == 6 &&
+		xrtErrorKind(xrtGetError()) == XERR_VALUE, "excessive depth changed target");
+	xrtValueRelease(pTarget);
+	xrtValueRelease(pRoot);
+}
+
+
+
 /* 验证引用计数容器拒绝直接和间接环且不产生部分写入。 */
 static void testValueCycleGuard(void)
 {
@@ -611,6 +640,7 @@ int main(void)
 	testValueSetOps();
 	testValueCharSet();
 	testValueIdentitySetOps();
+	testValueVisitBounds();
 	testValueCycleGuard();
 	testValueCowCycleGuard();
 	printf("[PASS] value container\n");

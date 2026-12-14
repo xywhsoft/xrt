@@ -114328,15 +114328,21 @@ static xvaluecontainsresult __xrtValueContains(
 static xvaluecontainsresult __xrtValueContainsGraph(
 	const xvalue* pValue,
 	const xvaluebacking* pTargetBacking,
-	const xvalue* pTargetValue
+	const xvalue* pTargetValue,
+	xvalueobjectfieldsv1* const* ppFields,
+	size_t iFieldCount
 )
 {
 	xvaluecontainscontext tContext;
 	xvaluecontainsresult Result;
 
-	memset(&tContext, 0, sizeof(tContext));
+	/* Active 和 Inline 只读取深度和计数以内的已写前缀，溢出集合首次使用时初始化。 */
 	tContext.TargetBacking = pTargetBacking;
 	tContext.TargetValue = pTargetValue;
+	tContext.Fields = ppFields;
+	tContext.FieldCount = iFieldCount;
+	tContext.InlineCount = 0;
+	tContext.OverflowReady = false;
 	Result = __xrtValueContains(pValue, &tContext, 0);
 	if ( tContext.OverflowReady ) {
 		xrtSetUnit(&tContext.Overflow);
@@ -114384,7 +114390,9 @@ static bool __xrtValuePrepareStore(xvalue* pTarget, const xvalue* pItem)
 	Result = __xrtValueContainsGraph(
 		pItem,
 		pTarget->Data.Backing,
-		NULL
+		NULL,
+		NULL,
+		0
 	);
 	if ( Result == XVALUE_CONTAINS_YES ) {
 		__xrtErrorSetValue();
@@ -114670,7 +114678,7 @@ bool __xrtValueContainerCommit(xvalue* pTarget, xvalue* pPrepared)
 	}
 
 	/* 提交会改变目标外壳指向，必须额外拒绝准备图对该外壳的引用。 */
-	Result = __xrtValueContainsGraph(pPrepared, NULL, pTarget);
+	Result = __xrtValueContainsGraph(pPrepared, NULL, pTarget, NULL, 0);
 	if ( Result == XVALUE_CONTAINS_YES ) {
 		__xrtErrorSetValue();
 		return false;
@@ -116820,12 +116828,10 @@ XRT_API xvalueobjectfieldsresultv1 xrtValueObjectFieldsCommitV2(
 			if (piSharedIndex != NULL) *piSharedIndex = i;
 			Result = XVALUE_OBJECT_FIELDS_SHARED_V1; goto done;
 		}
-		xvaluecontainscontext Contains = {0};
-		Contains.TargetValue = ppFields[i]->Receiver;
-		if (pBacking->FinalizerBound) Contains.TargetBacking = &pBacking->Base;
-		Contains.Fields = ppFields; Contains.FieldCount = iCount;
-		xvaluecontainsresult Cycle = __xrtValueContains(ppFields[i]->Prepared, &Contains, 0);
-		if (Contains.OverflowReady) xrtSetUnit(&Contains.Overflow);
+		xvaluecontainsresult Cycle = __xrtValueContainsGraph(
+			ppFields[i]->Prepared, pBacking->FinalizerBound ? &pBacking->Base : NULL,
+			ppFields[i]->Receiver, ppFields, iCount
+		);
 		if (Cycle != XVALUE_CONTAINS_NO) {
 			if (Cycle == XVALUE_CONTAINS_YES) __xrtErrorSetValue();
 			goto done;
