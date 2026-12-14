@@ -1155,6 +1155,22 @@
 						"mixed_8": {
 							"direction": "higher",
 							"unit": "pairs/s"
+						},
+						"private64_1": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"private64_8": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"shared64_1": {
+							"direction": "higher",
+							"unit": "pairs/s"
+						},
+						"shared64_8": {
+							"direction": "higher",
+							"unit": "pairs/s"
 						}
 					}
 				},

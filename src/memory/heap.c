@@ -86,7 +86,7 @@ static void __xrtHeapEnsure(void);
  * or thread ends. Budget objects themselves outlive scopes through block refs. */
 struct xallocationbudget {
 	xrt_spinlock Lock;
-	size_t Refs;
+	size_t Refs; /* 持有者及作用域。每个活动块由 Info.LiveCount 保活。 */
 	xallocationbudgetinfo Info;
 };
 #if !defined(__TINYC__)
@@ -126,31 +126,63 @@ static uint64 __xrtBudgetOwner(void)
 	return __xrtNativeThreadId(pthread_self());
 #endif
 }
+/* 显式引用和块引用沿用原来的合计上限。以下检查均持有额度锁。 */
+static bool __xrtBudgetCanRetain(const xallocationbudget* p)
+{
+	return p->Refs < SIZE_MAX - p->Info.LiveCount;
+}
+
+/* 释放锁之后才调用分配器。未计入块的引用和活动块都能独立保活。 */
+static void __xrtBudgetUnlockAfterDrop(xallocationbudget* p)
+{
+	bool destroy = !p->Info.LiveCount && !p->Refs;
+	__xrtSpinUnlock(&p->Lock);
+	if ( destroy ) {
+		__xrtSpinUnit(&p->Lock);
+		__xrtBackingFree(p);
+	}
+}
+
 static void __xrtBudgetDrop(xallocationbudget* p)
 {
-	if(!p)return;
-	__xrtSpinLock(&p->Lock);bool destroy=--p->Refs==0;__xrtSpinUnlock(&p->Lock);
-	if(destroy){__xrtSpinUnit(&p->Lock);__xrtBackingFree(p);}
-}
-static bool __xrtBudgetCharge(xallocationbudget* p,size_t bytes)
-{
-	if(!p)return true;
-	if(!bytes)bytes=1;
+	if ( !p ) return;
 	__xrtSpinLock(&p->Lock);
-	bool ok=bytes<=p->Info.Limit-p->Info.LiveBytes&&p->Refs<SIZE_MAX&&p->Info.LiveCount<SIZE_MAX;
-	if(ok){p->Info.LiveBytes+=bytes;++p->Info.LiveCount;++p->Refs;if(p->Info.LiveBytes>p->Info.PeakBytes)p->Info.PeakBytes=p->Info.LiveBytes;}
-	else ++p->Info.Rejections;
+	--p->Refs;
+	__xrtBudgetUnlockAfterDrop(p);
+}
+
+static bool __xrtBudgetCharge(xallocationbudget* p, size_t bytes)
+{
+	if ( !p ) return true;
+	if ( !bytes ) bytes = 1;
+	__xrtSpinLock(&p->Lock);
+	bool ok = bytes <= p->Info.Limit - p->Info.LiveBytes && __xrtBudgetCanRetain(p);
+	if ( ok ) {
+		p->Info.LiveBytes += bytes;
+		++p->Info.LiveCount;
+		if ( p->Info.LiveBytes > p->Info.PeakBytes ) p->Info.PeakBytes = p->Info.LiveBytes;
+	} else {
+		++p->Info.Rejections;
+	}
 	__xrtSpinUnlock(&p->Lock);
-	if(!ok){xallocationscope* scope=__xrtBudgetTop();if(scope)++scope->Rejections;__xrtErrorSetOutOfMemory();}
+	if ( !ok ) {
+		xallocationscope* scope = __xrtBudgetTop();
+		if ( scope ) ++scope->Rejections;
+		__xrtErrorSetOutOfMemory();
+	}
 	return ok;
 }
-static void __xrtBudgetUncharge(xallocationbudget* p,size_t bytes)
+
+static void __xrtBudgetUncharge(xallocationbudget* p, size_t bytes)
 {
-	if(!p)return;
-	if(!bytes)bytes=1;
-	__xrtSpinLock(&p->Lock);p->Info.LiveBytes-=bytes;--p->Info.LiveCount;
-	bool destroy=--p->Refs==0;__xrtSpinUnlock(&p->Lock);if(destroy){__xrtSpinUnit(&p->Lock);__xrtBackingFree(p);}
+	if ( !p ) return;
+	if ( !bytes ) bytes = 1;
+	__xrtSpinLock(&p->Lock);
+	p->Info.LiveBytes -= bytes;
+	--p->Info.LiveCount;
+	__xrtBudgetUnlockAfterDrop(p);
 }
+
 XRT_API bool xrtAllocationBudgetCreate(size_t limit,xallocationbudget** out)
 {
 	if(!out){__xrtErrorSetInvalidArgument();return false;}*out=NULL;
@@ -162,7 +194,7 @@ XRT_API void xrtAllocationBudgetFree(xallocationbudget* p) {__xrtBudgetDrop(p);}
 XRT_API bool xrtAllocationBudgetAddRef(xallocationbudget* p)
 {
 	if(!p){__xrtErrorSetInvalidArgument();return false;}
-	__xrtSpinLock(&p->Lock);bool ok=p->Refs<SIZE_MAX;if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
+	__xrtSpinLock(&p->Lock);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
 	if(!ok)__xrtErrorSetOutOfMemory();
 	return ok;
 }
@@ -181,7 +213,7 @@ XRT_API bool xrtAllocationBudgetSetLimit(xallocationbudget* p,size_t limit)
 XRT_API bool xrtAllocationBudgetEnter(xallocationbudget* p,xallocationscope* scope)
 {
 	if(!p||!scope||scope->Owner||scope->Budget||scope->Previous||scope->Rejections){__xrtErrorSetInvalidArgument();return false;}
-	__xrtSpinLock(&p->Lock);bool ok=p->Refs<SIZE_MAX;if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
+	__xrtSpinLock(&p->Lock);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
 	if(!ok){__xrtErrorSetOutOfMemory();return false;}
 	scope->Previous=__xrtBudgetTop();scope->Budget=p;scope->Owner=__xrtBudgetOwner();
 	if(!__xrtBudgetSetTop(scope)){memset(scope,0,sizeof(*scope));__xrtBudgetDrop(p);__xrtErrorSetOutOfMemory();return false;}return true;

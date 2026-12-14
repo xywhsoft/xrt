@@ -104,6 +104,23 @@ int main(void)
 	CK(xrtAllocationBudgetLeave(&outer));
 	xrtAllocationBudgetFree(a);
 
+	/* The last two block references survive scope and owner, including a
+	 * failed reservation and a successful realloc after the first free. */
+	CK(xrtAllocationBudgetCreate(96, &a));
+	CK(xrtAllocationBudgetEnter(a, &outer));
+	p = (unsigned char*)xrtMalloc(32);
+	void* second = xrtMalloc(48);
+	CK(p && second);
+	p[0] = 0x4B;
+	CK(xrtAllocationBudgetLeave(&outer));
+	xrtAllocationBudgetFree(a);
+	CK(!xrtRealloc(p, 64) && p[0] == 0x4B);
+	xrtClearError();
+	xrtFree(second);
+	moved = (unsigned char*)xrtRealloc(p, 64);
+	CK(moved && moved[0] == 0x4B);
+	xrtFree(moved);
+
 	/* An uncharged block adopts the active quota when it is reallocated. */
 	p = (unsigned char*)xrtMalloc(32);
 	CK(p);
