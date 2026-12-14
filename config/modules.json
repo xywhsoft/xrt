@@ -6979,8 +6979,7 @@
 				"tests/single/test_single_future.c"
 			],
 			"examples": [
-				"examples/concurrency/future/main.c",
-				"examples/concurrency/future_tour/main.c"
+				"examples/concurrency/future/main.c"
 			],
 			"docs": [
 				"docs/api/future.md"
@@ -7528,6 +7527,28 @@
 			"docs": [
 				"docs/api/task.md",
 				"docs/api/coroutine.md"
+			]
+		},
+		{
+			"name": "future_tour_example",
+			"state": "implemented",
+			"feature": null,
+			"depends": [
+				"future_continue",
+				"future_coroutine"
+			],
+			"public_headers": [],
+			"internal_headers": [],
+			"sources": [],
+			"tests": [],
+			"single_tests": [
+				"tests/single/test_single_future_tour_example.c"
+			],
+			"examples": [
+				"examples/concurrency/future_tour/main.c"
+			],
+			"docs": [
+				"docs/api/future.md"
 			]
 		},
 		{

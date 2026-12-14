@@ -2,8 +2,8 @@
  * 范例：concurrency/future_tour —— Future 延续/观察/Promise 补集
  * ----------------------------------------------------------------
  * 演示 API：
- *   【等待族】  __xrtFutureWaitUntil / WaitUntilCancel /
- *              AwaitUntil（协程挂起版）/ Done / Ref
+ *   【等待族】  xrtFutureWaitFor / WaitForCancel /
+ *              AwaitFor（协程挂起版）/ Done / Ref
  *   【Promise】 xrtPromiseRef / Reject / Forward / Done
  *   【延续族】  xrtFutureContinue / ContinueOwned /
  *              ContinueOwnedCancelSource /
@@ -12,10 +12,9 @@
  *              Finally / FinallyOwned
  *   【Watch】   xrtFutureWatchInit / WatchAdd / WatchDetach /
  *              WatchRemove
- * 模块宏：XRT_MODULE_FUTURE（协程族依赖 COROUTINE）
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/concurrency/future_tour/main.c -lws2_32 -liphlpapi
+ * 模块宏：XRT_MODULE_FUTURE_CONTINUE 和 XRT_MODULE_FUTURE_COROUTINE
+ * 从仓库根目录构建并运行模块化和单头范例
+ *   python tools/build.py --compiler gcc --suite future_tour_example
  * 预期输出：
  *   future: wait until/cancel + done = 1/2/1
  *   future: promise reject/forward/done = err/ok/1
@@ -95,7 +94,7 @@ static void exampleWatchRelease(ptr pData)
 	(void)pData;
 }
 
-/* 协程：AwaitUntil 等待一个主协程稍后解析的 Future。 */
+/* 协程使用 AwaitFor 等待另一个协程稍后完成 Future。 */
 static ptr exampleCoAwait(ptr pData)
 {
 	xfuture* pFuture = (xfuture*)pData;
