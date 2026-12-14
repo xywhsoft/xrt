@@ -3475,6 +3475,39 @@ XRT_API xvalue* xrtValueObjectEdit(xvalue* pObject, xstrview Key)
 
 
 
+#if defined(XRT_FEATURE_JSON_READ)
+/* DOM 构建器持有未发布的父对象和刚创建的值，重复键由解析器决定去留。 */
+static int __xrtOwnershipBody_ValueObjectInsertParsed(xvalue* pObject, xstrview Key, xvalue* pItem)
+{
+	xvalueobjectbacking* pBacking;
+	xvalue** pSlot;
+	bool bNew;
+
+	if ( !__xrtValueObjectKeyValid(Key) ||
+		 !__xrtValueContainerTakeSlotValid(pObject, &pItem) ||
+		 !__xrtValueBacking(pObject, XVALUE_OBJECT) ||
+		 !__xrtValuePrepareStore(pObject, pItem) ) {
+		return -1;
+	}
+	pBacking = (xvalueobjectbacking*)pObject->Data.Backing;
+	pObject->Flags |= XRT_VALUE_FLAG_BUSY;
+	pSlot = (xvalue**)xrtMapGetOrAdd(&pBacking->Items, __xrtValueObjectKey(Key), &bNew);
+	if ( (pSlot != NULL) && bNew ) {
+		*pSlot = pItem;
+	}
+	pObject->Flags &= ~XRT_VALUE_FLAG_BUSY;
+	return (pSlot == NULL) ? -1 : (bNew ? 0 : 1);
+}
+
+int __xrtValueObjectInsertParsed(xvalue* pObject, xstrview Key, xvalue* pItem)
+{
+	XRT_OWNERSHIP_MUTATION_RETURN(int, -1,
+		__xrtOwnershipBody_ValueObjectInsertParsed(pObject, Key, pItem));
+}
+#endif
+
+
+
 /* 设置 Object 已拥有值的共同路径。 */
 static bool __xrtValueObjectSetOwned(
 	xvalue* pObject,

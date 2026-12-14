@@ -116,6 +116,11 @@ void __xrtValueCallbackUnprotect(
 
 #if defined(XRT_FEATURE_VALUE_CONTAINER)
 
+#if defined(XRT_FEATURE_JSON_READ)
+/* 仅新键消费解析器的引用。返回 0 表示已插入，1 表示重复，-1 表示失败。 */
+int __xrtValueObjectInsertParsed(xvalue* pObject, xstrview Key, xvalue* pItem);
+#endif
+
 xrtownershipref __xrtValueBackingOwnership(const xvalue* pValue);
 const xrtownershipadapterv1* __xrtValueBackingOwnershipAdapterV1(xrtownershipref Reference);
 bool __xrtValueObjectClaimReceiver(xvalue* pValue, const void* pToken);

@@ -216,20 +216,22 @@ static int __xrtJsonDomAttach(
 		);
 		return -1;
 	}
-	if ( xrtValueObjectHas(pParent, pEvent->Key.String) ) {
-		if ( pBuilder->Config.Duplicate == XJSON_DUPLICATE_REJECT ) {
-			__xrtJsonError(
-				XERR_EXISTS,
-				XJSON_ERROR_DUPLICATE,
-				"read",
-				"duplicate JSON object name",
-				&Location
-			);
-			return -1;
-		}
-		if ( pBuilder->Config.Duplicate == XJSON_DUPLICATE_KEEP ) {
-			return 1;
-		}
+	int iResult = __xrtValueObjectInsertParsed(pParent, pEvent->Key.String, pValue);
+	if ( iResult <= 0 ) {
+		return iResult;
+	}
+	if ( pBuilder->Config.Duplicate == XJSON_DUPLICATE_REJECT ) {
+		__xrtJsonError(
+			XERR_EXISTS,
+			XJSON_ERROR_DUPLICATE,
+			"read",
+			"duplicate JSON object name",
+			&Location
+		);
+		return -1;
+	}
+	if ( pBuilder->Config.Duplicate == XJSON_DUPLICATE_KEEP ) {
+		return 1;
 	}
 	return xrtValueObjectSetTake(pParent, pEvent->Key.String, &pValue) ? 0 : -1;
 }

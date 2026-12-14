@@ -50080,6 +50080,11 @@ void __xrtValueCallbackUnprotect(
 
 #if defined(XRT_FEATURE_VALUE_CONTAINER)
 
+#if defined(XRT_FEATURE_JSON_READ)
+/* 仅新键消费解析器的引用。返回 0 表示已插入，1 表示重复，-1 表示失败。 */
+int __xrtValueObjectInsertParsed(xvalue* pObject, xstrview Key, xvalue* pItem);
+#endif
+
 xrtownershipref __xrtValueBackingOwnership(const xvalue* pValue);
 const xrtownershipadapterv1* __xrtValueBackingOwnershipAdapterV1(xrtownershipref Reference);
 bool __xrtValueObjectClaimReceiver(xvalue* pValue, const void* pToken);
@@ -116470,6 +116475,39 @@ XRT_API xvalue* xrtValueObjectEdit(xvalue* pObject, xstrview Key)
 {
 	XRT_VALUE_MUTATION_RETURN(xvalue*, __xrtOwnershipBody_ValueObjectEdit(pObject, Key));
 }
+
+
+
+#if defined(XRT_FEATURE_JSON_READ)
+/* DOM 构建器持有未发布的父对象和刚创建的值，重复键由解析器决定去留。 */
+static int __xrtOwnershipBody_ValueObjectInsertParsed(xvalue* pObject, xstrview Key, xvalue* pItem)
+{
+	xvalueobjectbacking* pBacking;
+	xvalue** pSlot;
+	bool bNew;
+
+	if ( !__xrtValueObjectKeyValid(Key) ||
+		 !__xrtValueContainerTakeSlotValid(pObject, &pItem) ||
+		 !__xrtValueBacking(pObject, XVALUE_OBJECT) ||
+		 !__xrtValuePrepareStore(pObject, pItem) ) {
+		return -1;
+	}
+	pBacking = (xvalueobjectbacking*)pObject->Data.Backing;
+	pObject->Flags |= XRT_VALUE_FLAG_BUSY;
+	pSlot = (xvalue**)xrtMapGetOrAdd(&pBacking->Items, __xrtValueObjectKey(Key), &bNew);
+	if ( (pSlot != NULL) && bNew ) {
+		*pSlot = pItem;
+	}
+	pObject->Flags &= ~XRT_VALUE_FLAG_BUSY;
+	return (pSlot == NULL) ? -1 : (bNew ? 0 : 1);
+}
+
+int __xrtValueObjectInsertParsed(xvalue* pObject, xstrview Key, xvalue* pItem)
+{
+	XRT_OWNERSHIP_MUTATION_RETURN(int, -1,
+		__xrtOwnershipBody_ValueObjectInsertParsed(pObject, Key, pItem));
+}
+#endif
 
 
 
@@ -306031,20 +306069,22 @@ static int __xrtJsonDomAttach(
 		);
 		return -1;
 	}
-	if ( xrtValueObjectHas(pParent, pEvent->Key.String) ) {
-		if ( pBuilder->Config.Duplicate == XJSON_DUPLICATE_REJECT ) {
-			__xrtJsonError(
-				XERR_EXISTS,
-				XJSON_ERROR_DUPLICATE,
-				"read",
-				"duplicate JSON object name",
-				&Location
-			);
-			return -1;
-		}
-		if ( pBuilder->Config.Duplicate == XJSON_DUPLICATE_KEEP ) {
-			return 1;
-		}
+	int iResult = __xrtValueObjectInsertParsed(pParent, pEvent->Key.String, pValue);
+	if ( iResult <= 0 ) {
+		return iResult;
+	}
+	if ( pBuilder->Config.Duplicate == XJSON_DUPLICATE_REJECT ) {
+		__xrtJsonError(
+			XERR_EXISTS,
+			XJSON_ERROR_DUPLICATE,
+			"read",
+			"duplicate JSON object name",
+			&Location
+		);
+		return -1;
+	}
+	if ( pBuilder->Config.Duplicate == XJSON_DUPLICATE_KEEP ) {
+		return 1;
 	}
 	return xrtValueObjectSetTake(pParent, pEvent->Key.String, &pValue) ? 0 : -1;
 }

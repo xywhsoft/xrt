@@ -218,9 +218,22 @@ static void testJsonNestedDuplicates(void)
 {
 	xjsonreadconfig Config;
 	xstrview Text = XRT_STR_LITERAL(
-		"[{\"x\":[{\"id\":1}],\"x\":[{\"id\":2,\"id\":3}],\"end\":true}]"
+		"[{\"x\":[{\"id\":1}],\"\\u0078\":[{\"id\":2,\"id\":3}],\"end\":true}]"
 	);
 	xrtJsonReadConfigInit(&Config);
+	xjsonlocation Location;
+	xrtClearError();
+	testRequire(!xrtJsonRead(XRT_STR_LITERAL("[{\"x\":1,\"\\u0078\":[2]}]"), &Config) &&
+		xrtErrorCode(xrtGetError()) == XJSON_ERROR_DUPLICATE &&
+		xrtJsonErrorLocation(xrtGetError(), &Location) && Location.Offset == 17 &&
+		Location.Line == 1 && Location.Column == 18, "escaped duplicate location changed");
+	xrtClearError();
+	char Source[] = "{\"key\":1,\"\\u0061\":2}";
+	xvalue* pOwned = xrtJsonRead(testJsonText(Source, sizeof(Source) - 1), &Config);
+	memset(Source, ' ', sizeof(Source) - 1);
+	testRequire(pOwned && xrtValueObjectHas(pOwned, XRT_STR_LITERAL("key")) &&
+		xrtValueObjectHas(pOwned, XRT_STR_LITERAL("a")), "DOM retained a borrowed key");
+	xrtValueRelease(pOwned);
 	for ( int i = 0; i < 2; ++i ) {
 		Config.Duplicate = i ? XJSON_DUPLICATE_REPLACE : XJSON_DUPLICATE_KEEP;
 		xvalue* pRoot = xrtJsonRead(Text, &Config);
