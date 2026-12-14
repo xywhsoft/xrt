@@ -110,16 +110,15 @@ static xtextvaluewriteconfig __xrtJsonWriteTextConfig(
 
 
 
-/* 创建内存或 sink 模式 JSON writer。 */
-static xjsonwriter* __xrtJsonWriterCreate(
+/* 同步调用传入局部存储。只有返回给用户的增量 writer 需要分配。 */
+static xjsonwriter* __xrtJsonWriterOpen(
+	xjsonwriter* pWriter,
 	const xjsonwriteconfig* pConfig,
 	xjsonwriteproc pWrite,
 	ptr pUserData,
 	bool bMemory
 )
 {
-	xjsonwriter* pWriter;
-
 	if ( !__xrtJsonWriteConfigValid(pConfig) ) {
 		return NULL;
 	}
@@ -127,9 +126,11 @@ static xjsonwriter* __xrtJsonWriterCreate(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pWriter = (xjsonwriter*)xrtMalloc(sizeof(xjsonwriter));
 	if ( pWriter == NULL ) {
-		return NULL;
+		pWriter = (xjsonwriter*)xrtMalloc(sizeof(xjsonwriter));
+		if ( pWriter == NULL ) {
+			return NULL;
+		}
 	}
 	pWriter->Config = *pConfig;
 	__xrtTextValueWriterInit(
@@ -527,7 +528,7 @@ XRT_API xjsonwriter* xrtJsonWriterCreate(
 	const xjsonwriteconfig* pConfig
 )
 {
-	return __xrtJsonWriterCreate(pConfig, NULL, NULL, true);
+	return __xrtJsonWriterOpen(NULL, pConfig, NULL, NULL, true);
 }
 
 
@@ -539,7 +540,7 @@ XRT_API xjsonwriter* xrtJsonWriterCreateSink(
 	ptr pUserData
 )
 {
-	return __xrtJsonWriterCreate(pConfig, pWrite, pUserData, false);
+	return __xrtJsonWriterOpen(NULL, pConfig, pWrite, pUserData, false);
 }
 
 
@@ -744,17 +745,14 @@ XRT_API bool xrtJsonWrite(
 	ptr pUserData
 )
 {
-	xjsonwriter* pWriter;
+	xjsonwriter Writer;
 	bool bResult;
 
-	pWriter = xrtJsonWriterCreateSink(pConfig, pWrite, pUserData);
-	if ( pWriter == NULL ) {
+	if ( !__xrtJsonWriterOpen(&Writer, pConfig, pWrite, pUserData, false) ) {
 		return false;
 	}
-	bResult =
-		xrtJsonWriterValue(pWriter, pValue) &&
-		xrtJsonWriterFinish(pWriter);
-	xrtJsonWriterFree(pWriter);
+	bResult = xrtJsonWriterValue(&Writer, pValue) && xrtJsonWriterFinish(&Writer);
+	(void)__xrtTextValueWriterUnit(&Writer.Core);
 	return bResult;
 }
 
@@ -768,26 +766,20 @@ XRT_API str xrtJsonStringify(
 )
 {
 	xjsonwriteconfig Config;
-	xjsonwriter* pWriter;
-	str sText;
+	xjsonwriter Writer;
+	str sText = NULL;
 
 	xrtJsonWriteConfigInit(&Config);
 	if ( bPretty ) {
 		Config.Flags |= XJSON_WRITE_PRETTY;
 	}
-	pWriter = xrtJsonWriterCreate(&Config);
-	if ( pWriter == NULL ) {
+	if ( !__xrtJsonWriterOpen(&Writer, &Config, NULL, NULL, true) ) {
 		return NULL;
 	}
-	if (
-		!xrtJsonWriterValue(pWriter, pValue) ||
-		!xrtJsonWriterFinish(pWriter)
-	) {
-		xrtJsonWriterFree(pWriter);
-		return NULL;
+	if ( xrtJsonWriterValue(&Writer, pValue) && xrtJsonWriterFinish(&Writer) ) {
+		sText = xrtJsonWriterTake(&Writer, pSize);
 	}
-	sText = xrtJsonWriterTake(pWriter, pSize);
-	xrtJsonWriterFree(pWriter);
+	(void)__xrtTextValueWriterUnit(&Writer.Core);
 	return sText;
 }
 

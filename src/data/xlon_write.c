@@ -103,16 +103,15 @@ static xtextvaluewriteconfig __xrtXlonWriteTextConfig(
 
 
 
-/* 创建内存或 sink 模式 XLON writer。 */
-static xxlonwriter* __xrtXlonWriterCreate(
+/* 同步调用传入局部存储。只有返回给用户的增量 writer 需要分配。 */
+static xxlonwriter* __xrtXlonWriterOpen(
+	xxlonwriter* pWriter,
 	const xxlonwriteconfig* pConfig,
 	xxlonwriteproc pWrite,
 	ptr pUserData,
 	bool bMemory
 )
 {
-	xxlonwriter* pWriter;
-
 	if ( !__xrtXlonWriteConfigValid(pConfig) ) {
 		return NULL;
 	}
@@ -120,9 +119,11 @@ static xxlonwriter* __xrtXlonWriterCreate(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pWriter = (xxlonwriter*)xrtMalloc(sizeof(xxlonwriter));
 	if ( pWriter == NULL ) {
-		return NULL;
+		pWriter = (xxlonwriter*)xrtMalloc(sizeof(xxlonwriter));
+		if ( pWriter == NULL ) {
+			return NULL;
+		}
 	}
 	pWriter->Config = *pConfig;
 	__xrtTextValueWriterInit(
@@ -704,7 +705,7 @@ XRT_API xxlonwriter* xrtXlonWriterCreate(
 	const xxlonwriteconfig* pConfig
 )
 {
-	return __xrtXlonWriterCreate(pConfig, NULL, NULL, true);
+	return __xrtXlonWriterOpen(NULL, pConfig, NULL, NULL, true);
 }
 
 
@@ -716,7 +717,7 @@ XRT_API xxlonwriter* xrtXlonWriterCreateSink(
 	ptr pUserData
 )
 {
-	return __xrtXlonWriterCreate(pConfig, pWrite, pUserData, false);
+	return __xrtXlonWriterOpen(NULL, pConfig, pWrite, pUserData, false);
 }
 
 
@@ -1083,17 +1084,14 @@ XRT_API bool xrtXlonWrite(
 	ptr pUserData
 )
 {
-	xxlonwriter* pWriter;
+	xxlonwriter Writer;
 	bool bResult;
 
-	pWriter = xrtXlonWriterCreateSink(pConfig, pWrite, pUserData);
-	if ( pWriter == NULL ) {
+	if ( !__xrtXlonWriterOpen(&Writer, pConfig, pWrite, pUserData, false) ) {
 		return false;
 	}
-	bResult =
-		xrtXlonWriterValue(pWriter, pValue) &&
-		xrtXlonWriterFinish(pWriter);
-	xrtXlonWriterFree(pWriter);
+	bResult = xrtXlonWriterValue(&Writer, pValue) && xrtXlonWriterFinish(&Writer);
+	(void)__xrtTextValueWriterUnit(&Writer.Core);
 	return bResult;
 }
 
@@ -1107,26 +1105,20 @@ XRT_API str xrtXlonStringify(
 )
 {
 	xxlonwriteconfig Config;
-	xxlonwriter* pWriter;
-	str sText;
+	xxlonwriter Writer;
+	str sText = NULL;
 
 	xrtXlonWriteConfigInit(&Config);
 	if ( bPretty ) {
 		Config.Flags |= XXLON_WRITE_PRETTY;
 	}
-	pWriter = xrtXlonWriterCreate(&Config);
-	if ( pWriter == NULL ) {
+	if ( !__xrtXlonWriterOpen(&Writer, &Config, NULL, NULL, true) ) {
 		return NULL;
 	}
-	if (
-		!xrtXlonWriterValue(pWriter, pValue) ||
-		!xrtXlonWriterFinish(pWriter)
-	) {
-		xrtXlonWriterFree(pWriter);
-		return NULL;
+	if ( xrtXlonWriterValue(&Writer, pValue) && xrtXlonWriterFinish(&Writer) ) {
+		sText = xrtXlonWriterTake(&Writer, pSize);
 	}
-	sText = xrtXlonWriterTake(pWriter, pSize);
-	xrtXlonWriterFree(pWriter);
+	(void)__xrtTextValueWriterUnit(&Writer.Core);
 	return sText;
 }
 

@@ -130,6 +130,29 @@ done:
 
 
 
+/* 标量直写不需要堆存储。字符串结果仍受输出预算约束。 */
+static void testXlonScalarBudget(void)
+{
+	xallocationbudget* pBudget = NULL;
+	xallocationscope Scope = {0};
+	xxlonwriteconfig Config;
+	size_t iSize = SIZE_MAX;
+
+	xrtXlonWriteConfigInit(&Config);
+	testRequire(xrtAllocationBudgetCreate(1u, &pBudget) &&
+		xrtAllocationBudgetEnter(pBudget, &Scope), "XLON scalar budget enter failed");
+	testRequire(xrtXlonWrite(xrtValueNull(), &Config, testXlonWriteSink, NULL),
+		"XLON scalar sink allocated");
+	testRequire(!xrtXlonStringify(xrtValueNull(), false, &iSize) &&
+		iSize == SIZE_MAX && xrtErrorKind(xrtGetError()) == XERR_MEMORY,
+		"XLON scalar stringify did not preserve size on OOM");
+	testRequire(xrtAllocationBudgetLeave(&Scope), "XLON scalar budget leave failed");
+	xrtClearError();
+	xrtAllocationBudgetFree(pBudget);
+}
+
+
+
 /* 扫描所有稳定底层分配点，要求失败可恢复且没有原始块泄漏。 */
 int main(void)
 {
@@ -199,6 +222,7 @@ int main(void)
 	testMemoryDebugDrain("XLON write OOM recovery reset failed");
 	testRequire(State.Live == iBaseline, "XLON write recovery leaked storage");
 	xrtClearError();
+	testXlonScalarBudget();
 	printf("[PASS] XLON write OOM\n");
 	return 0;
 }

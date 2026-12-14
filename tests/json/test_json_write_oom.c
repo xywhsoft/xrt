@@ -130,6 +130,29 @@ done:
 
 
 
+/* 标量直写不需要堆存储。字符串结果仍受输出预算约束。 */
+static void testJsonScalarBudget(void)
+{
+	xallocationbudget* pBudget = NULL;
+	xallocationscope Scope = {0};
+	xjsonwriteconfig Config;
+	size_t iSize = SIZE_MAX;
+
+	xrtJsonWriteConfigInit(&Config);
+	testRequire(xrtAllocationBudgetCreate(1u, &pBudget) &&
+		xrtAllocationBudgetEnter(pBudget, &Scope), "JSON scalar budget enter failed");
+	testRequire(xrtJsonWrite(xrtValueNull(), &Config, testJsonWriteSink, NULL),
+		"JSON scalar sink allocated");
+	testRequire(!xrtJsonStringify(xrtValueNull(), false, &iSize) &&
+		iSize == SIZE_MAX && xrtErrorKind(xrtGetError()) == XERR_MEMORY,
+		"JSON scalar stringify did not preserve size on OOM");
+	testRequire(xrtAllocationBudgetLeave(&Scope), "JSON scalar budget leave failed");
+	xrtClearError();
+	xrtAllocationBudgetFree(pBudget);
+}
+
+
+
 /* 扫描所有稳定底层分配点，要求失败可恢复且没有原始块泄漏。 */
 int main(void)
 {
@@ -197,6 +220,7 @@ int main(void)
 	testMemoryDebugDrain("JSON write OOM recovery reset failed");
 	testRequire(State.Live == iBaseline, "JSON write recovery leaked storage");
 	xrtClearError();
+	testJsonScalarBudget();
 	printf("[PASS] JSON write OOM\n");
 	return 0;
 }
