@@ -317,6 +317,56 @@ static void testValueOwnedIterator(void)
 
 
 
+/* 对照独立顺序游标验证索引从首尾寻址，覆盖空表、扩容、删除及重新插入。 */
+static void testValueOrderedAt(void)
+{
+	xvalue* pObject = xrtValueObject();
+	xstrview Key = XRT_STR_LITERAL("unchanged");
+
+	testRequire(pObject && !xrtValueObjectAt(pObject, 0, &Key) &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE && Key.Size == 9,
+		"empty object changed key");
+	xrtClearError();
+	for ( size_t i = 0; i < 35; ++i ) {
+		char Name[] = { 'a', 0, (char)i };
+		testRequire(xrtValueObjectSetNew(pObject, (xstrview){ Name, sizeof(Name) },
+			xrtValueInt((int64)i)), "ordered object fixture failed");
+	}
+	for ( size_t pass = 0; pass < 3; ++pass ) {
+		xvalueviewv1 View = {0};
+		xvalueviewobjectiterv1 Iterator;
+		const xvalue* pItem;
+		size_t Count = xrtValueCount(pObject);
+		testRequire(xrtValueViewBeginV1(pObject, &View) &&
+			xrtValueViewObjectIterBeginV1(&View, &Iterator), "ordered view begin failed");
+		for ( size_t i = 0; i < Count; ++i ) {
+			xstrview Expected;
+			testRequire(xrtValueViewObjectIterNextV1(&Iterator, &pItem, &Expected) == XVALUE_ITER_ITEM &&
+				xrtValueViewAtV1(&View, i, &Key) == pItem && Key.Data == Expected.Data &&
+				Key.Size == Expected.Size && xrtValueViewAtV1(&View, i, NULL) == pItem,
+				"ordered view differs from iterator");
+		}
+		testRequire(xrtValueViewObjectIterNextV1(&Iterator, &pItem, NULL) == XVALUE_ITER_END &&
+			!xrtValueViewAtV1(&View, SIZE_MAX, &Key) && xrtErrorKind(xrtGetError()) == XERR_RANGE &&
+			Key.Size == 3 && xrtValueViewEndV1(&View), "ordered view bounds failed");
+		xrtClearError();
+		for ( size_t i = 0; i < Count; ++i ) {
+			size_t Expected = (pass == 0 || i < 3) ? i : (i == 34 ? 3 : i + 1);
+			xvalue* pValue = xrtValueObjectAt(pObject, i, &Key);
+			testRequire(testValueReadInt(pValue) == (int64)Expected &&
+				xrtValueObjectAt(pObject, i, NULL) == pValue && Key.Size == 3 &&
+				Key.Data[1] == 0 && (size_t)Key.Data[2] == Expected, "ordered index mismatch");
+		}
+		if ( pass == 0 ) {
+			testRequire(xrtValueObjectRemove(pObject, XRT_STR_LITERAL("a\0\3")), "remove key failed");
+		} else if ( pass == 1 ) {
+			testRequire(xrtValueObjectSetNew(pObject, XRT_STR_LITERAL("a\0\3"), xrtValueInt(3)),
+				"reinsert key failed");
+		}
+	}
+	xrtValueRelease(pObject);
+}
+
 /* 验证对象首次插入顺序、二进制字符串键和替换语义。 */
 static void testValueObjectOps(void)
 {
@@ -527,6 +577,7 @@ int main(void)
 	testValueArrayOps();
 	testValueIntMapOps();
 	testValueOwnedIterator();
+	testValueOrderedAt();
 	testValueObjectOps();
 	testValueSetOps();
 	testValueCharSet();

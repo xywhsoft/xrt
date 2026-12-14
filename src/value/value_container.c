@@ -3293,35 +3293,13 @@ XRT_API const xvalue* xrtValueObjectReadGetV1(const xvalueobjectreadv1* pView, x
 
 
 
-/* 按首次插入顺序返回对象中借用的键和值。 */
-XRT_API xvalue* xrtValueObjectAt(
-	const xvalue* pObject,
-	size_t iIndex,
-	xstrview* pKey
-)
+/* 对象和同步只读视图共享按序访问；只有成功才写入借用键。 */
+static xvalue* __xrtValueObjectAt(const xvalueobjectbacking* pBacking,
+	size_t iIndex, xstrview* pKey)
 {
-	xvalueobjectbacking* pBacking = (xvalueobjectbacking*)__xrtValueBacking(
-		pObject,
-		XVALUE_OBJECT
-	);
-	xmapiter Iterator;
-	xbytesview Key = {0};
-	xvalue* const* pSlot = NULL;
+	xbytesview Key;
+	xvalue* const* pSlot = __xrtMapOrderedAt(&pBacking->Items, iIndex, pKey ? &Key : NULL);
 
-	if ( pBacking == NULL ) {
-		return NULL;
-	}
-	if ( iIndex >= xrtMapCount(&pBacking->Items) ) {
-		__xrtErrorSetRange();
-		return NULL;
-	}
-	if ( !xrtMapIterBegin(&pBacking->Items, &Iterator) ) {
-		return NULL;
-	}
-	for ( size_t i = 0; i <= iIndex; i++ ) {
-		pSlot = (xvalue* const*)xrtMapIterNext(&Iterator, &Key);
-	}
-	xrtMapIterEnd(&Iterator);
 	if ( pSlot == NULL ) {
 		return NULL;
 	}
@@ -3330,6 +3308,14 @@ XRT_API xvalue* xrtValueObjectAt(
 		pKey->Size = Key.Size;
 	}
 	return *pSlot;
+}
+
+XRT_API xvalue* xrtValueObjectAt(const xvalue* pObject, size_t iIndex, xstrview* pKey)
+{
+	const xvalueobjectbacking* pBacking = (const xvalueobjectbacking*)
+		__xrtValueBacking(pObject, XVALUE_OBJECT);
+
+	return pBacking ? __xrtValueObjectAt(pBacking, iIndex, pKey) : NULL;
 }
 
 
@@ -3388,13 +3374,7 @@ XRT_API const xvalue* xrtValueViewAtV1(const xvalueviewv1* pView, size_t iIndex,
         if (pKey) *pKey = (xstrview){0};
         return xrtPtrArrayGet(&pArray->Items, iIndex);
     }
-    const xvalueobjectbacking* pObject = pView->Backing;
-    xmapiter Iterator = {0}; xbytesview Key = {0}; const xvalue* const* pSlot = NULL;
-    if (!xrtMapIterBegin((xmap*)&pObject->Items, &Iterator)) return NULL;
-    for (size_t i = 0; i <= iIndex; ++i) pSlot = (const xvalue* const*)xrtMapIterNext(&Iterator, &Key);
-    xrtMapIterEnd(&Iterator);
-    if (pKey) *pKey = (xstrview){(const char*)Key.Data, Key.Size};
-    return pSlot ? *pSlot : NULL;
+    return __xrtValueObjectAt(pView->Backing, iIndex, pKey);
 }
 XRT_API const xvalue* xrtValueViewFindV1(const xvalueviewv1* pView, xstrview Key)
 {

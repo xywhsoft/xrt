@@ -3204,7 +3204,11 @@ xvalue* xrtValueObjectGet(const xvalue* pObject, xstrview Key)
 
 ### `xrtValueObjectAt`
 
-按首次插入顺序返回借用的键和值；替换已有键不会改变顺序。
+按首次插入顺序返回借用的键和值。替换已有键不会改变顺序。
+从较近的一端开始查找，首尾访问为 O(1)，中间位置最坏为 O(n)。
+循环读取所有下标仍需 O(n²)。完整遍历用 `xrtValueIterBegin`、
+`xrtValueIterNext` 和 `xrtValueIterEnd`，同步只读视图内可用
+`xrtValueViewObjectIterBeginV1` 和 `xrtValueViewObjectIterNextV1`。
 
 ```c
 xvalue* xrtValueObjectAt(const xvalue* pObject, size_t iIndex, xstrview* pKey)
@@ -3233,7 +3237,8 @@ xvalue* xrtValueObjectAt(const xvalue* pObject, size_t iIndex, xstrview* pKey)
 
 #### 范例
 
-[containers_lifo](../../examples/value/containers/lifo/main.c) · 按位借用
+[containers_lifo](../../examples/value/containers/lifo/main.c) · 按位借用。
+另见[按插入顺序遍历快照](../../examples/value/containers/main.c)。
 
 ```c
 		 (xrtValueObjectAt(pObject, 0, &Key) == NULL) ) {

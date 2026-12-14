@@ -29,6 +29,11 @@ bool __xrtMapValid(const xmap* pMap);
 /* 检查字节键映射当前是否允许查询和推进迭代器。 */
 bool __xrtMapCanRead(const xmap* pMap);
 
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 只读按序访问，从较近的一端查找；失败时保留调用方的键。 */
+const void* __xrtMapOrderedAt(const xmap* pMap, size_t iIndex, xbytesview* pKey);
+#endif
+
 
 
 /* 检查字节键映射当前是否允许修改结构和生命周期。 */

@@ -1188,6 +1188,37 @@ XRT_API size_t xrtMapCount(const xmap* pMap)
 	return __xrtMapCanRead(pMap) ? pMap->Count : 0;
 }
 
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 一次只读操作中没有回调，也不向外暴露游标。只在入口检查映射状态。 */
+const void* __xrtMapOrderedAt(const xmap* pMap, size_t iIndex, xbytesview* pKey)
+{
+	const xmapentry* pEntry;
+
+	if ( !__xrtMapCanRead(pMap) ) {
+		return NULL;
+	}
+	if ( iIndex >= pMap->Count ) {
+		__xrtErrorSetRange();
+		return NULL;
+	}
+	if ( iIndex < pMap->Count / 2u ) {
+		pEntry = pMap->First;
+		for ( size_t i = 0; i < iIndex; ++i ) {
+			pEntry = pEntry->OrderNext;
+		}
+	} else {
+		pEntry = pMap->Last;
+		for ( size_t i = pMap->Count - 1u; i > iIndex; --i ) {
+			pEntry = pEntry->OrderPrev;
+		}
+	}
+	if ( pKey != NULL ) {
+		*pKey = __xrtMapKey(pMap, pEntry);
+	}
+	return __xrtMapValue(pMap, pEntry);
+}
+#endif
+
 
 
 /* 返回再次扩容前可容纳的键数。 */

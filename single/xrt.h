@@ -13952,8 +13952,9 @@ typedef struct xvalueviewv1 {
 XRT_API bool xrtValueViewBeginV1(const xvalue* pValue, xvalueviewv1* pView);
 XRT_API bool xrtValueViewEndV1(xvalueviewv1* pView);
 XRT_API size_t xrtValueViewCountV1(const xvalueviewv1* pView);
-/* At is checked, zero-based; Object keys retain insertion order. Find is
- * Object-only, with exact byte keys. Missing Find returns NULL without error. */
+/* At is checked and zero-based. Array access is constant-time. Object access
+ * walks from the nearer end in insertion order; use ViewObjectIter for a pass.
+ * Find is Object-only, with exact byte keys. Missing Find returns NULL without error. */
 XRT_API const xvalue* xrtValueViewAtV1(const xvalueviewv1* pView, size_t iIndex, xstrview* pKey);
 XRT_API const xvalue* xrtValueViewFindV1(const xvalueviewv1* pView, xstrview Key);
 #endif
@@ -14647,7 +14648,8 @@ XRT_API xvalue* xrtValueObjectGet(const xvalue* pObject, xstrview Key);
 
 
 
-/* 按首次插入顺序返回借用的键和值；替换已有键不会改变顺序。 */
+/* 按首次插入顺序从较近一端查找借用的键和值。替换已有键不改变顺序。
+ * 单次最坏 O(n)，完整遍历请使用 xrtValueIterBegin/Next/End。 */
 XRT_API xvalue* xrtValueObjectAt(
 	const xvalue* pObject,
 	size_t iIndex,
@@ -50301,6 +50303,11 @@ bool __xrtMapValid(const xmap* pMap);
 
 /* 检查字节键映射当前是否允许查询和推进迭代器。 */
 bool __xrtMapCanRead(const xmap* pMap);
+
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 只读按序访问，从较近的一端查找；失败时保留调用方的键。 */
+const void* __xrtMapOrderedAt(const xmap* pMap, size_t iIndex, xbytesview* pKey);
+#endif
 
 
 
@@ -110308,6 +110315,37 @@ XRT_API size_t xrtMapCount(const xmap* pMap)
 	return __xrtMapCanRead(pMap) ? pMap->Count : 0;
 }
 
+#if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 一次只读操作中没有回调，也不向外暴露游标。只在入口检查映射状态。 */
+const void* __xrtMapOrderedAt(const xmap* pMap, size_t iIndex, xbytesview* pKey)
+{
+	const xmapentry* pEntry;
+
+	if ( !__xrtMapCanRead(pMap) ) {
+		return NULL;
+	}
+	if ( iIndex >= pMap->Count ) {
+		__xrtErrorSetRange();
+		return NULL;
+	}
+	if ( iIndex < pMap->Count / 2u ) {
+		pEntry = pMap->First;
+		for ( size_t i = 0; i < iIndex; ++i ) {
+			pEntry = pEntry->OrderNext;
+		}
+	} else {
+		pEntry = pMap->Last;
+		for ( size_t i = pMap->Count - 1u; i > iIndex; --i ) {
+			pEntry = pEntry->OrderPrev;
+		}
+	}
+	if ( pKey != NULL ) {
+		*pKey = __xrtMapKey(pMap, pEntry);
+	}
+	return __xrtMapValue(pMap, pEntry);
+}
+#endif
+
 
 
 /* 返回再次扩容前可容纳的键数。 */
@@ -116021,35 +116059,13 @@ XRT_API const xvalue* xrtValueObjectReadGetV1(const xvalueobjectreadv1* pView, x
 
 
 
-/* 按首次插入顺序返回对象中借用的键和值。 */
-XRT_API xvalue* xrtValueObjectAt(
-	const xvalue* pObject,
-	size_t iIndex,
-	xstrview* pKey
-)
+/* 对象和同步只读视图共享按序访问；只有成功才写入借用键。 */
+static xvalue* __xrtValueObjectAt(const xvalueobjectbacking* pBacking,
+	size_t iIndex, xstrview* pKey)
 {
-	xvalueobjectbacking* pBacking = (xvalueobjectbacking*)__xrtValueBacking(
-		pObject,
-		XVALUE_OBJECT
-	);
-	xmapiter Iterator;
-	xbytesview Key = {0};
-	xvalue* const* pSlot = NULL;
+	xbytesview Key;
+	xvalue* const* pSlot = __xrtMapOrderedAt(&pBacking->Items, iIndex, pKey ? &Key : NULL);
 
-	if ( pBacking == NULL ) {
-		return NULL;
-	}
-	if ( iIndex >= xrtMapCount(&pBacking->Items) ) {
-		__xrtErrorSetRange();
-		return NULL;
-	}
-	if ( !xrtMapIterBegin(&pBacking->Items, &Iterator) ) {
-		return NULL;
-	}
-	for ( size_t i = 0; i <= iIndex; i++ ) {
-		pSlot = (xvalue* const*)xrtMapIterNext(&Iterator, &Key);
-	}
-	xrtMapIterEnd(&Iterator);
 	if ( pSlot == NULL ) {
 		return NULL;
 	}
@@ -116058,6 +116074,14 @@ XRT_API xvalue* xrtValueObjectAt(
 		pKey->Size = Key.Size;
 	}
 	return *pSlot;
+}
+
+XRT_API xvalue* xrtValueObjectAt(const xvalue* pObject, size_t iIndex, xstrview* pKey)
+{
+	const xvalueobjectbacking* pBacking = (const xvalueobjectbacking*)
+		__xrtValueBacking(pObject, XVALUE_OBJECT);
+
+	return pBacking ? __xrtValueObjectAt(pBacking, iIndex, pKey) : NULL;
 }
 
 
@@ -116116,13 +116140,7 @@ XRT_API const xvalue* xrtValueViewAtV1(const xvalueviewv1* pView, size_t iIndex,
         if (pKey) *pKey = (xstrview){0};
         return xrtPtrArrayGet(&pArray->Items, iIndex);
     }
-    const xvalueobjectbacking* pObject = pView->Backing;
-    xmapiter Iterator = {0}; xbytesview Key = {0}; const xvalue* const* pSlot = NULL;
-    if (!xrtMapIterBegin((xmap*)&pObject->Items, &Iterator)) return NULL;
-    for (size_t i = 0; i <= iIndex; ++i) pSlot = (const xvalue* const*)xrtMapIterNext(&Iterator, &Key);
-    xrtMapIterEnd(&Iterator);
-    if (pKey) *pKey = (xstrview){(const char*)Key.Data, Key.Size};
-    return pSlot ? *pSlot : NULL;
+    return __xrtValueObjectAt(pView->Backing, iIndex, pKey);
 }
 XRT_API const xvalue* xrtValueViewFindV1(const xvalueviewv1* pView, xstrview Key)
 {
