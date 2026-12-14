@@ -1,10 +1,5 @@
 #include <xrt/detail/wait.h>
 #include "../test.h"
-#if defined(__APPLE__)
-	#include <sys/socket.h>
-	#include <netinet/in.h>
-	#include <netinet/tcp.h>
-#endif
 
 
 
@@ -22,6 +17,8 @@ typedef struct testtcpcontext testtcpcontext;
 typedef struct testtcpendpoint {
 	testtcpcontext* Context;
 	xnetstream* Stream;
+	int64 ExpectedSend;
+	int64 ExpectedReceive;
 	xatomic32 Open;
 	xatomic32 ReadBytes;
 	xatomic32 End;
@@ -139,6 +136,54 @@ static void testTcpRequireIdlePool(xnetengine* pEngine,
 
 
 
+/* Darwin can adjust both TCP buffers on loopback during the handshake.
+ * Measure the same requests without the engine, including the post-accept
+ * settings, instead of assuming a fixed multiplier or a particular MSS. */
+static void testTcpExpectedBuffers(testtcpcontext* pContext)
+{
+	testtcpendpoint* Client = &pContext->Client;
+	testtcpendpoint* Server = &pContext->Server;
+
+	Client->ExpectedSend = 24576;
+	Client->ExpectedReceive = 49152;
+	Server->ExpectedSend = 16384;
+	Server->ExpectedReceive = 32768;
+	#if defined(__APPLE__)
+		xnetaddr Address, Remote;
+		xnetsocket Listener = xrtNetSocketOpen(XNET_FAMILY_IPV4, XNET_SOCKET_STREAM, 0);
+		xnetsocket Out = xrtNetSocketOpen(XNET_FAMILY_IPV4, XNET_SOCKET_STREAM, 0);
+		xnetsocket In = NULL;
+		testRequire(Listener && Out &&
+			xrtNetAddrLoopback(&Address, XNET_FAMILY_IPV4, 0) &&
+			xrtNetSocketSet(Listener, XNET_OPTION_SEND_BUFFER, Server->ExpectedSend) &&
+			xrtNetSocketSet(Listener, XNET_OPTION_RECEIVE_BUFFER, Server->ExpectedReceive) &&
+			xrtNetSocketBind(Listener, &Address) && xrtNetSocketListen(Listener, 1) &&
+			xrtNetSocketLocal(Listener, &Address) &&
+			xrtNetSocketSet(Out, XNET_OPTION_SEND_BUFFER, Client->ExpectedSend) &&
+			xrtNetSocketSet(Out, XNET_OPTION_RECEIVE_BUFFER, Client->ExpectedReceive) &&
+			xrtNetSocketConnect(Out, &Address) == XNET_RESULT_OK &&
+			xrtNetSocketAccept(Listener, &In, &Remote) == XNET_RESULT_OK &&
+			xrtNetSocketSet(In, XNET_OPTION_SEND_BUFFER, Server->ExpectedSend) &&
+			xrtNetSocketSet(In, XNET_OPTION_RECEIVE_BUFFER, Server->ExpectedReceive),
+			"configure reference TCP loopback pair");
+		testRequire(xrtNetSocketGet(Out, XNET_OPTION_SEND_BUFFER, &Client->ExpectedSend) &&
+			xrtNetSocketGet(Out, XNET_OPTION_RECEIVE_BUFFER, &Client->ExpectedReceive) &&
+			xrtNetSocketGet(In, XNET_OPTION_SEND_BUFFER, &Server->ExpectedSend) &&
+			xrtNetSocketGet(In, XNET_OPTION_RECEIVE_BUFFER, &Server->ExpectedReceive) &&
+			xrtNetSocketClose(In) && xrtNetSocketClose(Out) && xrtNetSocketClose(Listener),
+			"read and close reference TCP loopback pair");
+	#elif defined(__linux__)
+		Client->ExpectedSend *= 2;
+		Client->ExpectedReceive *= 2;
+		Server->ExpectedSend *= 2;
+		Server->ExpectedReceive *= 2;
+	#endif
+	testRequire(Client->ExpectedSend != Server->ExpectedSend &&
+		Client->ExpectedReceive != Server->ExpectedReceive, "TCP buffer controls must differ");
+}
+
+
+
 /* 记录 Stream 已经在所属 Worker 上发布。 */
 static void testTcpOpen(xnetstream* pStream, ptr pData)
 {
@@ -155,24 +200,8 @@ static void testTcpOpen(xnetstream* pStream, ptr pData)
 		xrtNetSocketGet(socket, XNET_OPTION_SEND_BUFFER, &sendBytes) &&
 		xrtNetSocketGet(socket, XNET_OPTION_RECEIVE_BUFFER, &receiveBytes),
 		"read TCP kernel buffer settings on worker");
-	int64 expectedSend = pEndpoint->Server ? 16384 : 24576;
-	int64 expectedReceive = pEndpoint->Server ? 32768 : 49152;
-	#if defined(__APPLE__)
-		/* XNU rounds pre-connect buffers to whole TCP segments. Accepted
-		 * sockets receive their listener settings again after the handshake. */
-		if ( !pEndpoint->Server ) {
-			int mss = 0;
-			socklen_t length = sizeof(mss);
-			testRequire(getsockopt((int)xrtNetSocketNative(socket), IPPROTO_TCP,
-				TCP_MAXSEG, &mss, &length) == 0 && mss > 0, "read TCP segment size");
-			expectedSend = ((expectedSend + mss - 1) / mss) * mss;
-			expectedReceive = ((expectedReceive + mss - 1) / mss) * mss;
-		}
-	#elif defined(__linux__)
-		/* Linux includes the kernel bookkeeping allowance in both sizes. */
-		expectedSend *= 2;
-		expectedReceive *= 2;
-	#endif
+	int64 expectedSend = pEndpoint->ExpectedSend;
+	int64 expectedReceive = pEndpoint->ExpectedReceive;
 	if ( sendBytes != expectedSend || receiveBytes != expectedReceive ) {
 		fprintf(stderr, "%s TCP buffers: send=%lld receive=%lld expected=%lld/%lld\n",
 			pEndpoint->Server ? "accepted" : "outgoing",
@@ -540,6 +569,7 @@ static int testTcpLifecycle(int64 ConnectTimeout)
 	Context.Client.Context = &Context;
 	Context.Server.Context = &Context;
 	Context.Server.Server = true;
+	testTcpExpectedBuffers(&Context);
 	ListenerEvents.Accept = testTcpAccept;
 	ListenerEvents.Error = testTcpListenerError;
 	ListenerEvents.Close = testTcpListenerClose;
