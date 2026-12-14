@@ -93713,34 +93713,9 @@ static void __xrtMemDebugEnsure(void)
 	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
 		(void)pthread_once(&__xrtMemDebugOnce, __xrtMemDebugInit);
 	#else
-		int32 iState;
-
-		#if defined(_MSC_VER)
-			iState = (int32)_InterlockedCompareExchange((volatile long*)&__xrtMemDebug.InitState, 1, 0);
-		#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-			iState = (int32)InterlockedCompareExchange((volatile LONG*)&__xrtMemDebug.InitState, 1, 0);
-		#else
-			iState = (int32)__sync_val_compare_and_swap(&__xrtMemDebug.InitState, 0, 1);
-		#endif
-
-		if ( iState == 0 ) {
+		if ( __xrtMemoryInitBegin(&__xrtMemDebug.InitState) == 0 ) {
 			__xrtMemDebugInit();
-			#if defined(_MSC_VER)
-				(void)_InterlockedExchange((volatile long*)&__xrtMemDebug.InitState, 2);
-			#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-				(void)InterlockedExchange((volatile LONG*)&__xrtMemDebug.InitState, 2);
-			#else
-				(void)__sync_lock_test_and_set(&__xrtMemDebug.InitState, 2);
-			#endif
-			return;
-		}
-
-		while ( __xrtAtomicRefLoad(&__xrtMemDebug.InitState) != 2 ) {
-			#if defined(_WIN32) || defined(_WIN64)
-				(void)SwitchToThread();
-			#else
-				(void)sched_yield();
-			#endif
+			__xrtMemoryPublish(&__xrtMemDebug.InitState, 2);
 		}
 	#endif
 }
