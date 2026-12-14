@@ -46,6 +46,7 @@ typedef struct xwork_mcp_tool_proxy
     char *sWireName;
     char *sDescription;
     char *sParametersJson;
+    char *sOriginalParametersJson;
     xwork_tool_effects uEffects;
     bool bPublished;
 } xwork_mcp_tool_proxy;
@@ -428,6 +429,7 @@ static void xwork__mcp_proxy_unit(xwork_mcp_tool_proxy *pTool)
     free(pTool->sWireName);
     free(pTool->sDescription);
     free(pTool->sParametersJson);
+    free(pTool->sOriginalParametersJson);
     memset(pTool, 0, sizeof(*pTool));
 }
 
@@ -896,7 +898,7 @@ static bool xwork__mcp_http_add_param_headers(xwork_mcp_client *pClient, xhttpre
         xwork__set_error(pError, XWORK_ERROR_CONTEXT, "MCP HTTP tool schema is unavailable");
         return false;
     }
-    pSchema = xrtJsonParse((xstrview){pTool->sParametersJson, strlen(pTool->sParametersJson)});
+    pSchema = xrtJsonParse((xstrview){pTool->sOriginalParametersJson, strlen(pTool->sOriginalParametersJson)});
     pWire = xrtJsonParse((xstrview){sWire, strlen(sWire)});
     pParams = xwork__json_get(pWire, "params");
     pArguments = xwork__json_get(pParams, "arguments");
@@ -2737,8 +2739,11 @@ static bool xwork__mcp_append_proxy(xwork_mcp_client *pClient, xwork_mcp_tool_pr
     }
     if (*piCount >= pClient->iMaxTools)
     {
-        xwork__set_error(pError, XWORK_ERROR_TOOL, "MCP tool count exceeds configured limit");
-        return false;
+        ++pClient->uRejectedTools;
+        if (pClient->tToolDiagnostics.iLen < 8192u)
+            (void)xwork__buf_append_cstr(&pClient->tToolDiagnostics,
+                                         "Excluded tool: configured tool limit reached.\n");
+        return true;
     }
     if (*piCount == *piCap)
     {
@@ -2762,9 +2767,26 @@ static bool xwork__mcp_append_proxy(xwork_mcp_client *pClient, xwork_mcp_tool_pr
     pProxy->sDescription = xwork__strdup(sDescription ? sDescription : "MCP tool");
     sSchema = xrtJsonStringify(tSchema, NULL, &iSchema);
     if (sSchema)
-        pProxy->sParametersJson = xwork__strdup(sSchema);
-    if (sSchema)
+    {
+        pProxy->sOriginalParametersJson = xwork__strdup(sSchema);
         xrtFree(sSchema);
+    }
+    /* The response tree is private to discovery. Preserve the original for
+     * HTTP routing and argument checks. Keep refs and combinators intact. */
+    bool bProjected = true;
+    if (xwork__json_get(tSchema, "$schema"))
+        bProjected = xrtValueObjectRemove(tSchema, XRT_STR_LITERAL("$schema"));
+    if (bProjected && !xwork__json_get(tSchema, "type"))
+        bProjected = xrtValueObjectSetNew(tSchema, XRT_STR_LITERAL("type"),
+                                          xrtValueString(XRT_STR_LITERAL("object")));
+    if (bProjected && !xwork__json_get(tSchema, "properties"))
+        bProjected = xrtValueObjectSetNew(tSchema, XRT_STR_LITERAL("properties"), xrtValueObject());
+    sSchema = bProjected ? xrtJsonStringify(tSchema, NULL, &iSchema) : NULL;
+    if (sSchema)
+    {
+        pProxy->sParametersJson = xwork__strdup(sSchema);
+        xrtFree(sSchema);
+    }
     pProxy->sWireName = xwork__mcp_wire_name(pClient->sServerName, sRemoteName, 0u);
     if (pProxy->sWireName && xwork__mcp_proxy_name_exists(*ppTools, *piCount, pProxy->sWireName))
     {
@@ -2780,7 +2802,7 @@ static bool xwork__mcp_append_proxy(xwork_mcp_client *pClient, xwork_mcp_tool_pr
     pProxy->uEffects =
         bValid && bReadOnly ? XWORK_TOOL_EFFECT_READ_ONLY : pClient->uDefaultToolEffects;
     if (!pProxy->sRemoteName || !pProxy->sWireName || !pProxy->sDescription ||
-        !pProxy->sParametersJson)
+        !pProxy->sParametersJson || !pProxy->sOriginalParametersJson)
     {
         xwork__mcp_proxy_unit(pProxy);
         xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to copy MCP tool definition");
@@ -2874,6 +2896,13 @@ static bool xwork__mcp_discover_tools(xwork_mcp_client *pClient, xwork_mcp_tool_
             }
         }
         sNextCursor = xwork__json_text(tResult, "nextCursor");
+        if (sNextCursor && sNextCursor[0] && *piCount >= pClient->iMaxTools)
+        {
+            if (pClient->tToolDiagnostics.iLen < 8192u)
+                (void)xwork__buf_append_cstr(&pClient->tToolDiagnostics,
+                                             "More pages available beyond configured tool limit.\n");
+            sNextCursor = NULL;
+        }
         if (!sNextCursor || !sNextCursor[0])
         {
             if (pClient->bModernProtocol)
@@ -3566,6 +3595,30 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
             "MCP transport became unavailable while waiting; reconnect before calling again");
         goto cleanup;
     }
+    const xwork_mcp_tool_proxy *pKnown = xwork__mcp_http_tool_schema(pClient, sRemoteToolName);
+    if (pKnown)
+    {
+        xvalue *Schema = xwork__json_parse_object(pKnown->sOriginalParametersJson);
+        if (!Schema)
+            goto oom;
+        xvalue *Required = xwork__json_get(Schema, "required");
+        for (size_t n = 0; n < xrtValueCount(Required); ++n)
+        {
+            xstrview Name = {0};
+            if (xrtValueGetString(xrtValueArrayGet(Required, n), &Name) &&
+                !xrtValueObjectHas(tArguments, Name))
+            {
+                char Reason[256];
+                snprintf(Reason, sizeof(Reason), "Missing required MCP argument: %.*s",
+                         (int)(Name.Size < 180 ? Name.Size : 180), Name.Data);
+                xrtValueRelease(Schema);
+                if (xworkToolOutputSet(pOutput, false, Reason))
+                    eResult = XWORK_RESULT_OK;
+                goto cleanup;
+            }
+        }
+        xrtValueRelease(Schema);
+    }
     sCompactArguments = xrtJsonStringify(tArguments, NULL, &iCompactArguments);
     if (!sCompactArguments)
     {
@@ -3630,8 +3683,8 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
         *psRawResult = xrtJsonStringify(tResult, NULL, NULL);
     tContent = xwork__json_get(tResult, "content");
     tStructured = xwork__json_get(tResult, "structuredContent");
-    if (!tResult || xrtValueType(tResult) != XVALUE_OBJECT || !tContent ||
-        xrtValueType(tContent) != XVALUE_ARRAY)
+    if (!tResult || xrtValueType(tResult) != XVALUE_OBJECT ||
+        (!tContent && !tStructured) || (tContent && xrtValueType(tContent) != XVALUE_ARRAY))
     {
         if (!xworkToolOutputSet(pOutput, false, "MCP tools/call result has no content array"))
             goto cleanup;
@@ -3705,6 +3758,16 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
     }
     if (!tRendered.iLen && !xwork__buf_append_cstr(&tRendered, "MCP tool returned no content"))
         goto oom;
+    /* Keep the full result for the existing artifact path. Bound the inline
+     * model payload on a UTF-8 boundary, including structured-only replies. */
+    if (tRendered.iLen > 128u * 1024u)
+    {
+        tRendered.iLen = 128u * 1024u;
+        while (tRendered.iLen && (tRendered.pData[tRendered.iLen] & 0xc0) == 0x80)
+            --tRendered.iLen;
+        if (!xwork__buf_append_cstr(&tRendered, "\n[MCP output truncated at 128 KiB]"))
+            goto oom;
+    }
     if (!xworkToolOutputSet(pOutput, !bIsError, tRendered.pData))
         goto oom;
     for (i = 0; i < xrtValueCount(tContent); i++)
