@@ -1490,7 +1490,6 @@ XRT_API bool xrtLogFlush(xlogger* pLogger)
 /* Explicit native ownership: Logger -> immutable snapshot -> each Sink.
  * Unknown callback payloads refuse graph admission. These descriptors do not
  * certify arbitrary C sinks or allow guessing their private userdata layout. */
-static const xrtownershipops __xrtLogOps, __xrtLogSnapshotOps, __xrtLogSinkOps;
 XRT_API bool xrtLogSinkBindOwnershipV1(xlogsink* Sink, const xlogsinkownershipv1* Policy)
 {
 	xrtownershipscope Scope = {0};
@@ -1512,10 +1511,6 @@ XRT_API bool xrtLogSinkWorkerSafe(const xlogsink* Sink)
  return Sink && Sink->Ownership && Sink->Ownership->WorkerSafe &&
   Sink->Ownership->WorkerSafe(Sink->UserData);
 }
-XRT_API xrtownershipref xrtLogOwnership(const xlogger* Logger)
-{ return (xrtownershipref){Logger,Logger ? &__xrtLogOps : NULL}; }
-XRT_API xrtownershipref xrtLogSinkOwnership(const xlogsink* Sink)
-{ return (xrtownershipref){Sink,Sink && Sink->Ownership ? &__xrtLogSinkOps : NULL}; }
 #define XRT_LOG_OWNER(Name, Type, Retain, Release) \
 static bool Name##Count(const void* Data,size_t* Count) { \
  const Type* Owner=Data; \
@@ -1538,12 +1533,7 @@ XRT_LOG_OWNER(__xrtLog, xlogger, xrtLogRef, xrtLogFree)
 XRT_LOG_OWNER(__xrtLogSnapshot, xlogsinksnapshot, __xrtLogSnapshotRef, __xrtLogSnapshotFree)
 XRT_LOG_OWNER(__xrtLogSink, xlogsink, xrtLogSinkRef, xrtLogSinkFree)
 #undef XRT_LOG_OWNER
-static bool __xrtLogTrace(const void* Data,xrtownershipvisitor Visit,void* Context)
-{
- const xlogger* Logger=Data;
- return Logger && Visit && (!Logger->Sinks ||
-  Visit((xrtownershipref){Logger->Sinks,&__xrtLogSnapshotOps},Context));
-}
+static bool __xrtLogTrace(const void* Data,xrtownershipvisitor Visit,void* Context);
 static bool __xrtLogSnapshotTrace(const void* Data,xrtownershipvisitor Visit,void* Context)
 {
  const xlogsinksnapshot* Snapshot=Data;
@@ -1598,6 +1588,16 @@ XRT_LOG_ADAPTER(__xrtLog)
 XRT_LOG_ADAPTER(__xrtLogSnapshot)
 XRT_LOG_ADAPTER(__xrtLogSink)
 #undef XRT_LOG_ADAPTER
+static bool __xrtLogTrace(const void* Data,xrtownershipvisitor Visit,void* Context)
+{
+ const xlogger* Logger=Data;
+ return Logger && Visit && (!Logger->Sinks ||
+  Visit((xrtownershipref){Logger->Sinks,&__xrtLogSnapshotOps},Context));
+}
+XRT_API xrtownershipref xrtLogOwnership(const xlogger* Logger)
+{ return (xrtownershipref){Logger,Logger ? &__xrtLogOps : NULL}; }
+XRT_API xrtownershipref xrtLogSinkOwnership(const xlogsink* Sink)
+{ return (xrtownershipref){Sink,Sink && Sink->Ownership ? &__xrtLogSinkOps : NULL}; }
 XRT_API const xrtownershipadapterv1* xrtLogOwnershipAdapterV1(xrtownershipref Ref)
 {
  if(!Ref.Data)return NULL;

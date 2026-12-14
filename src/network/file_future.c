@@ -52,7 +52,9 @@ static bool __xrtNetFileOwnedSchedule(xnetfile* f);
 static void __xrtNetFileOwnedControl(xnetworker* worker, ptr data);
 static void __xrtNetFileOwnedStart(xnetworker* worker, ptr data);
 static void __xrtNetFileOwnedComplete(xnetworker* worker, const xnetportevent* event, ptr data);
-static const xrtownershipops __xrtNetFileOwnedOps, __xrtNetFileOwnedOperationOps;
+static bool __xrtNetFileOwnedOperationCount(const void* data, size_t* count);
+static bool __xrtNetFileOwnedOperationTrace(const void* data, xrtownershipvisitor visit, ptr context);
+static const xrtownershipops __xrtNetFileOwnedOperationOps={__xrtNetFileOwnedOperationCount,__xrtNetFileOwnedOperationTrace};
 
 /* Preserve a structured completion failure even when allocating its detailed
  * diagnostic failed. XRT's emergency allocation error is non-allocating. */
@@ -165,7 +167,6 @@ static bool __xrtNetFileOwnedOperationTrace(const void* data, xrtownershipvisito
     if (!xrtFutureBridgeWatchOwnershipV1(&op->Bridge,&watch)) return false;
     return !watch.Data || visit(watch,context);
 }
-static const xrtownershipops __xrtNetFileOwnedOperationOps={__xrtNetFileOwnedOperationCount,__xrtNetFileOwnedOperationTrace};
 static const xfutureproducerownershipv1 __xrtNetFileOwnedProducer={sizeof(__xrtNetFileOwnedProducer),__xrtNetFileOwnedOperationDrop};
 static const xfutureproducerownershipv1 __xrtNetFileOwnedCloseProducer={sizeof(__xrtNetFileOwnedCloseProducer),__xrtNetFileOwnedDrop};
 static void __xrtNetFileOwnedBufferDrop(ptr value, ptr unused) { (void)unused; xrtBufferDestroy(value); }

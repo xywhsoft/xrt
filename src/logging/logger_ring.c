@@ -88,7 +88,6 @@ typedef struct xlogringstate {
 	xlogringflush Flush;
 } xlogringstate;
 
-static const xrtownershipops __xrtLogRingStateOps;
 
 
 

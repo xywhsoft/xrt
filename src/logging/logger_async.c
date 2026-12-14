@@ -79,7 +79,6 @@ typedef struct xlogasyncstate {
 	uint64 Flushes;
 } xlogasyncstate;
 
-static const xrtownershipops __xrtLogAsyncStateOps;
 
 
 

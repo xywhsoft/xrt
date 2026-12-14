@@ -52,7 +52,9 @@ struct xtlsdial {
 	bool OwnershipOpened, OwnershipFinishing, OwnershipFinished;
 };
 
-static const xrtownershipops __xrtTlsDialOwnershipOps;
+static bool __xrtTlsDialOwnedCount(const void* data, size_t* count);
+static bool __xrtTlsDialOwnedTrace(const void* data, xrtownershipvisitor visit, ptr context);
+static const xrtownershipops __xrtTlsDialOwnershipOps = {__xrtTlsDialOwnedCount, __xrtTlsDialOwnedTrace};
 static void __xrtTlsDialOwnedTryRelease(xtlsdial*);
 static void __xrtTlsDialOwnedTransportDone(xtlsdial*, xnetresult, xnetstream*, const xerror*);
 static bool __xrtTlsDialOwnedCancel(xtlsdial*);
@@ -1432,7 +1434,6 @@ static bool __xrtTlsDialOwnedTrace(const void* data, xrtownershipvisitor visit, 
 		(!d->OwnedSession || xrtTlsSessionOwnershipTrace(d->OwnedSession, visit, context)) &&
 		(!d->Error || visit(xrtErrorOwnership(d->Error), context));
 }
-static const xrtownershipops __xrtTlsDialOwnershipOps = {__xrtTlsDialOwnedCount, __xrtTlsDialOwnedTrace};
 XRT_API xrtownershipref xrtTlsDialOwnership(const xtlsdial* d)
 { return (xrtownershipref){d, d ? &__xrtTlsDialOwnershipOps : NULL}; }
 XRT_API const xrtownershipquiescencev1* xrtTlsDialOwnershipQuiescenceV1Get(void)
