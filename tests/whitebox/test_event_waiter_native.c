@@ -1,5 +1,8 @@
 #include "../test.h"
 #if defined(_WIN32) || defined(_WIN64)
+#if defined(XRT_FEATURE_NET)
+#include <winsock2.h>
+#endif
 #include <windows.h>
 #include <xrt/event_waiter.h>
 static unsigned NativeFault,NativeFallbacks,NativeReentry;
