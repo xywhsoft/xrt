@@ -79,6 +79,40 @@ static bool testPoolVisitMutation(ptr pObject, size_t iIndex, ptr pUserData)
 
 
 
+/* 交错回收后，索引仍按地址排序，存活对象及保留页次序不变。 */
+static void testPoolBatchTrim(void)
+{
+	xpool pool;
+	ptr objects[64];
+	testRequire(xrtPoolInitLayout(&pool, 16, 16, 2), "trim layout failed");
+	xrtPoolSetRetain(&pool, 32);
+	for ( size_t i = 0; i < 64; i++ ) {
+		objects[i] = xrtPoolAlloc(&pool);
+		testRequire(objects[i] != NULL, "trim fixture failed");
+	}
+	xpoolpage* oldest = pool.Pages;
+	while ( oldest->Next ) oldest = oldest->Next;
+	for ( size_t i = 0; i < 64; i++ ) {
+		if ( i % 4 < 2 ) testRequire(xrtPoolFree(&pool, objects[i]), "empty page failed");
+	}
+	testRequire(xrtPoolTrim(&pool, 1) == 15 && pool.PageCount == 17 &&
+		pool.EmptyPages == 1 && pool.Available == oldest, "partial trim changed survivors");
+	for ( size_t i = 1; i < pool.PageCount; i++ ) {
+		testRequire((uintptr_t)pool.Index[i-1]->Memory < (uintptr_t)pool.Index[i]->Memory,
+			"trim lost index ordering");
+	}
+	for ( size_t i = 0; i < 64; i++ ) {
+		if ( i % 4 >= 2 ) testRequire(xrtPoolOwns(&pool, objects[i]) &&
+			xrtPoolFree(&pool, objects[i]), "trim lost live slot");
+	}
+	testRequire(xrtPoolTrim(&pool, 0) == 17 && !pool.PageCount &&
+		!pool.Pages && !pool.Available && !xrtPoolTrim(&pool, 0), "full trim failed");
+	testRequire(xrtPoolAlloc(&pool) != NULL, "reuse after trim failed");
+	xrtPoolUnit(&pool);
+}
+
+
+
 /* 验证固定池跨页增长、回收、安全边界、访问和标记语义。 */
 int main(void)
 {
@@ -95,6 +129,7 @@ int main(void)
 	size_t iVisited = 0;
 	int iForeign = 0;
 
+	testPoolBatchTrim();
 	testRequire(xrtPoolInitAligned(&tPool, 24, 32), "fixed pool init failed");
 	for ( size_t i = 0; i < 600; i++ ) {
 		arrObject[i] = xrtPoolAlloc(&tPool);

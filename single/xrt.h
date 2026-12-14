@@ -106903,11 +106903,11 @@ static xpoolpage* __xrtPoolAddPage(xpool* pPool)
 
 
 
-/* 注销并销毁一个已经为空的页。 */
-static void __xrtPoolRemoveEmptyPage(xpool* pPool, xpoolpage* pPage)
+/* 先摘链，再由调用方更新地址索引并销毁页。 */
+static void __xrtPoolDetachEmptyPage(xpool* pPool, xpoolpage* pPage)
 {
 	__xrtPoolAvailableRemove(pPool, pPage);
-	__xrtPoolIndexRemove(pPool, pPage);
+	pPage->Parent = NULL;
 	if ( pPage->Prev != NULL ) {
 		pPage->Prev->Next = pPage->Next;
 	} else {
@@ -106918,7 +106918,6 @@ static void __xrtPoolRemoveEmptyPage(xpool* pPool, xpoolpage* pPage)
 	}
 	pPool->PageCount--;
 	pPool->EmptyPages--;
-	xrtPoolPageDestroy(pPage);
 }
 
 
@@ -107292,7 +107291,9 @@ XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
 	if ( pPage->LiveCount == 0 ) {
 		pPool->EmptyPages++;
 		if ( pPool->EmptyPages > pPool->RetainEmpty ) {
-			__xrtPoolRemoveEmptyPage(pPool, pPage);
+			__xrtPoolIndexRemove(pPool, pPage);
+			__xrtPoolDetachEmptyPage(pPool, pPage);
+			xrtPoolPageDestroy(pPage);
 		}
 	}
 	return true;
@@ -107401,21 +107402,39 @@ XRT_API size_t xrtPoolReset(xpool* pPool)
 /* 回收多余空页。 */
 XRT_API size_t xrtPoolTrim(xpool* pPool, size_t iRetainEmpty)
 {
+	xpoolpage* pRetired = NULL;
+	xpoolpage** ppTail = &pRetired;
 	size_t iFreed = 0;
-	xpoolpage* pPage;
 
-	if ( !__xrtPoolCanMutate(pPool, "pool.trim") ) {
+	if ( !__xrtPoolCanMutate(pPool, "pool.trim") || pPool->EmptyPages <= iRetainEmpty ) {
 		return 0;
 	}
-	pPage = pPool->Pages;
-	while ( (pPage != NULL) && (pPool->EmptyPages > iRetainEmpty) ) {
+	const size_t iCount = pPool->PageCount;
+	xpoolpage* pPage = pPool->Pages;
+	while ( pPage && pPool->EmptyPages > iRetainEmpty ) {
 		xpoolpage* pNext = pPage->Next;
 
-		if ( pPage->LiveCount == 0 ) {
-			__xrtPoolRemoveEmptyPage(pPool, pPage);
+		if ( !pPage->LiveCount ) {
+			__xrtPoolDetachEmptyPage(pPool, pPage);
+			*ppTail = pPage;
+			ppTail = &pPage->Next;
 			iFreed++;
 		}
 		pPage = pNext;
+	}
+	*ppTail = NULL;
+	/* 页仍然存活，按地址顺序一次压实。全部回收时无需扫描。 */
+	if ( pPool->PageCount ) {
+		size_t dst = 0;
+		for ( size_t i = 0; i < iCount; ++i ) {
+			pPage = pPool->Index[i];
+			if ( pPage->Parent ) pPool->Index[dst++] = pPage;
+		}
+	}
+	while ( pRetired ) {
+		pPage = pRetired;
+		pRetired = pPage->Next;
+		xrtPoolPageDestroy(pPage);
 	}
 	return iFreed;
 }
