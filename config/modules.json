@@ -8913,7 +8913,7 @@
 		},
 		{
 			"name": "tls_client_auth",
-			"state": "developing",
+			"state": "implemented",
 			"feature": "XRT_FEATURE_TLS_CLIENT_AUTH",
 			"depends": ["tls_client_verify", "tls_identity", "tls_messages_write", "x509_profile", "x509_name"],
 			"public_headers": ["include/xrt/tls_client_auth.h"],

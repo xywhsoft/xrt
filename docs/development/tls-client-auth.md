@@ -122,18 +122,46 @@ is isolated and restored on successful selection/signing.
 ## Reproducible independent peer
 
 ```text
-python tools/test_tls_client_auth.py --report out/tls-client-auth.json
-python tools/build.py --suite tls_client_auth_tests --cflag=-O2
+python tools/test_tls_client_auth.py --regression --report out/tls-client-auth.json
+python tools/build.py --suite tls_client_auth_tests,tls_client_tests,tls_server_tests,tls_client_resume_capacity_tests,tls_client_auth_examples --cflag=-O2 --jobs 1
 ```
 
 The Python runner generates short-lived CA/server/client keys only in temporary
 directories and uses Python ssl/OpenSSL as an independent verifier. Its full
 matrix includes RSA/P-256/P-384/Ed25519, AES-128-GCM/AES-256-GCM/ChaCha20-Poly1305,
 both versions, a certificate exceeding 16 KiB, absent certificate requests and
-TLS 1.3 HelloRetryRequest. Success checks actual peer certificate DER, one
-nonnull signature call, binary application data, ALPN and close_notify. Reports
-pin source/header/helper/manifest and compiler/library hashes. WSL runs are
-development checks, not native Linux production acceptance.
+TLS 1.3 HelloRetryRequest. The peer checks the certificate DER, binary
+application data, ALPN and close_notify. The wrapper counts signing calls.
+Each nonempty proof requires one signature. A bound resumption by itself
+requires none. Reports pin source, header, helper, manifest, compiler and
+library hashes.
+
+## V2 core acceptance (2026-12-14)
+
+- Independent OpenSSL 3.0.16 on Windows x64 and 3.5.5 on Ubuntu under WSL
+  each passed 41 authentication cases and 60 compatibility regressions.
+  The matrix includes two successive resumptions on both SHA-256 and
+  SHA-384, post-handshake authentication after resumption, and two delayed
+  requests separated by a KeyUpdate with RSA, P-384 and Ed25519. A client
+  with no initial proof retained no tickets.
+- Windows GCC 16.2 at `-O2` passed 25 programs in the combined suite, plus
+  the standalone single-header test added for builds without resumption.
+  The TLS 1.3 auth and no-resumption tests also passed on Windows with
+  32-bit GCC. The no-resumption test passed with Windows TCC.
+- Ubuntu under WSL with GCC 15.2 at `-O1` and ASan/UBSan passed the auth,
+  capacity and example suites (seven programs) and the separate
+  no-resumption single-header test. Use `--cflag=-fsanitize=address,undefined`
+  and `--cflag=-fno-omit-frame-pointer` to repeat the sanitizer checks.
+- In-memory peers check wrong-identity rejection with identical DER, signer
+  release while a ticket is still held, a 255-byte context, fragmentation
+  across output stalls, empty replies, context reuse, the request limit,
+  interrupted messages and failures before and after signing.
+- The five auth functions, one config type and eleven constants pass
+  the module documentation check. The repository-wide detailed API check
+  still reports 310 pre-existing issues, down from 314 at `162be935`.
+  The four resolved items describe ticket capacity and peer certificates.
+- These results cover the core module. Native Linux, macOS and downstream
+  application releases retain their own platform and integration gates.
 
 ## Costs
 

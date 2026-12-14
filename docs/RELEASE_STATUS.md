@@ -27,11 +27,16 @@ TCC 的 Windows shared 模式没有可移植 import library，当前只承诺静
 
 ## 待验证模块
 
-核心与 xhttp 清单中所有 `developing` 节点必须在本节完整列出；有本地测试证据不等于通过生产级验收。
+核心与 xhttp 清单当前没有 `developing` 节点。新增待验证节点时，须在本节逐项列出模块名。
 
-- `tls_client_auth`
+## TLS 客户端证书认证
 
-TLS 客户端证书认证目前覆盖完整 TLS 1.2/1.3 握手；身份绑定的恢复、握手后认证和最终生产验收仍未完成，状态保持 `developing`。详见[认证契约](development/tls-client-auth.md)。CI 的 `Run developing Core runtime gates` 在 Linux 执行模块、单头和独立 TLS 对端回归；这些运行检查与下方 io_uring 的受限环境编译检查分别维护。
+`tls_client_auth` 已完成核心模块功能验收。V1 保留 TLS 1.2/1.3 完整握手语义。
+V2 可分别开启 TLS 1.3 的身份绑定恢复和握手后认证。仅在握手后发送身份证明的
+连接不保留票据。详见[认证契约与验证范围](development/tls-client-auth.md)。
+
+Linux CI 的 `Run Core TLS client authentication gates` 持续执行模块化测试、单头裁剪、
+票据容量检查和独立 OpenSSL 对端回归。版本发布仍须按目标平台执行发布前检查。
 
 ## io_uring 门禁
 
