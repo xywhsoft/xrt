@@ -9,6 +9,12 @@ int main(void)
 {
 	ptr slots[40];
 	size_t bound = 0;
+	__xrtHeapEnsure();
+	for (size_t n = 0; n <= 4096; ++n) {
+		uint16 expected = n > 1024 ? XRT_HEAP_CLASS_BACKING : (uint16)(n ? (n + 15) / 16 - 1 : 0);
+		if (__xrtHeapClass(n) != expected) return 6;
+	}
+	if (__xrtHeapClass(SIZE_MAX) != XRT_HEAP_CLASS_BACKING) return 7;
 	for (uint16 c = 0; c < XRT_HEAP_CLASS_COUNT; ++c) {
 		size_t size = (c + 1u) * XRT_HEAP_CLASS_STEP;
 		for (size_t j = 0; j < 40; ++j) {

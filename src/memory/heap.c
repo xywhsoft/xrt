@@ -65,7 +65,6 @@ typedef struct xrt_heap_state {
 	xrt_spinlock SpanLock;
 	xrt_heap_span* Spans;
 	xrt_heap_class Classes[XRT_HEAP_CLASS_COUNT];
-	uint8 SizeClass[XRT_HEAP_CLASS_CUTOFF + 1];
 	#if defined(XRT_HEAP_CACHE_BYTES)
 		uint8 CacheLimit[XRT_HEAP_CLASS_COUNT];
 	#endif
@@ -373,7 +372,7 @@ static void __xrtHeapWriteHeader(xrt_heap_header* pHeader, uint16 iClass, uint16
 
 
 
-/* 初始化尺寸类和查找表。 */
+/* 初始化尺寸类锁和可选的缓存上限。 */
 static void __xrtHeapInit(void)
 {
 	for ( uint32 i = 0; i < XRT_HEAP_CLASS_COUNT; i++ ) {
@@ -386,9 +385,6 @@ static void __xrtHeapInit(void)
 		#endif
 	}
 	__xrtSpinInit(&__xrtHeap.SpanLock);
-	for ( uint32 i = 1; i <= XRT_HEAP_CLASS_CUTOFF; i++ ) {
-		__xrtHeap.SizeClass[i] = (uint8)(((i + (XRT_HEAP_CLASS_STEP - 1)) / XRT_HEAP_CLASS_STEP) - 1);
-	}
 }
 
 
@@ -418,7 +414,7 @@ static uint16 __xrtHeapClass(size_t iSize)
 		return XRT_HEAP_CLASS_BACKING;
 	}
 
-	return __xrtHeap.SizeClass[iSize];
+	return (uint16)((iSize - 1u) / XRT_HEAP_CLASS_STEP);
 }
 
 
