@@ -783,6 +783,9 @@
 				"examples/core/version_limits/main.c",
 				"examples/error/tour/main.c"
 			],
+			"benchmarks": [
+				"dev/bench/bench_memglobal_small.c"
+			],
 			"docs": [
 				"docs/api/core.md",
 				"docs/api/memory.md",
@@ -13849,6 +13852,7 @@
 				"examples/value/iter_weak/main.c"
 			],
 			"benchmarks": [
+				"dev/bench/bench_container_churn.c",
 				"dev/bench/value_container/bench_value_container.c",
 				"dev/bench/value_container/README.md",
 				"dev/bench/value_container/VALUE_CONTAINER_BENCH_20260729.md"
