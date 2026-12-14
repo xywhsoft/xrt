@@ -211385,7 +211385,7 @@ static xrt_x509_decision __xrtX509PathSearch(
 	}
 
 	if ( bTooDeep ) {
-		__xrtErrorSetRange();
+		__xrtX509PathBuildError(XERR_RANGE, "path output capacity is too small", NULL);
 		Decision = __xrtX509CheckError();
 	} else if ( bHasDecision ) {
 		Decision = Best;
@@ -264467,7 +264467,9 @@ static bool __xrtNetFileOwnedSchedule(xnetfile* f);
 static void __xrtNetFileOwnedControl(xnetworker* worker, ptr data);
 static void __xrtNetFileOwnedStart(xnetworker* worker, ptr data);
 static void __xrtNetFileOwnedComplete(xnetworker* worker, const xnetportevent* event, ptr data);
-static const xrtownershipops __xrtNetFileOwnedOps, __xrtNetFileOwnedOperationOps;
+static bool __xrtNetFileOwnedOperationCount(const void* data, size_t* count);
+static bool __xrtNetFileOwnedOperationTrace(const void* data, xrtownershipvisitor visit, ptr context);
+static const xrtownershipops __xrtNetFileOwnedOperationOps={__xrtNetFileOwnedOperationCount,__xrtNetFileOwnedOperationTrace};
 
 /* Preserve a structured completion failure even when allocating its detailed
  * diagnostic failed. XRT's emergency allocation error is non-allocating. */
@@ -264580,7 +264582,6 @@ static bool __xrtNetFileOwnedOperationTrace(const void* data, xrtownershipvisito
     if (!xrtFutureBridgeWatchOwnershipV1(&op->Bridge,&watch)) return false;
     return !watch.Data || visit(watch,context);
 }
-static const xrtownershipops __xrtNetFileOwnedOperationOps={__xrtNetFileOwnedOperationCount,__xrtNetFileOwnedOperationTrace};
 static const xfutureproducerownershipv1 __xrtNetFileOwnedProducer={sizeof(__xrtNetFileOwnedProducer),__xrtNetFileOwnedOperationDrop};
 static const xfutureproducerownershipv1 __xrtNetFileOwnedCloseProducer={sizeof(__xrtNetFileOwnedCloseProducer),__xrtNetFileOwnedDrop};
 static void __xrtNetFileOwnedBufferDrop(ptr value, ptr unused) { (void)unused; xrtBufferDestroy(value); }
@@ -273297,7 +273298,9 @@ struct xtlsdial {
 	bool OwnershipOpened, OwnershipFinishing, OwnershipFinished;
 };
 
-static const xrtownershipops __xrtTlsDialOwnershipOps;
+static bool __xrtTlsDialOwnedCount(const void* data, size_t* count);
+static bool __xrtTlsDialOwnedTrace(const void* data, xrtownershipvisitor visit, ptr context);
+static const xrtownershipops __xrtTlsDialOwnershipOps = {__xrtTlsDialOwnedCount, __xrtTlsDialOwnedTrace};
 static void __xrtTlsDialOwnedTryRelease(xtlsdial*);
 static void __xrtTlsDialOwnedTransportDone(xtlsdial*, xnetresult, xnetstream*, const xerror*);
 static bool __xrtTlsDialOwnedCancel(xtlsdial*);
@@ -274677,7 +274680,6 @@ static bool __xrtTlsDialOwnedTrace(const void* data, xrtownershipvisitor visit, 
 		(!d->OwnedSession || xrtTlsSessionOwnershipTrace(d->OwnedSession, visit, context)) &&
 		(!d->Error || visit(xrtErrorOwnership(d->Error), context));
 }
-static const xrtownershipops __xrtTlsDialOwnershipOps = {__xrtTlsDialOwnedCount, __xrtTlsDialOwnedTrace};
 XRT_API xrtownershipref xrtTlsDialOwnership(const xtlsdial* d)
 { return (xrtownershipref){d, d ? &__xrtTlsDialOwnershipOps : NULL}; }
 XRT_API const xrtownershipquiescencev1* xrtTlsDialOwnershipQuiescenceV1Get(void)
@@ -321883,7 +321885,6 @@ XRT_API bool xrtLogFlush(xlogger* pLogger)
 /* Explicit native ownership: Logger -> immutable snapshot -> each Sink.
  * Unknown callback payloads refuse graph admission. These descriptors do not
  * certify arbitrary C sinks or allow guessing their private userdata layout. */
-static const xrtownershipops __xrtLogOps, __xrtLogSnapshotOps, __xrtLogSinkOps;
 XRT_API bool xrtLogSinkBindOwnershipV1(xlogsink* Sink, const xlogsinkownershipv1* Policy)
 {
 	xrtownershipscope Scope = {0};
@@ -321905,10 +321906,6 @@ XRT_API bool xrtLogSinkWorkerSafe(const xlogsink* Sink)
  return Sink && Sink->Ownership && Sink->Ownership->WorkerSafe &&
   Sink->Ownership->WorkerSafe(Sink->UserData);
 }
-XRT_API xrtownershipref xrtLogOwnership(const xlogger* Logger)
-{ return (xrtownershipref){Logger,Logger ? &__xrtLogOps : NULL}; }
-XRT_API xrtownershipref xrtLogSinkOwnership(const xlogsink* Sink)
-{ return (xrtownershipref){Sink,Sink && Sink->Ownership ? &__xrtLogSinkOps : NULL}; }
 #define XRT_LOG_OWNER(Name, Type, Retain, Release) \
 static bool Name##Count(const void* Data,size_t* Count) { \
  const Type* Owner=Data; \
@@ -321931,12 +321928,7 @@ XRT_LOG_OWNER(__xrtLog, xlogger, xrtLogRef, xrtLogFree)
 XRT_LOG_OWNER(__xrtLogSnapshot, xlogsinksnapshot, __xrtLogSnapshotRef, __xrtLogSnapshotFree)
 XRT_LOG_OWNER(__xrtLogSink, xlogsink, xrtLogSinkRef, xrtLogSinkFree)
 #undef XRT_LOG_OWNER
-static bool __xrtLogTrace(const void* Data,xrtownershipvisitor Visit,void* Context)
-{
- const xlogger* Logger=Data;
- return Logger && Visit && (!Logger->Sinks ||
-  Visit((xrtownershipref){Logger->Sinks,&__xrtLogSnapshotOps},Context));
-}
+static bool __xrtLogTrace(const void* Data,xrtownershipvisitor Visit,void* Context);
 static bool __xrtLogSnapshotTrace(const void* Data,xrtownershipvisitor Visit,void* Context)
 {
  const xlogsinksnapshot* Snapshot=Data;
@@ -321991,6 +321983,16 @@ XRT_LOG_ADAPTER(__xrtLog)
 XRT_LOG_ADAPTER(__xrtLogSnapshot)
 XRT_LOG_ADAPTER(__xrtLogSink)
 #undef XRT_LOG_ADAPTER
+static bool __xrtLogTrace(const void* Data,xrtownershipvisitor Visit,void* Context)
+{
+ const xlogger* Logger=Data;
+ return Logger && Visit && (!Logger->Sinks ||
+  Visit((xrtownershipref){Logger->Sinks,&__xrtLogSnapshotOps},Context));
+}
+XRT_API xrtownershipref xrtLogOwnership(const xlogger* Logger)
+{ return (xrtownershipref){Logger,Logger ? &__xrtLogOps : NULL}; }
+XRT_API xrtownershipref xrtLogSinkOwnership(const xlogsink* Sink)
+{ return (xrtownershipref){Sink,Sink && Sink->Ownership ? &__xrtLogSinkOps : NULL}; }
 XRT_API const xrtownershipadapterv1* xrtLogOwnershipAdapterV1(xrtownershipref Ref)
 {
  if(!Ref.Data)return NULL;
@@ -325333,7 +325335,6 @@ typedef struct xlogasyncstate {
 	uint64 Flushes;
 } xlogasyncstate;
 
-static const xrtownershipops __xrtLogAsyncStateOps;
 
 
 
@@ -326616,7 +326617,6 @@ typedef struct xlogringstate {
 	xlogringflush Flush;
 } xlogringstate;
 
-static const xrtownershipops __xrtLogRingStateOps;
 
 
 

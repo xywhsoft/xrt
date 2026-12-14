@@ -177,6 +177,8 @@ int main(void)
 	testX509StoreDer();
 	testX509StorePem();
 	testX509StorePemRollback();
+	/* The malformed PEM deliberately left a diagnostic in this thread. */
+	xrtClearError();
 	testX509StoreBoundaries();
 	printf("[PASS] x509_store\n");
 	return 0;

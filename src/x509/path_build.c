@@ -249,7 +249,7 @@ static xrt_x509_decision __xrtX509PathSearch(
 	}
 
 	if ( bTooDeep ) {
-		__xrtErrorSetRange();
+		__xrtX509PathBuildError(XERR_RANGE, "path output capacity is too small", NULL);
 		Decision = __xrtX509CheckError();
 	} else if ( bHasDecision ) {
 		Decision = Best;
