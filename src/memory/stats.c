@@ -60,8 +60,9 @@ typedef struct xrt_mem_stats_state {
 
 static xrt_mem_stats_state __xrtMemStats;
 
-#if !defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-static XRT_THREAD_LOCAL uint8 __xrtMemStatsThreadMarker;
+#if !defined(__TINYC__)
+static XRT_THREAD_LOCAL uint8 __xrtMemStatsSlot;
+static volatile uint32 __xrtMemStatsNext;
 #endif
 
 #if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
@@ -134,17 +135,28 @@ static void __xrtMemStatsEnabledStore(bool bEnabled)
 
 
 
-/* 选择当前线程稳定使用的统计槽。 */
+/* 线程第一次实际记账时轮转分槽。避免线程 ID 或 TLS 地址的低位对齐碰撞。 */
 static uint32 __xrtMemStatsStripeIndex(void)
 {
-	#if defined(_WIN32) || defined(_WIN64)
-		return ((uint32)GetCurrentThreadId()) & (XRT_MEM_STATS_STRIPE_COUNT - 1);
-	#elif defined(__TINYC__)
-		return ((uint32)(uintptr_t)pthread_self()) & (XRT_MEM_STATS_STRIPE_COUNT - 1);
+	#if defined(__TINYC__)
+		#if defined(_WIN32) || defined(_WIN64)
+			uint32 id = (uint32)GetCurrentThreadId();
+		#else
+			uint32 id = (uint32)(uintptr_t)pthread_self();
+		#endif
+		id ^= id >> 16;
+		id ^= id >> 8;
+		return (id ^ (id >> 4)) & (XRT_MEM_STATS_STRIPE_COUNT - 1);
 	#else
-		uintptr_t iAddress = (uintptr_t)&__xrtMemStatsThreadMarker;
-
-		return (uint32)((iAddress >> 4) & (XRT_MEM_STATS_STRIPE_COUNT - 1));
+		if ( !__xrtMemStatsSlot ) {
+			#if defined(_MSC_VER)
+				uint32 next = (uint32)_InterlockedIncrement((volatile long*)&__xrtMemStatsNext);
+			#else
+				uint32 next = __atomic_fetch_add(&__xrtMemStatsNext, 1u, __ATOMIC_RELAXED);
+			#endif
+			__xrtMemStatsSlot = (uint8)(1u + (next & (XRT_MEM_STATS_STRIPE_COUNT - 1)));
+		}
+		return __xrtMemStatsSlot - 1u;
 	#endif
 }
 

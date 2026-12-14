@@ -31,6 +31,9 @@ static int testMemStatsThreadRun(ptr pData)
 {
 	(void)pData;
 	testMemColdStart();
+	#if defined(XRT_SINGLE_HEADER) && !defined(__TINYC__)
+		if ( __xrtMemStatsSlot != 0 ) return 3;
+	#endif
 
 	for ( size_t i = 0; i < TEST_MEM_STATS_ITERATIONS; i++ ) {
 		size_t iSize = (i % 1536u) + 1u;
@@ -46,6 +49,9 @@ static int testMemStatsThreadRun(ptr pData)
 		}
 		xrtFree(pMemory);
 	}
+	#if defined(XRT_SINGLE_HEADER) && !defined(__TINYC__)
+		*(uint32*)pData = __xrtMemStatsSlot;
+	#endif
 	return 0;
 }
 
@@ -56,6 +62,7 @@ int main(void)
 {
 	testthread arrThread[TEST_MEM_STATS_THREAD_COUNT];
 	xmemstats tStats;
+	uint32 slots[TEST_MEM_STATS_THREAD_COUNT] = {0};
 	uint64 iExpected = TEST_MEM_STATS_THREAD_COUNT * TEST_MEM_STATS_ITERATIONS;
 
 	memset(arrThread, 0, sizeof(arrThread));
@@ -63,12 +70,16 @@ int main(void)
 	xrtMemStatsReset();
 	for ( int i = 0; i < TEST_MEM_STATS_THREAD_COUNT; i++ ) {
 		arrThread[i].Proc = testMemStatsThreadRun;
-		arrThread[i].Data = NULL;
+		arrThread[i].Data = &slots[i];
 	}
 	testThreadsStart(arrThread, TEST_MEM_STATS_THREAD_COUNT);
 	testThreadsJoin(arrThread, TEST_MEM_STATS_THREAD_COUNT);
 	for ( int i = 0; i < TEST_MEM_STATS_THREAD_COUNT; i++ ) {
 		testRequire(arrThread[i].Result == 0, "memory statistics worker failed");
+		#if defined(XRT_SINGLE_HEADER) && !defined(__TINYC__)
+			testRequire(slots[i] > 0 && slots[i] <= XRT_MEM_STATS_STRIPE_COUNT, "invalid stats slot");
+			for ( int j = 0; j < i; ++j ) testRequire(slots[i] != slots[j], "stats slot collision");
+		#endif
 	}
 	xrtMemStatsGet(&tStats);
 	testRequire(tStats.MallocCalls == iExpected, "concurrent malloc calls were lost");
