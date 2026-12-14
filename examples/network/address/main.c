@@ -9,12 +9,11 @@
  * ----------------------------------------------------------------
  * 演示 API：
  *   xrtNetAddrParseEndpoint   解析 "[host]:port" / "host:port" / host
+ *   xrtNetAddrTryParse        按视图长度静默解析数字地址
  *   xrtNetAddrEndpointString  拥有式端点文本（IPv6 自动加方括号）
  *   xrtNetAddrIsLinkLocal     链路本地地址判定（zone 感知）
  * 模块宏：XRT_MODULE_NET
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/network/address/main.c -lws2_32 -liphlpapi
+ * 从仓库根目录运行 python tools/build.py --compiler gcc --suite net
  * 预期输出：
  *   endpoint=[fe80::1%3]:8080
  *   family=6
@@ -31,9 +30,12 @@
 int main(void)
 {
 	xnetaddr Addr;
+	xnetaddr Numeric;
 	str sEndpoint;
 
-	if ( !xrtNetAddrParseEndpoint(&Addr, "[fe80::1%3]:8080", 0) ) {
+	if ( !xrtNetAddrParseEndpoint(&Addr, "[fe80::1%3]:8080", 0) ||
+		!xrtNetAddrTryParse(&Numeric, XRT_STR_LITERAL("fe80::1%3"), 8080) ||
+		!xrtNetAddrEqual(&Addr, &Numeric) ) {
 		return 1;
 	}
 	sEndpoint = xrtNetAddrEndpointString(&Addr);
