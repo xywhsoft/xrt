@@ -164,6 +164,13 @@ static void testRegexEmbeddedZero(void)
 static void testRegexConvenience(void)
 {
 	testRequire(
+		xrtRegexMatch(XRT_STR_LITERAL("\\bx\\b"), XRT_STR_LITERAL(" x!")) == XREGEX_MATCH &&
+		xrtRegexMatch(XRT_STR_LITERAL("\\bx\\b"), XRT_STR_LITERAL("_x2")) == XREGEX_NONE &&
+		xrtRegexMatch(XRT_STR_LITERAL("\\Bx\\B"), XRT_STR_LITERAL("_x2")) == XREGEX_MATCH &&
+		xrtRegexMatch(XRT_STR_LITERAL("\\Bx\\B"), XRT_STR_LITERAL(" x!")) == XREGEX_NONE,
+		"regex word and non-word boundary mismatch"
+	);
+	testRequire(
 		xrtRegexMatch(XRT_STR_LITERAL("\\d+"), XRT_STR_LITERAL("id=42")) == XREGEX_MATCH,
 		"one-shot regex search failed"
 	);

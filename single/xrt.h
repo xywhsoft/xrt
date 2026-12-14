@@ -348506,8 +348506,8 @@ static bbre_assert_flag bbre_make_assert_flag_raw(
          !!prev_line_begin * BBRE_ASSERT_LINE_BEGIN |
          (next_ch == BBRE_SENTINEL_CH || next_ch == '\n') *
              BBRE_ASSERT_LINE_END |
-         ((!!prev_word == bbre_is_word_char(next_ch)) ? BBRE_ASSERT_NOT_WORD
-                                                      : BBRE_ASSERT_WORD);
+         ((!!prev_word == !!bbre_is_word_char(next_ch)) ? BBRE_ASSERT_NOT_WORD
+                                                        : BBRE_ASSERT_WORD);
 }
 
 static bbre_assert_flag
