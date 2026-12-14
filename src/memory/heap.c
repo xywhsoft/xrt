@@ -61,7 +61,9 @@ typedef struct xrt_heap_cache {
 
 /* 全局堆状态不再暴露到公共运行时对象。 */
 typedef struct xrt_heap_state {
-	volatile int32 InitState;
+	#if defined(XRT_HEAP_CACHE_BYTES)
+		volatile int32 InitState;
+	#endif
 	xrt_spinlock SpanLock;
 	xrt_heap_span* Spans;
 	xrt_heap_class Classes[XRT_HEAP_CLASS_COUNT];
@@ -372,7 +374,8 @@ static void __xrtHeapWriteHeader(xrt_heap_header* pHeader, uint16 iClass, uint16
 
 
 
-/* 初始化尺寸类锁和可选的缓存上限。 */
+#if defined(XRT_HEAP_CACHE_BYTES) || (defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64))
+/* 缓存预算需要计算槽数，TinyCC POSIX 的锁需要构造 pthread mutex。 */
 static void __xrtHeapInit(void)
 {
 	for ( uint32 i = 0; i < XRT_HEAP_CLASS_COUNT; i++ ) {
@@ -401,6 +404,10 @@ static void __xrtHeapEnsure(void)
 		}
 	#endif
 }
+#else
+/* 默认静态堆的短锁以零为未锁定状态，其他字段同样从零开始。 */
+static inline void __xrtHeapEnsure(void) {}
+#endif
 
 
 
