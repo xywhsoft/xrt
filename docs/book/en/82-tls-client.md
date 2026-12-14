@@ -92,7 +92,8 @@ usage: dial_future <host> [port]
 - **Send semantics**: `Send` reports partial acceptance via `iWritten`; the TLS record layer's `SendLimit` and the TCP write budget (Chapter 68) form two-tier backpressure; KeyUpdate automatic rotation is transparent.
 - **Close semantics**: `Close` queues close_notify and waits for the peer's answer to drain; on receiving the peer's close_notify, answer automatically and ignore subsequent data; error paths always `Abort`.
 - **Resumption boundaries**: ticket cache `ResumeLimit` 0..64 (default 4); `TakeResume` transfers the reference, the cross-connection cache belongs to the caller; the resumed ALPN must match the ticket's; 1.2 has no resumption; 0-RTT unimplemented.
-- **Unimplemented surface**: CertificateRequest, client-certificate authentication, 0-RTT, TLS 1.2 renegotiation — scenarios needing client certificates are currently unavailable.
+- **Client certificate authentication** is provided by `tls_client_auth`. V1 supports full TLS 1.2 and 1.3 handshakes. V2 lets you enable identity-bound resumption and post-handshake authentication independently for TLS 1.3. Keep the original identity object when using a bound ticket. See the [authentication API](../../api/tls.md#%E5%AE%A2%E6%88%B7%E7%AB%AF%E8%AF%81%E4%B9%A6%E8%AE%A4%E8%AF%81).
+- 0-RTT and TLS 1.2 renegotiation remain unsupported.
 - **Threading**: callbacks execute on Engine Workers (Chapter 64); the Future form is waitable on any thread; the Verifier is shareable across sessions (Chapter 85).
 
 ## Pitfalls
@@ -194,4 +195,5 @@ Enable `XRT_FEATURE_TLS_CLIENT_RESUME`: after the first connection ends, `TakeRe
 | Exit order | request close → wait CLOSED/FAILED → Destroy the stream → destroy Engine last |
 | KeyUpdate | automatic rekey at record thresholds; manual via `TlsClientKeyUpdate`; AGAIN has no half-updated state |
 | Session resumption | ticket + PSK + key share; `TakeResume` transfers the reference; ALPN must match the ticket; 1.2 no resumption |
-| Unimplemented | client certificates, 0-RTT, 1.2 renegotiation — those scenarios currently unavailable |
+| Client certificate | Configure with `xrtTlsClientCreateAuthV1` or `xrtTlsClientCreateAuthV2` |
+| Unimplemented | 0-RTT and TLS 1.2 renegotiation |
