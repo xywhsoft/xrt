@@ -30,10 +30,41 @@ peer still decides whether to accept the supplied chain. The query
 nonempty Certificate/proof flight. It does not prove transport delivery or the
 server's authentication decision; TLS 1.3 local READY precedes that decision.
 
-This first authentication contract requires a full certificate handshake:
-explicit `Resume` and `ResumeOnly` are rejected, and ticket retention is
-disabled. Resumed credentials need a local-identity binding before this path
-can safely enable them. Post-handshake authentication is not advertised.
+V1 requires a full handshake, rejects `Resume` and `ResumeOnly` and disables
+ticket retention. `xrtTlsClientCreateAuthV2` accepts the same configuration
+and an explicit flags argument. Zero keeps V1 behavior.
+
+## TLS 1.3 options
+
+- `XTLS_CLIENT_AUTH_RESUME` requires `tls_client_resume`. Keep a reference to
+  the same immutable identity across connections. The client accepts a bound
+  ticket only with that object, including on reissue. A newly constructed
+  identity with identical DER is a different binding. Ordinary clients reject
+  bound tickets. The auth factory rejects ordinary tickets. Routing, expiry,
+  ALPN, verifier policy and `ResumeOnly` checks still apply. If the server
+  declines the ticket, a full handshake must satisfy the configured policy.
+- Only a nonempty initial proof or acceptance of a bound ticket enables
+  retention. A connection authenticated solely after READY drops tickets,
+  including later arrivals. This avoids guessing which messages were already
+  in flight. A ticket holds a process-local non-reused ID and no signer or
+  key reference. Public snapshots omit its PSK and replacing its peer chain
+  is prohibited. A resumed session can satisfy `RequireCertificate` without
+  queuing a new proof.
+- `XTLS_CLIENT_AUTH_POST_HANDSHAKE` advertises the empty extension in both
+  initial and retry ClientHello when offering TLS 1.3. Use
+  `RequireCertificate=false` when the server waits for application data
+  before requesting a certificate. The true setting still requires an
+  initial proof or an accepted bound ticket. A compatible request is signed
+  synchronously. Optional unmatched requests get an empty chain.
+- The client echoes each nonempty binary request context. It remembers up to
+  16 SHA-256 context digests per connection and fails on duplicates or
+  overflow. A fragmented request remains pinned during output backpressure.
+  The response forks the original transcript through client Finished,
+  appends only this request and its proof, then uses the current client
+  application traffic secret for Finished. The live record sequence advances
+  only after the whole output is queued. `xrtTlsClientPostAuthCountV2` counts
+  queued responses, including empty chains. Neither queue query establishes
+  peer acceptance.
 
 ## Selection and limits
 
@@ -104,7 +135,7 @@ nonnull signature call, binary application data, ALPN and close_notify. Reports
 pin source/header/helper/manifest and compiler/library hashes. WSL runs are
 development checks, not native Linux production acceptance.
 
-## Costs and remaining acceptance
+## Costs
 
 The optional feature adds one private state pointer only to closures selecting
 it, including sessions using the old factory in such a closure. It allocates
@@ -117,6 +148,14 @@ metadata and crypto/signature backend allocations still apply. Large flights
 require one AEAD operation per record. Authentication introduces no application
 message virtual dispatch, new runtime or worker lock. These are actual structural
 costs, not a zero-overhead or pinned throughput/tail-latency result.
+
+In builds combining auth and client resumption, each identity creation
+reserves one unique 64-bit ID with a relaxed atomic compare/exchange. Each
+bound ticket stores the ID. Post-handshake clients reserve context history
+and retry bookkeeping in the same auth allocation. They hash and compare
+one context per request, with no per-application-record signing work.
+
+### Historical layout measurements (V1, 2026-10-29)
 
 Windows/WSL x64 layout probes measure public client config at 88 bytes in all
 cases. `tls_client_resume` role state is 728 without / 736 with authentication
@@ -170,10 +209,7 @@ All extension declaration headers are regenerated for the new feature restore
 guard. Some also reconcile an older missing `NET_FILE_FUTURE` restore guard;
 these are generator outputs, not hand-edited implementations.
 
-Identity-bound resumption, Redis mutual-TLS integration, wider adversarial and
-platform validation, matched performance and native 72-hour mixed/fault runs
-remain part of the larger task. No production-complete claim follows from this
-handshake feature alone.
-
-Standards: [RFC 5246](https://www.rfc-editor.org/rfc/rfc5246.html#section-7.4.8),
-[RFC 8446](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.3).
+See [RFC 5246](https://www.rfc-editor.org/rfc/rfc5246.html#section-7.4.8),
+[RFC 8446 certificate proofs](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.4.3),
+[tickets](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6.1) and
+[post-handshake authentication](https://www.rfc-editor.org/rfc/rfc8446.html#section-4.6.2).

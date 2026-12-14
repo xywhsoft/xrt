@@ -74,7 +74,7 @@ xtlsresult __xrtTlsClientAuth12Flight(xtlssession* pSession, xtlsclientstate* pS
 		goto cleanup;
 	}
 	size_t certificate = __xrtTlsClientAuthCertificateSize(pState);
-	if (!__xrtTlsClientAuthCertificateEncode(pState, plain, capacity)) goto cleanup;
+	if (!__xrtTlsClientAuthCertificateEncode(pState, (xbytesview){ NULL, 0 }, plain, capacity)) goto cleanup;
 	size_t exchange_body = xrtTls12ClientKeyExchangeSize((xbytesview) { pState->PublicKey, pState->PublicKeySize });
 	size_t exchange = xrtTlsHandshakeSize(exchange_body);
 	if (!xrtTls12ClientKeyExchangeEncode((xbytesview) { pState->PublicKey, pState->PublicKeySize },

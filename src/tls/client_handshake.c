@@ -1464,20 +1464,38 @@ static xtlsresult __xrtTlsClientCertificateVerifyCommit(
 
 
 
+#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+static size_t __xrtTlsClientAuthCapacity13(const xtlsclientstate* state, size_t context)
+{
+	const xtlsclientauthstate* auth = state->Auth;
+	return xrtTlsHandshakeSize(state->HashSize) + context +
+		(auth->Selected ? auth->Certificate13 + 8u + auth->SignatureCapacity :
+		 XTLS_CLIENT_EMPTY_CERTIFICATE13_SIZE);
+}
+#endif
+
 /* 检查发送硬上限是否足以原子排队客户端 Finished。 */
 static xtlsresult __xrtTlsClientFinishedWritable(
 	xtlssession* pSession,
-	const xtlsclientstate* pState
+	const xtlsclientstate* pState, size_t iContext
 )
 {
 	const xtlslimits* pLimits = xrtTlsContextLimits(pSession->Context);
 	size_t iMessage = xrtTlsHandshakeSize(pState->HashSize);
 	size_t iRecord = 0;
 	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
-		if (pState->Auth && pState->Auth->Selected) {
-			iMessage += __xrtTlsClientAuthCertificateSize(pState) + 8u + pState->Auth->SignatureCapacity;
+		if (pState->Auth && (iContext || pState->Auth->Selected)) {
+			if (iContext && pLimits && iContext + (pState->Auth->Selected ?
+				pState->Auth->Certificate13 : XTLS_CLIENT_EMPTY_CERTIFICATE13_SIZE) > pLimits->HandshakeLimit) {
+				(void)__xrtTlsClientError(XERR_RANGE, XTLS_ERROR_LIMIT,
+					"post-handshake-auth", "TLS Certificate with context exceeds the handshake limit");
+				return XTLS_ERROR;
+			}
+			iMessage = __xrtTlsClientAuthCapacity13(pState, iContext);
 			if (!__xrtTlsClientAuthRecordsSize13(&pSession->WriteKey, iMessage, &iRecord)) return XTLS_ERROR;
 		} else
+	#else
+		(void)iContext;
 	#endif
 	{
 		#if defined(XRT_FEATURE_TLS_CLIENT_VERIFY)
@@ -1512,6 +1530,47 @@ static xtlsresult __xrtTlsClientFinishedWritable(
 
 
 
+/* Both handshake and application epochs use the same proof encoding. */
+#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+static bool __xrtTlsClientProof13(const xtlsclientstate* state, xtlstranscript* transcript,
+	xbytesview context, bytes data, size_t capacity, uint8* digest, size_t* size)
+{
+	const xtlsclientauthstate* auth = state->Auth;
+	size_t certificate = context.Size + (auth->Selected ? auth->Certificate13 : XTLS_CLIENT_EMPTY_CERTIFICATE13_SIZE);
+	if (!__xrtTlsClientAuthCertificateEncode(state, context, data, capacity) ||
+		!__xrtTlsTranscriptUpdate(transcript, (xbytesview){ data, certificate }) ||
+		!__xrtTlsTranscriptDigest(transcript, digest, state->HashSize)) return false;
+	*size = certificate;
+	if (!auth->Selected) return true;
+	uint8 content[160];
+	size_t contentSize = xrtTls13CertificateVerifyContentSize(XTLS_CLIENT, state->HashSize);
+	size_t proof;
+	bool ok = contentSize && contentSize <= sizeof(content) &&
+		xrtTls13CertificateVerifyContentEncode(XTLS_CLIENT,
+			(xbytesview){ digest, state->HashSize }, content, sizeof(content)) &&
+		__xrtTlsClientAuthVerifyEncode(state, (xbytesview){ content, contentSize },
+			data + certificate, capacity - certificate, &proof);
+	xrtSecureZero(content, sizeof(content));
+	if (!ok || !__xrtTlsTranscriptUpdate(transcript, (xbytesview){ data + certificate, proof }) ||
+		!__xrtTlsTranscriptDigest(transcript, digest, state->HashSize)) return false;
+	*size += proof;
+	return true;
+}
+#endif
+
+static bool __xrtTlsClientEncodeFinished13(xcryptohash hash, size_t size,
+	const uint8* traffic, const uint8* digest, bytes data, size_t capacity)
+{
+	uint8 key[XTLS_CLIENT_SECRET_MAX_SIZE], verify[XTLS_CLIENT_SECRET_MAX_SIZE];
+	bool ok = __xrtTls13ExpandLabel(hash, (xbytesview){ traffic, size },
+		XRT_STR_LITERAL("finished"), (xbytesview){ NULL, 0 }, key, size) &&
+		__xrtTls13Finished(hash, (xbytesview){ key, size }, (xbytesview){ digest, size }, verify, size) &&
+		xrtTlsHandshakeEncode(XTLS_HANDSHAKE_FINISHED, (xbytesview){ verify, size }, data, capacity);
+	xrtSecureZero(key, sizeof(key));
+	xrtSecureZero(verify, sizeof(verify));
+	return ok;
+}
+
 /* 从服务端 Finished 原子派生客户端响应和应用数据 epoch。 */
 static bool __xrtTlsClientFinishedPrepare(
 	const xtlsclientstate* pState,
@@ -1525,7 +1584,6 @@ static bool __xrtTlsClientFinishedPrepare(
 	uint8 EmptyHash[XTLS_CLIENT_SECRET_MAX_SIZE];
 	uint8 FinishedKey[XTLS_CLIENT_SECRET_MAX_SIZE];
 	uint8 Expected[XTLS_CLIENT_SECRET_MAX_SIZE];
-	uint8 ClientVerify[XTLS_CLIENT_SECRET_MAX_SIZE];
 	uint8 Derived[XTLS_CLIENT_SECRET_MAX_SIZE];
 	uint8 Master[XTLS_CLIENT_SECRET_MAX_SIZE];
 	uint8 Zero[XTLS_CLIENT_SECRET_MAX_SIZE];
@@ -1547,7 +1605,6 @@ static bool __xrtTlsClientFinishedPrepare(
 	memset(EmptyHash, 0, sizeof(EmptyHash));
 	memset(FinishedKey, 0, sizeof(FinishedKey));
 	memset(Expected, 0, sizeof(Expected));
-	memset(ClientVerify, 0, sizeof(ClientVerify));
 	memset(Derived, 0, sizeof(Derived));
 	memset(Master, 0, sizeof(Master));
 	memset(Zero, 0, sizeof(Zero));
@@ -1634,9 +1691,7 @@ static bool __xrtTlsClientFinishedPrepare(
 
 	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
 		if (pState->Auth && pState->Auth->Selected) {
-			uint8 content[160];
-			size_t certificate = __xrtTlsClientAuthCertificateSize(pState);
-			pNext->AuthCapacity = certificate + 8u + pState->Auth->SignatureCapacity + xrtTlsHandshakeSize(pState->HashSize);
+			pNext->AuthCapacity = __xrtTlsClientAuthCapacity13(pState, 0);
 			pNext->AuthMessage = (bytes)xrtMalloc(pNext->AuthCapacity);
 			if (!pNext->AuthMessage) {
 				(void)__xrtTlsClientCause("build-tls13-client-auth", "TLS client authentication plaintext allocation failed");
@@ -1644,24 +1699,8 @@ static bool __xrtTlsClientFinishedPrepare(
 			}
 			message_data = pNext->AuthMessage;
 			message_capacity = pNext->AuthCapacity;
-			if (!__xrtTlsClientAuthCertificateEncode(pState, message_data, message_capacity) ||
-				!__xrtTlsTranscriptUpdate(&pNext->Transcript, (xbytesview) { message_data, certificate }) ||
-				!__xrtTlsTranscriptDigest(&pNext->Transcript, ServerHash, pState->HashSize)) goto cleanup;
-			size_t content_size = xrtTls13CertificateVerifyContentSize(XTLS_CLIENT, pState->HashSize);
-			size_t proof;
-			if (!content_size || content_size > sizeof(content) ||
-				!xrtTls13CertificateVerifyContentEncode(XTLS_CLIENT,
-					(xbytesview) { ServerHash, pState->HashSize }, content, sizeof(content)) ||
-				!__xrtTlsClientAuthVerifyEncode(pState, (xbytesview) { content, content_size },
-					message_data + certificate, message_capacity - certificate, &proof)) {
-				xrtSecureZero(content, sizeof(content));
-				goto cleanup;
-			}
-			xrtSecureZero(content, sizeof(content));
-			if (!__xrtTlsTranscriptUpdate(&pNext->Transcript,
-				(xbytesview) { message_data + certificate, proof }) ||
-				!__xrtTlsTranscriptDigest(&pNext->Transcript, ServerHash, pState->HashSize)) goto cleanup;
-			iCertificate = certificate + proof;
+			if (!__xrtTlsClientProof13(pState, &pNext->Transcript, Empty, message_data,
+				message_capacity, ServerHash, &iCertificate)) goto cleanup;
 		} else
 	#endif
 	#if defined(XRT_FEATURE_TLS_CLIENT_VERIFY)
@@ -1685,23 +1724,8 @@ static bool __xrtTlsClientFinishedPrepare(
 	#endif
 	/* Finished covers the local Certificate and optional proof. Application secrets above
 	 * remain bound to server Finished; the resumption secret below covers both. */
-	if ( !__xrtTls13ExpandLabel(
-		Hash,
-		(xbytesview) {
-			pState->ClientHandshakeTraffic, pState->HashSize
-		}, XRT_STR_LITERAL("finished"), Empty,
-		FinishedKey, pState->HashSize
-	) || !__xrtTls13Finished(
-		Hash, (xbytesview) { FinishedKey, pState->HashSize },
-		(xbytesview) { ServerHash, pState->HashSize },
-		ClientVerify, pState->HashSize
-	) || !xrtTlsHandshakeEncode(
-		XTLS_HANDSHAKE_FINISHED,
-		(xbytesview) { ClientVerify, pState->HashSize },
-		message_data + iCertificate, message_capacity - iCertificate
-	) ) {
-		goto cleanup;
-	}
+	if (!__xrtTlsClientEncodeFinished13(Hash, pState->HashSize, pState->ClientHandshakeTraffic,
+		ServerHash, message_data + iCertificate, message_capacity - iCertificate)) goto cleanup;
 	pNext->MessageSize = iCertificate + xrtTlsHandshakeSize(pState->HashSize);
 
 	/* 两向应用 record key 全部就绪后才允许排队客户端 Finished。 */
@@ -1742,7 +1766,6 @@ cleanup:
 	xrtSecureZero(Zero, sizeof(Zero));
 	xrtSecureZero(Master, sizeof(Master));
 	xrtSecureZero(Derived, sizeof(Derived));
-	xrtSecureZero(ClientVerify, sizeof(ClientVerify));
 	xrtSecureZero(Expected, sizeof(Expected));
 	xrtSecureZero(FinishedKey, sizeof(FinishedKey));
 	xrtSecureZero(EmptyHash, sizeof(EmptyHash));
@@ -2031,6 +2054,83 @@ XRT_API xtlsresult xrtTlsClientKeyUpdate(
 
 
 
+#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+/* RFC 8446 sections 4.4 and 4.6.2. Each request branches from the original
+ * client Finished. Never append a response or KeyUpdate to that base. */
+static xtlsresult __xrtTlsClientPostAuth(xtlssession* session, xtlsclientstate* state,
+	const xtlshandshake* message, size_t consumed)
+{
+	xtlsclientpostauth* post = state->Auth ? state->Auth->Post : NULL;
+	if (!post || xrtTlsSessionState(session) != XTLS_STATE_READY) {
+		(void)__xrtTlsClientError(XERR_PROTOCOL, XTLS_ERROR_HANDSHAKE,
+			"post-handshake-auth", "Unexpected TLS post-handshake certificate request");
+		return __xrtTlsSessionFailAlert(session, XTLS_ALERT_UNEXPECTED_MESSAGE);
+	}
+	if (!post->PendingConsumed) {
+		xtls13certificaterequest request;
+		if (!xrtTls13CertificateRequestParse(message->Body, &request))
+			return __xrtTlsSessionFailAlert(session, __xrtTlsClientRequestParseAlert(message->Body));
+		if (!__xrtTlsClientRequestExtensions(request.Extensions))
+			return __xrtTlsSessionFailAlert(session, XTLS_ALERT_ILLEGAL_PARAMETER);
+		if (post->Count >= XTLS_CLIENT_AUTH_POST_MAX) {
+			(void)__xrtTlsClientError(XERR_RANGE, XTLS_ERROR_LIMIT,
+				"post-handshake-auth", "TLS post-handshake request limit reached");
+			return __xrtTlsSessionFailAlert(session, XTLS_ALERT_UNEXPECTED_MESSAGE);
+		}
+		uint8* hash = post->Contexts[post->Count];
+		if (!xrtSha256(request.RequestContext.Data, request.RequestContext.Size, hash))
+			return __xrtTlsClientFailed(session);
+		bool unique = request.RequestContext.Size != 0;
+		for (size_t i = 0; unique && i < post->Count; i++)
+			unique = memcmp(post->Contexts[i], hash, 32) != 0;
+		if (!unique) {
+			(void)__xrtTlsClientError(XERR_PROTOCOL, XTLS_ERROR_CERTIFICATE,
+				"post-handshake-auth", "TLS certificate request context is empty or repeated");
+			return __xrtTlsSessionFailAlert(session, XTLS_ALERT_ILLEGAL_PARAMETER);
+		}
+		if (!__xrtTlsClientAuthSelect13(state, &request)) return __xrtTlsClientAuthFailure(session);
+		post->PendingConsumed = consumed;
+	}
+
+	/* The input is still pinned by the record or its completed reader. */
+	xbytesview context = { message->Body.Data + 1u, message->Body.Data[0] };
+	xtlsresult result = __xrtTlsClientFinishedWritable(session, state, context.Size);
+	if (result == XTLS_AGAIN) return result;
+	if (result != XTLS_OK) return __xrtTlsClientAuthFailure(session);
+	size_t capacity = __xrtTlsClientAuthCapacity13(state, context.Size);
+	bytes data = (bytes)xrtMalloc(capacity);
+	if (!data) {
+		(void)__xrtTlsClientCause("post-handshake-auth", "TLS post-handshake response allocation failed");
+		return __xrtTlsClientAuthFailure(session);
+	}
+	xtlstranscript transcript = state->Transcript;
+	xbytesview encoded = { message->Body.Data - XTLS_HANDSHAKE_HEADER_SIZE, message->EncodedSize };
+	uint8 digest[XTLS_CLIENT_SECRET_MAX_SIZE];
+	size_t size;
+	const xtlscipherinfo* cipher = xrtTlsCipherInfo(state->Cipher);
+	result = XTLS_ERROR;
+	if (cipher && __xrtTlsTranscriptUpdate(&transcript, encoded) &&
+		__xrtTlsClientProof13(state, &transcript, context, data, capacity, digest, &size) &&
+		__xrtTlsClientEncodeFinished13(__xrtTlsHash(cipher->Hash), state->HashSize,
+			state->ClientApplicationTraffic, digest, data + size, capacity - size)) {
+		result = __xrtTlsClientAuthQueue13(session,
+			(xbytesview){ data, size + xrtTlsHandshakeSize(state->HashSize) });
+		if (result == XTLS_AGAIN)
+			(void)__xrtTlsClientError(XERR_STATE, XTLS_ERROR_STATE,
+				"post-handshake-auth", "TLS output capacity changed during signing");
+	}
+	xrtSecureZero(digest, sizeof(digest));
+	__xrtTlsTranscriptClear(&transcript);
+	xrtSecureZero(data, capacity);
+	xrtFree(data);
+	if (result != XTLS_OK) return __xrtTlsClientAuthFailure(session);
+	post->Proof |= state->Auth->Selected;
+	post->Count++;
+	post->PendingConsumed = 0;
+	return XTLS_OK;
+}
+#endif
+
 /* 严格处理 READY 状态下的票据与 KeyUpdate 握手消息。 */
 static xtlsresult __xrtTlsClientPostHandshakeRecord(
 	xtlssession* pSession,
@@ -2055,9 +2155,21 @@ static xtlsresult __xrtTlsClientPostHandshakeRecord(
 			"TLS 1.2 does not permit post-handshake messages"
 		);
 	}
-	Result = xrtTlsHandshakeReaderRead(
-		&pState->Reader, Input, pConsumed, &Message
-	);
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		/* A reassembled request cannot be read again from its last fragment.
+		 * Keep the completed reader intact until the response is committed. */
+		xtlsclientpostauth* post = pState->Auth ? pState->Auth->Post : NULL;
+		if (post && post->PendingConsumed) {
+			xbytesview encoded = pState->Reader.Ready ?
+				(xbytesview){ pState->Reader.Data, pState->Reader.Size } : Input;
+			*pConsumed = post->PendingConsumed;
+			Result = xrtTlsHandshakeParse(encoded, &Message, NULL);
+			if (Result != XTLS_OK) return __xrtTlsClientFailed(pSession);
+		} else
+	#endif
+	{
+		Result = xrtTlsHandshakeReaderRead(&pState->Reader, Input, pConsumed, &Message);
+	}
 	if ( Result == XTLS_ERROR ) {
 		return __xrtTlsClientFailed(pSession);
 	}
@@ -2072,6 +2184,12 @@ static xtlsresult __xrtTlsClientPostHandshakeRecord(
 		return XTLS_OK;
 	}
 	*pComplete = true;
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (Message.Type == XTLS_HANDSHAKE_CERTIFICATE_REQUEST) {
+			Result = __xrtTlsClientPostAuth(pSession, pState, &Message, *pConsumed);
+			if (Result != XTLS_OK) return Result;
+		} else
+	#endif
 	if ( Message.Type == XTLS_HANDSHAKE_NEW_SESSION_TICKET ) {
 		if ( !xrtTlsSessionTicketParse(
 			XTLS_VERSION_13, Message.Body, &Ticket
@@ -2440,6 +2558,11 @@ XRT_API xtlsresult xrtTlsClientDrive(xtlssession* pSession)
 		}
 		if ( !bHandshake &&
 			(Record.Type == XTLS_RECORD_APPLICATION_DATA) ) {
+			if (pState->Reader.Size || pState->Reader.HeaderSize) {
+				(void)__xrtTlsClientError(XERR_PROTOCOL, XTLS_ERROR_HANDSHAKE,
+					"drive-tls-client", "TLS application data interrupted a fragmented handshake message");
+				return __xrtTlsSessionFailAlert(pSession, XTLS_ALERT_UNEXPECTED_MESSAGE);
+			}
 			if ( pState->RecordOffset != 0 ) {
 				return __xrtTlsClientProtocol(
 					pSession, XTLS_ERROR_INTERNAL,
@@ -2496,7 +2619,7 @@ XRT_API xtlsresult xrtTlsClientDrive(xtlssession* pSession)
 			if ( bHandshake && (pState->Version == XTLS_VERSION_13) &&
 				(pState->Step == XTLS_CLIENT_WAIT_FINISHED) ) {
 				Result = __xrtTlsClientFinishedWritable(
-					pSession, pState
+					pSession, pState, 0
 				);
 				if ( Result == XTLS_AGAIN ) {
 					if ( !__xrtTlsClientWait(pSession, false) ) {

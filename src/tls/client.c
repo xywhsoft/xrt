@@ -548,7 +548,7 @@ static bool __xrtTlsClientConfigValid(
 
 /* 计算 ClientHello 扩展向量的精确长度。 */
 static bool __xrtTlsClientExtensionSize(
-	const xtlsclientconfig* pConfig,
+	const xtlsclientconfig* pConfig, bool bPostAuth,
 	const xtlsclientoffer* pOffer,
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
 		const xtlsresumeinfo* pResume,
@@ -565,6 +565,7 @@ static bool __xrtTlsClientExtensionSize(
 	}
 	iSize += XTLS_EXTENSION_HEADER_SIZE + 1u +
 		(pOffer->VersionCount * 2u);
+	if (bPostAuth && pOffer->Tls13) iSize += XTLS_EXTENSION_HEADER_SIZE;
 	if ( pOffer->Tls12 ) {
 		iSize += 2u * XTLS_EXTENSION_HEADER_SIZE + 1u;
 	}
@@ -757,6 +758,9 @@ static bool __xrtTlsClientStateExtensionSize(
 	}
 	iSize += XTLS_EXTENSION_HEADER_SIZE + 1u +
 		(pState->VersionCount * 2u);
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (pState->PostHandshakeAuth) iSize += XTLS_EXTENSION_HEADER_SIZE;
+	#endif
 	if ( pState->Offer12 ) {
 		iSize += 2u * XTLS_EXTENSION_HEADER_SIZE + 1u;
 	}
@@ -937,6 +941,10 @@ bool __xrtTlsClientHelloQueue(
 	) ) {
 		goto cleanup;
 	}
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		if (pState->PostHandshakeAuth && !xrtTlsWriterExtension(&Writer,
+			XTLS_EXTENSION_POST_HANDSHAKE_AUTH, (xbytesview) { NULL, 0 })) goto cleanup;
+	#endif
 	Share.Group = pState->Group;
 	Share.Key.Data = pState->PublicKey;
 	Share.Key.Size = pState->PublicKeySize;
@@ -1247,11 +1255,12 @@ XRT_API xtlssession* xrtTlsClientCreate(
 	xnetbufpool* pPool
 )
 {
-	return __xrtTlsClientCreate(pConfig, pPool, 0);
+	return __xrtTlsClientCreate(pConfig, pPool, 0, false);
 }
 
 /* Validate the binding before inheriting routing data or creating a binder. */
-xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* pPool, uint64 iLocalId)
+xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* pPool,
+	uint64 iLocalId, bool bPostAuth)
 {
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME) && defined(XRT_FEATURE_TLS_CLIENT_AUTH)
 		if (pConfig && pConfig->Resume && __xrtTlsResumeLocalId(pConfig->Resume) != iLocalId) {
@@ -1333,7 +1342,7 @@ xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* 
 		#endif
 		||
 		!__xrtTlsClientExtensionSize(
-			pConfig, &Offer,
+			pConfig, bPostAuth, &Offer,
 			#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
 				&ResumeInfo,
 			#endif
@@ -1409,6 +1418,9 @@ xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* 
 	__xrtTlsClientLayout(
 		pState, pConfig, &Offer, iExtensions, iHello
 	);
+	#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+		pState->PostHandshakeAuth = bPostAuth && pState->Offer13;
+	#endif
 	pSession->KeyUpdate = xrtTlsClientKeyUpdate;
 	#if defined(XRT_FEATURE_TLS_CLIENT_RESUME)
 		if ( pConfig->Resume != NULL ) {

@@ -4,7 +4,7 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [tls.md](tls.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `347` 个函数、`251` 个常量或宏、
+当前登记 `349` 个函数、`254` 个常量或宏、
 `110` 个公共类型。
 
 ## `include/xrt/tls.h`
@@ -459,13 +459,15 @@
 
 [查看带契约注释的公共头](../../include/xrt/tls_client_auth.h)
 
-### 函数 (3)
+### 函数 (5)
 
 - `xrtTlsClientAuthConfigInitV1`
 - `xrtTlsClientCertificateQueuedV1`
 - `xrtTlsClientCreateAuthV1`
+- `xrtTlsClientCreateAuthV2`
+- `xrtTlsClientPostAuthCountV2`
 
-### 常量与宏 (8)
+### 常量与宏 (11)
 
 - `XTLS_CLIENT_AUTH_AUTHORITIES_MAX`
 - `XTLS_CLIENT_AUTH_BYTES_MAX`
@@ -474,6 +476,9 @@
 - `XTLS_CLIENT_AUTH_CERTIFICATE_BYTES_DEFAULT`
 - `XTLS_CLIENT_AUTH_OID_FILTERS_MAX`
 - `XTLS_CLIENT_AUTH_OID_VALUES_MAX`
+- `XTLS_CLIENT_AUTH_POST_HANDSHAKE`
+- `XTLS_CLIENT_AUTH_POST_MAX`
+- `XTLS_CLIENT_AUTH_RESUME`
 - `XTLS_CLIENT_AUTH_TRANSCRIPT_BYTES_DEFAULT`
 
 ### 类型 (2)

@@ -112,6 +112,8 @@ def configure(dll):
 		dll.xrtTlsClientResumed.restype = c.c_bool
 		dll.xrtTlsClientResumeCount.argtypes = [c.c_void_p]
 		dll.xrtTlsClientResumeCount.restype = c.c_size_t
+		dll.xrtTlsClientPostAuthCountV2.argtypes = [c.c_void_p]
+		dll.xrtTlsClientPostAuthCountV2.restype = c.c_size_t
 		dll.xrtTestTlsCreateAuth.restype = c.c_void_p
 		dll.xrtTestTlsAuthInfo.argtypes = [c.c_void_p, c.POINTER(c.c_uint), c.POINTER(c.c_uint)]
 
@@ -119,7 +121,7 @@ def configure(dll):
 def exchange(dll, root, root_pem, fixture, algorithm, version, cipher, server,
 	hrr=False, bad_name=False, client_auth=None, local_identity=None,
 	local_require=True, client_root_pem=None, expect_local_refusal=False,
-	auth_flags=0, resume_rounds=0, previous=None, shared_context=None):
+	auth_flags=0, resume_rounds=0, previous=None, shared_context=None, post_rounds=0):
 	if client_auth is not None and (server or client_auth not in ("optional", "required")):
 		raise ValueError("client_auth requires an OpenSSL server and optional/required")
 	cert_path, key_path, cert_der, key_der = fixture
@@ -136,25 +138,28 @@ def exchange(dll, root, root_pem, fixture, algorithm, version, cipher, server,
 		peer = dll.xrtTestTlsCreateAuth(version, cipher, local_signature, local_require,
 			name, local_der, len(local_der), local_key, len(local_key), root, len(root), auth_flags, previous)
 	assert peer, dll.xrtErrorMessage(dll.xrtGetError())
-	context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT if server else ssl.PROTOCOL_TLS_SERVER)
-	context.minimum_version = context.maximum_version = (
-		ssl.TLSVersion.TLSv1_3 if version == 13 else ssl.TLSVersion.TLSv1_2)
-	context.set_alpn_protocols(["xrt-interop"])
-	if version == 12:
-		context.set_ciphers({0xC02F: "ECDHE-RSA-AES128-GCM-SHA256", 0xC030: "ECDHE-RSA-AES256-GCM-SHA384",
-			0xCCA8: "ECDHE-RSA-CHACHA20-POLY1305", 0xC02B: "ECDHE-ECDSA-AES128-GCM-SHA256",
-			0xC02C: "ECDHE-ECDSA-AES256-GCM-SHA384", 0xCCA9: "ECDHE-ECDSA-CHACHA20-POLY1305"}[cipher])
-	if server:
-		context.load_verify_locations(cadata=root_pem.decode())
-	else:
-		context.load_cert_chain(cert_path, key_path)
-		if client_auth is not None:
-			context.load_verify_locations(cadata=(client_root_pem or root_pem).decode())
-			context.verify_mode = (ssl.CERT_REQUIRED if client_auth == "required" else ssl.CERT_OPTIONAL)
-		if hrr:
-			context.set_ecdh_curve("prime256v1")
 	if shared_context is not None:
 		context = shared_context
+	else:
+		context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT if server else ssl.PROTOCOL_TLS_SERVER)
+		context.minimum_version = context.maximum_version = (
+			ssl.TLSVersion.TLSv1_3 if version == 13 else ssl.TLSVersion.TLSv1_2)
+		context.set_alpn_protocols(["xrt-interop"])
+		if version == 12:
+			context.set_ciphers({0xC02F: "ECDHE-RSA-AES128-GCM-SHA256", 0xC030: "ECDHE-RSA-AES256-GCM-SHA384",
+				0xCCA8: "ECDHE-RSA-CHACHA20-POLY1305", 0xC02B: "ECDHE-ECDSA-AES128-GCM-SHA256",
+				0xC02C: "ECDHE-ECDSA-AES256-GCM-SHA384", 0xCCA9: "ECDHE-ECDSA-CHACHA20-POLY1305"}[cipher])
+		if server:
+			context.load_verify_locations(cadata=root_pem.decode())
+		else:
+			context.load_cert_chain(cert_path, key_path)
+			if post_rounds:
+				context.post_handshake_auth = True
+			if client_auth is not None:
+				context.load_verify_locations(cadata=(client_root_pem or root_pem).decode())
+				context.verify_mode = (ssl.CERT_REQUIRED if client_auth == "required" else ssl.CERT_OPTIONAL)
+			if hrr:
+				context.set_ecdh_curve("prime256v1")
 	incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
 	python = context.wrap_bio(incoming, outgoing, server_side=not server,
 		server_hostname=name.decode() if server else None)
@@ -210,7 +215,9 @@ def exchange(dll, root, root_pem, fixture, algorithm, version, cipher, server,
 			xrt_data.extend(plain.raw[:nplain.value])
 			if done() and not wire and not outgoing.pending and not nout.value:
 				return
-		raise AssertionError("TLS pump exceeded step budget")
+		raise AssertionError(f"TLS pump exceeded step budget: ready={ready} state={xrt_state} "
+			f"plain={len(xrt_data)} peer={len(python_data)} queued={len(wire)} "
+			f"post={dll.xrtTlsClientPostAuthCountV2(peer) if post_rounds else 0} auth={auth_info()}")
 
 	try:
 		pump(lambda: ready and xrt_state == 1)
@@ -222,8 +229,26 @@ def exchange(dll, root, root_pem, fixture, algorithm, version, cipher, server,
 		if local_identity is not None:
 			info = auth_info()
 			assert dll.xrtTlsClientResumed(peer) == python.session_reused == bool(previous)
-			assert info["certificate_queued"] == (client_auth is not None and not previous)
-			assert info["sign_calls"] == (1 if client_auth is not None else 0)
+			if post_rounds:
+				assert not info["certificate_queued"] and info["sign_calls"] == int(bool(previous))
+				assert python.getpeercert(binary_form=True) == (local_der if previous else None)
+				for turn in range(post_rounds):
+					if turn:
+						assert dll.xrtTlsClientKeyUpdate(peer, 1) == 0
+						pump(lambda: True)
+						# Let OpenSSL send the pending KeyUpdate before scheduling another request.
+						assert python.write(b"!") == 1
+						pump(lambda: len(xrt_data) == 1)
+						assert xrt_data == b"!"
+						xrt_data.clear()
+					python.verify_client_post_handshake()
+					assert python.write(b"?") == 1
+					pump(lambda: len(xrt_data) == 1 and dll.xrtTlsClientPostAuthCountV2(peer) == turn + 1)
+					assert xrt_data == b"?" and python.getpeercert(binary_form=True) == local_der
+					xrt_data.clear()
+				info = auth_info()
+			assert info["certificate_queued"] == (client_auth is not None and (not previous or post_rounds > 0))
+			assert info["sign_calls"] == (post_rounds + int(bool(previous)) if post_rounds else int(client_auth is not None))
 			if client_auth is not None:
 				assert python.getpeercert(binary_form=True) == local_der
 		assert python.selected_alpn_protocol() == "xrt-interop" and dll.xrtTestTlsAlpn(peer, cipher)
@@ -242,14 +267,16 @@ def exchange(dll, root, root_pem, fixture, algorithm, version, cipher, server,
 			pump(lambda: len(xrt_data) >= len(payload))
 			assert bytes(xrt_data) == payload[::-1]
 			xrt_data.clear()
-		if auth_flags & 1 and client_auth is None:
+		if auth_flags & 1 and (client_auth is None or (post_rounds and not previous)):
 			assert dll.xrtTlsClientResumeCount(peer) == 0
 		if resume_rounds:
 			assert dll.xrtTlsClientResumeCount(peer) > 0
+			post_on_resume = int(bool(auth_flags & 2) and resume_rounds == 1)
 			nested = exchange(dll, root, root_pem, fixture, algorithm, version, cipher, server,
 				client_auth=client_auth, local_identity=local_identity, client_root_pem=client_root_pem,
-				auth_flags=auth_flags, resume_rounds=resume_rounds - 1, previous=peer, shared_context=context)
-			assert nested["result"] == "accepted" and nested["sign_calls"] == 1
+				auth_flags=auth_flags, resume_rounds=resume_rounds - 1, previous=peer, shared_context=context,
+				post_rounds=post_on_resume)
+			assert nested["result"] == "accepted" and nested["sign_calls"] == 1 + post_on_resume
 		assert dll.xrtTlsSessionClose(peer) == 0
 		closing = True
 		pump(lambda: closed and xrt_state == 2)

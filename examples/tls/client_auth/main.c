@@ -28,7 +28,9 @@ int main(void)
             xtlsclientconfig client; xrtTlsClientConfigInit(&client);
             client.Context = context; client.Verifier = verifier; client.ServerName = XRT_STR_LITERAL("localhost");
             xtlsclientauthconfigv1 auth; xrtTlsClientAuthConfigInitV1(&auth); auth.Identity = identity;
-            session = xrtTlsClientCreateAuthV1(&client, &auth, NULL);
+            /* A server may wait for an application request before asking for a certificate. */
+            auth.RequireCertificate = false;
+            session = xrtTlsClientCreateAuthV2(&client, &auth, XTLS_CLIENT_AUTH_POST_HANDSHAKE, NULL);
         }
     }
     /* The session now holds its own immutable references. */
@@ -38,7 +40,8 @@ int main(void)
         fprintf(stderr, "client-auth factory: %s\n", xrtGetError() ? xrtErrorMessage(xrtGetError()) : "failed");
         xrtClearError(); return 1;
     }
-    bool ok = xrtTlsSessionSendSize(session) != 0 && !xrtTlsClientCertificateQueuedV1(session);
+    bool ok = xrtTlsSessionSendSize(session) != 0 && !xrtTlsClientCertificateQueuedV1(session) &&
+        xrtTlsClientPostAuthCountV2(session) == 0;
     printf("client-auth factory: ClientHello=%zu bytes; certificate-queued=%s; caller references released\n",
         xrtTlsSessionSendSize(session), xrtTlsClientCertificateQueuedV1(session) ? "true" : "false");
     xrtTlsSessionDestroy(session); return ok ? 0 : 1;

@@ -9049,7 +9049,8 @@ xtlsresume* xrtTlsResumeCreate(const xtlsresumeconfig* pConfig)
 
 ### `xrtTlsResumeInfo`
 
-发布恢复对象的只读信息快照；输出视图不得超过对象引用生命周期。
+返回借用视图，调用方必须在使用期间保持恢复对象存活。通过客户端 V2 工厂获得的
+身份绑定票据仍能查询路由和有效期，其 `Secret` 为空，不能导出后重建。
 
 ```c
 bool xrtTlsResumeInfo(const xtlsresume* pResume, xtlsresumeinfo* pInfo)
@@ -9059,8 +9060,8 @@ bool xrtTlsResumeInfo(const xtlsresume* pResume, xtlsresumeinfo* pInfo)
 
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
-| `pResume` | 输入/输出 | 非空 | 会话恢复对象 |
-| `pInfo` | 输入 | 非空 | 接收信息 |
+| `pResume` | 输入 | 非空 | 会话恢复对象 |
+| `pInfo` | 输出 | 非空 | 接收信息 |
 
 #### 返回值
 
@@ -9071,7 +9072,7 @@ bool xrtTlsResumeInfo(const xtlsresume* pResume, xtlsresumeinfo* pInfo)
 
 #### 错误
 
-- 无 — 纯查询，不设置错误
+参数为空时返回 false 并设置参数错误。
 
 #### 范例
 
@@ -13898,17 +13899,24 @@ xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession, const xt
 | --- | --- | --- | --- |
 | `pSession` | 输入 | 可空 | 与 V1 相同，可按选项启用 TLS 1.3 票据 |
 | `pAuth` | 输入 | 非空 | 复用 V1 配置和限制 |
-| `iFlags` | 输入 | 已定义的标志位 | 零等价于 V1，`XTLS_CLIENT_AUTH_RESUME` 需选用 `tls_client_resume` |
+| `iFlags` | 输入 | 已定义的标志位 | 零等价于 V1，可按位组合 `XTLS_CLIENT_AUTH_RESUME` 和 `XTLS_CLIENT_AUTH_POST_HANDSHAKE` |
 | `pPool` | 输入 | 可空 | 与 V1 相同 |
 
 #### 返回值
 
-成功返回调用方负责销毁的会话。握手发送非空身份证明或成功恢复后，才会按
+成功返回调用方负责销毁的会话。恢复选项依赖 `tls_client_resume`。
+初始握手发送非空身份证明或成功恢复后，才会按
 `ResumeLimit` 保留新票据。通过 `xrtTlsClientTakeResume` 取出并持有票据，
 下次连接使用同一个 `Identity` 对象。应用需保留身份引用，票据不持有签名器。
 `xrtTlsResumeInfo` 对此类票据返回空 `Secret`，禁止通过复制替换对端证书。
 成功恢复可满足 `RequireCertificate`，仅在本次确实排队了证明时
 `xrtTlsClientCertificateQueuedV1` 才返回 true。
+
+握手后认证选项让 TLS 1.3 客户端在 ClientHello 中声明支持延迟请求。
+若服务端只在 READY 后请求身份，需设置 `RequireCertificate=false`。
+没有匹配证书时，可选策略发送空证书链。每条连接最多响应
+`XTLS_CLIENT_AUTH_POST_MAX`（16）次，空上下文、重复上下文或超限均终止连接。
+仅在握手后发送证明的连接不保留票据。TLS 1.2 沿用完整握手。
 
 #### 错误
 
@@ -13921,6 +13929,35 @@ xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession, const xt
 client_config.Resume = ticket; /* 首次为 NULL，后续使用上述取出的票据 */
 xtlssession* session = xrtTlsClientCreateAuthV2(&client_config, &auth,
     XTLS_CLIENT_AUTH_RESUME, NULL);
+```
+
+### `xrtTlsClientPostAuthCountV2`
+
+```c
+size_t xrtTlsClientPostAuthCountV2(const xtlssession* pSession)
+```
+
+#### 参数
+
+| 参数 | 方向 | 约束 | 说明 |
+| --- | --- | --- | --- |
+| `pSession` | 输入 | 可空 | 会话借用引用 |
+
+#### 返回值
+
+成功排队的握手后认证响应次数，包含空证书链。初始握手不计入。
+本地排队不代表服务端已经接受客户端身份。
+
+#### 错误
+
+空指针、非客户端会话或未开启该能力时返回零，不设置错误。
+
+#### 范例
+
+[工厂示例](../../examples/tls/client_auth/main.c) 中首次驱动前计数为零。
+
+```c
+size_t responses = xrtTlsClientPostAuthCountV2(session);
 ```
 
 ### `xrtTlsClientCertificateQueuedV1`

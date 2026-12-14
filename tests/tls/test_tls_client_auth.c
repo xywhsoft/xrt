@@ -53,6 +53,7 @@ static bool testAuthSign(ptr context, xtlsversion version, xtlssignature scheme,
     }
     bool ok = xrtTlsIdentitySign(state->Key, version, scheme, message, output, capacity, size);
     if (ok && output && state->Mode == 3u) testAuthCheckedError(state);
+    if (ok && output && state->Mode == 17u) testRequire(xrtMemDebugFailAfter(0), "arm failure after signing");
     return ok;
 }
 static void testAuthDrop(ptr context)
@@ -84,7 +85,7 @@ static bool testAuthVisit(xrtownershipref child, ptr context)
     (*visits)++; return true;
 }
 
-static size_t testAuthRequest(xbytesview authorities, xbytesview filters, uint16 scheme,
+static size_t testAuthRequestContext(xbytesview context, xbytesview authorities, xbytesview filters, uint16 scheme,
     void* output, size_t capacity)
 {
     uint8 extensions[4096], body[4100]; xtlswriter writer;
@@ -94,12 +95,18 @@ static size_t testAuthRequest(xbytesview authorities, xbytesview filters, uint16
         xrtTlsWriterIds(&writer, XTLS_EXTENSION_SIGNATURE_ALGORITHMS_CERT, certificates, 2u), "auth request algorithms");
     if (authorities.Size) testRequire(xrtTlsWriterExtension(&writer, XTLS_EXTENSION_CERTIFICATE_AUTHORITIES, authorities), "auth CA hints");
     if (filters.Size) testRequire(xrtTlsWriterExtension(&writer, XTLS_EXTENSION_OID_FILTERS, filters), "auth OID filters");
-    xbytesview data = xrtTlsWriterData(&writer), empty = {NULL, 0};
-    size_t size = xrtTls13CertificateRequestSize(empty, data);
-    testRequire(size && size <= sizeof(body) && xrtTls13CertificateRequestEncode(empty, data, body, sizeof(body)) &&
+    xbytesview data = xrtTlsWriterData(&writer);
+    size_t size = xrtTls13CertificateRequestSize(context, data);
+    testRequire(size && size <= sizeof(body) && xrtTls13CertificateRequestEncode(context, data, body, sizeof(body)) &&
         xrtTlsHandshakeSize(size) <= capacity && xrtTlsHandshakeEncode(XTLS_HANDSHAKE_CERTIFICATE_REQUEST,
             (xbytesview){body, size}, output, capacity), "auth request encoding");
     return xrtTlsHandshakeSize(size);
+}
+
+static size_t testAuthRequest(xbytesview authorities, xbytesview filters, uint16 scheme,
+    void* output, size_t capacity)
+{
+    return testAuthRequestContext((xbytesview){0}, authorities, filters, scheme, output, capacity);
 }
 
 /* Verify every outgoing message independently of the session's committed
@@ -185,15 +192,104 @@ static xtlsresume* testAuthTicket(test_tls_client_server_hello* fixture, xtlsses
     return ticket;
 }
 
+/* Modes 9..17 cover retry, disabled, empty context, empty chain, checked
+ * signer failure, bounded history, OOM, interleaving and OOM after signing. */
+static void testPostAuth(test_tls_client_server_hello* fixture, xtlssession* server,
+    auth_signer* signer, unsigned mode)
+{
+    xtlssession* client = fixture->Client;
+    xtlsclientstate* state = fixture->State;
+    uint8 context[255] = {0}, data[512], before[32], after[32];
+    bool optional = mode == 12u || mode == 14u;
+    testTlsClientServerApplicationKeys(server, (xbytesview){state->ClientApplicationTraffic, 32},
+        (xbytesview){state->ServerApplicationTraffic, 32});
+    testRequire(!xrtTlsClientPostAuthCountV2(client) &&
+        __xrtTlsTranscriptDigest(&state->Transcript, before, 32), "original handshake retained");
+    for (unsigned i = 0; i <= XTLS_CLIENT_AUTH_POST_MAX; i++) {
+        context[254] = (uint8)i;
+        size_t size = testAuthRequestContext((xbytesview){context, mode == 11u ? 0 : sizeof(context)},
+            (xbytesview){0}, (xbytesview){0}, optional ? XTLS_SIGNATURE_ED25519 :
+            XTLS_SIGNATURE_RSA_PSS_RSAE_SHA256, data, sizeof(data));
+        xtlsresult result;
+        if (mode == 9u) {
+            size_t fill = xrtTlsContextLimits(fixture->Context)->SendLimit;
+            bytes buffer = xrtCalloc(1, fill);
+            testRequire(buffer && __xrtTlsSessionSendTake(client, buffer, fill) == XTLS_OK &&
+                testTlsClientServerProtect(fixture, server, data, 3) != XTLS_ERROR &&
+                testTlsClientServerProtect(fixture, server, data + 3, size - 3) == XTLS_AGAIN &&
+                signer->Signs == 1 && signer->Queries == 1 && !xrtTlsClientPostAuthCountV2(client),
+                "fragmented post-auth pauses before signing");
+            unsigned supports = signer->Supports;
+            testRequire(xrtTlsClientDrive(client) == XTLS_AGAIN && signer->Supports == supports &&
+                xrtTlsSessionSendConsume(client, fill),
+                "blocked request survives repeated drive");
+            result = xrtTlsClientDrive(client);
+            testRequire(signer->Signs == 2 && signer->Queries == 2,
+                "post-auth retry does not repeat selection or signing");
+        } else {
+            if (mode == 13u) signer->Mode = 3u;
+            if (mode == 17u) signer->Mode = 17u;
+            if (mode == 15u || mode == 16u) {
+                if (mode == 16u)
+                    testRequire(testTlsClientServerProtect(fixture, server, data, 3) != XTLS_ERROR, "partial request");
+                testRequire(__xrtTlsSessionRecordProtect(server,
+                    mode == 15u ? XTLS_RECORD_HANDSHAKE : XTLS_RECORD_APPLICATION_DATA,
+                    (xbytesview){data, size}, 0) == XTLS_OK, "prepare post-auth record");
+                xnetspan span;
+                while (xrtTlsSessionSendSize(server)) {
+                    testRequire(xrtTlsSessionSendFront(server, &span) &&
+                        xrtTlsSessionFeed(client, span.Data, span.Size) == XTLS_OK &&
+                        xrtTlsSessionSendConsume(server, span.Size), "feed post-auth before OOM");
+                }
+                if (mode == 15u) testRequire(xrtMemDebugFailAfter(0), "post-auth OOM arm");
+                result = xrtTlsClientDrive(client);
+            } else result = testTlsClientServerProtect(fixture, server, data, size);
+            if (mode == 15u || mode == 17u) {
+                bool hit = xrtMemDebugFailTriggered(); xrtMemDebugFailClear();
+                testRequire(hit, "post-auth allocation failure reached");
+            }
+        }
+        if (mode == 10u || mode == 11u || mode == 13u || mode >= 15u || i == XTLS_CLIENT_AUTH_POST_MAX) {
+            testRequire(result == XTLS_ERROR && xrtTlsSessionState(client) == XTLS_STATE_FAILED &&
+                xrtTlsClientPostAuthCountV2(client) == i && xrtTlsClientDrive(client) == XTLS_ERROR &&
+                signer->Signs == (mode == 13u || mode == 17u ? 2u : 1u), "failed post-auth is terminal and never re-signs");
+            break;
+        }
+        testRequire(result != XTLS_ERROR && xrtTlsClientPostAuthCountV2(client) == i + 1u &&
+            client->WriteKey.Sequence == i + 1u && __xrtTlsTranscriptDigest(&state->Transcript, after, 32) &&
+            !memcmp(before, after, sizeof(before)), "post-auth commits sequence without changing handshake base");
+        xnetspan span;
+        while (xrtTlsSessionSendSize(client)) {
+            testRequire(xrtTlsSessionSendFront(client, &span) && xrtTlsSessionFeed(server, span.Data, span.Size) == XTLS_OK &&
+                xrtTlsSessionSendConsume(client, span.Size), "post-auth response delivery");
+        }
+        xtlssessionrecord record; xtlshandshake message; xtlscertificatemessage certificate;
+        testRequire(__xrtTlsSessionRecordNext(server, &record) == XTLS_OK &&
+            xrtTlsHandshakeParse(record.Data, &message, NULL) == XTLS_OK && message.Type == XTLS_HANDSHAKE_CERTIFICATE &&
+            xrtTlsCertificateParse(XTLS_VERSION_13, message.Body, &certificate) &&
+            certificate.RequestContext.Size == sizeof(context) &&
+            !memcmp(certificate.RequestContext.Data, context, sizeof(context)) &&
+            (certificate.Entries.Size == 0) == optional &&
+            __xrtTlsSessionRecordFinish(server, false) == XTLS_OK, "post-auth echoes binary context and selected chain");
+        if (mode != 14u) {
+            testRequire(testTlsClientServerProtect(fixture, server, data, size) == XTLS_ERROR &&
+                signer->Signs == (optional ? 1u : 2u), "duplicate context rejected before signing");
+            break;
+        }
+    }
+}
+
 /* Modes: normal, supports failure, false/checked signing, query failure,
  * output backpressure, bad server Finished, absent request. */
 static void testAuthFlight(unsigned mode, size_t prefix, bool fault, bool stale)
 {
     xmemdebugsnapshot before; xrtMemDebugSnapshot(&before);
     xtlsresume* ticket = NULL;
-    TestAuthFlags = mode == 8u ? XTLS_CLIENT_AUTH_RESUME : 0u;
+    TestAuthFlags = mode == 8u ? XTLS_CLIENT_AUTH_RESUME :
+        (mode >= 9u && mode != 10u ? XTLS_CLIENT_AUTH_POST_HANDSHAKE : 0u);
     auth_signer signer = {0}; signer.Mode = mode < 5u ? mode : 0u;
     xtlsclientauthconfigv1 config; xrtTlsClientAuthConfigInitV1(&config);
+    if (mode == 12u || mode == 14u) config.RequireCertificate = false;
     config.Identity = testAuthIdentity(&signer); TestAuthConfig = &config; TestAuthReleaseCaller = true;
     uint8 request[128], finished[64], digest_before[32], digest_after[32], client_traffic[32];
     size_t request_size = testAuthRequest((xbytesview){0}, (xbytesview){0}, XTLS_SIGNATURE_RSA_PSS_RSAE_SHA256, request, sizeof(request));
@@ -270,6 +366,7 @@ static void testAuthFlight(unsigned mode, size_t prefix, bool fault, bool stale)
         result = xrtTlsClientDrive(fixture.Client);
         testRequire((result == XTLS_OK || result == XTLS_AGAIN) && signer.Signs == 1u, "auth ready drive never re-signs");
         if (mode == 8u) ticket = testAuthTicket(&fixture, server);
+        if (mode >= 9u) testPostAuth(&fixture, server, &signer, mode);
     }
 cleanup:
     TestAuthFlags = 0;
@@ -398,9 +495,9 @@ int main(void)
 {
     testRequire(xrtMemDebugEnable(true), "client auth memory instrumentation");
     testAuthFactory(); testAuthSelection();
-    for (unsigned mode = 0; mode <= 8u; mode++) testAuthFlight(mode, 0u, false, false);
+    for (unsigned mode = 0; mode <= 17u; mode++) testAuthFlight(mode, 0u, false, false);
     testAuthFlight(0u, 0u, false, true);
     for (size_t point = 0; point < 128u; point++) testAuthFlight(0u, point, true, false);
-    puts("TLS client auth: real proof/transcript, CA/OID policy, checked failures, sign-once backpressure, 224 OOM prefixes balanced");
+    puts("TLS client auth: proof, bound tickets, post-handshake requests, CA/OID, backpressure and OOM balanced");
     return 0;
 }

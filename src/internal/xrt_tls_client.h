@@ -14,7 +14,8 @@ typedef struct xtlsclientauthstate xtlsclientauthstate;
 
 #define XTLS_CLIENT_SECRET_MAX_SIZE 48u
 
-xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* pPool, uint64 iLocalId);
+xtlssession* __xrtTlsClientCreate(const xtlsclientconfig* pConfig, xnetbufpool* pPool,
+	uint64 iLocalId, bool bPostAuth);
 
 /* 客户端内部步骤不进入公开 ABI。 */
 typedef enum xtlsclientstep {
@@ -123,6 +124,9 @@ typedef struct xtlsclientstate {
 	#if defined(XRT_FEATURE_TLS_CLIENT_VERIFY)
 		/* Use existing alignment padding before the shared-object pointers. */
 		bool CertificateRequested;
+		#if defined(XRT_FEATURE_TLS_CLIENT_AUTH)
+			bool PostHandshakeAuth;
+		#endif
 		xtlsverifier* Verifier;
 		xtlsclientpeer* Peer;
 	#endif

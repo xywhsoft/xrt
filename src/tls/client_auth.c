@@ -159,7 +159,8 @@ XRT_API xtlssession* xrtTlsClientCreateAuthV1(const xtlsclientconfig* pSession,
 XRT_API xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession,
 	const xtlsclientauthconfigv1* pAuth, uint32 iFlags, xnetbufpool* pPool)
 {
-	if ((iFlags & ~XTLS_CLIENT_AUTH_RESUME) || !pAuth || pAuth->Size != sizeof(*pAuth) || !pAuth->Identity ||
+	if ((iFlags & ~(XTLS_CLIENT_AUTH_RESUME | XTLS_CLIENT_AUTH_POST_HANDSHAKE)) ||
+		!pAuth || pAuth->Size != sizeof(*pAuth) || !pAuth->Identity ||
 		!pAuth->MaxCertificates || pAuth->MaxCertificates > XTLS_CLIENT_AUTH_CERTIFICATES_MAX ||
 		!pAuth->MaxCertificateBytes || pAuth->MaxCertificateBytes > XTLS_CLIENT_AUTH_BYTES_MAX ||
 		!pAuth->MaxTranscriptBytes || pAuth->MaxTranscriptBytes > XTLS_CLIENT_AUTH_BYTES_MAX) {
@@ -183,7 +184,8 @@ XRT_API xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession,
 		}
 		config.ResumeLimit = 0;
 	}
-	xtlssession* session = __xrtTlsClientCreate(&config, pPool, localId);
+	xtlssession* session = __xrtTlsClientCreate(&config, pPool, localId,
+		(iFlags & XTLS_CLIENT_AUTH_POST_HANDSHAKE) != 0);
 	if (!session) return NULL;
 	xtlsclientstate* state = (xtlsclientstate*)__xrtTlsSessionRoleData(session);
 	size_t count = xrtTlsIdentityCertificateCount(pAuth->Identity);
@@ -193,6 +195,7 @@ XRT_API xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession,
 	}
 	size_t size = sizeof(xtlsclientauthstate) + count *
 		(sizeof(xtlscertificateentry) + sizeof(xtlsclientauthcertificate));
+	if (state->PostHandshakeAuth) size += sizeof(xtlsclientpostauth);
 	state->Auth = (xtlsclientauthstate*)xrtCalloc(1, size);
 	if (!state->Auth) {
 		(void)__xrtTlsClientCause("tls-client-auth", "TLS client authentication state allocation failed");
@@ -203,7 +206,8 @@ XRT_API xtlssession* xrtTlsClientCreateAuthV2(const xtlsclientconfig* pSession,
 	auth->Identity = xrtTlsIdentityRetain(pAuth->Identity);
 	if (!auth->Identity) goto failed;
 	auth->Config.Identity = auth->Identity;
-	auth->Entries = (xtlscertificateentry*)(auth + 1);
+	if (state->PostHandshakeAuth) auth->Post = (xtlsclientpostauth*)(auth + 1);
+	auth->Entries = auth->Post ? (xtlscertificateentry*)(auth->Post + 1) : (xtlscertificateentry*)(auth + 1);
 	auth->Certificates = (xtlsclientauthcertificate*)(auth->Entries + count);
 	auth->CertificateCount = count;
 	size_t bytes = 0;
@@ -297,7 +301,13 @@ failed:
 XRT_API bool xrtTlsClientCertificateQueuedV1(const xtlssession* pSession)
 {
 	const xtlsclientauthstate* auth = __xrtTlsClientAuthStateOf(pSession);
-	return auth && auth->Queued;
+	return auth && (auth->Queued || (auth->Post && auth->Post->Proof));
+}
+
+XRT_API size_t xrtTlsClientPostAuthCountV2(const xtlssession* pSession)
+{
+	const xtlsclientauthstate* auth = __xrtTlsClientAuthStateOf(pSession);
+	return auth && auth->Post ? auth->Post->Count : 0;
 }
 
 size_t __xrtTlsClientAuthCertificateSize(const xtlsclientstate* pState)
@@ -308,14 +318,15 @@ size_t __xrtTlsClientAuthCertificateSize(const xtlsclientstate* pState)
 	return pState->Version == XTLS_VERSION_13 ? pState->Auth->Certificate13 : pState->Auth->Certificate12;
 }
 
-bool __xrtTlsClientAuthCertificateEncode(const xtlsclientstate* pState, void* pOutput, size_t iCapacity)
+bool __xrtTlsClientAuthCertificateEncode(const xtlsclientstate* pState, xbytesview Context,
+	void* pOutput, size_t iCapacity)
 {
 	const xtlsclientauthstate* auth = pState->Auth;
 	bool selected = auth && auth->Selected;
-	size_t size = __xrtTlsClientAuthCertificateSize(pState);
+	size_t size = Context.Size ? Context.Size + (selected ? auth->Certificate13 :
+		XTLS_CLIENT_EMPTY_CERTIFICATE13_SIZE) : __xrtTlsClientAuthCertificateSize(pState);
 	if (!size) return true;
-	xbytesview empty = { NULL, 0 };
-	return iCapacity >= size && xrtTlsCertificateEncode(pState->Version, empty,
+	return iCapacity >= size && xrtTlsCertificateEncode(pState->Version, Context,
 		selected ? auth->Entries : NULL, selected ? auth->CertificateCount : 0,
 		(bytes)pOutput + XTLS_HANDSHAKE_HEADER_SIZE, size - XTLS_HANDSHAKE_HEADER_SIZE) &&
 		xrtTlsHandshakeEncode(XTLS_HANDSHAKE_CERTIFICATE,
@@ -390,8 +401,9 @@ xtlsresult __xrtTlsClientAuthQueue13(xtlssession* pSession, xbytesview Plain)
 		offset += chunk;
 		written += record;
 	}
-	__xrtTlsRecordKeyClear(&key);
 	xtlsresult result = __xrtTlsSessionSendTake(pSession, wire, written);
+	if (result == XTLS_OK) pSession->WriteKey.Sequence = key.Sequence;
+	__xrtTlsRecordKeyClear(&key);
 	if (result != XTLS_OK) {
 		xrtSecureZero(wire, size);
 		xrtFree(wire);

@@ -92,7 +92,8 @@ usage: dial_future <host> [port]
 - **发送语义**：`Send` 部分受理以 `iWritten` 报告；TLS 记录层 `SendLimit` 与 TCP 写预算（第 68 章）两级背压；KeyUpdate 自动轮换透明。
 - **关闭语义**：`Close` 排队 close_notify 并等对端应答排空；收到对端 close_notify 自动应答并忽略后续数据；错误路径一律 `Abort`。
 - **恢复边界**：票据缓存 `ResumeLimit` 0..64（默认 4）；`TakeResume` 转移引用、跨连接缓存归调用方；恢复 ALPN 必须与票据一致；1.2 无恢复；0-RTT 未实现。
-- **未实现面**：CertificateRequest、客户端证书认证、0-RTT、TLS 1.2 重新协商——需要客户端证书的场景当前不可用。
+- **客户端证书认证**由 `tls_client_auth` 提供。V1 执行 TLS 1.2/1.3 完整握手。V2 可独立开启 TLS 1.3 身份绑定恢复和握手后认证。使用绑定票据时须保留原身份对象。详见[认证接口](../api/tls.md#客户端证书认证)。
+- 尚未实现 0-RTT 和 TLS 1.2 重新协商。
 - **线程**：回调在 Engine Worker 上执行（第 64 章）；Future 式可在任意线程等待；Verifier 可多会话共享（第 85 章）。
 
 ## 避坑
@@ -194,4 +195,5 @@ xrtNetEngineDestroy(pEngine);
 | 退出顺序 | 请求关闭 → 等 CLOSED/FAILED → Destroy 流 → 最后销毁 Engine |
 | KeyUpdate | 记录临界自动换钥；主动用 `TlsClientKeyUpdate`；AGAIN 无半更新态 |
 | 会话恢复 | 票据+PSK+key share；`TakeResume` 转移引用；ALPN 须与票据一致；1.2 无恢复 |
-| 未实现 | 客户端证书、0-RTT、1.2 重新协商——这些场景当前不可用 |
+| 客户端证书 | 通过 `xrtTlsClientCreateAuthV1` 或 `xrtTlsClientCreateAuthV2` 配置 |
+| 未实现 | 0-RTT、TLS 1.2 重新协商 |

@@ -13,7 +13,16 @@ typedef struct xtlsclientauthcertificate {
 	bool Anchor;
 } xtlsclientauthcertificate;
 
+/* Only appended to the allocation of an opted-in TLS 1.3 client. */
+typedef struct xtlsclientpostauth {
+	size_t Count;
+	size_t PendingConsumed;
+	bool Proof;
+	uint8 Contexts[XTLS_CLIENT_AUTH_POST_MAX][32];
+} xtlsclientpostauth;
+
 struct xtlsclientauthstate {
+	xtlsclientpostauth* Post;
 	xtlsidentity* Identity;
 	xtlscertificateentry* Entries;
 	xtlsclientauthcertificate* Certificates;
@@ -48,7 +57,7 @@ bool __xrtTlsClientAuthTranscriptReserve12(xtlsclientauthstate* pAuth, size_t iS
 void __xrtTlsClientAuthTranscriptClear(xtlsclientauthstate* pAuth);
 size_t __xrtTlsClientAuthCertificateSize(const xtlsclientstate* pState);
 bool __xrtTlsClientAuthCertificateEncode(
-	const xtlsclientstate* pState, void* pOutput, size_t iCapacity
+	const xtlsclientstate* pState, xbytesview Context, void* pOutput, size_t iCapacity
 );
 bool __xrtTlsClientAuthVerifyEncode(
 	const xtlsclientstate* pState, xbytesview Content,

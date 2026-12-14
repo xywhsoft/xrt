@@ -87,8 +87,20 @@ def main() -> int:
                               client_root_pem=client_pem, auth_flags=1, resume_rounds=2)
             cases.append({"version": 13, "cipher": cipher, "bound_resumptions": 2, **result})
         result = exchange(dll, root, root_pem, servers["rsa"], "rsa", 13, 0x1301, False,
+                          client_auth="required", local_identity=("p256", clients["p256"]),
+                          client_root_pem=client_pem, auth_flags=3, resume_rounds=1)
+        cases.append({"version": 13, "bound_resumptions": 1, "post_on_resume": True, **result})
+        result = exchange(dll, root, root_pem, servers["rsa"], "rsa", 13, 0x1301, False,
                           local_identity=("rsa", clients["rsa"]), local_require=False, auth_flags=1)
         cases.append({"version": 13, "no_unbound_ticket": True, **result})
+        for cipher, algorithm, big, retry in ((0x1301, "rsa", True, False), (0x1302, "p384", False, True),
+                                               (0x1303, "ed25519", False, False)):
+            result = exchange(dll, root, root_pem, servers["rsa"], "rsa", 13, cipher, False,
+                              client_auth="required", local_identity=(algorithm, (large if big else clients)[algorithm]),
+                              client_root_pem=large_pem if big else client_pem, hrr=retry,
+                              local_require=False, auth_flags=3, post_rounds=2)
+            cases.append({"version": 13, "cipher": cipher, "client_key": algorithm,
+                          "large_certificate": big, "hrr": retry, "post_handshake_requests": 2, **result})
         if args.regression:
             for algorithm, fixture in servers.items():
                 for version in (12, 13):
@@ -122,7 +134,7 @@ def main() -> int:
                                         "tools/test_protocol_fuzz.py", "tools/xrt_manifest.py", "config/modules.json"))
     paths.add(Path(__file__).resolve())
     hashes = {p.relative_to(ROOT).as_posix(): digest(p) for p in sorted(paths)}
-    report = {"schema": 1, "scope": "local full certificate handshakes; resumed identity binding and production acceptance pending",
+    report = {"schema": 1, "scope": "local full certificate handshakes, identity-bound resumption and post-handshake authentication",
               "platform": platform.platform(), "python": sys.version, "openssl": ssl.OPENSSL_VERSION,
               "compiler": compiler, "compiler_version": subprocess.check_output([compiler, "--version"], text=True, encoding="utf-8").splitlines()[0],
               "compiler_sha256": digest(Path(compiler)), "library_sha256": digest(library), "built_this_run": not args.no_build,
