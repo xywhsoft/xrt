@@ -3,7 +3,7 @@ from pathlib import Path
 import argparse,json,subprocess,tempfile,ssl,time,traceback,shutil,hashlib,select,sys
 from run_redis_role import exchange as tcp_exchange
 from sentinel_load_report import load_report
-from run_redis_sentinel_seeds import ports_for_fixture
+from run_redis_sentinel_seeds import FIXTURE_PORTS, ports_for_fixture
 
 def sha(p):
  with Path(p).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -82,7 +82,7 @@ def main():
   runtime=Path(temporary.name)
   reserved=windows_listeners(client)
   ports=ports_for_fixture(reserved)
-  if a.load:result['fixture_port_policy']=dict(range=[38000,47999],windows_listeners_excluded=len(reserved))
+  if a.load:result['fixture_port_policy']=dict(range=[FIXTURE_PORTS.start,FIXTURE_PORTS.stop-1],windows_listeners_excluded=len(reserved))
   tls=None
   exchange=tcp_exchange
   if a.tls:

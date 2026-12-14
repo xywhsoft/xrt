@@ -16,9 +16,13 @@ import traceback
 from run_redis_role import exchange, sha
 
 
+# Leave the default Linux and Windows ephemeral ranges to outgoing connections.
+# The controller connects to the master before the replica binds its port.
+FIXTURE_PORTS = range(18000, 28000)
+
+
 def ports_for_fixture(exclude=()):
-    # Stay below the native Windows ephemeral range for the WSL-to-Windows runner.
-    available = [port for port in range(38000, 48000) if port not in exclude]
+    available = [port for port in FIXTURE_PORTS if port not in exclude]
     candidates = random.sample(available, min(len(available), 64))
     ports = []
     with ExitStack() as stack:
