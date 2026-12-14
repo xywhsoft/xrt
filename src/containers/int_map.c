@@ -576,6 +576,7 @@ static bool __xrtIntMapPtrValid(const xintmap* pMap)
 XRT_API bool xrtIntMapSetPtr(xintmap* pMap, int64 iKey, ptr pValue)
 {
 	ptr* pStored;
+	bool bNew;
 
 	if ( !__xrtIntMapCanMutate(pMap) ) {
 		return false;
@@ -584,11 +585,21 @@ XRT_API bool xrtIntMapSetPtr(xintmap* pMap, int64 iKey, ptr pValue)
 		__xrtErrorSetInvalidState();
 		return false;
 	}
-	pStored = (ptr*)xrtIntMapGet(pMap, iKey);
-	if ( (pStored != NULL) && (*pStored == pValue) ) {
-		return true;
+	/* 按值传入的指针已有独立副本，无需检查来源是否与树内存重叠。 */
+	pStored = (ptr*)xrtIntMapGetOrAdd(pMap, iKey, &bNew);
+	if ( pStored == NULL ) {
+		return false;
 	}
-	return xrtIntMapSet(pMap, iKey, &pValue);
+	if ( !bNew ) {
+		if ( *pStored == pValue ) {
+			return true;
+		}
+		if ( pMap->Drop != NULL ) {
+			__xrtAVLTreeDropItem(&pMap->Tree, (bytes)pStored - pMap->ValueOffset);
+		}
+	}
+	memcpy(pStored, &pValue, sizeof(pValue));
+	return true;
 }
 
 

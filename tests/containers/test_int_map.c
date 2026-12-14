@@ -78,10 +78,15 @@ static void testIntMapDrop(int64 iKey, ptr pValue, ptr pUserData)
 /* 释放指针值映射中保存的目标地址。 */
 static void testIntMapPtrDrop(int64 iKey, ptr pValue, ptr pUserData)
 {
-	testmapstate* pState = (testmapstate*)pUserData;
+	testmapreentrystate* pState = (testmapreentrystate*)pUserData;
 	ptr pTarget = *(ptr*)pValue;
 
-	(void)iKey;
+	if ( pTarget != NULL ) {
+		xrtClearError();
+		testRequire(!xrtIntMapSetPtr(pState->Map, iKey, NULL) &&
+			xrtErrorKind(xrtGetError()) == XERR_STATE, "pointer drop allowed reentry");
+		xrtClearError();
+	}
 	xrtFree(pTarget);
 	pState->DropCount++;
 }
@@ -511,12 +516,13 @@ static void testIntMapPointers(void)
 {
 	xintmap tMap;
 	xintmap tWrong;
-	testmapstate tState = { 0, 0, 0 };
+	testmapreentrystate tState = { 0 };
 	ptr pFirst;
 	ptr pSecond;
 	ptr pTaken = (ptr)(uintptr_t)1;
 
 	testRequire(xrtIntMapInit(&tMap, sizeof(ptr)), "pointer int map init failed");
+	tState.Map = &tMap;
 	testRequire(xrtIntMapSetDrop(&tMap, testIntMapPtrDrop, &tState), "pointer int map drop setup failed");
 	testRequire(xrtIntMapSetPtr(&tMap, 0, NULL), "pointer int map null set failed");
 	testRequire(xrtIntMapHas(&tMap, 0), "pointer int map null key missing");

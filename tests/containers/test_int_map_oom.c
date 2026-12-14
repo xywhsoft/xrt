@@ -44,6 +44,7 @@ int main(void)
 	testoomstate tState = { false };
 	xallocator tAllocator;
 	xintmap tMap;
+	xintmap tPointers;
 	int iValue = 10;
 	int iReplacement = 20;
 	int* pStored;
@@ -56,7 +57,12 @@ int main(void)
 	testRequire(xrtSetAllocator(&tAllocator), "failed to install int map OOM allocator");
 	testRequire(xrtIntMapInit(&tMap, sizeof(int)), "OOM int map init failed");
 
+	testRequire(xrtIntMapInit(&tPointers, sizeof(ptr)), "pointer map init failed");
 	tState.Fail = true;
+	xrtClearError();
+	testRequire(!xrtIntMapSetPtr(&tPointers, -1, NULL) &&
+		xrtErrorKind(xrtGetError()) == XERR_MEMORY && !xrtIntMapCount(&tPointers),
+		"pointer map published a failed insertion");
 	xrtClearError();
 	testRequire(
 		xrtIntMapGetOrAdd(&tMap, 1, &bNew) == NULL,
@@ -73,6 +79,7 @@ int main(void)
 
 	tState.Fail = false;
 	testRequire(xrtIntMapSet(&tMap, 1, &iValue), "int map OOM recovery set failed");
+	testRequire(xrtIntMapSetPtr(&tPointers, -1, NULL), "pointer map recovery failed");
 	pStored = (int*)xrtIntMapGet(&tMap, 1);
 	testRequire((pStored != NULL) && (*pStored == 10), "int map OOM recovery value mismatch");
 
@@ -85,6 +92,11 @@ int main(void)
 	testRequire(!bNew && (*pStored == 10), "int map duplicate changed value");
 	testRequire(xrtGetError() == NULL, "int map duplicate reported stale failure");
 	testRequire(xrtIntMapSet(&tMap, 1, &iReplacement), "int map replacement should not allocate");
+	testRequire(xrtIntMapSetPtr(&tPointers, -1, NULL) &&
+		xrtIntMapSetPtr(&tPointers, -1, &iValue) &&
+		xrtIntMapGetPtr(&tPointers, -1) == &iValue && xrtGetError() == NULL,
+		"pointer map replacement allocated or lost its value");
+	xrtIntMapUnit(&tPointers);
 	testRequire(*pStored == 20, "int map replacement under OOM mismatch");
 
 	/* 用完首个池页后，下一个键才必须申请新页。 */
