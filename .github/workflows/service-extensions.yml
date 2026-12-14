@@ -55,7 +55,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.product == 'xredis' && 100 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -90,7 +90,7 @@ jobs:
           python tools/build.py --compiler gcc --suite json_read,xlon_read,memory_stats --no-examples --cflag=-O2 --cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer --ldflag=-fsanitize=address,undefined
       - name: Modules, single header, example and trimming
         run: |
-          python tools/build.py --compiler gcc --manifest extlibs/${{ matrix.product }}/config/modules.json --suite ${{ matrix.product }}_tests --cflag=-O2
+          python tools/build.py --compiler gcc --manifest extlibs/${{ matrix.product }}/config/modules.json --suite ${{ matrix.product }}_tests --jobs 2 --cflag=-O2
           python tools/build.py --compiler gcc --manifest extlibs/${{ matrix.product }}/config/modules.json --suite ${{ matrix.examples }} --no-single --cflag=-O2
           python tools/build.py --compiler gcc --manifest extlibs/${{ matrix.product }}/config/modules.json --suite ${{ matrix.product }} --trim-only
       - name: Restart catch-up example
@@ -113,7 +113,7 @@ jobs:
         if: matrix.product != 'xmqtt'
         run: >-
           python tools/build.py --compiler gcc --manifest extlibs/${{ matrix.product }}/config/modules.json
-          --suite ${{ matrix.product }}_tests --no-examples --cflag=-O2
+          --suite ${{ matrix.product }}_tests --no-examples --jobs 2 --cflag=-O2
           --cflag=-fsanitize=address,undefined --cflag=-fno-omit-frame-pointer
           --ldflag=-fsanitize=address,undefined
       - name: Check isolated MQTT codec and broker size closures
@@ -328,7 +328,7 @@ jobs:
           python tools/build.py --compiler gcc --suite json_read,xlon_read,memory_stats --no-examples --cflag=-O2
       - name: Modules, single header, example and trimming
         run: |
-          python tools/build.py --compiler gcc --manifest extlibs/${{ matrix.product }}/config/modules.json --suite ${{ matrix.product }}_tests --cflag=-O2
+          python tools/build.py --compiler gcc --manifest extlibs/${{ matrix.product }}/config/modules.json --suite ${{ matrix.product }}_tests --jobs 2 --cflag=-O2
           python tools/build.py --compiler gcc --manifest extlibs/${{ matrix.product }}/config/modules.json --suite ${{ matrix.examples }} --no-single --cflag=-O2
           python tools/build.py --compiler gcc --manifest extlibs/${{ matrix.product }}/config/modules.json --suite ${{ matrix.product }} --trim-only
       - name: Restart catch-up example
