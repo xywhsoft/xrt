@@ -128,7 +128,7 @@ class ReleaseStatusTest(unittest.TestCase):
 				("net_port_uring" in dependencies)
 			)
 
-		marker = "- name: Run developing Core runtime gates"
+		marker = "- name: Run Core TLS client authentication gates"
 		self.assertIn(marker, workflow)
 		section = workflow.split(marker, 1)[1].split("\n      - name:", 1)[0]
 		self.assertIn("matrix.runner == 'ubuntu-latest'", section)
@@ -141,6 +141,10 @@ class ReleaseStatusTest(unittest.TestCase):
 		self.assertIsNotNone(match)
 		runtime_gates = set(match.group(1).split(","))
 		self.assertFalse(runtime_gates - modules.keys())
+		# Keep both auth and ticket coverage even when the developing set is empty.
+		self.assertLessEqual({"tls_client_auth_tests", "tls_client_resume_capacity_tests"}, runtime_gates)
+		self.assertIn("tests/single/test_single_tls_client_auth_no_resume.c",
+			modules["tls_client_auth_tests"]["single_tests"])
 		self.assertLessEqual(
 			developing - uring_developing,
 			_linux_dependency_closure(modules, runtime_gates),

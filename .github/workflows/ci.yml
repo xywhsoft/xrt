@@ -1234,10 +1234,10 @@ jobs:
           python tools/test_tls_interop.py --compiler ${{ matrix.compiler }}
           python tools/test_rsa_blinding.py --compiler ${{ matrix.compiler }} --sizes 1024,2048,4096
 
-      - name: Run developing Core runtime gates
+      - name: Run Core TLS client authentication gates
         if: matrix.runner == 'ubuntu-latest'
         run: |
-          python tools/build.py --compiler ${{ matrix.compiler }} --suite tls_client_auth_tests --no-examples
+          python tools/build.py --compiler ${{ matrix.compiler }} --suite tls_client_auth_tests,tls_client_resume_capacity_tests --no-examples
           python tools/test_tls_client_auth.py --compiler ${{ matrix.compiler }} --regression --report out/tls-client-auth/ci.json
 
       - name: Run protocol Clang fuzz gates

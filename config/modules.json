@@ -8929,7 +8929,14 @@
 			"depends": ["tls_client_auth", "tls_client_tests", "tls_server_tests", "tls_auth_messages_write", "memory_debug"],
 			"public_headers": [], "internal_headers": [], "sources": [],
 			"tests": ["tests/tls/test_tls_client_auth.c", "tests/tls/test_tls_client_auth12.c"],
-			"single_tests": ["tests/single/test_single_tls_client_auth.c", "tests/single/test_single_tls_client_auth12.c"],
+			"single_tests": [
+				"tests/single/test_single_tls_client_auth.c",
+				"tests/single/test_single_tls_client_auth12.c",
+				"tests/single/test_single_tls_client_auth_no_resume.c"
+			],
+			"single_test_owners": {
+				"tests/single/test_single_tls_client_auth_no_resume.c": "tls_client_auth"
+			},
 			"examples": [], "docs": []
 		},
 		{
