@@ -502,6 +502,17 @@ static void testValueContainerHashReentry(void)
 		(xrtErrorKind(xrtGetError()) == XERR_STATE),
 		"unhandled hash callback reentry did not abort parent insertion"
 	);
+	/* 首次失败后允许建表，再武装哈希回调。共享清空不应重新哈希旧句柄。 */
+	xrtClearError();
+	testRequire(xrtValueSetAdd(pSet, pItem), "retry set insert");
+	{
+		xvalue* pCopy = xrtValueClone(pSet);
+		tState.HashEntered = false;
+		testRequire(pCopy && xrtValueClear(pCopy) && !tState.HashEntered &&
+			!xrtValueCount(pCopy) && xrtValueCount(pSet) == 1 && !tState.DropCount,
+			"shared clear must not hash or drop retained handles");
+		xrtValueRelease(pCopy);
+	}
 	tState.Parent = NULL;
 	tState.Item = NULL;
 	xrtValueRelease(pItem);
