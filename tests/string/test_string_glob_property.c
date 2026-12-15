@@ -47,6 +47,34 @@ static bool testGlob(cstr sText, size_t iTextSize,
 
 
 
+/* 闭区间先按原字符比较，再检查另一种 ASCII 大小写。 */
+static void testGlobCaseRanges(void)
+{
+	const char ends[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ_`abcdefghijklmnopqrstuvwxyz";
+	char pattern[] = "[A-Z]";
+	for ( size_t i = 0; i < sizeof(ends) - 1; ++i ) {
+		pattern[1] = ends[i];
+		for ( size_t j = i; j < sizeof(ends) - 1; ++j ) {
+			pattern[3] = ends[j];
+			for ( char upper = 'A'; upper <= 'Z'; ++upper ) {
+				char lower = (char)(upper + ('a' - 'A'));
+				bool expected = (upper >= ends[i] && upper <= ends[j]) ||
+					(lower >= ends[i] && lower <= ends[j]);
+				xstrview range = { pattern, sizeof(pattern) - 1 };
+				testRequire(xrtStrGlob((xstrview){ &upper, 1 }, range, XSTR_GLOB_CASE_ASCII) == expected &&
+					xrtStrGlob((xstrview){ &lower, 1 }, range, XSTR_GLOB_CASE_ASCII) == expected,
+					"mixed ASCII range mismatch");
+			}
+		}
+	}
+	testRequire(!xrtStrGlob(XRT_STR_LITERAL("z"), XRT_STR_LITERAL("[!Z-a]"), XSTR_GLOB_CASE_ASCII) &&
+		xrtStrGlob(XRT_STR_LITERAL("b"), XRT_STR_LITERAL("[!Z-a]"), XSTR_GLOB_CASE_ASCII) &&
+		xrtStrGlob(XRT_STR_LITERAL("_"), XRT_STR_LITERAL("[Z-a]"), XSTR_GLOB_CASE_ASCII) &&
+		!xrtStrGlob(XRT_STR_LITERAL("a"), XRT_STR_LITERAL("[A-_]"), 0), "glob negation or punctuation");
+}
+
+
+
 /* 随机交叉验证贪婪匹配器的星号回溯组合。 */
 int main(void)
 {
@@ -54,6 +82,7 @@ int main(void)
 	char arrPattern[24];
 	uint32 iState = UINT32_C(0x610BCA5E);
 
+	testGlobCaseRanges();
 	for ( size_t iRound = 0; iRound < 200000u; iRound++ ) {
 		size_t iTextSize = testNext(&iState) % (sizeof(arrText) + 1u);
 		size_t iPatternSize = testNext(&iState) % (sizeof(arrPattern) + 1u);

@@ -3197,6 +3197,8 @@ str xrtFormatV(cstr sFormat, va_list Args)
 
 使用严格 UTF-8 通配模式匹配完整字符串。
 
+启用 `XSTR_GLOB_CASE_ASCII` 时，字符范围仍按原始 Unicode 标量确定闭区间。待匹配的 ASCII 字母及其另一种大小写任一落入区间即命中，否定字符类最后取反。例如 `[Z-a]` 同时匹配 `Z`、`z`、`A`、`a` 以及原区间中的标点，`[!Z-a]` 排除这些字符。
+
 ```c
 bool xrtStrGlob(xstrview Text, xstrview Pattern, uint32 iFlags)
 ```

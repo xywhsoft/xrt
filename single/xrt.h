@@ -149720,6 +149720,13 @@ static bool __xrtGlobClass(xstrview Pattern, size_t iBegin,
 	bool bNegated = false;
 	bool bAny = false;
 	bool bMatched = false;
+	uint32 iOther = iText;
+
+	/* 保持原区间和标点顺序，只替换待测字母的大小写。 */
+	if ( (iFlags & XSTR_GLOB_CASE_ASCII) != 0 ) {
+		if ( iText >= 'a' && iText <= 'z' ) iOther = iText - ('a' - 'A');
+		else if ( iText >= 'A' && iText <= 'Z' ) iOther = iText + ('a' - 'A');
+	}
 
 	if ( (iPosition < Pattern.Size) &&
 		((Pattern.Data[iPosition] == '!') || (Pattern.Data[iPosition] == '^')) ) {
@@ -149746,9 +149753,6 @@ static bool __xrtGlobClass(xstrview Pattern, size_t iBegin,
 		if ( (iPosition < Pattern.Size) && (Pattern.Data[iPosition] == '-') &&
 			 ((iPosition + 1u) < Pattern.Size) &&
 			 (Pattern.Data[iPosition + 1u] != ']') ) {
-			uint32 iRangeFirst;
-			uint32 iRangeLast;
-
 			iPosition++;
 			if ( !__xrtGlobScalar(Pattern, &iPosition, &iLast) ) {
 				return false;
@@ -149759,18 +149763,12 @@ static bool __xrtGlobClass(xstrview Pattern, size_t iBegin,
 				return false;
 			}
 			if ( bTest ) {
-				uint32 iValue = __xrtGlobFold(iText, iFlags);
-
-				iRangeFirst = __xrtGlobFold(iFirst, iFlags);
-				iRangeLast = __xrtGlobFold(iLast, iFlags);
 				bMatched = bMatched ||
 					((iText >= iFirst) && (iText <= iLast)) ||
-					((iRangeFirst <= iRangeLast) &&
-					 (iValue >= iRangeFirst) && (iValue <= iRangeLast));
+					((iOther >= iFirst) && (iOther <= iLast));
 			}
 		} else if ( bTest ) {
-			bMatched = bMatched ||
-				(__xrtGlobFold(iText, iFlags) == __xrtGlobFold(iFirst, iFlags));
+			bMatched = bMatched || iText == iFirst || iOther == iFirst;
 		}
 	}
 	__xrtGlobSetPatternError(iBegin, "glob character class is not closed");
