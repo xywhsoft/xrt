@@ -17,6 +17,10 @@ int main(void)
 		xrtUtf8Distance(XRT_STR_LITERAL("你😀"), XRT_STR_LITERAL("你😀"), XRT_NPOS) == 0 &&
 		xrtUtf8Similarity(XRT_STR_LITERAL("你a😀b"), XRT_STR_LITERAL("你😀b")) == 0.75,
 		"common UTF-8 affixes should need no workspace");
+	testRequire(xrtUtf8Distance(XRT_STR_LITERAL("a\0😀"), XRT_STR_LITERAL("a\0😁"), 0) == XRT_NPOS &&
+		xrtUtf8Distance(XRT_STR_LITERAL("x"), XRT_STR_LITERAL("中"), 0) == XRT_NPOS &&
+		xrtUtf8Distance(XRT_STR_LITERAL("😀"), XRT_STR_LITERAL("😀"), 0) == 0,
+		"zero limit must compare validated bytes without allocating");
 	testRequire(xrtGetError() == NULL, "distance limit fast path set an error");
 	printf("[PASS] unicode-distance-oom\n");
 	return 0;

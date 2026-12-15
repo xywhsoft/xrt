@@ -150145,6 +150145,10 @@ static size_t __xrtUtfDistanceMeasure(xstrview Left, xstrview Right,
 	if ( (iLimit != XRT_NPOS) && ((iLongCount - iShortCount) > iLimit) ) {
 		return XRT_NPOS;
 	}
+	if ( iLimit == 0 && iShortCount ) {
+		return LongText.Size == ShortText.Size &&
+			!memcmp(LongText.Data, ShortText.Data, ShortText.Size) ? 0 : XRT_NPOS;
+	}
 	/* 校验后，相同的 UTF-8 首字节保证标量等宽。剔除公共前后缀，
 	 * 只给中间部分分配 DP 行，归一化仍用原始长度。 */
 	while ( iShortCount && ShortText.Data[0] == LongText.Data[0] ) {
