@@ -284,6 +284,17 @@ static void testValueContainerOomIntMap(
 	size_t iFailures = 0;
 	size_t iSuccesses = 0;
 
+	/* 最先复制的非静态元素由独立额度追踪，局部构造失败也必须归还其引用。 */
+	xallocationbudget* budget = NULL;
+	xallocationscope scope = {0};
+	xallocationbudgetinfo info = {0};
+	info.Size = sizeof(info);
+	testRequire(xrtAllocationBudgetCreate(SIZE_MAX, &budget) &&
+		xrtAllocationBudgetEnter(budget, &scope), "IntMap retain budget");
+	xvalue* tracked = xrtValueInt(73);
+	testRequire(xrtAllocationBudgetLeave(&scope) && tracked &&
+		xrtValueIntMapSetTake(pSource, 0, &tracked) && !tracked &&
+		xrtAllocationBudgetInfo(budget, &info) && info.LiveCount, "IntMap tracked item");
 	xvalue* pCopy = xrtValueClone(pSource);
 	xvalue* pOriginal = xrtValueIntMapGet(pSource, 0);
 	testRequire(pCopy && pOriginal, "shared take fixture failed");
@@ -339,6 +350,8 @@ static void testValueContainerOomIntMap(
 		pState->FailAt = 0;
 		xrtValueRelease(pItem);
 		xrtValueRelease(pAttempt);
+		testRequire(xrtValueIntMapGet(pSource, 0) == pOriginal &&
+			xrtAllocationBudgetInfo(budget, &info) && info.LiveCount, "IntMap lost source item");
 		if ( (iFailures >= 1) && (iSuccesses >= 4) ) {
 			break;
 		}
@@ -347,6 +360,10 @@ static void testValueContainerOomIntMap(
 		(iFailures >= 1) && (iSuccesses >= 4),
 		"int map OOM sweep missed failure or success paths"
 	);
+	testRequire(xrtValueIntMapSet(pSource, 0, xrtValueBool(false)) &&
+		xrtAllocationBudgetInfo(budget, &info) && !info.LiveBytes && !info.LiveCount,
+		"IntMap copy leaked a retained item");
+	xrtAllocationBudgetFree(budget);
 }
 
 
