@@ -146,6 +146,56 @@ static void testValueArrayCollection(void)
 
 
 
+/* 小目标遇到来源末项冲突时保留原值，成功时按来源顺序应用全部新键。 */
+static void testValueStrictSkew(void)
+{
+	xvalue* pSmall = xrtValueIntMap();
+	xvalue* pLarge = xrtValueIntMap();
+	xvalue* pObject = xrtValueObject();
+	xvalue* pFields = xrtValueObject();
+	const char sKeys[] = "a\0b\0c\0d";
+	xstrview Last = { sKeys + 4, 3 };
+	xvalueiter It;
+	xvaluekey Key;
+
+	testRequire(pSmall && pLarge && pObject && pFields &&
+		xrtValueIntMapSet(pSmall, 63, xrtValueBool(false)) &&
+		xrtValueObjectSet(pObject, Last, xrtValueBool(false)), "strict merge fixture");
+	for ( int i = 0; i < 64; i++ )
+		testRequire(xrtValueIntMapSet(pLarge, i, xrtValueBool(true)), "strict map source");
+	for ( size_t i = 0; i < 3; i++ )
+		testRequire(xrtValueObjectSet(pFields, (xstrview){ sKeys + 2*i, 3 }, xrtValueBool(true)),
+			"strict object source");
+	xrtClearError();
+	testRequire(!xrtValueIntMapMerge(pSmall, pLarge, XVALUE_MERGE_ERROR) &&
+		xrtErrorKind(xrtGetError()) == XERR_EXISTS && xrtValueCount(pSmall) == 1 &&
+		xrtValueIntMapGet(pSmall, 63) == xrtValueBool(false), "strict map conflict");
+	xrtClearError();
+	testRequire(!xrtValueObjectMerge(pObject, pFields, XVALUE_MERGE_ERROR) &&
+		xrtErrorKind(xrtGetError()) == XERR_EXISTS && xrtValueCount(pObject) == 1 &&
+		xrtValueObjectGet(pObject, Last) == xrtValueBool(false), "strict object conflict");
+	xrtClearError();
+	testRequire(xrtValueIntMapRemove(pLarge, 63) &&
+		xrtValueIntMapMerge(pSmall, pLarge, XVALUE_MERGE_ERROR) &&
+		xrtValueCount(pSmall) == 64 && xrtValueCount(pLarge) == 63 &&
+		xrtValueIntMapGet(pSmall, 62) == xrtValueBool(true), "strict map success");
+	testRequire(xrtValueObjectRemove(pFields, Last) &&
+		xrtValueObjectMerge(pObject, pFields, XVALUE_MERGE_ERROR) &&
+		xrtValueCount(pObject) == 3 && xrtValueCount(pFields) == 2 &&
+		xrtValueIterBegin(pObject, &It), "strict object success");
+	for ( size_t i = 0; i < 3; i++ )
+		testRequire(xrtValueIterNext(&It, &Key) == xrtValueBool(i != 0) &&
+			Key.String.Size == 3 && !memcmp(Key.String.Data, sKeys + (i ? 2*i-2 : 4), 3),
+			"strict object order");
+	xrtValueIterEnd(&It);
+	xrtValueRelease(pFields);
+	xrtValueRelease(pObject);
+	xrtValueRelease(pLarge);
+	xrtValueRelease(pSmall);
+}
+
+
+
 /* 创建整数键合并的目标与来源夹具。 */
 static void testValueIntMapFixtures(xvalue** pTarget, xvalue** pSource)
 {
@@ -570,6 +620,7 @@ static void testValueCollectionErrors(void)
 int main(void)
 {
 	testValueArrayCollection();
+	testValueStrictSkew();
 	testValueIntMapCollection();
 	testValueObjectCollection();
 	testValueObjectCollectionLifo();

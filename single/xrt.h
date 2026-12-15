@@ -122587,10 +122587,9 @@ XRT_API xfuture* xrtFutureFinallyOwned(
 
 #if defined(XRT_FEATURE_VALUE_COLLECTION)
 
-/* 映射合并预检记录新增键、冲突和实际替换。 */
+/* 映射合并预检记录新增键和实际替换。 */
 typedef struct xvaluemergeplan {
 	size_t Missing;
-	bool Conflict;
 	bool Replacement;
 } xvaluemergeplan;
 
@@ -122852,6 +122851,7 @@ static bool __xrtValueMapPlan(
 	const xvalue* pTarget,
 	const xvalue* pSource,
 	xvaluetype Type,
+	bool bStrict,
 	xvaluemergeplan* pPlan
 )
 {
@@ -122869,7 +122869,11 @@ static bool __xrtValueMapPlan(
 			? xrtValueIntMapGet(pTarget, Key.Integer)
 			: xrtValueObjectGet(pTarget, Key.String);
 		if ( pExisting != NULL ) {
-			pPlan->Conflict = true;
+			if ( bStrict ) {
+				xrtValueIterEnd(&tIterator);
+				__xrtErrorSetExists();
+				return false;
+			}
 			pPlan->Replacement =
 				pPlan->Replacement || (pExisting != pItem);
 		} else if ( pPlan->Missing == SIZE_MAX ) {
@@ -122926,14 +122930,15 @@ static bool __xrtValueMapMerge(
 )
 {
 	xvaluemergeplan Plan;
-	size_t iTargetCount;
+	size_t iTargetCount, iSourceCount;
 	xvalue* pPrepared;
 
 	if ( !__xrtValueCollectionPair(pTarget, pSource, Type) ||
 		 !__xrtValueMergePolicyValid(Policy) ) {
 		return false;
 	}
-	if ( xrtValueCount(pSource) == 0 ) {
+	iSourceCount = xrtValueCount(pSource);
+	if ( iSourceCount == 0 ) {
 		return true;
 	}
 	if ( pTarget->Data.Backing == pSource->Data.Backing ) {
@@ -122953,11 +122958,12 @@ static bool __xrtValueMapMerge(
 			? __xrtValueCollectionCommit(pTarget, pPrepared)
 			: false;
 	}
-	if ( !__xrtValueMapPlan(pTarget, pSource, Type, &Plan) ) {
-		return false;
-	}
-	if ( (Policy == XVALUE_MERGE_ERROR) && Plan.Conflict ) {
-		__xrtErrorSetExists();
+	/* 严格合并且目标明显较小时反向预检。成功时来源全部是新键，
+	 * 写入仍按来源顺序执行，空 Object 也保留目标的生命周期信息。 */
+	if ( Policy == XVALUE_MERGE_ERROR && iTargetCount <= iSourceCount / 2 ) {
+		if ( !__xrtValueMapPlan(pSource, pTarget, Type, true, &Plan) ) return false;
+		Plan.Missing = iSourceCount;
+	} else if ( !__xrtValueMapPlan(pTarget, pSource, Type, Policy == XVALUE_MERGE_ERROR, &Plan) ) {
 		return false;
 	}
 	if ( (Plan.Missing == 0) &&
