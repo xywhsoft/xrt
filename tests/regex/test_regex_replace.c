@@ -269,16 +269,27 @@ static bool testRegexReplaceFail(
 
 
 
+static void countReports(const xerror* pError, ptr pData)
+{
+	(void)pError;
+	++*(int*)pData;
+}
+
+
+
 /* 验证回调替换和失败时的完整回滚。 */
 static void testRegexReplaceCallback(void)
 {
 	xregex* pRegex = xrtRegexCompile(XRT_STR_LITERAL("([a-z]+)"));
 	xstrbuf Output;
 	size_t iCount = 0;
+	int iReports = 0;
 
 	testRequire(pRegex != NULL, "callback replacement pattern compile failed");
 	xrtStrBufInit(&Output);
 	testRequire(xrtStrBufAppend(&Output, XRT_STR_LITERAL("prefix:")), "callback prefix append failed");
+	xrtSetErrorKind(XERR_AGAIN);
+	xrtSetErrorHandler(countReports, &iReports);
 	testRequire(
 		xrtRegexReplaceFuncTo(
 			pRegex,
@@ -291,6 +302,10 @@ static void testRegexReplaceCallback(void)
 		),
 		"callback regex replacement failed"
 	);
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(iReports == 0 && xrtErrorKind(xrtGetError()) == XERR_AGAIN,
+		"replacement should restore the previous error silently");
+	xrtClearError();
 	testRequire(
 		(iCount == 2u) && (strcmp(Output.Data, "prefix:AB CD") == 0),
 		"callback regex replacement mismatch"

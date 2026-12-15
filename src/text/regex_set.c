@@ -41,7 +41,7 @@ static void __xrtRegexSetPatternError(size_t iIndex)
 	xerror* pError;
 
 	if ( (pCause != NULL) && (xrtErrorKind(pCause) == XERR_MEMORY) ) {
-		xrtSetErrorTake(pCause);
+		__xrtErrorRestoreOwned(pCause);
 		return;
 	}
 	memset(&Desc, 0, sizeof(Desc));

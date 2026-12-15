@@ -352030,7 +352030,7 @@ static void __xrtRegexReplaceCallbackError(void)
 	xerror* pError;
 
 	if ( (pCause != NULL) && (xrtErrorKind(pCause) == XERR_MEMORY) ) {
-		xrtSetErrorTake(pCause);
+		__xrtErrorRestoreOwned(pCause);
 		return;
 	}
 	memset(&Desc, 0, sizeof(Desc));
@@ -352062,8 +352062,7 @@ static bool __xrtRegexReplacementCall(
 	bool bResult = pReplace(pMatcher, pOutput, pUserData);
 
 	if ( bResult && xrtStrBufValid(pOutput) && (pOutput->Size >= iSize) ) {
-		xrtClearError();
-		xrtSetErrorTake(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 		return true;
 	}
 	xrtErrorFree(pPrevious);
@@ -352748,7 +352747,7 @@ static void __xrtRegexSetPatternError(size_t iIndex)
 	xerror* pError;
 
 	if ( (pCause != NULL) && (xrtErrorKind(pCause) == XERR_MEMORY) ) {
-		xrtSetErrorTake(pCause);
+		__xrtErrorRestoreOwned(pCause);
 		return;
 	}
 	memset(&Desc, 0, sizeof(Desc));
