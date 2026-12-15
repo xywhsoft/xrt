@@ -214,6 +214,7 @@ XRT_API xregexresult xrtRegexMatcherNext(xregexmatcher* pMatcher)
 		return XREGEX_ERROR;
 	}
 	if ( !pMatcher->HasMatch || !pMatcher->CanNext ) {
+		pMatcher->HasMatch = false;
 		return XREGEX_NONE;
 	}
 	iPosition = pMatcher->Captures[0].end;

@@ -857,7 +857,7 @@ xrtFree(sPattern);
 | `XREGEX_NONE` | 正常完成但未匹配 |
 | `XREGEX_MATCH` | 匹配成功 |
 
-`xrtRegexMatcherFind` 从给定字节位置搜索，`xrtRegexMatcherAt` 要求匹配从该位置开始，`xrtRegexMatcherFull` 要求覆盖完整输入。`xrtRegexMatcherNext` 遍历后续匹配；空匹配按一个合法 UTF-8 标量推进，无效序列按一个字节推进。
+`xrtRegexMatcherFind` 从给定字节位置搜索，`xrtRegexMatcherAt` 要求匹配从该位置开始，`xrtRegexMatcherFull` 要求覆盖完整输入。只有 `xrtRegexMatcherFind` 开启遍历。`xrtRegexMatcherNext` 继续搜索时，空匹配按一个合法 UTF-8 标量推进，无效序列按一个字节推进。`At` 和 `Full` 是单次匹配，之后调用 `Next` 直接返回 `XREGEX_NONE`。每次 `Next` 返回 `XREGEX_NONE` 后，`xrtRegexMatcherMatched` 都为假，不能再读旧捕获。
 
 捕获范围统一使用半开字节区间 `[Begin, End)`。`xregexcapture.Matched` 区分“捕获未参与”与“捕获了空字符串”。捕获文本和 matcher 输入均为借用视图，在下一次匹配或 matcher 释放前有效。
 
@@ -1095,7 +1095,7 @@ xregexresult xrtRegexMatcherFull(
 
 ### `xrtRegexMatcherNext`
 
-继续查找下一项，空匹配会按一个 UTF-8 标量向前推进。
+继续 Find 遍历，空匹配按一个 UTF-8 标量推进。At 或 Full 后返回 NONE，遍历结束清除当前匹配。
 
 ```c
 xregexresult xrtRegexMatcherNext(xregexmatcher* pMatcher)

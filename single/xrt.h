@@ -45561,7 +45561,7 @@ XRT_API xregexresult xrtRegexMatcherFull(
 
 
 
-/* 继续查找下一项，空匹配会按一个 UTF-8 标量向前推进。 */
+/* 继续 Find 遍历，空匹配按一个 UTF-8 标量推进。At 或 Full 后返回 NONE，遍历结束清除当前匹配。 */
 XRT_API xregexresult xrtRegexMatcherNext(xregexmatcher* pMatcher);
 
 
@@ -351498,6 +351498,7 @@ XRT_API xregexresult xrtRegexMatcherNext(xregexmatcher* pMatcher)
 		return XREGEX_ERROR;
 	}
 	if ( !pMatcher->HasMatch || !pMatcher->CanNext ) {
+		pMatcher->HasMatch = false;
 		return XREGEX_NONE;
 	}
 	iPosition = pMatcher->Captures[0].end;

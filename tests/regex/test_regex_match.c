@@ -33,6 +33,13 @@ static void testRegexFind(void)
 		xrtRegexMatcherAt(pMatcher, XRT_STR_LITERAL("xxa"), 2u) == XREGEX_MATCH,
 		"regex at rejected an exact-position match"
 	);
+	testRequire(xrtRegexMatcherAt(pMatcher, XRT_STR_LITERAL("aba"), 0u) == XREGEX_MATCH &&
+		xrtRegexMatcherNext(pMatcher) == XREGEX_NONE && !xrtRegexMatcherMatched(pMatcher) &&
+		xrtRegexMatcherNext(pMatcher) == XREGEX_NONE,
+		"at must end without searching for another match");
+	testRequire(!xrtRegexMatcherCapture(pMatcher, 0, &Capture) &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE, "stale capture after at");
+	xrtClearError();
 	xrtRegexMatcherFree(pMatcher);
 	xrtRegexRelease(pRegex);
 }
@@ -59,6 +66,8 @@ static void testRegexFull(void)
 		(Capture.Span.End == 2u),
 		"regex full match span mismatch"
 	);
+	testRequire(xrtRegexMatcherNext(pMatcher) == XREGEX_NONE &&
+		!xrtRegexMatcherMatched(pMatcher), "full retained a stale match");
 	testRequire(
 		xrtRegexMatcherFull(pMatcher, XRT_STR_LITERAL("aba")) == XREGEX_NONE,
 		"regex full match accepted trailing input"
