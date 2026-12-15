@@ -1150,7 +1150,8 @@ XRT_API str xrtStrReplaceSized(xstrview Text, xstrview Part,
 		if ( (sResult != NULL) && (pOutputSize != NULL) ) *pOutputSize = Text.Size;
 		return sResult;
 	}
-	iMatchCount = xrtStrCount(Text, Part);
+	/* 等长替换的容量就是原长度，省去一次完整的匹配计数。 */
+	iMatchCount = Part.Size == Replacement.Size ? 0 : xrtStrCount(Text, Part);
 	iResultSize = Text.Size;
 	if ( Replacement.Size >= Part.Size ) {
 		size_t iGrowth = Replacement.Size - Part.Size;

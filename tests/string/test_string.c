@@ -269,6 +269,11 @@ int main(void)
 	xrtFree(sResult);
 	{
 		size_t iOutputSize = SIZE_MAX;
+		sResult = xrtStrReplaceSized(XRT_STR_LITERAL("aaaaa"), XRT_STR_LITERAL("aa"),
+			XRT_STR_LITERAL("x\0"), &iOutputSize);
+		testRequire(sResult && iOutputSize == 5 && !memcmp(sResult, "x\0x\0a", 6),
+			"equal-size replacement lost binary data or matched overlapping parts");
+		xrtFree(sResult);
 		sResult = xrtStrReplaceSized(XRT_STR_LITERAL("a\0b\0a"),
 			XRT_STR_LITERAL("a"), XRT_STR_LITERAL("你\0"), &iOutputSize);
 		testRequire((sResult != NULL) && (iOutputSize == 11) &&
