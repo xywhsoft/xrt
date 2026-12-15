@@ -742,7 +742,7 @@ double xrtMathHypot(double fX, double fY);
 ### `xrtMathNear`
 
 使用显式绝对与相对容差比较两个浮点数：`|L-R| <= max(abs, rel * max(|L|,|R|))`。
-有限数比较避免在求差或计算相对阈值时溢出为无穷。负值或 NaN 容差无效。
+有限数比较避免在求差或计算相对阈值时溢出为无穷。异号时，绝对容差与两个绝对值相加后舍入的结果比较，交换参数不影响结果。负值或 NaN 容差无效。
 
 ```c
 bool xrtMathNear(double fLeft, double fRight,

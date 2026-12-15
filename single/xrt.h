@@ -244784,8 +244784,12 @@ XRT_API bool xrtMathNear(double fLeft, double fRight,
 	/* Opposite signs can make both the difference and relative threshold
 	 * overflow to infinity, turning an out-of-range comparison into true. */
 	if ( signbit(fLeft) != signbit(fRight) ) {
-		if ( (fAbsoluteTolerance >= fAbsoluteLeft) &&
-			 (fAbsoluteTolerance - fAbsoluteLeft >= fAbsoluteRight) ) {
+		double fSmall = xrtMathMin(fAbsoluteLeft, fAbsoluteRight);
+
+		/* Round the sum once, independently of argument order. */
+		if ( (fAbsoluteTolerance > DBL_MAX) ||
+			 ((fScale <= fAbsoluteTolerance) && (fSmall <= DBL_MAX - fScale) &&
+			  ((double)(fScale + fSmall) <= fAbsoluteTolerance)) ) {
 			return true;
 		}
 		if ( fRelativeTolerance == 0.0 ) {

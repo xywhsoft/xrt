@@ -104,6 +104,14 @@ static void testNear(void)
 		"finite and infinite values were near");
 	testRequire(!xrtMathNear(fNaN, fNaN, HUGE_VAL, HUGE_VAL),
 		"NaN values were near");
+	testRequire(xrtMathNear(0.1, -0.4, 0.5, 0.0) &&
+		xrtMathNear(-0.4, 0.1, 0.5, 0.0) &&
+		!xrtMathNear(0.1, -0.4, 0.5 - DBL_EPSILON, 0.0) &&
+		!xrtMathNear(-0.4, 0.1, 0.5 - DBL_EPSILON, 0.0),
+		"opposite signs must give symmetric results at the tolerance boundary");
+	testRequire(xrtMathNear(DBL_MAX, -DBL_MAX, HUGE_VAL, 0.0) &&
+		!xrtMathNear(DBL_MAX, -DBL_MAX / 2.0, DBL_MAX, 0.0),
+		"opposite signs with an unrepresentable difference");
 	testRequire(!xrtMathNear(DBL_MAX, -DBL_MAX, 0.0, 1.5),
 		"opposite finite extremes were near after double overflow");
 	testRequire(xrtMathNear(DBL_MAX, -DBL_MAX, 0.0, 2.0),
