@@ -211,7 +211,7 @@ int main(void)
 
 	pOverflow = (unsigned char*)xrtMalloc(16);
 	testRequire(pOverflow != NULL, "overflow allocation failed");
-	pOverflow[16] = 0x7A;
+	pOverflow[16] ^= 0x7A;
 	xrtFree(pOverflow);
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "overflow free must report state error");
 	xrtClearError();
