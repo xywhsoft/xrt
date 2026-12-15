@@ -120,5 +120,8 @@ int main(int argc, char** argv)
 		"cache_metadata,backing_allocs,backing_bytes,backing_frees");
 	startWorker();
 	sample("exit", 0);
+	CHECK(xrtHeapTrim() > 0);
+	sample("trim", 0);
+	CHECK(!__xrtHeap.Spans && xrtHeapTrim() == 0);
 	return 0;
 }

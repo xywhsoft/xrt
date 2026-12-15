@@ -37,6 +37,21 @@ span_bytes 为仍在堆中的整页请求字节，含页头和对齐余量。idl
 `-DXRT_HEAP_CACHE_BYTES=262144` 的构建，最后一个 idle2 样本报告全部线程的合计值。
 退出后验证所有槽回到中央链。
 
+## 复现配置对照
+
+运行 python dev/bench/measure_heap_profiles.py --rounds 5 --report out/heap.json。
+依赖 GCC 和 GNU size，可用 --cc 和 --size 指定工具。三种配置分别构建，驻留量
+记录完整波次，吞吐与快照延迟预热一轮后交替正反序执行。--smoke --rounds 1 只用于检查。
+报告的 single 与 handoff 数组分别为单线程和八线程的槽位及底层字节数。exit 为线程退出后，trim 为显式调用
+xrtHeapTrim 后的采样，此时应已归还全部 span。此处测量分配器后备量，不等同进程 RSS。
+bytes 为 transfer 探针可执行文件的字节数。median 中 handoff 是跨线程交接速率，
+stats_same 和 stats_mixed 为分配释放对/秒，p99_same 和 p99_mixed 为快照微秒数。
+
+单独编译 dev/bench/bench_budget_contention.c 可测共享额度 1、2、4、8、16 线程。
+每线程完成 32,768 对操作，周期校验快照。输出进程 CPU 毫秒、单对 P99 和最大微秒、
+最慢线程完成毫秒。计时开销计入结果，低于 Windows CPU 计时粒度可能读到零。
+无逐次计时的吞吐用 bench_memglobal_small.c 对比。
+
 ## 引用计数和内部锁
 
 单独以同样的编译参数构建 dev/bench/bench_core_sync.c。read 测纯引用读，pair 测持有
