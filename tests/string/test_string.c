@@ -252,6 +252,12 @@ int main(void)
 	testRequire((sResult != NULL) && (memcmp(sResult, "one|a\0b|three", 13) == 0) && (sResult[13] == 0),
 		"binary join mismatch");
 	xrtFree(sResult);
+	sResult = xrtStrRepeat(XRT_STR_LITERAL("\xff"), 3);
+	testRequire(sResult && !memcmp(sResult, "\xff\xff\xff", 4), "single high byte repeat");
+	xrtFree(sResult);
+	sResult = xrtStrPadLeft(XRT_STR_LITERAL("x"), 4, XRT_STR_LITERAL("\0"));
+	testRequire(sResult && !memcmp(sResult, "\0\0\0x", 5), "binary padding");
+	xrtFree(sResult);
 	sResult = xrtStrRepeat(XRT_STR_LITERAL("ab"), 3);
 	testRequire((sResult != NULL) && (strcmp(sResult, "ababab") == 0), "repeat mismatch");
 	xrtFree(sResult);

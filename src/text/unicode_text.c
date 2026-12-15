@@ -1,4 +1,5 @@
 #include "../internal/xrt_charset.h"
+#include "../internal/xrt_string.h"
 
 
 
@@ -310,30 +311,6 @@ static bool __xrtUtf8PadPlan(xstrview Text, size_t iWidth,
 
 
 
-/* 高效写出从填充文本开头循环的指定字节数。 */
-static void __xrtUtf8PadWrite(char* sOutput, size_t iBytes, xstrview Fill)
-{
-	size_t iWholeBytes = iBytes - (iBytes % Fill.Size);
-	size_t iWritten = 0;
-
-	if ( iWholeBytes != 0 ) {
-		memcpy(sOutput, Fill.Data, Fill.Size);
-		iWritten = Fill.Size;
-		while ( iWritten < iWholeBytes ) {
-			size_t iTake = iWritten < (iWholeBytes - iWritten) ?
-				iWritten : iWholeBytes - iWritten;
-
-			memcpy(sOutput + iWritten, sOutput, iTake);
-			iWritten += iTake;
-		}
-	}
-	if ( iWritten < iBytes ) {
-		memcpy(sOutput + iWritten, Fill.Data, iBytes - iWritten);
-	}
-}
-
-
-
 /* 按标量宽度创建填充后的 UTF-8 字符串。 */
 static str __xrtUtf8Pad(xstrview Text, size_t iWidth,
 	xstrview Fill, int iMode, size_t* pOutputSize)
@@ -356,11 +333,11 @@ static str __xrtUtf8Pad(xstrview Text, size_t iWidth,
 		__xrtErrorSetOutOfMemory();
 		return NULL;
 	}
-	__xrtUtf8PadWrite(sResult, Plan.LeftBytes, Plan.Fill);
+	__xrtStrWriteFill(sResult, Plan.LeftBytes, Plan.Fill);
 	if ( Text.Size != 0 ) {
 		memcpy(sResult + Plan.LeftBytes, Text.Data, Text.Size);
 	}
-	__xrtUtf8PadWrite(sResult + Plan.LeftBytes + Text.Size,
+	__xrtStrWriteFill(sResult + Plan.LeftBytes + Text.Size,
 		Plan.RightBytes, Plan.Fill);
 	sResult[Plan.OutputBytes] = 0;
 	if ( pOutputSize != NULL ) *pOutputSize = Plan.OutputBytes;

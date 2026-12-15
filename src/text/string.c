@@ -172,14 +172,17 @@ static str __xrtStrCopyView(xstrview Text)
 
 
 /* 向输出地址重复写入指定填充视图。 */
-static void __xrtStrWriteFill(str sOutput, size_t iSize, xstrview Fill)
+void __xrtStrWriteFill(str sOutput, size_t iSize, xstrview Fill)
 {
 	size_t iWritten;
 
-	iWritten = Fill.Size < iSize ? Fill.Size : iSize;
-	if ( iWritten != 0 ) {
-		memcpy(sOutput, Fill.Data, iWritten);
+	if ( !iSize ) return;
+	if ( Fill.Size == 1 ) {
+		memset(sOutput, (unsigned char)Fill.Data[0], iSize);
+		return;
 	}
+	iWritten = Fill.Size < iSize ? Fill.Size : iSize;
+	memcpy(sOutput, Fill.Data, iWritten);
 	while ( iWritten < iSize ) {
 		size_t iTake = iWritten < (iSize - iWritten) ?
 			iWritten : iSize - iWritten;
@@ -1086,7 +1089,6 @@ XRT_API str xrtStrJoinSized(xstrview Separator, const xstrview* arrText,
 XRT_API str xrtStrRepeat(xstrview Text, size_t iCount)
 {
 	size_t iSize;
-	size_t iWritten;
 	str sResult;
 
 	if ( !__xrtStrViewValid(Text) ) {
@@ -1105,17 +1107,7 @@ XRT_API str xrtStrRepeat(xstrview Text, size_t iCount)
 	if ( sResult == NULL ) {
 		return NULL;
 	}
-	iWritten = iSize == 0 ? 0 : Text.Size;
-	if ( iWritten != 0 ) {
-		memcpy(sResult, Text.Data, iWritten);
-	}
-	while ( iWritten < iSize ) {
-		size_t iTake = iWritten < (iSize - iWritten) ?
-			iWritten : iSize - iWritten;
-
-		memcpy(sResult + iWritten, sResult, iTake);
-		iWritten += iTake;
-	}
+	__xrtStrWriteFill(sResult, iSize, Text);
 	sResult[iSize] = 0;
 	return sResult;
 }

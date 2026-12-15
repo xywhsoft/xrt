@@ -50969,6 +50969,11 @@ bool __xrtExecutorRetire(xexecutor* pExecutor, size_t iEntries);
 
 #if defined(XRT_FEATURE_STRING)
 
+/* 向新分配的结果循环写入指定字节数，非空输出要求非空填充串。 */
+void __xrtStrWriteFill(str sOutput, size_t iSize, xstrview Fill);
+
+
+
 /* 判断一个字节是否属于 XRT 统一的 ASCII 空白集合。 */
 static inline bool __xrtStrAsciiSpace(unsigned char iByte)
 {
@@ -125124,14 +125129,17 @@ static str __xrtStrCopyView(xstrview Text)
 
 
 /* 向输出地址重复写入指定填充视图。 */
-static void __xrtStrWriteFill(str sOutput, size_t iSize, xstrview Fill)
+void __xrtStrWriteFill(str sOutput, size_t iSize, xstrview Fill)
 {
 	size_t iWritten;
 
-	iWritten = Fill.Size < iSize ? Fill.Size : iSize;
-	if ( iWritten != 0 ) {
-		memcpy(sOutput, Fill.Data, iWritten);
+	if ( !iSize ) return;
+	if ( Fill.Size == 1 ) {
+		memset(sOutput, (unsigned char)Fill.Data[0], iSize);
+		return;
 	}
+	iWritten = Fill.Size < iSize ? Fill.Size : iSize;
+	memcpy(sOutput, Fill.Data, iWritten);
 	while ( iWritten < iSize ) {
 		size_t iTake = iWritten < (iSize - iWritten) ?
 			iWritten : iSize - iWritten;
@@ -126038,7 +126046,6 @@ XRT_API str xrtStrJoinSized(xstrview Separator, const xstrview* arrText,
 XRT_API str xrtStrRepeat(xstrview Text, size_t iCount)
 {
 	size_t iSize;
-	size_t iWritten;
 	str sResult;
 
 	if ( !__xrtStrViewValid(Text) ) {
@@ -126057,17 +126064,7 @@ XRT_API str xrtStrRepeat(xstrview Text, size_t iCount)
 	if ( sResult == NULL ) {
 		return NULL;
 	}
-	iWritten = iSize == 0 ? 0 : Text.Size;
-	if ( iWritten != 0 ) {
-		memcpy(sResult, Text.Data, iWritten);
-	}
-	while ( iWritten < iSize ) {
-		size_t iTake = iWritten < (iSize - iWritten) ?
-			iWritten : iSize - iWritten;
-
-		memcpy(sResult + iWritten, sResult, iTake);
-		iWritten += iTake;
-	}
+	__xrtStrWriteFill(sResult, iSize, Text);
 	sResult[iSize] = 0;
 	return sResult;
 }
@@ -238229,30 +238226,6 @@ static bool __xrtUtf8PadPlan(xstrview Text, size_t iWidth,
 
 
 
-/* 高效写出从填充文本开头循环的指定字节数。 */
-static void __xrtUtf8PadWrite(char* sOutput, size_t iBytes, xstrview Fill)
-{
-	size_t iWholeBytes = iBytes - (iBytes % Fill.Size);
-	size_t iWritten = 0;
-
-	if ( iWholeBytes != 0 ) {
-		memcpy(sOutput, Fill.Data, Fill.Size);
-		iWritten = Fill.Size;
-		while ( iWritten < iWholeBytes ) {
-			size_t iTake = iWritten < (iWholeBytes - iWritten) ?
-				iWritten : iWholeBytes - iWritten;
-
-			memcpy(sOutput + iWritten, sOutput, iTake);
-			iWritten += iTake;
-		}
-	}
-	if ( iWritten < iBytes ) {
-		memcpy(sOutput + iWritten, Fill.Data, iBytes - iWritten);
-	}
-}
-
-
-
 /* 按标量宽度创建填充后的 UTF-8 字符串。 */
 static str __xrtUtf8Pad(xstrview Text, size_t iWidth,
 	xstrview Fill, int iMode, size_t* pOutputSize)
@@ -238275,11 +238248,11 @@ static str __xrtUtf8Pad(xstrview Text, size_t iWidth,
 		__xrtErrorSetOutOfMemory();
 		return NULL;
 	}
-	__xrtUtf8PadWrite(sResult, Plan.LeftBytes, Plan.Fill);
+	__xrtStrWriteFill(sResult, Plan.LeftBytes, Plan.Fill);
 	if ( Text.Size != 0 ) {
 		memcpy(sResult + Plan.LeftBytes, Text.Data, Text.Size);
 	}
-	__xrtUtf8PadWrite(sResult + Plan.LeftBytes + Text.Size,
+	__xrtStrWriteFill(sResult + Plan.LeftBytes + Text.Size,
 		Plan.RightBytes, Plan.Fill);
 	sResult[Plan.OutputBytes] = 0;
 	if ( pOutputSize != NULL ) *pOutputSize = Plan.OutputBytes;

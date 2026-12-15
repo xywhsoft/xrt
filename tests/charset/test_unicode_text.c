@@ -99,6 +99,9 @@ int main(void)
 		"Unicode remove mismatch");
 	xrtFree(sText);
 
+	sText = xrtUtf8PadRight(XRT_STR_LITERAL("a"), 8, XRT_STR_LITERAL("你😀"));
+	testRequire(sText && !strcmp(sText, "a你😀你😀你😀你"), "partial multibyte pad");
+	xrtFree(sText);
 	sText = xrtUtf8PadLeft(XRT_STR_LITERAL("你"), 5,
 		XRT_STR_LITERAL("好😀"));
 	testRequire((sText != NULL) && (strcmp(sText, "好😀好😀你") == 0),

@@ -7,6 +7,11 @@
 
 #if defined(XRT_FEATURE_STRING)
 
+/* 向新分配的结果循环写入指定字节数，非空输出要求非空填充串。 */
+void __xrtStrWriteFill(str sOutput, size_t iSize, xstrview Fill);
+
+
+
 /* 判断一个字节是否属于 XRT 统一的 ASCII 空白集合。 */
 static inline bool __xrtStrAsciiSpace(unsigned char iByte)
 {
