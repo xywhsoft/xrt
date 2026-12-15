@@ -11,7 +11,7 @@
 static bool testTakeCache(void)
 {
 	xset Table;
-	uint64 i, out, other;
+	uint64 i, out, other = 0;
 	xrtallocationbounds Bounds = { 0, UINTPTR_MAX };
 	bool bOk = false;
 	ptr pTail;

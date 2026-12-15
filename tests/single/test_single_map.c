@@ -25,7 +25,7 @@ static bool testSingleMapInit(
 static bool testTakeCache(void)
 {
 	xmap Table;
-	uint64 i, out, other;
+	uint64 i, out, other = 0;
 	xbytesview Key = { (cbytes)&i, sizeof(i) };
 	xrtallocationbounds Bounds = { 0, UINTPTR_MAX };
 	bool bOk = false;
