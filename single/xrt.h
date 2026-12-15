@@ -149642,9 +149642,7 @@ typedef struct xrt_glob_token {
 	xrt_glob_kind Kind;
 	uint32 Scalar;
 	size_t Begin;
-	size_t End;
 	size_t Next;
-	bool Negated;
 } xrt_glob_token;
 
 
