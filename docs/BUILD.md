@@ -293,6 +293,54 @@ python tools/measure_size.py --compiler E:/software/w64devkit/bin/gcc.exe --arch
 `config/size_profiles.json`；超过阈值必须定位原因，不能用不同工具链或直接覆盖基线
 消除失败。
 
+### 按最终应用选择小体积配置
+
+对单头静态编入的程序，用实际调用的入口比较体积。下面的最小消费者检查版本、分配和释放，
+加 `-DPROBE_JSON=1` 会再解析一个字段。可将代码保存为仓库根目录下的 `consumer.c`，也可替换为自己的主程序。
+
+```c
+#if PROBE_JSON
+#define XRT_MODULE_JSON_READ
+#endif
+#define XRT_IMPLEMENTATION
+#include "xrt.h"
+
+int main(void)
+{
+    void* p = xrtMalloc(32);
+    if (!p || !xrtVersion()[0]) return 1;
+    xrtFree(p);
+#if PROBE_JSON
+    xvalue* obj = xrtJsonParse((xstrview){"{\"a\":1}", 7});
+    if (!obj || xrtValueCount(obj) != 1) return 2;
+    xrtValueRelease(obj);
+#endif
+    return 0;
+}
+```
+
+Windows MinGW GCC 可先比较 `-O2` 与 `-Os`，在 PowerShell 中执行以下命令。
+
+```powershell
+gcc -std=c11 -O2 -Isingle -DPROBE_JSON=1 consumer.c -o normal.exe
+gcc -std=c11 -Os -Isingle -DPROBE_JSON=1 consumer.c -o small.exe
+.\normal.exe
+.\small.exe
+size normal.exe small.exe
+```
+
+Linux GCC 配合支持段回收的链接器，还可让链接器剔除未使用的函数和数据。
+
+```sh
+gcc -std=c11 -O2 -Isingle -DPROBE_JSON=1 consumer.c -pthread -lm -o normal
+gcc -std=c11 -Os -ffunction-sections -fdata-sections -Wl,--gc-sections -Isingle -DPROBE_JSON=1 consumer.c -pthread -lm -o small
+./normal && ./small && size normal small
+```
+
+去掉两条编译命令中的 `-DPROBE_JSON=1` 即可测量 Core。比较 `text`、`data`、`bss` 和交付文件大小，
+并复测实际应用的吞吐和延迟。在本机 Windows GCC 上，额外启用段回收反而增大了部分程序的交付文件。
+这些选项由应用自行选择，保留默认构建和发布体积基线。
+
 ## 发布顺序
 
 一个发布候选至少按以下顺序验证：
