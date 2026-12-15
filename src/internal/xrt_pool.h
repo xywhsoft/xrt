@@ -71,6 +71,9 @@ xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const voi
 /* 分配对象并返回所属页，供变长池同步全局页索引。 */
 ptr __xrtPoolAllocObject(xpool* pPool, bool bZero, xpoolpage** ppPage);
 
+/* 允许变长池提供已查到的所属页，槽位仍由该页验证。 */
+bool __xrtPoolFreeObject(xpool* pPool, ptr pObject, xpoolpage* pPage);
+
 
 
 /* 同步固定池和全部现有页的访问保护状态。 */

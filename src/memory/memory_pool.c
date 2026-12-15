@@ -683,7 +683,7 @@ XRT_API bool xrtMemPoolFree(xmempool* pPool, ptr pMemory)
 		pClass = (xpool*)pPage->Parent;
 		iOldPageCount = pClass->PageCount;
 		iUsable = pClass->ItemSize;
-		if ( !xrtPoolFree(pClass, pMemory) ) {
+		if ( !__xrtPoolFreeObject(pClass, pMemory, pPage) ) {
 			return false;
 		}
 		if ( pClass->PageCount != iOldPageCount ) {

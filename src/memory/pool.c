@@ -600,11 +600,10 @@ XRT_API ptr xrtPoolCalloc(xpool* pPool)
 
 
 /* 安全释放一个活动对象。 */
-XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
+bool __xrtPoolFreeObject(xpool* pPool, ptr pObject, xpoolpage* pPage)
 {
-	xpoolpage* pPage;
 	bool bWasFull;
-	size_t iPosition;
+	size_t iPosition = 0;
 
 	if ( pObject == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -613,7 +612,11 @@ XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
 	if ( !__xrtPoolCanMutate(pPool, "pool.free") ) {
 		return false;
 	}
-	pPage = __xrtPoolFindPage(pPool, pObject, &iPosition);
+	/* 上层已定位时，仅退还整页需要再取得尺寸类中的位置。 */
+	if ( !pPage || pPage->Parent != pPool ||
+		 (pPage->LiveCount == 1 && pPool->EmptyPages >= pPool->RetainEmpty) ) {
+		pPage = __xrtPoolFindPage(pPool, pObject, &iPosition);
+	}
 	if ( pPage == NULL ) {
 		__xrtPoolSetError(
 			XERR_ARGUMENT,
@@ -641,6 +644,13 @@ XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
 		}
 	}
 	return true;
+}
+
+
+
+XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
+{
+	return __xrtPoolFreeObject(pPool, pObject, NULL);
 }
 
 

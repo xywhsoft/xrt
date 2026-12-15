@@ -160,6 +160,28 @@ static void testPageIndex(void)
 
 
 
+/* 复用已定位的页仍需检查活动位，不能让失败改变统计。 */
+static void testLocatedPage(void)
+{
+	xmempool Pool;
+	testRequire(xrtMemPoolInit(&Pool, 0), "located page init");
+	for ( size_t n = 16; n <= 1024; n *= 2 ) {
+		ptr pFirst = xrtMemPoolAlloc(&Pool, n);
+		ptr pSecond = xrtMemPoolAlloc(&Pool, n);
+		testRequire(pFirst && pSecond && xrtMemPoolFree(&Pool, pFirst), "located free");
+		testRequire(!xrtMemPoolFree(&Pool, pFirst) && xrtErrorKind(xrtGetError()) == XERR_STATE,
+			"located inactive slot");
+		xrtClearError();
+		testRequire(Pool.LiveCount == 1 && Pool.LiveBytes == n &&
+			xrtMemPoolSize(&Pool, pSecond) == n, "located totals");
+		testRequire(xrtMemPoolFree(&Pool, pSecond), "located empty page");
+	}
+	testRequire(!Pool.LiveCount && Pool.AllocCount == Pool.FreeCount, "located count");
+	xrtMemPoolUnit(&Pool);
+}
+
+
+
 /* 验证变长池尺寸类、大块、对齐、哈希登记、重分配和 GC。 */
 int main(void)
 {
@@ -185,6 +207,7 @@ int main(void)
 	int iForeign = 0;
 
 	testPageIndex();
+	testLocatedPage();
 	testRequire(xrtMemPoolInit(&tPool, 100), "variable pool init failed");
 	p1 = xrtMemPoolAlloc(&tPool, 1);
 	p16 = xrtMemPoolAlloc(&tPool, 16);

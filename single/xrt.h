@@ -50316,6 +50316,9 @@ xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const voi
 /* 分配对象并返回所属页，供变长池同步全局页索引。 */
 ptr __xrtPoolAllocObject(xpool* pPool, bool bZero, xpoolpage** ppPage);
 
+/* 允许变长池提供已查到的所属页，槽位仍由该页验证。 */
+bool __xrtPoolFreeObject(xpool* pPool, ptr pObject, xpoolpage* pPage);
+
 
 
 /* 同步固定池和全部现有页的访问保护状态。 */
@@ -107514,11 +107517,10 @@ XRT_API ptr xrtPoolCalloc(xpool* pPool)
 
 
 /* 安全释放一个活动对象。 */
-XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
+bool __xrtPoolFreeObject(xpool* pPool, ptr pObject, xpoolpage* pPage)
 {
-	xpoolpage* pPage;
 	bool bWasFull;
-	size_t iPosition;
+	size_t iPosition = 0;
 
 	if ( pObject == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -107527,7 +107529,11 @@ XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
 	if ( !__xrtPoolCanMutate(pPool, "pool.free") ) {
 		return false;
 	}
-	pPage = __xrtPoolFindPage(pPool, pObject, &iPosition);
+	/* 上层已定位时，仅退还整页需要再取得尺寸类中的位置。 */
+	if ( !pPage || pPage->Parent != pPool ||
+		 (pPage->LiveCount == 1 && pPool->EmptyPages >= pPool->RetainEmpty) ) {
+		pPage = __xrtPoolFindPage(pPool, pObject, &iPosition);
+	}
 	if ( pPage == NULL ) {
 		__xrtPoolSetError(
 			XERR_ARGUMENT,
@@ -107555,6 +107561,13 @@ XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
 		}
 	}
 	return true;
+}
+
+
+
+XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
+{
+	return __xrtPoolFreeObject(pPool, pObject, NULL);
 }
 
 
@@ -300141,7 +300154,7 @@ XRT_API bool xrtMemPoolFree(xmempool* pPool, ptr pMemory)
 		pClass = (xpool*)pPage->Parent;
 		iOldPageCount = pClass->PageCount;
 		iUsable = pClass->ItemSize;
-		if ( !xrtPoolFree(pClass, pMemory) ) {
+		if ( !__xrtPoolFreeObject(pClass, pMemory, pPage) ) {
 			return false;
 		}
 		if ( pClass->PageCount != iOldPageCount ) {
