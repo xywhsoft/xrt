@@ -166,15 +166,14 @@ static bool __xrtOwnershipBody_ValueArrayExtend(
 		__xrtErrorSetSizeOverflow();
 		return false;
 	}
+	int iResult = __xrtValueArrayTryExtendReserved(pTarget, pSource, iTargetCount, iSourceCount);
+	if ( iResult ) return iResult > 0;
 	if ( iTargetCount == 0 ) {
 		pPrepared = xrtValueClone(pSource);
 		return pPrepared != NULL
 			? __xrtValueCollectionCommit(pTarget, pPrepared)
 			: false;
 	}
-
-	int iResult = __xrtValueArrayTryExtendReserved(pTarget, pSource, iTargetCount, iSourceCount);
-	if ( iResult ) return iResult > 0;
 
 	/* 通用路径仍在准备外壳上构造，完整成功后才替换目标。 */
 	pPrepared = xrtValueClone(pTarget);

@@ -90,6 +90,12 @@ static void testValueArrayCollection(void)
 	xvalue* pParent;
 
 	testRequire((pTarget != NULL) && (pSource != NULL), "array collection fixture failed");
+	testRequire(xrtValueReserve(pTarget, 64), "array reserve failed");
+	xvalue* pSnapshot = xrtValueClone(pTarget);
+	testRequire(pSnapshot && xrtValueArrayExtend(pSnapshot, pSource) &&
+		xrtValueCount(pTarget) == 2 && xrtValueCount(pSnapshot) == 4,
+		"reserved shared array changed its snapshot");
+	xrtValueRelease(pSnapshot);
 	pJoined = xrtValueArrayConcat(pTarget, pSource);
 	testRequire(
 		(pJoined != NULL) && (xrtValueCount(pJoined) == 4) &&
@@ -114,7 +120,7 @@ static void testValueArrayCollection(void)
 	pChild = testValueCollectionArray(7, 8);
 	pParent = xrtValueArray();
 	testRequire(
-		(pChild != NULL) && (pParent != NULL) &&
+		(pChild != NULL) && (pParent != NULL) && xrtValueReserve(pChild, 64) &&
 		xrtValueArrayAppendNew(pParent, xrtValueInt(9)) &&
 		xrtValueArrayAppend(pParent, pChild),
 		"array commit cycle fixture failed"

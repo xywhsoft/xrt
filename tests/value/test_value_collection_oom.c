@@ -94,11 +94,12 @@ static void testValueCollectionNoAllocation(
 	xvalue* pEmptyArray = xrtValueArray();
 	xvalue* pSet = xrtValueSet();
 	xvalue* pSubset = xrtValueSet();
+	size_t iReserved;
 
 	testRequire(
 		(pShared != NULL) &&
 		(pArray != NULL) &&
-		(pEmptyArray != NULL) &&
+		(pEmptyArray != NULL) && xrtValueReserve(pEmptyArray, 8192) &&
 		(pSet != NULL) &&
 		(pSubset != NULL) &&
 		xrtValueArrayAppendNew(pArray, xrtValueInt(1)) &&
@@ -108,6 +109,7 @@ static void testValueCollectionNoAllocation(
 		"collection no-allocation fixture failed"
 	);
 
+	iReserved = xrtValueCapacity(pEmptyArray);
 	pState->Calls = 0;
 	pState->FailAt = 1;
 	testRequire(
@@ -138,6 +140,12 @@ static void testValueCollectionNoAllocation(
 		"collection no-op allocation or self-conflict mismatch"
 	);
 
+	for ( size_t i = 0; i < 128; i++ ) {
+		testRequire(xrtValueArrayExtend(pEmptyArray, pArray) &&
+			xrtValueArrayGet(pEmptyArray, i) == xrtValueArrayGet(pArray, 0) &&
+			xrtValueCapacity(pEmptyArray) == iReserved && pState->Calls == 0,
+			"reserved array lost storage or allocated during scalar extension");
+	}
 	pState->FailAt = 0;
 	xrtValueRelease(pSubset);
 	xrtValueRelease(pSet);

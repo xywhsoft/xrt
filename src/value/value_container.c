@@ -1659,11 +1659,12 @@ static bool __xrtValueArrayPlain(ptr const* pItems, size_t iCount)
 /* 独占存储的未使用槽位不可见。所有引用准备成功后一次发布新数量。 */
 int __xrtValueArrayTryExtendReserved(xvalue* pTarget, const xvalue* pSource, size_t iCount, size_t iAdd)
 {
-	xvaluearraybacking* pDst = (xvaluearraybacking*)pTarget->Data.Backing;
+	xvaluearraybacking* pDst = (xvaluearraybacking*)__xrtValueBacking(pTarget, XVALUE_ARRAY);
 	const xvaluearraybacking* pSrc = (const xvaluearraybacking*)pSource->Data.Backing;
 	ptr* pOut;
 	ptr const* pIn;
 
+	if ( !pDst ) return -1;
 	if ( pDst == pSrc || ((pTarget->Flags | pSource->Flags) &
 		 (XRT_VALUE_FLAG_FINALIZING | XRT_VALUE_FLAG_OWNERSHIP_CLEARED)) ||
 		 pDst->Items.Capacity < iCount + iAdd || !__xrtValueBackingUnique(&pDst->Base) ) return 0;
