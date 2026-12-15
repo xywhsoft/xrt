@@ -924,6 +924,10 @@ XRT_API size_t xrtArrayFind(const xarray* pArray, const void* pItem)
 		return XRT_NPOS;
 	}
 
+	if ( pArray->ItemSize == 1 && pArray->Count ) {
+		cbytes pFound = (cbytes)memchr(pArray->Data, *(cbytes)pItem, pArray->Count);
+		return pFound ? (size_t)(pFound - pArray->Data) : XRT_NPOS;
+	}
 	for ( size_t i = 0; i < pArray->Count; i++ ) {
 		if ( memcmp(pArray->Data + (i * pArray->ItemSize), pItem, pArray->ItemSize) == 0 ) {
 			return i;

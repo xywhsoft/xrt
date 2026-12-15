@@ -437,6 +437,15 @@ static void testArrayAlignmentAndLargeSwap(void)
 /* 运行动态数组完整合同测试。 */
 int main(void)
 {
+	xarray tBytes;
+	const uint8 data[] = { 0, 255, 1, 255, 128, 42 };
+	testRequire(xrtArrayInit(&tBytes, 1) && xrtArrayFind(&tBytes, data) == XRT_NPOS &&
+		xrtArrayAppend(&tBytes, data, 5), "byte array fixture");
+	testRequire(xrtArrayFind(&tBytes, data) == 0 && xrtArrayFind(&tBytes, tBytes.Data + 3) == 1 &&
+		xrtArrayFind(&tBytes, data + 4) == 4 && xrtArrayFind(&tBytes, data + 5) == XRT_NPOS,
+		"byte array first match or missing key");
+	xrtArrayUnit(&tBytes);
+
 	testArrayBasic();
 	testArrayOperations();
 	testArraySpaces();
