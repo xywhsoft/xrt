@@ -68715,6 +68715,11 @@ void __xrtBackingFree(ptr pMemory)
 #define XRT_HEAP_SPAN_MAX_BLOCKS	128u
 #define XRT_HEAP_CLASS_BACKING	UINT16_MAX
 #define XRT_HEAP_CACHE_LIMIT		32u
+#if defined(XRT_HEAP_TRIM_ON_THREAD_EXIT) && XRT_HEAP_TRIM_ON_THREAD_EXIT && !defined(XRT_FEATURE_MEMORY_DEBUG)
+	#define XRT_HEAP_TRIM_ENABLED 1
+#else
+	#define XRT_HEAP_TRIM_ENABLED 0
+#endif
 #if defined(XRT_HEAP_CACHE_BYTES)
 	#if XRT_HEAP_CACHE_BYTES < 0
 		#error "XRT_HEAP_CACHE_BYTES must be nonnegative"
@@ -68738,7 +68743,7 @@ typedef struct xrt_heap_span {
 	struct xrt_heap_span* Next;
 	ptr Allocation;
 	uint16 Class;
-	uint16 Reserved;
+	uint16 CentralCount;
 	uint32 BlockCount;
 } xrt_heap_span;
 
@@ -69103,7 +69108,9 @@ static void __xrtHeapWriteHeader(xrt_heap_header* pHeader, uint16 iClass, uint16
 	pHeader->Class = iClass;
 	pHeader->Flags = iFlags;
 	pHeader->Size = iSize;
-	pHeader->Allocation = NULL;
+	#if !XRT_HEAP_TRIM_ENABLED
+		pHeader->Allocation = NULL;
+	#endif
 	pHeader->Budget = NULL;
 	#if defined(XRT_FEATURE_MEMORY_DEBUG)
 		pHeader->DebugPrev = NULL;
@@ -69262,6 +69269,57 @@ static void __xrtHeapCacheDrain(
 
 
 
+#if XRT_HEAP_TRIM_ENABLED
+/* SpanLock 串行化扫描和发布。每次只锁一个尺寸类，仅访问中央链上的槽。
+ * 只要有槽仍在使用、转移中或在任何线程的缓存中，整段就不会被摘除。 */
+static void __xrtHeapTrimCentral(void)
+{
+	xrt_heap_span* retired = NULL;
+	xrt_heap_span** link;
+
+	__xrtSpinLock(&__xrtHeap.SpanLock);
+	for ( uint16 i = 0; i < XRT_HEAP_CLASS_COUNT; ++i ) {
+		xrt_heap_class* c = &__xrtHeap.Classes[i];
+		__xrtSpinLock(&c->Lock);
+		for ( xrt_heap_free* node = c->Free; node; node = node->Next ) {
+			xrt_heap_span* span = (xrt_heap_span*)__xrtHeapHeader(node)->Allocation;
+			++span->CentralCount;
+		}
+		xrt_heap_free** slot = &c->Free;
+		while ( *slot ) {
+			xrt_heap_span* span = (xrt_heap_span*)__xrtHeapHeader(*slot)->Allocation;
+			if ( span->CentralCount == span->BlockCount ) {
+				*slot = (*slot)->Next;
+				--c->FreeCount;
+			} else {
+				slot = &(*slot)->Next;
+			}
+		}
+		__xrtSpinUnlock(&c->Lock);
+	}
+	link = &__xrtHeap.Spans;
+	while ( *link ) {
+		xrt_heap_span* span = *link;
+		if ( span->CentralCount == span->BlockCount ) {
+			*link = span->Next;
+			span->Next = retired;
+			retired = span;
+		} else {
+			span->CentralCount = 0;
+			link = &span->Next;
+		}
+	}
+	__xrtSpinUnlock(&__xrtHeap.SpanLock);
+	/* 自定义分配器回调必须在锁外运行。 */
+	while ( retired ) {
+		xrt_heap_span* next = retired->Next;
+		__xrtBackingFree(retired->Allocation);
+		retired = next;
+	}
+}
+#endif
+
+
 /* 在线程退出时归还全部小块并释放缓存元数据。 */
 static void __xrtHeapCacheRelease(xrt_heap_cache* pCache)
 {
@@ -69271,6 +69329,9 @@ static void __xrtHeapCacheRelease(xrt_heap_cache* pCache)
 	for ( uint16 i = 0; i < XRT_HEAP_CLASS_COUNT; i++ ) {
 		__xrtHeapCacheDrain(pCache, i, 0);
 	}
+	#if XRT_HEAP_TRIM_ENABLED
+		__xrtHeapTrimCentral();
+	#endif
 	__xrtBackingFree(pCache);
 }
 
@@ -69498,7 +69559,7 @@ static xrt_heap_free* __xrtHeapAllocSpan(uint16 iClass)
 
 	pSpan->Allocation = pAllocation;
 	pSpan->Class = iClass;
-	pSpan->Reserved = 0;
+	pSpan->CentralCount = 0;
 	pSpan->BlockCount = iBlockCount;
 	pCursor = (unsigned char*)pSpan + iSpanHeader;
 	for ( uint32 i = 0; i < iBlockCount; i++ ) {
@@ -69506,6 +69567,10 @@ static xrt_heap_free* __xrtHeapAllocSpan(uint16 iClass)
 		xrt_heap_free* pNode;
 
 		__xrtHeapWriteHeader(pHeader, iClass, XRT_HEAP_FLAG_POOLED, iPayload);
+		#if XRT_HEAP_TRIM_ENABLED
+			/* 池化块复用此字段，重新分配时保留。独立块仍存底层地址。 */
+			pHeader->Allocation = pSpan;
+		#endif
 		pNode = (xrt_heap_free*)__xrtHeapUser(pHeader);
 		pNode->Next = NULL;
 		if ( pHead == NULL ) {
