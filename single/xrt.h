@@ -107290,9 +107290,15 @@ void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting)
 xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const void* pMemory, size_t* pPosition)
 {
 	uintptr_t iValue = (uintptr_t)pMemory;
-	size_t iEnd = __xrtPoolUpperBound(pIndex, iCount, iValue);
+	size_t iEnd = 0;
 	xpoolpage* pPage;
 
+	/* 首档索引最多八页。直接累计靠前的页数，避免随机查询逐层跳转。 */
+	if ( iCount <= 8 ) {
+		for ( size_t i = 0; i < iCount; ++i ) iEnd += (uintptr_t)pIndex[i]->Memory <= iValue;
+	} else {
+		iEnd = __xrtPoolUpperBound(pIndex, iCount, iValue);
+	}
 	if ( !iEnd ) return NULL;
 	pPage = pIndex[iEnd - 1];
 	if ( iValue - (uintptr_t)pPage->Memory >= pPage->MemorySize ) return NULL;
