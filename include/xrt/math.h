@@ -43,7 +43,7 @@ XRT_API double xrtMathTrunc(double fValue);
 
 
 
-/* 返回 fValue - floor(fValue)，负数的小数部分仍位于 [0, 1)。 */
+/* 有限值按 fValue - floor(fValue) 取小数部分，舍入到 1 时取小于 1 的最大 double。 */
 XRT_API double xrtMathFract(double fValue);
 
 

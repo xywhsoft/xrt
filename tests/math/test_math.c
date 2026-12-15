@@ -41,6 +41,10 @@ static void testNumericHelpers(void)
 	testRequire(xrtMathTrunc(-3.9) == -3.0, "negative truncation failed");
 	testRequire(fabs(xrtMathFract(-1.25) - 0.75) <= 1e-15,
 		"negative fract failed");
+	testRequire(xrtMathFract(-1e-17) == 1.0 - DBL_EPSILON / FLT_RADIX &&
+		xrtMathFract(-DBL_MIN) < 1.0 && xrtMathFract(-DBL_MIN) > 0.99 &&
+		xrtMathFract(DBL_MIN) == DBL_MIN && xrtMathFract(-2.0) == 0.0 &&
+		xrtMathIsNaN(xrtMathFract(fNaN)), "fract endpoint rounding failed");
 	testRequire(xrtMathMod(-7.0, 4.0) == -3.0, "floating modulo failed");
 	testRequire(fabs(xrtMathDeg(XRT_PI) - 180.0) <= 1e-14,
 		"radian to degree conversion failed");

@@ -36743,7 +36743,7 @@ XRT_API double xrtMathTrunc(double fValue);
 
 
 
-/* 返回 fValue - floor(fValue)，负数的小数部分仍位于 [0, 1)。 */
+/* 有限值按 fValue - floor(fValue) 取小数部分，舍入到 1 时取小于 1 的最大 double。 */
 XRT_API double xrtMathFract(double fValue);
 
 
@@ -244591,7 +244591,10 @@ XRT_API double xrtMathTrunc(double fValue)
 /* 按 shader 风格返回位于 [0, 1) 的小数部分。 */
 XRT_API double xrtMathFract(double fValue)
 {
-	return fValue - floor(fValue);
+	double fPart = (double)(fValue - floor(fValue));
+
+	/* Tiny negative values can round up to the excluded endpoint. */
+	return fPart == 1.0 ? 1.0 - DBL_EPSILON / FLT_RADIX : fPart;
 }
 
 

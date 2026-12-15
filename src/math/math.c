@@ -96,7 +96,10 @@ XRT_API double xrtMathTrunc(double fValue)
 /* 按 shader 风格返回位于 [0, 1) 的小数部分。 */
 XRT_API double xrtMathFract(double fValue)
 {
-	return fValue - floor(fValue);
+	double fPart = (double)(fValue - floor(fValue));
+
+	/* Tiny negative values can round up to the excluded endpoint. */
+	return fPart == 1.0 ? 1.0 - DBL_EPSILON / FLT_RADIX : fPart;
 }
 
 

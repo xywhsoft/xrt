@@ -42,7 +42,7 @@ double xrtMathDeg(double fRadians);
 ```
 
 - `xrtMathTrunc` 向零截断，并保留零、NaN、无穷。
-- `xrtMathFract` 返回 `value - floor(value)`，因此 `xrtMathFract(-1.25) == 0.75`。
+- `xrtMathFract` 按 `value - floor(value)` 计算，结果舍入到 1 时取小于 1 的最大 double。例如 `xrtMathFract(-1.25) == 0.75`。
 - `xrtMathMod` 保持 C `fmod` 的余数符号与特殊值规则。
 - `xrtMathRad` 与 `xrtMathDeg` 使用固定 `XRT_PI` 转换角度。
 
@@ -277,7 +277,7 @@ double xrtMathTrunc(double fValue);
 
 ### `xrtMathFract`
 
-返回小数部分 `x - trunc(x)`，保持符号。
+有限输入按 `x - floor(x)` 计算，结果舍入到 1 时取小于 1 的最大 double。
 
 ```c
 double xrtMathFract(double fValue);
@@ -293,7 +293,7 @@ double xrtMathFract(double fValue);
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
-| 数值 | 带符号小数部分 | — |
+| 数值 | 有限输入返回 [0, 1) 内的小数部分 | — |
 
 #### 错误
 
