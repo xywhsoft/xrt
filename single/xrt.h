@@ -310985,10 +310985,10 @@ void __xrtTextLinesError(
 	pError = xrtErrorBuild(&Desc);
 	if ( pError != NULL ) {
 		xrtSetErrorTake(pError);
+		xrtErrorFree(pCause);
 	} else if ( pCause != NULL ) {
-		xrtSetError(pCause);
+		__xrtErrorRestoreOwned(pCause);
 	}
-	xrtErrorFree(pCause);
 }
 
 /* 只识别本格式的位置，不在失败时触碰调用方输出。 */
@@ -311319,6 +311319,7 @@ typedef struct xtextlinessink {
 	ptr UserData;
 	size_t Limit;
 	size_t Written;
+	bool Failed;
 } xtextlinessink;
 
 /* 包含 LF 的累计预算在提交每个块之前检查。 */
@@ -311328,6 +311329,7 @@ static bool __xrtTextLinesSink(xbytesview Data, ptr pUserData)
 	xerror* pPrevious;
 	bool bResult;
 	if ( Data.Size > pSink->Limit - pSink->Written ) {
+		pSink->Failed = true;
 		__xrtTextLinesError(pSink->Format, XTEXT_LINES_LIMIT, XERR_RANGE,
 			"write", "output exceeds total byte limit", NULL, false);
 		return false;
@@ -311338,6 +311340,7 @@ static bool __xrtTextLinesSink(xbytesview Data, ptr pUserData)
 		__xrtErrorCallbackSuccess(pPrevious);
 		pSink->Written += Data.Size;
 	} else {
+		pSink->Failed = true;
 		__xrtTextLinesError(pSink->Format, XTEXT_LINES_OUTPUT, XERR_IO,
 			"write", "output callback failed", NULL, true);
 		xrtErrorFree(pPrevious);
@@ -311355,7 +311358,7 @@ bool __xrtTextLinesWrite(
 	xvalue* pItem;
 	xvalueiterresult Result;
 	bool bResult = true;
-	xtextlinessink Sink = { pFormat, pWrite, pUserData, pConfig->MaxOutputBytes, 0 };
+	xtextlinessink Sink = { pFormat, pWrite, pUserData, pConfig->MaxOutputBytes, 0, false };
 	if ( (pArray == NULL) || (pWrite == NULL) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
@@ -311377,8 +311380,9 @@ bool __xrtTextLinesWrite(
 		if ( !pConfig->Write(pItem, pConfig->Record, __xrtTextLinesSink, &Sink) ||
 			 !__xrtTextLinesSink((xbytesview){ (cbytes)"\n", 1 }, &Sink) ) {
 			const xerror* pError = xrtGetError();
-			if ( (pError == NULL) || (xrtErrorDomain(pError) == NULL) ||
-				 (strcmp(xrtErrorDomain(pError), pFormat->Domain) != 0) ) {
+			/* 输出错误包装分配失败时，原始原因可能属于其他域，不能再包装成记录错误。 */
+			if ( !Sink.Failed && ((pError == NULL) || (xrtErrorDomain(pError) == NULL) ||
+				 (strcmp(xrtErrorDomain(pError), pFormat->Domain) != 0)) ) {
 				__xrtTextLinesError(pFormat,
 					(pError != NULL && xrtErrorKind(pError) == XERR_RANGE)
 						? XTEXT_LINES_LIMIT : XTEXT_LINES_RECORD,

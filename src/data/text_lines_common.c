@@ -34,10 +34,10 @@ void __xrtTextLinesError(
 	pError = xrtErrorBuild(&Desc);
 	if ( pError != NULL ) {
 		xrtSetErrorTake(pError);
+		xrtErrorFree(pCause);
 	} else if ( pCause != NULL ) {
-		xrtSetError(pCause);
+		__xrtErrorRestoreOwned(pCause);
 	}
-	xrtErrorFree(pCause);
 }
 
 /* 只识别本格式的位置，不在失败时触碰调用方输出。 */

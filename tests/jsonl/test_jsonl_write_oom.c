@@ -1,5 +1,14 @@
 #include "../test.h"
 
+static bool failOutput(xbytesview Data, ptr pContext)
+{
+	(void)Data;
+	xrtSetErrorKind(XERR_AGAIN);
+	*(const xerror**)pContext = xrtGetError();
+	testRequire(xrtMemDebugFailAfter(0), "fail output wrapper allocation");
+	return false;
+}
+
 /* 库的逻辑分配故障钩子覆盖池化分配，不把延迟创建的堆 span 误判为泄漏。 */
 int main(void)
 {
@@ -8,6 +17,8 @@ int main(void)
 	char Text[60000];
 	size_t Used = 0, Points = 0;
 	xvalue* pArray;
+	xjsonlwriteconfig Config;
+	const xerror* pCause = NULL;
 	testRequire(xrtMemDebugEnable(true), "enable memory debug");
 	for ( size_t i = 0; i < 24; i++ ) {
 		Text[Used++] = '"';
@@ -21,6 +32,12 @@ int main(void)
 		testRequire(xrtValueArrayAppendNew(pArray, xrtValueString((xstrview){ Text + 1, 2048 })), "array fixture item");
 	}
 	(void)Used;
+	xrtJsonlWriteConfigInit(&Config);
+	testRequire(!xrtJsonlWrite(pArray, &Config, failOutput, &pCause) &&
+		xrtMemDebugFailTriggered() && pCause && xrtGetError() == pCause,
+		"output wrapper OOM must leave the sink error intact");
+	xrtMemDebugFailClear();
+	xrtClearError();
 	xrtMemDebugSnapshot(&Before);
 	for ( uint64 i = 0; i < 4096; i++ ) {
 		bool Hit;
