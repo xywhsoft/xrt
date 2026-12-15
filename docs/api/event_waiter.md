@@ -9,11 +9,25 @@ allocation. On Windows it owns one native nonperiodic timer handle; POSIX reuses
 the borrowed event condition. It calls no global/process timer-resolution API;
 kernel clock/power effects are not claimed to be zero or qualified here.
 
-The native prototype motivating this addition compares ordinary XRT events,
-native event timeouts, ordinary timers and high-resolution timers. A pinned-CPU,
-256-sample group with 1ms requests observed median extra wait about14.7ms for the
-ordinary event and0.96ms for the precise timer. These are measured local samples,
-not a scheduling SLA, CPU/power acceptance or a portable latency guarantee.
+## Choosing the wait path
+
+Use `xrtEventWaitFor` for ordinary timeouts. For repeated short deadlines on
+Windows, initialize one `xeventwaiter` per waiting thread and event. Reuse it
+on that thread, then call `xrtEventWaiterUnit` before releasing the event.
+Other threads can signal the borrowed event. Use flags zero if the standard
+timer is acceptable. Request `XRT_EVENT_WAITER_REQUIRE_PRECISE` when a fallback
+would break the application's backend requirements. Check the result of Init
+and inspect `xrtEventWaiterGet` before drawing conclusions from timings.
+On POSIX both paths use the same event condition.
+
+Run `python tools/measure_performance.py --compiler gcc --profiles event_waiter --report out/wait.json`
+on the target host. The profile requests 256 one-millisecond timeouts per mode.
+It records the backend (0 platform, 1 Windows high resolution, 2 Windows
+standard, 3 POSIX monotonic), native timer count and sample count as facts.
+Compare P99 overshoot and CPU per wait under the same conditions. Per-run P50,
+maximum overshoot and wall time are observations. A measured P99 cannot guarantee
+a deadline under load.
+
 The [Microsoft CreateWaitableTimerEx documentation](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw)
 defines the high-resolution flag (Windows10 version1803+). The
 [waitable timer lifecycle](https://learn.microsoft.com/en-us/windows/win32/sync/waitable-timer-objects)

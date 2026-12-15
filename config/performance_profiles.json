@@ -1075,6 +1075,19 @@
 						"16",
 						"1"
 					],
+					"facts": [
+						"backend",
+						"native_timers",
+						"samples_per_mode"
+					],
+					"observations": [
+						"event_overshoot_p50_ms",
+						"waiter_overshoot_p50_ms",
+						"event_overshoot_max_ms",
+						"waiter_overshoot_max_ms",
+						"event_wall_seconds",
+						"waiter_wall_seconds"
+					],
 					"metrics": {
 						"event_overshoot_p99_ms": {
 							"direction": "lower",
