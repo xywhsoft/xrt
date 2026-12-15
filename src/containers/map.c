@@ -179,42 +179,6 @@ static bool __xrtMapKeyValid(xbytesview Key)
 
 
 
-/* 调用自定义哈希器期间拒绝同一映射的 API 重入。 */
-static uint64 __xrtMapHashValue(xmap* pMap, xbytesview Key)
-{
-	uint64 iHash;
-
-	if ( pMap->Hash == __xrtMapDefaultHash ) {
-		return __xrtMapDefaultHash(Key, pMap->KeyUserData);
-	}
-	pMap->Flags |= XRT_MAP_FLAG_BUSY;
-	iHash = pMap->Hash(Key, pMap->KeyUserData);
-	pMap->Flags &= ~XRT_MAP_FLAG_BUSY;
-	return iHash;
-}
-
-
-
-/* 调用自定义相等器期间拒绝同一映射的 API 重入。 */
-static bool __xrtMapKeysEqual(
-	xmap* pMap,
-	xbytesview Left,
-	xbytesview Right
-)
-{
-	bool bEqual;
-
-	if ( pMap->Equal == __xrtMapDefaultEqual ) {
-		return __xrtMapDefaultEqual(Left, Right, pMap->KeyUserData);
-	}
-	pMap->Flags |= XRT_MAP_FLAG_BUSY;
-	bEqual = pMap->Equal(Left, Right, pMap->KeyUserData);
-	pMap->Flags &= ~XRT_MAP_FLAG_BUSY;
-	return bEqual;
-}
-
-
-
 /* 检查结构、桶数组及可选的地址范围记录。 */
 static bool __xrtMapOwnsCoreRange(
 	const xmap* pMap,
@@ -548,55 +512,73 @@ static void __xrtMapFreeEntry(xmapentry* pEntry)
 
 
 
-/* 计算哈希并在桶链中查找等价键，可选返回链指针。 */
-static xmapentry* __xrtMapFind(
+/* 只有正常未命中才允许插入。键回调失败时丢弃其返回值。 */
+static bool __xrtMapLookup(
 	const xmap* pMap,
 	xbytesview Key,
+	xmapentry** ppEntry,
 	uint64* pHash,
 	xmapentry*** ppLink
 )
 {
+	bool bCustom = pMap->Hash != __xrtMapDefaultHash || pMap->Equal != __xrtMapDefaultEqual;
+	xerror* pPrior = NULL;
 	uint64 iHash;
-	xmapentry** pLink;
+
+	*ppEntry = NULL;
+	if ( (pMap->BucketCount == 0) && (pHash == NULL) ) return true;
+	if ( bCustom ) {
+		pPrior = __xrtErrorCallbackBegin();
+		((xmap*)pMap)->Flags |= XRT_MAP_FLAG_BUSY;
+		iHash = pMap->Hash(Key, pMap->KeyUserData);
+		if ( xrtGetError() != NULL ) goto failed;
+	} else {
+		iHash = __xrtMapDefaultHash(Key, NULL);
+	}
+	if ( pHash != NULL ) *pHash = iHash;
+	if ( pMap->BucketCount != 0 ) {
+		xmapentry** pLink = &pMap->Buckets[(size_t)iHash & (pMap->BucketCount - 1u)];
+
+		for ( ; *pLink != NULL; pLink = &(*pLink)->BucketNext ) {
+			xbytesview Stored;
+			bool bEqual;
+
+			if ( (*pLink)->Hash != iHash ) continue;
+			Stored = __xrtMapKey(pMap, *pLink);
+			if ( bCustom ) {
+				bEqual = pMap->Equal(Key, Stored, pMap->KeyUserData);
+				if ( xrtGetError() != NULL ) goto failed;
+			} else {
+				bEqual = __xrtMapDefaultEqual(Key, Stored, NULL);
+			}
+			if ( bEqual ) {
+				if ( ppLink != NULL ) *ppLink = pLink;
+				*ppEntry = *pLink;
+				break;
+			}
+		}
+	}
+	if ( bCustom ) {
+		((xmap*)pMap)->Flags &= ~XRT_MAP_FLAG_BUSY;
+		if ( pPrior != NULL ) __xrtErrorRestoreOwned(pPrior);
+	}
+	return true;
+
+failed:
+	((xmap*)pMap)->Flags &= ~XRT_MAP_FLAG_BUSY;
+	xrtErrorFree(pPrior);
+	return false;
+}
+
+
+
+/* 查询和删除在未命中或失败时都停止，只有失败会留下新错误。 */
+static xmapentry* __xrtMapFind(const xmap* pMap, xbytesview Key, xmapentry*** ppLink)
+{
 	xmapentry* pEntry;
 
-	if ( (pMap->BucketCount == 0) && (pHash == NULL) ) {
-		if ( ppLink != NULL ) {
-			*ppLink = NULL;
-		}
-		return NULL;
-	}
-	iHash = __xrtMapHashValue((xmap*)pMap, Key);
-	if ( pHash != NULL ) {
-		*pHash = iHash;
-	}
-	if ( ppLink != NULL ) {
-		*ppLink = NULL;
-	}
-	if ( pMap->BucketCount == 0 ) {
-		return NULL;
-	}
-	pLink = &((xmap*)pMap)->Buckets[(size_t)iHash & (pMap->BucketCount - 1u)];
-	pEntry = *pLink;
-	while ( pEntry != NULL ) {
-		if (
-			(pEntry->Hash == iHash) &&
-			__xrtMapKeysEqual(
-				(xmap*)pMap,
-				Key,
-				__xrtMapKey(pMap, pEntry)
-			)
-		) {
-			if ( ppLink != NULL ) {
-				*ppLink = pLink;
-			}
-			return pEntry;
-		}
-		pLink = &pEntry->BucketNext;
-		pEntry = *pLink;
-	}
-
-	return NULL;
+	(void)__xrtMapLookup(pMap, Key, &pEntry, NULL, ppLink);
+	return pEntry;
 }
 
 
@@ -715,7 +697,7 @@ ptr __xrtMapSetOrInit(
 		}
 		return NULL;
 	}
-	pEntry = __xrtMapFind(pMap, Key, &iHash, NULL);
+	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return NULL;
 	if ( pEntry == NULL ) {
 		if ( __xrtMapOwnsCoreRange(pMap, pValue, pMap->ValueSize) ) {
 			__xrtErrorSetInvalidArgument();
@@ -846,7 +828,7 @@ static xmapentry* __xrtMapGetOrAddEntry(
 	if ( pNew != NULL ) {
 		*pNew = false;
 	}
-	pEntry = __xrtMapFind(pMap, Key, &iHash, NULL);
+	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return NULL;
 	if ( pEntry != NULL ) {
 		return pEntry;
 	}
@@ -874,7 +856,7 @@ static bool __xrtMapSetValue(
 	ptr pStored;
 	uint64 iHash;
 
-	pEntry = __xrtMapFind(pMap, Key, &iHash, NULL);
+	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return false;
 	if ( pEntry != NULL ) {
 		pStored = __xrtMapValue(pMap, pEntry);
 		if ( pValue == pStored ) {
@@ -1307,7 +1289,7 @@ XRT_API ptr xrtMapGetOrInit(
 		}
 		return NULL;
 	}
-	pEntry = __xrtMapFind(pMap, Key, &iHash, NULL);
+	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return NULL;
 	if ( pEntry != NULL ) {
 		return __xrtMapValue(pMap, pEntry);
 	}
@@ -1350,7 +1332,7 @@ XRT_API ptr xrtMapGet(xmap* pMap, xbytesview Key)
 		return NULL;
 	}
 
-	return __xrtMapValue(pMap, __xrtMapFind(pMap, Key, NULL, NULL));
+	return __xrtMapValue(pMap, __xrtMapFind(pMap, Key, NULL));
 }
 
 
@@ -1362,7 +1344,7 @@ XRT_API const void* xrtMapConstGet(const xmap* pMap, xbytesview Key)
 		return NULL;
 	}
 
-	return __xrtMapValue(pMap, __xrtMapFind(pMap, Key, NULL, NULL));
+	return __xrtMapValue(pMap, __xrtMapFind(pMap, Key, NULL));
 }
 
 
@@ -1374,7 +1356,7 @@ XRT_API bool xrtMapHas(const xmap* pMap, xbytesview Key)
 		return false;
 	}
 
-	return __xrtMapFind(pMap, Key, NULL, NULL) != NULL;
+	return __xrtMapFind(pMap, Key, NULL) != NULL;
 }
 
 
@@ -1402,7 +1384,7 @@ XRT_API bool xrtMapStoredKey(
 		}
 		return false;
 	}
-	pEntry = __xrtMapFind(pMap, Key, NULL, NULL);
+	pEntry = __xrtMapFind(pMap, Key, NULL);
 	if ( pEntry == NULL ) {
 		return false;
 	}
@@ -1421,7 +1403,7 @@ XRT_API bool xrtMapRemove(xmap* pMap, xbytesview Key)
 	if ( !__xrtMapCanMutate(pMap) || !__xrtMapKeyValid(Key) ) {
 		return false;
 	}
-	pEntry = __xrtMapFind(pMap, Key, NULL, &pLink);
+	pEntry = __xrtMapFind(pMap, Key, &pLink);
 	if ( pEntry == NULL ) {
 		return false;
 	}
@@ -1449,7 +1431,7 @@ static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, bool bExterna
 		}
 		return false;
 	}
-	pEntry = __xrtMapFind(pMap, Key, NULL, &pLink);
+	pEntry = __xrtMapFind(pMap, Key, &pLink);
 	if ( pEntry == NULL ) {
 		return false;
 	}
@@ -1537,7 +1519,7 @@ bool __xrtMapMoveOut(
 		}
 		return false;
 	}
-	pEntry = __xrtMapFind(pMap, Key, NULL, &pLink);
+	pEntry = __xrtMapFind(pMap, Key, &pLink);
 	if ( pEntry == NULL ) {
 		return false;
 	}
@@ -1591,7 +1573,7 @@ XRT_API ptr xrtMapGetPtr(xmap* pMap, xbytesview Key)
 	}
 	pValue = (ptr*)__xrtMapValue(
 		pMap,
-		__xrtMapFind(pMap, Key, NULL, NULL)
+		__xrtMapFind(pMap, Key, NULL)
 	);
 	return pValue != NULL ? *pValue : NULL;
 }

@@ -27,6 +27,8 @@ typedef struct testmapstate {
 	bool TryDestroy;
 	bool TryClear;
 	bool TryPolicy;
+	bool FailHash;
+	bool FailEqual;
 	bool ReenterDone;
 	bool ReenterBlocked;
 } testmapstate;
@@ -151,6 +153,10 @@ static uint64 testMapCollisionHash(xbytesview Key, ptr pUserData)
 
 	(void)Key;
 	pState->HashCount++;
+	if ( pState->FailHash ) {
+		xrtSetErrorKind(XERR_AGAIN);
+		return 0;
+	}
 	if (
 		(pState->ReenterMap != NULL) &&
 		pState->TryPolicy &&
@@ -161,6 +167,7 @@ static uint64 testMapCollisionHash(xbytesview Key, ptr pUserData)
 		pState->ReenterBlocked =
 			!xrtMapSetKeyPolicy(pState->ReenterMap, NULL, NULL, NULL) &&
 			(xrtErrorKind(xrtGetError()) == XERR_STATE);
+		xrtClearError();
 	}
 	return 7;
 }
@@ -182,6 +189,11 @@ static bool testMapAsciiEqual(xbytesview Left, xbytesview Right, ptr pUserData)
 		xrtClearError();
 		xrtMapClear(pState->ReenterMap);
 		pState->ReenterBlocked = xrtErrorKind(xrtGetError()) == XERR_STATE;
+		xrtClearError();
+	}
+	if ( pState != NULL && pState->FailEqual ) {
+		xrtSetErrorKind(XERR_AGAIN);
+		return false;
 	}
 	if ( Left.Size != Right.Size ) {
 		return false;
@@ -446,6 +458,66 @@ static void testMapKeyPolicy(void)
 	testRequire(xrtMapSet(&tMap, XRT_BYTES_LITERAL("a"), &iValue), "restored map exact set failed");
 	testRequire(xrtMapCount(&tMap) == 2, "restored exact policy merged keys");
 	xrtMapUnit(&tMap);
+}
+
+
+
+/* 同一静态错误可以既是调用方的旧错误，又是键回调本次报告的失败。 */
+static void testMapKeyErrors(void)
+{
+	xmap Map;
+	testmapstate State = { 0 };
+	testmapinitstate Init = { 0 };
+	xbytesview Key = XRT_BYTES_LITERAL("x");
+	int iOld = 41, iNew = 42, iOut = 0;
+	const xerror* pPrior;
+	const int* pStored;
+
+	testRequire(xrtMapInit(&Map, sizeof(int)) &&
+		xrtMapSetKeyPolicy(&Map, testMapCollisionHash, testMapAsciiEqual, &State),
+		"map error policy setup");
+	State.FailHash = true;
+	testRequire(!xrtMapSet(&Map, Key, &iOld) && xrtMapCapacity(&Map) == 0 &&
+		xrtErrorKind(xrtGetError()) == XERR_AGAIN, "failed first hash allocated buckets");
+	State.FailHash = false;
+	pPrior = xrtGetError();
+	testRequire(xrtMapSet(&Map, Key, &iOld) && xrtMapHas(&Map, Key) &&
+		!xrtMapHas(&Map, XRT_BYTES_LITERAL("y")) && xrtGetError() == pPrior,
+		"map key success or miss lost ambient error");
+	pStored = (const int*)xrtMapConstGet(&Map, Key);
+	for ( int i = 0; i < 2; ++i ) {
+		bool bNew = true;
+		uint64 iVersion = Map.Version;
+
+		State.FailHash = i == 0;
+		State.FailEqual = i == 1;
+		testRequire(!xrtMapSet(&Map, Key, &iNew) && xrtErrorKind(xrtGetError()) == XERR_AGAIN,
+			"map ignored repeated key error");
+		xrtClearError();
+		testRequire(!xrtMapGetOrAdd(&Map, Key, &bNew) && !bNew &&
+			xrtErrorKind(xrtGetError()) == XERR_AGAIN, "map added after key error");
+		bNew = true;
+		testRequire(!xrtMapGetOrInit(&Map, Key, testMapInitValue, &Init, &bNew) &&
+			!bNew && Init.Calls == 0, "map initialized after key error");
+		testRequire(!xrtMapRemove(&Map, Key) && !xrtMapTake(&Map, Key, &iOut) &&
+			!xrtMapConstGet(&Map, Key) && iOut == 0, "map used failed key lookup");
+		State.FailHash = State.FailEqual = false;
+		testRequire(xrtMapCount(&Map) == 1 && Map.Version == iVersion && pStored &&
+			xrtMapConstGet(&Map, Key) == pStored && *pStored == iOld, "map changed on key error");
+	}
+	testRequire(xrtMapRemove(&Map, Key) && xrtMapCount(&Map) == 0, "duplicate map key");
+	xrtMapUnit(&Map);
+	xrtClearError();
+	testRequire(xrtMapInit(&Map, sizeof(ptr)) &&
+		xrtMapSetKeyPolicy(&Map, testMapCollisionHash, testMapAsciiEqual, &State) &&
+		xrtMapSetPtr(&Map, Key, &iOld), "map pointer policy setup");
+	State.FailEqual = true;
+	testRequire(!xrtMapSetPtr(&Map, Key, &iNew) && xrtErrorKind(xrtGetError()) == XERR_AGAIN,
+		"map pointer set ignored key error");
+	State.FailEqual = false;
+	testRequire(xrtMapGetPtr(&Map, Key) == &iOld, "map pointer changed on key error");
+	xrtMapUnit(&Map);
+	xrtClearError();
 }
 
 
@@ -946,6 +1018,7 @@ int main(void)
 	testMapBasic();
 	testMapGetOrInit();
 	testMapKeyPolicy();
+	testMapKeyErrors();
 	testMapOrderAndCapacity();
 	testMapOwnership();
 	testMapPointers();
