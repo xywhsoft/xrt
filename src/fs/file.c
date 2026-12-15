@@ -671,14 +671,6 @@ xfile __xrtFileTakeNativePair(intptr_t iHandle,
 
 
 
-/* 接管单个原生句柄并创建普通文件对象。 */
-xfile __xrtFileTakeNative(intptr_t iHandle, uint32 iFlags)
-{
-	return __xrtFileTakeNativePair(iHandle, (intptr_t)-1, iFlags);
-}
-
-
-
 /* 返回控制操作使用的原生句柄。 */
 intptr_t __xrtFileControlNative(xfile File)
 {

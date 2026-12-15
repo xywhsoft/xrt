@@ -53308,15 +53308,6 @@ size_t __xrtPercentDecodeBody(
 
 
 
-/* 在已经验证的文本上比较解码后字节，不创建临时缓冲。 */
-bool __xrtPercentDecodedEqualBody(
-	xstrview Text,
-	bool bPlusAsSpace,
-	xbytesview Data
-);
-
-
-
 /* 执行共享的参数、容量、重叠检查和严格 percent 解码。 */
 bool __xrtPercentDecodeCore(
 	xstrview Text,
@@ -53385,11 +53376,6 @@ typedef enum xrt_http_content_length {
 
 /* 验证借用字符串视图是一段不会发生地址回绕的连续内存。 */
 bool __xrtHttpViewValid(xstrview Text);
-
-
-
-/* 验证字段查询使用的非空字段名。 */
-bool __xrtHttpLookupNameValid(xstrview Name);
 
 
 
@@ -53463,24 +53449,8 @@ size_t __xrtHttpUInt64Size(uint64 iValue);
 
 
 
-/* 向至少 20 字节的输出区写入 uint64 十进制文本并返回实际长度。 */
-size_t __xrtHttpUInt64Write(char* sOutput, uint64 iValue);
-
-
-
 /* 判断一个字节是否属于 RFC tchar 集合。 */
 bool __xrtHttpTokenByte(unsigned char iByte);
-
-
-
-/* 跨重复同名字段读取必须非空的 1#token。 */
-xhttpnext __xrtHttpFieldTokenNextRequired(
-	const xhttpfield* pFields,
-	size_t iCount,
-	xstrview Name,
-	xhttpfieldtokencursor* pCursor,
-	xstrview* pToken
-);
 
 
 
@@ -53541,14 +53511,6 @@ xhttpnext __xrtHttpNameValueNext(
 
 
 
-/* 双遍参数 writer 在测量阶段使用空 Output。 */
-typedef struct xrt_http_param_writer {
-	bytes Output;
-	size_t Size;
-} xrt_http_param_writer;
-
-
-
 /* 把已经验证的值写为 quoted-string，并返回线路字节数。 */
 size_t __xrtHttpQuotedWriteUnchecked(
 	xstrview Value,
@@ -53573,42 +53535,6 @@ bool __xrtHttpParamSemanticNext(
 );
 
 
-
-/* 向双遍参数 writer 追加固定字节。 */
-bool __xrtHttpParamWriterBytes(
-	xrt_http_param_writer* pWriter,
-	const void* pData,
-	size_t iSize
-);
-
-
-
-/* 向双遍参数 writer 追加参数分隔符、名称和等号。 */
-bool __xrtHttpParamWriterName(
-	xrt_http_param_writer* pWriter,
-	xstrview Name,
-	bool bFirst
-);
-
-
-
-/* 向双遍参数 writer 追加 quoted-string 参数。 */
-bool __xrtHttpParamWriterQuoted(
-	xrt_http_param_writer* pWriter,
-	xstrview Name,
-	xstrview Value,
-	bool bFirst
-);
-
-
-
-/* 向双遍参数 writer 追加已经验证的 token 参数。 */
-bool __xrtHttpParamWriterToken(
-	xrt_http_param_writer* pWriter,
-	xstrview Name,
-	xstrview Value,
-	bool bFirst
-);
 
 #endif
 
@@ -131105,14 +131031,6 @@ xfile __xrtFileTakeNativePair(intptr_t iHandle,
 
 
 
-/* 接管单个原生句柄并创建普通文件对象。 */
-xfile __xrtFileTakeNative(intptr_t iHandle, uint32 iFlags)
-{
-	return __xrtFileTakeNativePair(iHandle, (intptr_t)-1, iFlags);
-}
-
-
-
 /* 返回控制操作使用的原生句柄。 */
 intptr_t __xrtFileControlNative(xfile File)
 {
@@ -151758,30 +151676,6 @@ XRT_API size_t xrtPercentDecodeMeasured(
 
 
 
-/* 在已经验证的文本上逐字节比较解码结果。 */
-bool __xrtPercentDecodedEqualBody(
-	xstrview Text,
-	bool bPlusAsSpace,
-	xbytesview Data
-)
-{
-	size_t iInput = 0;
-	size_t iData = 0;
-	uint8 iValue;
-
-	while ( xrtPercentNext(
-		Text, bPlusAsSpace, &iInput, &iValue
-	) == XPERCENT_NEXT_BYTE ) {
-		if ( (iData == Data.Size) || (Data.Data[iData] != iValue) ) {
-			return false;
-		}
-		iData++;
-	}
-	return iData == Data.Size;
-}
-
-
-
 /* 执行共享的参数、容量、重叠检查和严格 percent 解码。 */
 bool __xrtPercentDecodeCore(
 	xstrview Text,
@@ -154196,23 +154090,6 @@ size_t __xrtHttpUInt64Size(uint64 iValue)
 
 
 
-/* 写入无符号十进制线路文本。 */
-size_t __xrtHttpUInt64Write(char* sOutput, uint64 iValue)
-{
-	size_t iSize = __xrtHttpUInt64Size(iValue);
-	size_t i = iSize;
-
-	do {
-		sOutput[--i] = (char)(
-			'0' + (char)(iValue % UINT64_C(10))
-		);
-		iValue /= UINT64_C(10);
-	} while ( iValue != 0 );
-	return iSize;
-}
-
-
-
 /* 返回正式状态码对应的静态原因短语，未知状态保持可扩展。 */
 XRT_API xstrview xrtHttpStatusText(uint16 iStatus)
 {
@@ -154542,21 +154419,6 @@ XRT_API bool xrtHttpTokenValid(xstrview Text)
 		if ( !__xrtHttpTokenByte((unsigned char)Text.Data[i]) ) {
 			return false;
 		}
-	}
-	return true;
-}
-
-
-
-/* 验证 Header 查询、删除和空 trailer 查询使用的非空字段名。 */
-bool __xrtHttpLookupNameValid(xstrview Name)
-{
-	if ( !__xrtHttpViewValid(Name) ) {
-		return false;
-	}
-	if ( !xrtHttpTokenValid(Name) ) {
-		__xrtErrorSetValue();
-		return false;
 	}
 	return true;
 }
@@ -155389,22 +155251,6 @@ XRT_API xhttpnext xrtHttpFieldTokenNext(
 {
 	return __xrtHttpFieldTokenNextMode(
 		pFields, iCount, Name, false, pCursor, pToken
-	);
-}
-
-
-
-/* 跨重复同名字段读取字段存在时至少包含一项的 token 列表。 */
-xhttpnext __xrtHttpFieldTokenNextRequired(
-	const xhttpfield* pFields,
-	size_t iCount,
-	xstrview Name,
-	xhttpfieldtokencursor* pCursor,
-	xstrview* pToken
-)
-{
-	return __xrtHttpFieldTokenNextMode(
-		pFields, iCount, Name, true, pCursor, pToken
 	);
 }
 
@@ -157299,89 +157145,6 @@ size_t __xrtHttpParamValueWriteUnchecked(
 		memcpy(pOutput, pParam->Value.Data, pParam->Value.Size);
 	}
 	return pParam->Value.Size;
-}
-
-
-
-/* 向双遍参数 writer 追加一段固定字节。 */
-bool __xrtHttpParamWriterBytes(
-	xrt_http_param_writer* pWriter,
-	const void* pData,
-	size_t iSize
-)
-{
-	if ( pWriter->Size > (SIZE_MAX - iSize) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	if ( pWriter->Output != NULL ) {
-		memcpy(pWriter->Output + pWriter->Size, pData, iSize);
-	}
-	pWriter->Size += iSize;
-	return true;
-}
-
-
-
-/* 追加参数分隔符、名称和等号。 */
-bool __xrtHttpParamWriterName(
-	xrt_http_param_writer* pWriter,
-	xstrview Name,
-	bool bFirst
-)
-{
-	return (bFirst || __xrtHttpParamWriterBytes(
-		pWriter, ", ", 2u
-	)) && __xrtHttpParamWriterBytes(
-		pWriter, Name.Data, Name.Size
-	) && __xrtHttpParamWriterBytes(pWriter, "=", 1u);
-}
-
-
-
-/* 追加一个规范 quoted-string 参数。 */
-bool __xrtHttpParamWriterQuoted(
-	xrt_http_param_writer* pWriter,
-	xstrview Name,
-	xstrview Value,
-	bool bFirst
-)
-{
-	size_t iQuoted;
-
-	if ( !xrtHttpQuotedWrite(Value, NULL, 0, &iQuoted) ) {
-		return false;
-	}
-	if ( !__xrtHttpParamWriterName(pWriter, Name, bFirst) ) {
-		return false;
-	}
-	if ( pWriter->Size > (SIZE_MAX - iQuoted) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	if ( pWriter->Output != NULL ) {
-		(void)__xrtHttpQuotedWriteUnchecked(
-			Value, pWriter->Output + pWriter->Size
-		);
-	}
-	pWriter->Size += iQuoted;
-	return true;
-}
-
-
-
-/* 追加一个已经验证的 token 参数。 */
-bool __xrtHttpParamWriterToken(
-	xrt_http_param_writer* pWriter,
-	xstrview Name,
-	xstrview Value,
-	bool bFirst
-)
-{
-	return __xrtHttpParamWriterName(pWriter, Name, bFirst) &&
-		__xrtHttpParamWriterBytes(
-			pWriter, Value.Data, Value.Size
-		);
 }
 
 

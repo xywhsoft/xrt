@@ -18,23 +18,6 @@ size_t __xrtHttpUInt64Size(uint64 iValue)
 
 
 
-/* 写入无符号十进制线路文本。 */
-size_t __xrtHttpUInt64Write(char* sOutput, uint64 iValue)
-{
-	size_t iSize = __xrtHttpUInt64Size(iValue);
-	size_t i = iSize;
-
-	do {
-		sOutput[--i] = (char)(
-			'0' + (char)(iValue % UINT64_C(10))
-		);
-		iValue /= UINT64_C(10);
-	} while ( iValue != 0 );
-	return iSize;
-}
-
-
-
 /* 返回正式状态码对应的静态原因短语，未知状态保持可扩展。 */
 XRT_API xstrview xrtHttpStatusText(uint16 iStatus)
 {
@@ -364,21 +347,6 @@ XRT_API bool xrtHttpTokenValid(xstrview Text)
 		if ( !__xrtHttpTokenByte((unsigned char)Text.Data[i]) ) {
 			return false;
 		}
-	}
-	return true;
-}
-
-
-
-/* 验证 Header 查询、删除和空 trailer 查询使用的非空字段名。 */
-bool __xrtHttpLookupNameValid(xstrview Name)
-{
-	if ( !__xrtHttpViewValid(Name) ) {
-		return false;
-	}
-	if ( !xrtHttpTokenValid(Name) ) {
-		__xrtErrorSetValue();
-		return false;
 	}
 	return true;
 }
@@ -1211,22 +1179,6 @@ XRT_API xhttpnext xrtHttpFieldTokenNext(
 {
 	return __xrtHttpFieldTokenNextMode(
 		pFields, iCount, Name, false, pCursor, pToken
-	);
-}
-
-
-
-/* 跨重复同名字段读取字段存在时至少包含一项的 token 列表。 */
-xhttpnext __xrtHttpFieldTokenNextRequired(
-	const xhttpfield* pFields,
-	size_t iCount,
-	xstrview Name,
-	xhttpfieldtokencursor* pCursor,
-	xstrview* pToken
-)
-{
-	return __xrtHttpFieldTokenNextMode(
-		pFields, iCount, Name, true, pCursor, pToken
 	);
 }
 

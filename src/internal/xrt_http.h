@@ -32,11 +32,6 @@ bool __xrtHttpViewValid(xstrview Text);
 
 
 
-/* 验证字段查询使用的非空字段名。 */
-bool __xrtHttpLookupNameValid(xstrview Name);
-
-
-
 /* 安全累加 HTTP 编解码所需的字节数。 */
 bool __xrtHttpSizeAdd(size_t* pSize, size_t iAdd);
 
@@ -107,24 +102,8 @@ size_t __xrtHttpUInt64Size(uint64 iValue);
 
 
 
-/* 向至少 20 字节的输出区写入 uint64 十进制文本并返回实际长度。 */
-size_t __xrtHttpUInt64Write(char* sOutput, uint64 iValue);
-
-
-
 /* 判断一个字节是否属于 RFC tchar 集合。 */
 bool __xrtHttpTokenByte(unsigned char iByte);
-
-
-
-/* 跨重复同名字段读取必须非空的 1#token。 */
-xhttpnext __xrtHttpFieldTokenNextRequired(
-	const xhttpfield* pFields,
-	size_t iCount,
-	xstrview Name,
-	xhttpfieldtokencursor* pCursor,
-	xstrview* pToken
-);
 
 
 
@@ -185,14 +164,6 @@ xhttpnext __xrtHttpNameValueNext(
 
 
 
-/* 双遍参数 writer 在测量阶段使用空 Output。 */
-typedef struct xrt_http_param_writer {
-	bytes Output;
-	size_t Size;
-} xrt_http_param_writer;
-
-
-
 /* 把已经验证的值写为 quoted-string，并返回线路字节数。 */
 size_t __xrtHttpQuotedWriteUnchecked(
 	xstrview Value,
@@ -217,42 +188,6 @@ bool __xrtHttpParamSemanticNext(
 );
 
 
-
-/* 向双遍参数 writer 追加固定字节。 */
-bool __xrtHttpParamWriterBytes(
-	xrt_http_param_writer* pWriter,
-	const void* pData,
-	size_t iSize
-);
-
-
-
-/* 向双遍参数 writer 追加参数分隔符、名称和等号。 */
-bool __xrtHttpParamWriterName(
-	xrt_http_param_writer* pWriter,
-	xstrview Name,
-	bool bFirst
-);
-
-
-
-/* 向双遍参数 writer 追加 quoted-string 参数。 */
-bool __xrtHttpParamWriterQuoted(
-	xrt_http_param_writer* pWriter,
-	xstrview Name,
-	xstrview Value,
-	bool bFirst
-);
-
-
-
-/* 向双遍参数 writer 追加已经验证的 token 参数。 */
-bool __xrtHttpParamWriterToken(
-	xrt_http_param_writer* pWriter,
-	xstrview Name,
-	xstrview Value,
-	bool bFirst
-);
 
 #endif
 

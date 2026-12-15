@@ -554,30 +554,6 @@ XRT_API size_t xrtPercentDecodeMeasured(
 
 
 
-/* 在已经验证的文本上逐字节比较解码结果。 */
-bool __xrtPercentDecodedEqualBody(
-	xstrview Text,
-	bool bPlusAsSpace,
-	xbytesview Data
-)
-{
-	size_t iInput = 0;
-	size_t iData = 0;
-	uint8 iValue;
-
-	while ( xrtPercentNext(
-		Text, bPlusAsSpace, &iInput, &iValue
-	) == XPERCENT_NEXT_BYTE ) {
-		if ( (iData == Data.Size) || (Data.Data[iData] != iValue) ) {
-			return false;
-		}
-		iData++;
-	}
-	return iData == Data.Size;
-}
-
-
-
 /* 执行共享的参数、容量、重叠检查和严格 percent 解码。 */
 bool __xrtPercentDecodeCore(
 	xstrview Text,

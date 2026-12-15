@@ -127,15 +127,6 @@ size_t __xrtPercentDecodeBody(
 
 
 
-/* 在已经验证的文本上比较解码后字节，不创建临时缓冲。 */
-bool __xrtPercentDecodedEqualBody(
-	xstrview Text,
-	bool bPlusAsSpace,
-	xbytesview Data
-);
-
-
-
 /* 执行共享的参数、容量、重叠检查和严格 percent 解码。 */
 bool __xrtPercentDecodeCore(
 	xstrview Text,
