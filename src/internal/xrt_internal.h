@@ -327,6 +327,45 @@ static inline uint64 __xrtReadLe64(const void* pData)
 
 
 
+#if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET) || defined(XRT_FEATURE_AVL_TREE)
+/* 内部分配的保守半开区间。移除时不缩小，重建时重新计算。 */
+typedef struct xrtallocationbounds {
+	uintptr_t First;
+	uintptr_t Limit;
+} xrtallocationbounds;
+
+static inline void __xrtBoundsInclude(xrtallocationbounds* pBounds, const void* pData, size_t iSize)
+{
+	uintptr_t iStart = (uintptr_t)pData;
+
+	if ( !__xrtRangeValid(pData, iSize) ) {
+		pBounds->First = 0;
+		pBounds->Limit = UINTPTR_MAX;
+		return;
+	}
+	if ( iStart < pBounds->First ) pBounds->First = iStart;
+	if ( iStart + iSize > pBounds->Limit ) pBounds->Limit = iStart + iSize;
+}
+
+/* 调用方先验证输出区间。索引尾部按字节存取，不额外要求对齐。 */
+static inline bool __xrtBoundsOutside(const void* pTail, const void* pData, size_t iSize)
+{
+	xrtallocationbounds Bounds;
+	uintptr_t iStart = (uintptr_t)pData;
+
+	memcpy(&Bounds, pTail, sizeof(Bounds));
+	return iStart >= Bounds.Limit || iStart + iSize <= Bounds.First;
+}
+#endif
+
+#if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET)
+/* 小桶组不增加内存，也不改变原有的堆尺寸类。 */
+#define XRT_BUCKET_BOUNDS_MIN 512u
+#define XRT_BUCKET_BOUNDS_FLAG 0x0010u
+#endif
+
+
+
 /* 返回短缓冲失败前真正属于调用方输出区的检查前缀。 */
 static inline size_t __xrtOutputCheckSize(
 	size_t iRequired,

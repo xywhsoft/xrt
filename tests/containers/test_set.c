@@ -773,9 +773,46 @@ static void testSetEntryLayouts(void)
 
 
 
+/* 覆盖大桶组、重哈希、非当前条目别名、缓存自身和清空后复用。 */
+static void testSetBounds(void)
+{
+	xset Table;
+	uint64 i, out;
+
+	testRequire(xrtSetInitAligned(&Table, sizeof(i), 64), "bounds init");
+	for ( i = 0; i < 800; ++i ) testRequire(xrtSetAdd(&Table, &i), "bounds insert");
+	for ( unsigned pass = 0; pass < 3; ++pass ) {
+		const void* pOther;
+		i = 799;
+		pOther = xrtSetGet(&Table, &i);
+		i = pass;
+		testRequire(pOther && !xrtSetTake(&Table, &i, (bytes)pOther - 1),
+			"overlap with different aligned entry");
+		xrtClearError();
+		testRequire(!xrtSetTake(&Table, &i, Table.Buckets + Table.BucketCount),
+			"output overlapping bounds");
+		xrtClearError();
+		testRequire(xrtSetTake(&Table, &i, &out) && out == i, "external take");
+		if ( pass == 0 ) testRequire(xrtSetReserve(&Table, 8192), "bounds growth");
+		if ( pass == 1 ) testRequire(xrtSetTrim(&Table), "bounds shrink");
+	}
+	xrtSetClear(&Table);
+	i = 11;
+	testRequire(xrtSetAdd(&Table, &i) && !xrtSetTake(&Table, &i, (ptr)xrtSetGet(&Table, &i)), "alias after reuse");
+	xrtClearError();
+	testRequire(xrtSetTake(&Table, &i, &out) && out == i && xrtSetTrim(&Table),
+		"bounds empty trim");
+	testRequire(xrtSetAdd(&Table, &i) && xrtSetTake(&Table, &i, &out) && out == i,
+		"small bucket reuse after trim");
+	xrtSetUnit(&Table);
+}
+
+
+
 /* 运行通用集合的全部契约测试。 */
 int main(void)
 {
+	testSetBounds();
 	testSetBasic();
 	testSetPolicyAndOrder();
 	testSetLifecycle();

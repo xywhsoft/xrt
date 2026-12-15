@@ -903,9 +903,46 @@ static void testMapAlignmentAndErrors(void)
 
 
 
+/* 覆盖大桶组、重哈希、非当前条目别名、缓存自身和清空后复用。 */
+static void testMapBounds(void)
+{
+	xmap Table;
+	uint64 i, out;
+	xbytesview Key = { (cbytes)&i, sizeof(i) };
+	testRequire(xrtMapInitAligned(&Table, sizeof(i), 64), "bounds init");
+	for ( i = 0; i < 800; ++i ) testRequire(xrtMapSet(&Table, Key, &i), "bounds insert");
+	for ( unsigned pass = 0; pass < 3; ++pass ) {
+		const void* pOther;
+		i = 799;
+		pOther = xrtMapGet(&Table, Key);
+		i = pass;
+		testRequire(pOther && !xrtMapTake(&Table, Key, (bytes)pOther - 1),
+			"overlap with different aligned entry");
+		xrtClearError();
+		testRequire(!xrtMapTake(&Table, Key, Table.Buckets + Table.BucketCount),
+			"output overlapping bounds");
+		xrtClearError();
+		testRequire(xrtMapTake(&Table, Key, &out) && out == i, "external take");
+		if ( pass == 0 ) testRequire(xrtMapReserve(&Table, 8192), "bounds growth");
+		if ( pass == 1 ) testRequire(xrtMapTrim(&Table), "bounds shrink");
+	}
+	xrtMapClear(&Table);
+	i = 11;
+	testRequire(xrtMapSet(&Table, Key, &i) && !xrtMapTake(&Table, Key, (ptr)xrtMapGet(&Table, Key)), "alias after reuse");
+	xrtClearError();
+	testRequire(xrtMapTake(&Table, Key, &out) && out == i && xrtMapTrim(&Table),
+		"bounds empty trim");
+	testRequire(xrtMapSet(&Table, Key, &i) && xrtMapTake(&Table, Key, &out) && out == i,
+		"small bucket reuse after trim");
+	xrtMapUnit(&Table);
+}
+
+
+
 /* 运行字节键映射全部合同测试。 */
 int main(void)
 {
+	testMapBounds();
 	testMapBasic();
 	testMapGetOrInit();
 	testMapKeyPolicy();
