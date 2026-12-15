@@ -488,6 +488,7 @@ static void testMapKeyErrors(void)
 	for ( int i = 0; i < 2; ++i ) {
 		bool bNew = true;
 		uint64 iVersion = Map.Version;
+		xbytesview Stored = Key;
 
 		State.FailHash = i == 0;
 		State.FailEqual = i == 1;
@@ -501,6 +502,10 @@ static void testMapKeyErrors(void)
 			!bNew && Init.Calls == 0, "map initialized after key error");
 		testRequire(!xrtMapRemove(&Map, Key) && !xrtMapTake(&Map, Key, &iOut) &&
 			!xrtMapConstGet(&Map, Key) && iOut == 0, "map used failed key lookup");
+		xrtClearError();
+		testRequire(!xrtMapGet(&Map, Key) && !xrtMapHas(&Map, Key) &&
+			!xrtMapStoredKey(&Map, Key, &Stored) && !Stored.Data && !Stored.Size &&
+			xrtErrorKind(xrtGetError()) == XERR_AGAIN, "map query returned a failed key");
 		State.FailHash = State.FailEqual = false;
 		testRequire(xrtMapCount(&Map) == 1 && Map.Version == iVersion && pStored &&
 			xrtMapConstGet(&Map, Key) == pStored && *pStored == iOld, "map changed on key error");

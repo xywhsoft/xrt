@@ -606,7 +606,7 @@ static inline bool __xrtMapProbe(
 
 
 /* 默认策略跳过错误隔离和回调栈。自定义策略的整个桶链查找共用一个栈帧。 */
-static bool __xrtMapLookup(
+static inline bool __xrtMapLookup(
 	const xmap* pMap,
 	xbytesview Key,
 	xmapentry** ppEntry,
@@ -650,7 +650,7 @@ static bool __xrtMapLookup(
 
 
 /* 查询和删除在未命中或失败时都停止，只有失败会留下新错误。 */
-static xmapentry* __xrtMapFind(const xmap* pMap, xbytesview Key, xmapentry*** ppLink)
+static inline xmapentry* __xrtMapFind(const xmap* pMap, xbytesview Key, xmapentry*** ppLink)
 {
 	xmapentry* pEntry;
 
@@ -1402,14 +1402,19 @@ XRT_API bool xrtMapSet(xmap* pMap, xbytesview Key, const void* pValue)
 
 
 
+/* 普通查询不需要插入哈希和删除位置。 */
+static xmapentry* __xrtMapQuery(const xmap* pMap, xbytesview Key)
+{
+	if ( !__xrtMapCanRead(pMap) || !__xrtMapKeyValid(Key) ) return NULL;
+	return __xrtMapFind(pMap, Key, NULL);
+}
+
+
+
 /* 返回指定键的可写值槽，未找到是正常结果。 */
 XRT_API ptr xrtMapGet(xmap* pMap, xbytesview Key)
 {
-	if ( !__xrtMapCanRead(pMap) || !__xrtMapKeyValid(Key) ) {
-		return NULL;
-	}
-
-	return __xrtMapValue(pMap, __xrtMapFind(pMap, Key, NULL));
+	return __xrtMapValue(pMap, __xrtMapQuery(pMap, Key));
 }
 
 
@@ -1417,11 +1422,7 @@ XRT_API ptr xrtMapGet(xmap* pMap, xbytesview Key)
 /* 返回指定键的只读值槽，未找到是正常结果。 */
 XRT_API const void* xrtMapConstGet(const xmap* pMap, xbytesview Key)
 {
-	if ( !__xrtMapCanRead(pMap) || !__xrtMapKeyValid(Key) ) {
-		return NULL;
-	}
-
-	return __xrtMapValue(pMap, __xrtMapFind(pMap, Key, NULL));
+	return __xrtMapValue(pMap, __xrtMapQuery(pMap, Key));
 }
 
 
@@ -1429,11 +1430,7 @@ XRT_API const void* xrtMapConstGet(const xmap* pMap, xbytesview Key)
 /* 判断指定字节键是否存在。 */
 XRT_API bool xrtMapHas(const xmap* pMap, xbytesview Key)
 {
-	if ( !__xrtMapCanRead(pMap) || !__xrtMapKeyValid(Key) ) {
-		return false;
-	}
-
-	return __xrtMapFind(pMap, Key, NULL) != NULL;
+	return __xrtMapQuery(pMap, Key) != NULL;
 }
 
 
@@ -1447,21 +1444,13 @@ XRT_API bool xrtMapStoredKey(
 {
 	xmapentry* pEntry;
 
-	if ( pStoredKey != NULL ) {
-		pStoredKey->Data = NULL;
-		pStoredKey->Size = 0;
-	}
-	if (
-		(pStoredKey == NULL) ||
-		!__xrtMapCanRead(pMap) ||
-		!__xrtMapKeyValid(Key)
-	) {
-		if ( pStoredKey == NULL ) {
-			__xrtErrorSetInvalidArgument();
-		}
+	if ( pStoredKey == NULL ) {
+		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	pEntry = __xrtMapFind(pMap, Key, NULL);
+	pStoredKey->Data = NULL;
+	pStoredKey->Size = 0;
+	pEntry = __xrtMapQuery(pMap, Key);
 	if ( pEntry == NULL ) {
 		return false;
 	}
