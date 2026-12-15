@@ -314,17 +314,17 @@ static void testTimeRepeatedFields(void)
 /* 两种小时制的重复字段应按同一时刻交叉核对。 */
 static void testTimeHourAgreement(void)
 {
-	const xstrview formats[] = {
-		XRT_STR_LITERAL("%F %T %I %p"), XRT_STR_LITERAL("%F %T %P"),
-		XRT_STR_LITERAL("%F %-I:%M:%S %p %T"), XRT_STR_LITERAL("%F %I %H:%M:%S")
+	static const char* const formats[] = {
+		"%F %T %I %p", "%F %T %P", "%F %-I:%M:%S %p %T", "%F %I %H:%M:%S"
 	};
-	for ( int h = 0; h < 24; ++h ) {
-		xtime t, parsed;
-		testRequire(xrtDateTime(2024, 2, 29, h, 13, 24, 0, &t), "make time");
-		for ( size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i ) {
+	for ( size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i ) {
+		xstrview Format = { formats[i], strlen(formats[i]) };
+		for ( int h = 0; h < 24; ++h ) {
+			xtime t, parsed;
 			char text[64];
-			size_t n = xrtTimeWrite(text, sizeof(text), t, 0, formats[i]);
-			testRequire(n < sizeof(text) && xrtTimeParse((xstrview){text, n}, formats[i], &parsed) &&
+			testRequire(xrtDateTime(2024, 2, 29, h, 13, 24, 0, &t), "make time");
+			size_t n = xrtTimeWrite(text, sizeof(text), t, 0, Format);
+			testRequire(n < sizeof(text) && xrtTimeParse((xstrview){text, n}, Format, &parsed) &&
 				parsed == t, "mixed hour fields disagreed");
 		}
 	}
