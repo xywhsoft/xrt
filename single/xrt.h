@@ -46387,6 +46387,7 @@ static inline size_t __xrtOutputCheckSize(
 /* 错误执行上下文由协程和任务调度器切换。 */
 typedef struct xrt_error_context {
 	xerror* Error;
+	const struct xrt_map_key_scope* MapKeys;
 } xrt_error_context;
 
 
@@ -46665,6 +46666,9 @@ xerrkind __xrtSystemErrorKind(int iCode);
 uint32 __xrtProcessorCount(void);
 
 
+
+/* 借用当前协程或任务的绑定，原生线程未绑定时返回空。 */
+xrt_error_context* __xrtErrorContextCurrent(void);
 
 /* 为协程或任务切换错误执行上下文。 */
 xrt_error_context* __xrtErrorContextSwap(xrt_error_context* pContext);
@@ -70865,6 +70869,16 @@ void __xrtErrorSetClosed(void)
 void __xrtErrorSetInternal(void)
 {
 	__xrtErrorSetOwned(&__xrtInternalError);
+}
+
+
+
+/* 借用当前绑定，不改变原生线程的错误槽。 */
+xrt_error_context* __xrtErrorContextCurrent(void)
+{
+	int iState = __xrtErrorTlsGetState();
+
+	return iState == XRT_ERROR_TLS_FAILED ? NULL : __xrtBoundErrorContextGet(iState);
 }
 
 
@@ -109791,6 +109805,42 @@ bool __xrtMapValid(const xmap* pMap)
 
 
 
+/* 只读查询不能写共享映射。回调栈跟随协程或任务，未绑定时归当前线程。 */
+typedef struct xrt_map_key_scope {
+	const xmap* Map;
+	const struct xrt_map_key_scope* Previous;
+} xrt_map_key_scope;
+
+
+
+static const xrt_map_key_scope** __xrtMapKeyStack(xrt_error_context* pLocal)
+{
+	xrt_error_context* pContext = __xrtErrorContextCurrent();
+
+	if ( pContext != NULL ) return &pContext->MapKeys;
+#if defined(XRT_THREAD_LOCAL)
+	static XRT_THREAD_LOCAL const xrt_map_key_scope* pTop;
+
+	(void)pLocal;
+	return &pTop;
+#else
+	/* TinyCC 没有编译器 TLS，仅在最外层回调期间临时借用现有绑定槽。 */
+	if ( pLocal == NULL ) return NULL;
+	memset(pLocal, 0, sizeof(*pLocal));
+	(void)__xrtErrorContextSwap(pLocal);
+	return __xrtErrorContextCurrent() == pLocal ? &pLocal->MapKeys : NULL;
+#endif
+}
+
+
+
+static bool __xrtMapCustomKeys(const xmap* pMap)
+{
+	return pMap->Hash != __xrtMapDefaultHash || pMap->Equal != __xrtMapDefaultEqual;
+}
+
+
+
 /* 检查映射是否允许查询或推进外置迭代器。 */
 bool __xrtMapCanRead(const xmap* pMap)
 {
@@ -109800,6 +109850,17 @@ bool __xrtMapCanRead(const xmap* pMap)
 	if ( (pMap->Flags & XRT_MAP_FLAG_BUSY) != 0 ) {
 		__xrtErrorSetInvalidState();
 		return false;
+	}
+	if ( __xrtMapCustomKeys(pMap) ) {
+		const xrt_map_key_scope** ppTop = __xrtMapKeyStack(NULL);
+		const xrt_map_key_scope* pScope = ppTop != NULL ? *ppTop : NULL;
+
+		for ( ; pScope != NULL; pScope = pScope->Previous ) {
+			if ( pScope->Map == pMap ) {
+				__xrtErrorSetInvalidState();
+				return false;
+			}
+		}
 	}
 
 	return true;
@@ -110195,25 +110256,20 @@ static void __xrtMapFreeEntry(xmapentry* pEntry)
 
 
 /* 只有正常未命中才允许插入。键回调失败时丢弃其返回值。 */
-static bool __xrtMapLookup(
+static bool __xrtMapProbe(
 	const xmap* pMap,
 	xbytesview Key,
 	xmapentry** ppEntry,
 	uint64* pHash,
-	xmapentry*** ppLink
+	xmapentry*** ppLink,
+	bool bCustom
 )
 {
-	bool bCustom = pMap->Hash != __xrtMapDefaultHash || pMap->Equal != __xrtMapDefaultEqual;
-	xerror* pPrior = NULL;
 	uint64 iHash;
 
-	*ppEntry = NULL;
-	if ( (pMap->BucketCount == 0) && (pHash == NULL) ) return true;
 	if ( bCustom ) {
-		pPrior = __xrtErrorCallbackBegin();
-		((xmap*)pMap)->Flags |= XRT_MAP_FLAG_BUSY;
 		iHash = pMap->Hash(Key, pMap->KeyUserData);
-		if ( xrtGetError() != NULL ) goto failed;
+		if ( xrtGetError() != NULL ) return false;
 	} else {
 		iHash = __xrtMapDefaultHash(Key, NULL);
 	}
@@ -110229,7 +110285,7 @@ static bool __xrtMapLookup(
 			Stored = __xrtMapKey(pMap, *pLink);
 			if ( bCustom ) {
 				bEqual = pMap->Equal(Key, Stored, pMap->KeyUserData);
-				if ( xrtGetError() != NULL ) goto failed;
+				if ( xrtGetError() != NULL ) return false;
 			} else {
 				bEqual = __xrtMapDefaultEqual(Key, Stored, NULL);
 			}
@@ -110240,16 +110296,51 @@ static bool __xrtMapLookup(
 			}
 		}
 	}
-	if ( bCustom ) {
-		((xmap*)pMap)->Flags &= ~XRT_MAP_FLAG_BUSY;
-		if ( pPrior != NULL ) __xrtErrorRestoreOwned(pPrior);
-	}
 	return true;
+}
 
-failed:
-	((xmap*)pMap)->Flags &= ~XRT_MAP_FLAG_BUSY;
-	xrtErrorFree(pPrior);
-	return false;
+
+
+/* 默认策略跳过错误隔离和回调栈。自定义策略的整个桶链查找共用一个栈帧。 */
+static bool __xrtMapLookup(
+	const xmap* pMap,
+	xbytesview Key,
+	xmapentry** ppEntry,
+	uint64* pHash,
+	xmapentry*** ppLink
+)
+{
+	xrt_error_context Local;
+	xrt_map_key_scope Scope;
+	const xrt_map_key_scope** ppTop;
+	xerror* pPrior;
+	bool bOk;
+
+	*ppEntry = NULL;
+	if ( (pMap->BucketCount == 0) && (pHash == NULL) ) return true;
+	if ( !__xrtMapCustomKeys(pMap) ) {
+		return __xrtMapProbe(pMap, Key, ppEntry, pHash, ppLink, false);
+	}
+	ppTop = __xrtMapKeyStack(&Local);
+	if ( ppTop == NULL ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	Scope.Map = pMap;
+	Scope.Previous = *ppTop;
+	*ppTop = &Scope;
+	pPrior = __xrtErrorCallbackBegin();
+	bOk = __xrtMapProbe(pMap, Key, ppEntry, pHash, ppLink, true);
+	*ppTop = Scope.Previous;
+#if !defined(XRT_THREAD_LOCAL)
+	if ( ppTop == &Local.MapKeys ) {
+		(void)__xrtErrorContextSwap(NULL);
+		if ( Local.Error != NULL ) __xrtErrorRestoreOwned(Local.Error);
+	}
+#endif
+	if ( !bOk ) xrtErrorFree(pPrior);
+	else if ( pPrior != NULL ) __xrtErrorRestoreOwned(pPrior);
+	return bOk;
 }
 
 

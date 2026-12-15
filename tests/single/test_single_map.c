@@ -60,6 +60,64 @@ done:
 
 
 
+/* A 的哈希查询 B，B 回查 A。切换执行上下文只允许独立读者通过。 */
+static uint64 testNestedHash(xbytesview Key, ptr pData)
+{
+	xmap* pOther = *(xmap**)pData;
+
+	if ( pOther != NULL ) (void)xrtMapHas(pOther, Key);
+	return 0;
+}
+
+
+
+static uint64 testInnerHash(xbytesview Key, ptr pData)
+{
+	xmap* pOuter = *(xmap**)pData;
+	xrt_error_context Other = { 0 };
+
+	(void)Key;
+	if ( pOuter != NULL ) {
+		xrt_error_context* pPrevious = __xrtErrorContextSwap(&Other);
+		bool bRead = xrtMapCount(pOuter) == 1 && !xrtGetError();
+
+		(void)__xrtErrorContextSwap(pPrevious);
+		xrtErrorFree(Other.Error);
+		if ( !bRead ) xrtSetErrorKind(XERR_VALUE);
+		else (void)xrtMapCount(pOuter);
+	}
+	return 0;
+}
+
+
+
+static bool testMapKeyContexts(void)
+{
+	xmap A, B;
+	xmap* pOuter = NULL;
+	xmap* pInner = NULL;
+	xbytesview Key = XRT_BYTES_LITERAL("k");
+	int iValue = 1;
+	bool bOk;
+
+	if ( !xrtMapInit(&A, sizeof(int)) || !xrtMapInit(&B, sizeof(int)) ) return false;
+	bOk = xrtMapSetKeyPolicy(&A, testNestedHash, __xrtMapDefaultEqual, &pInner) &&
+		xrtMapSetKeyPolicy(&B, testInnerHash, __xrtMapDefaultEqual, &pOuter) &&
+		xrtMapSet(&A, Key, &iValue) && xrtMapSet(&B, Key, &iValue);
+	pInner = &B;
+	pOuter = &A;
+	xrtClearError();
+	bOk = bOk && !xrtMapHas(&A, Key) && xrtErrorKind(xrtGetError()) == XERR_STATE;
+	xrtClearError();
+	pOuter = NULL;
+	bOk = bOk && xrtMapHas(&A, Key) && !xrtGetError();
+	xrtMapUnit(&B);
+	xrtMapUnit(&A);
+	return bOk;
+}
+
+
+
 /* 单头文件必须独立提供字节键映射、键副本和插入顺序迭代。 */
 int main(void)
 {
@@ -74,6 +132,7 @@ int main(void)
 	int iThird = 30;
 	int* pValue;
 
+	if ( !testMapKeyContexts() ) return 11;
 	if ( !xrtMapInit(&tMap, sizeof(int)) ) {
 		return 1;
 	}

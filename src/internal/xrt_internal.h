@@ -413,6 +413,7 @@ static inline size_t __xrtOutputCheckSize(
 /* 错误执行上下文由协程和任务调度器切换。 */
 typedef struct xrt_error_context {
 	xerror* Error;
+	const struct xrt_map_key_scope* MapKeys;
 } xrt_error_context;
 
 
@@ -691,6 +692,9 @@ xerrkind __xrtSystemErrorKind(int iCode);
 uint32 __xrtProcessorCount(void);
 
 
+
+/* 借用当前协程或任务的绑定，原生线程未绑定时返回空。 */
+xrt_error_context* __xrtErrorContextCurrent(void);
 
 /* 为协程或任务切换错误执行上下文。 */
 xrt_error_context* __xrtErrorContextSwap(xrt_error_context* pContext);

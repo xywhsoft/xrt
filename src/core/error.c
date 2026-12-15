@@ -742,6 +742,16 @@ void __xrtErrorSetInternal(void)
 
 
 
+/* 借用当前绑定，不改变原生线程的错误槽。 */
+xrt_error_context* __xrtErrorContextCurrent(void)
+{
+	int iState = __xrtErrorTlsGetState();
+
+	return iState == XRT_ERROR_TLS_FAILED ? NULL : __xrtBoundErrorContextGet(iState);
+}
+
+
+
 /* 为协程或任务切换错误执行上下文。 */
 xrt_error_context* __xrtErrorContextSwap(xrt_error_context* pContext)
 {

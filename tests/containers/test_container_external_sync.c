@@ -106,6 +106,74 @@ static int32 testExternalSyncWorker(ptr pData)
 
 
 
+/* 外层查询的键使用独立地址，只有它启动另一线程查询同一内容。 */
+typedef struct testmapread {
+	xmap Map;
+	uint8 Key;
+	bool InEqual;
+} testmapread;
+
+
+
+static int32 testMapReader(ptr pData)
+{
+	const int* pValue = (const int*)xrtMapConstGet((const xmap*)pData, XRT_BYTES_LITERAL("x"));
+
+	return pValue && *pValue == 41 && !xrtGetError() ? 0 : 1;
+}
+
+
+
+static void testMapOtherReader(testmapread* pState)
+{
+	xthread* pThread = xrtThreadCreate(testMapReader, &pState->Map, 0);
+
+	testRequire(pThread && xrtThreadWaitFor(pThread, 10000) == XWAIT_OK &&
+		xrtThreadExitCode(pThread) == 0, "custom map callback blocked independent reader");
+	xrtThreadDestroy(pThread);
+}
+
+
+
+static uint64 testMapReadHash(xbytesview Key, ptr pData)
+{
+	testmapread* pState = (testmapread*)pData;
+
+	if ( Key.Data == &pState->Key && !pState->InEqual ) testMapOtherReader(pState);
+	return 0;
+}
+
+
+
+static bool testMapReadEqual(xbytesview Left, xbytesview Right, ptr pData)
+{
+	testmapread* pState = (testmapread*)pData;
+
+	if ( Left.Data == &pState->Key && pState->InEqual ) testMapOtherReader(pState);
+	return Left.Size == Right.Size && memcmp(Left.Data, Right.Data, Left.Size) == 0;
+}
+
+
+
+static void testMapConcurrentReads(void)
+{
+	testmapread State;
+	int iValue = 41;
+	xbytesview Key = { &State.Key, 1 };
+
+	State.Key = 'x';
+	State.InEqual = false;
+	testRequire(xrtMapInit(&State.Map, sizeof(int)) &&
+		xrtMapSetKeyPolicy(&State.Map, testMapReadHash, testMapReadEqual, &State) &&
+		xrtMapSet(&State.Map, XRT_BYTES_LITERAL("x"), &iValue), "map reader setup");
+	testRequire(xrtMapHas(&State.Map, Key), "map concurrent hash");
+	State.InEqual = true;
+	testRequire(xrtMapHas(&State.Map, Key), "map concurrent equal");
+	xrtMapUnit(&State.Map);
+}
+
+
+
 /* 验证外部同步替代旧容器 owner/shared 隐式锁模式。 */
 int main(void)
 {
@@ -115,6 +183,7 @@ int main(void)
 	xpoolinfo PoolInfo;
 	size_t iExpected = 256u;
 
+	testMapConcurrentReads();
 	memset(&State, 0, sizeof(State));
 	testRequire(xrtMutexInit(&State.Lock), "external sync mutex init failed");
 	testRequire(xrtArrayInit(&State.Array, sizeof(testexternalsyncitem)), "external sync array init failed");
