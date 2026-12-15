@@ -600,23 +600,6 @@ bool __xrtTemplateCompileExpression(
 
 
 
-/* 从借用的 xvalue 创建不分配的表达式求值结果。 */
-static void __xrtTemplateEvalValue(
-	const xvalue* pValue,
-	xrt_template_eval* pResult
-)
-{
-	memset(pResult, 0, sizeof(*pResult));
-	if ( pValue == NULL ) {
-		pResult->Type = XVALUE_NULL;
-		return;
-	}
-	pResult->Type = xrtValueType(pValue);
-	pResult->Value = pValue;
-}
-
-
-
 /* 按模板语言规则读取求值结果的真值。 */
 bool __xrtTemplateEvalTruthy(
 	const xrt_template_eval* pValue,
@@ -1044,7 +1027,8 @@ static bool __xrtTemplateEvalExpressionDepth(
 					);
 					return false;
 				}
-				__xrtTemplateEvalValue(NULL, pValue);
+				memset(pValue, 0, sizeof(*pValue));
+				pValue->Type = XVALUE_NULL;
 			}
 			return true;
 		}
