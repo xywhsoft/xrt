@@ -454,6 +454,34 @@ static void testSPSCWrap(void)
 
 
 
+/* 实际批量决定复制路径。跨环尾和游标回绕时仍按实际范围复制并清空。 */
+static void testSPSCBatchSpans(void)
+{
+	xspscqueue Queue;
+	ptr Input[70], Output[70];
+	xqueuebatchresult Result;
+
+	testRequire(xrtSPSCQueueInit(&Queue, 64), "batch init");
+	for ( size_t i = 0; i < 70; ++i ) Input[i] = i % 7 ? &Input[i] : NULL;
+	for ( size_t n = 23; n <= 65; ++n ) {
+		size_t iCount = n < 64 ? n : 64;
+		Queue.Head.Position.Value = Queue.Tail.Position.Value = UINT32_MAX - 10u;
+		Result = xrtSPSCQueuePushBatch(&Queue, Input, n);
+		testRequire(Result.Result == XQUEUE_OK && Result.Count == iCount, "batch push");
+		Result = xrtSPSCQueuePopBatch(&Queue, Queue.Items, n);
+		testRequire(Result.Result == XQUEUE_ERROR && !Result.Count, "batch alias");
+		xrtClearError();
+		Output[iCount] = &Queue;
+		Result = xrtSPSCQueuePopBatch(&Queue, Output, 70);
+		testRequire(Result.Result == XQUEUE_OK && Result.Count == iCount &&
+			Output[iCount] == &Queue && !memcmp(Input, Output, iCount * sizeof(ptr)), "batch pop");
+		for ( size_t i = 0; i < 64; ++i ) testRequire(!Queue.Items[i], "uncleared slot");
+	}
+	xrtSPSCQueueUnit(&Queue);
+}
+
+
+
 /* 运行 SPSC 单线程、外部缓冲和游标回绕测试。 */
 int main(void)
 {
@@ -462,6 +490,7 @@ int main(void)
 	testSPSCCorruptCursor();
 	testSPSCInvalid();
 	testSPSCWrap();
+	testSPSCBatchSpans();
 	printf("[PASS] queue_spsc\n");
 	return 0;
 }

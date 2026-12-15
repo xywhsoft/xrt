@@ -134917,6 +134917,8 @@ XRT_API bool xrtSpinUnlock(xspinlock* pSpin)
 
 #if defined(XRT_FEATURE_QUEUE_SPSC)
 
+#define XRT_SPSC_COPY_MIN 24u
+
 /* 检查 SPSC 队列公开静态状态是否自洽。 */
 static bool __xrtSPSCQueueValid(const xspscqueue* pQueue)
 {
@@ -135233,8 +135235,19 @@ XRT_API xqueuebatchresult xrtSPSCQueuePushBatch(
 	) {
 		return __xrtQueueBatchResult(XQUEUE_ERROR, 0);
 	}
-	for ( size_t i = 0; i < iPushed; i++ ) {
-		pQueue->Items[(iTail + (uint32)i) & pQueue->Mask] = pItems[i];
+	if ( iPushed >= XRT_SPSC_COPY_MIN ) {
+		size_t iStart = iTail & pQueue->Mask;
+		size_t iFirst = pQueue->Capacity - iStart;
+
+		if ( iFirst > iPushed ) iFirst = iPushed;
+		memcpy(pQueue->Items + iStart, pItems, iFirst * sizeof(ptr));
+		if ( iFirst < iPushed ) {
+			memcpy(pQueue->Items, pItems + iFirst, (iPushed - iFirst) * sizeof(ptr));
+		}
+	} else {
+		for ( size_t i = 0; i < iPushed; i++ ) {
+			pQueue->Items[(iTail + (uint32)i) & pQueue->Mask] = pItems[i];
+		}
 	}
 	__xrtAtomic32StoreValue(
 		&pQueue->Tail.Position.Value,
@@ -135378,11 +135391,25 @@ XRT_API xqueuebatchresult xrtSPSCQueuePopBatch(
 	) {
 		return __xrtQueueBatchResult(XQUEUE_ERROR, 0);
 	}
-	for ( size_t i = 0; i < iPopped; i++ ) {
-		size_t iSlot = (iHead + (uint32)i) & pQueue->Mask;
+	if ( iPopped >= XRT_SPSC_COPY_MIN ) {
+		size_t iStart = iHead & pQueue->Mask;
+		size_t iFirst = pQueue->Capacity - iStart;
 
-		pItems[i] = pQueue->Items[iSlot];
-		pQueue->Items[iSlot] = NULL;
+		if ( iFirst > iPopped ) iFirst = iPopped;
+		memcpy(pItems, pQueue->Items + iStart, iFirst * sizeof(ptr));
+		memset(pQueue->Items + iStart, 0, iFirst * sizeof(ptr));
+		if ( iFirst < iPopped ) {
+			size_t iRest = (iPopped - iFirst) * sizeof(ptr);
+			memcpy(pItems + iFirst, pQueue->Items, iRest);
+			memset(pQueue->Items, 0, iRest);
+		}
+	} else {
+		for ( size_t i = 0; i < iPopped; i++ ) {
+			size_t iSlot = (iHead + (uint32)i) & pQueue->Mask;
+
+			pItems[i] = pQueue->Items[iSlot];
+			pQueue->Items[iSlot] = NULL;
+		}
 	}
 	__xrtAtomic32StoreValue(
 		&pQueue->Head.Position.Value,
@@ -135490,6 +135517,8 @@ XRT_API bool xrtSPSCQueueReset(xspscqueue* pQueue)
 	__xrtAtomic32StoreValue(&pQueue->Closed.Value, 0u, XMEMORY_RELAXED);
 	return true;
 }
+
+#undef XRT_SPSC_COPY_MIN
 
 #endif
 #endif
