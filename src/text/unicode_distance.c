@@ -80,6 +80,13 @@ static size_t __xrtUtfDistanceRun(xstrview LongText, size_t iLongCount,
 			pRow[j] = iValue;
 			iDiagonal = iAbove;
 		}
+		/* 整个有效带都超限时，后续编辑无法降低代价。间隔检查，
+		 * 让精确距离和通常能命中的短文本不必逐格维护行最小值。 */
+		if ( i > iLimit && i % 32u == 0 ) {
+			size_t j = iBegin;
+			while ( j <= iEnd && pRow[j] > iLimit ) ++j;
+			if ( j > iEnd ) return XRT_NPOS;
+		}
 		if ( iEnd < iShortCount ) {
 			pRow[iEnd + 1u] = iInfinite;
 		}

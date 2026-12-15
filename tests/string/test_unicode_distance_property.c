@@ -20,7 +20,7 @@ static uint32 testNext(uint32* pState)
 static size_t testDistance(cstr sLeft, size_t iLeftSize,
 	cstr sRight, size_t iRightSize)
 {
-	size_t arrDistance[17][17];
+	size_t arrDistance[97][97];
 
 	for ( size_t i = 0; i <= iLeftSize; i++ ) {
 		arrDistance[i][0] = i;
@@ -100,6 +100,18 @@ int main(void)
 			testRequire(iActual == iLimited,
 				"random limited Unicode distance mismatch");
 		}
+	}
+	/* 跨越多轮带状检查，覆盖刚好命中阈值和刚好超限的长输入。 */
+	for ( size_t n = 31; n <= 96; ++n ) {
+		char a[96], b[96];
+		memset(a, 'a', n);
+		for ( size_t i = 0; i < n; ++i ) b[i] = (i % 7 == 0 || i + 1 == n) ? 'b' : 'a';
+		size_t d = testDistance(a, n, b, n);
+		xstrview left = { a, n }, right = { b, n };
+		testRequire(xrtUtf8Distance(left, right, d) == d &&
+			xrtUtf8Distance(left, right, d - 1) == XRT_NPOS, "band cutoff boundary");
+		memset(b, 'b', n);
+		testRequire(xrtUtf8Distance(left, right, 2) == XRT_NPOS, "exhausted distance band");
 	}
 	printf("[PASS] unicode-distance-property\n");
 	return 0;
