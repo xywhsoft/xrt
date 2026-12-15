@@ -156,6 +156,11 @@ int main(void)
 	pCreated = xrtPtrArrayCreate();
 	testRequire(pCreated != NULL, "pointer array create failed");
 	testRequire(xrtPtrArrayPush(pCreated, &pNumbers[0]), "created pointer push failed");
+	testRequire(xrtPtrArrayTrim(pCreated) &&
+		xrtPtrArrayPush(pCreated, xrtPtrArrayGet(pCreated, 0)) &&
+		xrtPtrArrayPush(pCreated, NULL) && pCreated->Count == 3 &&
+		xrtPtrArrayGet(pCreated, 1) == &pNumbers[0] && xrtPtrArrayGet(pCreated, 2) == NULL,
+		"push captured pointer and NULL across growth");
 	xrtPtrArrayDestroy(pCreated);
 	testPointerArrayAliasAndType();
 	printf("[PASS] ptr_array\n");

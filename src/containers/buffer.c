@@ -330,10 +330,11 @@ XRT_API bool xrtBufferAppend(xbuffer* pBuffer, xbytesview Data)
 /* 追加一个字节。 */
 XRT_API bool xrtBufferAppendByte(xbuffer* pBuffer, uint8 iByte)
 {
-	return xrtBufferAppend(
-		pBuffer,
-		(xbytesview){ (const unsigned char*)&iByte, 1u }
-	);
+	bytes pTarget = xrtBufferAdd(pBuffer, 1);
+
+	if ( pTarget == NULL ) return false;
+	*pTarget = iByte;
+	return true;
 }
 
 

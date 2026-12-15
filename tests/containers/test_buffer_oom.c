@@ -102,6 +102,11 @@ int main(void)
 	iCapacity = tBuffer.Capacity;
 
 	tState.Fail = true;
+	testRequire(!xrtBufferAppendByte(&tBuffer, 0xff) &&
+		xrtErrorKind(xrtGetError()) == XERR_MEMORY && tBuffer.Data == pData &&
+		tBuffer.Size == iSize && tBuffer.Capacity == iCapacity &&
+		!memcmp(tBuffer.Data, "12345678", 8), "single byte OOM changed state");
+	xrtClearError();
 	testRequire(
 		!xrtBufferAppend(&tBuffer, XRT_BYTES_LITERAL("x")),
 		"buffer append should fail under OOM"

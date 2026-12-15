@@ -160,11 +160,17 @@ XRT_API bool xrtPtrArraySet(xptrarray* pArray, size_t iIndex, ptr pValue)
 /* 向末尾追加一个指针。 */
 XRT_API bool xrtPtrArrayPush(xptrarray* pArray, ptr pValue)
 {
+	ptr pTarget;
+
 	if ( !__xrtPtrArrayTypeValid(pArray) ) {
 		return false;
 	}
 
-	return xrtArrayPush(pArray, &pValue);
+	/* 指针按值传入，扩容无需追踪数组内的来源地址。 */
+	pTarget = xrtArrayAdd(pArray, 1);
+	if ( pTarget == NULL ) return false;
+	memcpy(pTarget, &pValue, sizeof(pValue));
+	return true;
 }
 
 
