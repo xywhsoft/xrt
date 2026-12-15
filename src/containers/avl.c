@@ -79,26 +79,37 @@ static xavlnode* __xrtAVLRotateLeft(xavlnode* pRoot)
 
 
 
-/* 修复一个子树。旋转后父链接指向该子树的新根。 */
-static inline void __xrtAVLRebalanceAt(xavlnode** ppRoot)
+/* 从变动位置向根逐层恢复 AVL 高度和平衡约束。 */
+static void __xrtAVLRebalance(xavlnode*** pPath, size_t iDepth, bool bInserted)
 {
-	xavlnode* pRoot = *ppRoot;
-	int iBalance;
+	while ( iDepth != 0 ) {
+		xavlnode** ppRoot = pPath[--iDepth];
+		xavlnode* pRoot = *ppRoot;
+		uint8 iBefore;
+		int iBalance;
 
-	__xrtAVLUpdateHeight(pRoot);
-	iBalance = __xrtAVLBalance(pRoot);
+		if ( pRoot == NULL ) {
+			continue;
+		}
+		iBefore = pRoot->Height;
+		iBalance = __xrtAVLBalance(pRoot);
 
-	/* 双旋转先修正高子树方向，再完成根旋转。 */
-	if ( iBalance < -1 ) {
-		if ( __xrtAVLBalance(pRoot->Left) > 0 ) {
-			pRoot->Left = __xrtAVLRotateLeft(pRoot->Left);
+		/* 双旋转先修正高子树方向，再完成根旋转。 */
+		if ( iBalance < -1 ) {
+			if ( __xrtAVLBalance(pRoot->Left) > 0 ) {
+				pRoot->Left = __xrtAVLRotateLeft(pRoot->Left);
+			}
+			*ppRoot = __xrtAVLRotateRight(pRoot);
+		} else if ( iBalance > 1 ) {
+			if ( __xrtAVLBalance(pRoot->Right) < 0 ) {
+				pRoot->Right = __xrtAVLRotateRight(pRoot->Right);
+			}
+			*ppRoot = __xrtAVLRotateLeft(pRoot);
+		} else {
+			__xrtAVLUpdateHeight(pRoot);
 		}
-		*ppRoot = __xrtAVLRotateRight(pRoot);
-	} else if ( iBalance > 1 ) {
-		if ( __xrtAVLBalance(pRoot->Right) < 0 ) {
-			pRoot->Right = __xrtAVLRotateRight(pRoot->Right);
-		}
-		*ppRoot = __xrtAVLRotateLeft(pRoot);
+		/* 旋转已更新新根高度。只有插入可在子树等高时直接停止。 */
+		if ( bInserted && (*ppRoot)->Height == iBefore ) break;
 	}
 }
 
@@ -313,14 +324,7 @@ XRT_API xavlnode* xrtAVLInsert(
 	pNode->Right = NULL;
 	pNode->Height = 1;
 	*ppNode = pNode;
-	/* 插入后若子树高度未变，所有更高祖先的高度和平衡因子均未改变。 */
-	while ( iDepth != 0 ) {
-		xavlnode** ppRoot = pPath[--iDepth];
-		uint8 iHeight = (*ppRoot)->Height;
-
-		__xrtAVLRebalanceAt(ppRoot);
-		if ( (*ppRoot)->Height == iHeight ) break;
-	}
+	__xrtAVLRebalance(pPath, iDepth, true);
 	pTree->Count++;
 	__xrtAVLChanged(pTree);
 	if ( pNew != NULL ) {
@@ -407,11 +411,8 @@ XRT_API xavlnode* xrtAVLRemove(
 		}
 	}
 
-	/* 删除可能移植后继，仍须完整回溯。 */
-	while ( iDepth != 0 ) {
-		xavlnode** ppRoot = pPath[--iDepth];
-		if ( *ppRoot != NULL ) __xrtAVLRebalanceAt(ppRoot);
-	}
+	/* 删除可能移植前驱，仍须完整回溯。 */
+	__xrtAVLRebalance(pPath, iDepth, false);
 	pTree->Count--;
 	__xrtAVLChanged(pTree);
 	xrtAVLNodeInit(pDelete);
