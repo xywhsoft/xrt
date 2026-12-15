@@ -48,6 +48,67 @@ static void integers(size_t count)
 		1e6 * build, 1e6 * cow, 1e6 * take);
 }
 
+/* 共享数组首次写入及 Set 清空再填。计时外保留原始值用于核对。 */
+static void shared(size_t count)
+{
+	xvalue *array = xrtValueArray(), *set = xrtValueSet(), *copy;
+	CHECK(array && set && xrtValueReserve(array, count) && xrtValueReserve(set, count));
+	for (size_t i = 0; i < count; ++i) {
+		CHECK(xrtValueArrayAppendNew(array, xrtValueInt((int64)i)));
+		CHECK(xrtValueSetAdd(set, xrtValueArrayGet(array, i)));
+	}
+	copy = xrtValueClone(array);
+	CHECK(copy);
+	double start = xrtTimer();
+	CHECK(xrtValueArrayAppend(copy, xrtValueNull()));
+	double first = xrtTimer() - start;
+	CHECK(xrtValueCount(copy) == count + 1 && xrtValueCount(array) == count);
+	for (size_t i = 0; i < count; ++i)
+		CHECK(xrtValueArrayGet(copy, i) == xrtValueArrayGet(array, i));
+	xrtValueRelease(copy);
+
+	start = xrtTimer();
+	copy = xrtValueClone(set);
+	CHECK(copy && xrtValueClear(copy) && !xrtValueCount(copy));
+	for (size_t i = 0; i < count; ++i)
+		CHECK(xrtValueSetAdd(copy, xrtValueArrayGet(array, i)));
+	CHECK(xrtValueCount(copy) == count);
+	xrtValueRelease(copy);
+	double refill = xrtTimer() - start;
+	CHECK(xrtValueCount(set) == count && xrtValueSetHas(set, xrtValueArrayGet(array, count - 1)));
+	xrtValueRelease(set);
+	xrtValueRelease(array);
+	printf("shared_count=%zu\narray_first_write=%.3f\nset_refill=%.3f\n", count, first * 1e6, refill * 1e6);
+}
+
+/* 公开 Take 输出到栈上，分别报告建表时间，避免快路径掩盖插入成本。 */
+static void external(size_t count)
+{
+	xmap map;
+	xset set;
+	uint64 key, out;
+	xbytesview view = { (cbytes)&key, sizeof(key) };
+	CHECK(xrtMapInit(&map, sizeof(out)) && xrtSetInit(&set, sizeof(key)));
+	CHECK(xrtMapReserve(&map, count) && xrtSetReserve(&set, count));
+	double start = xrtTimer();
+	for (key = 0; key < count; ++key) CHECK(xrtMapSet(&map, view, &key));
+	double mapBuild = xrtTimer() - start;
+	start = xrtTimer();
+	for (key = 0; key < count; ++key) CHECK(xrtSetAdd(&set, &key));
+	double setBuild = xrtTimer() - start;
+	start = xrtTimer();
+	for (key = 0; key < count; ++key) CHECK(xrtMapTake(&map, view, &out) && out == key);
+	double mapTake = xrtTimer() - start;
+	start = xrtTimer();
+	for (key = 0; key < count; ++key) CHECK(xrtSetTake(&set, &key, &out) && out == key);
+	double setTake = xrtTimer() - start;
+	CHECK(!xrtMapCount(&map) && !xrtSetCount(&set));
+	xrtMapUnit(&map);
+	xrtSetUnit(&set);
+	printf("take_count=%zu\nmap_build=%.3f\nset_build=%.3f\nmap_take=%.3f\nset_take=%.3f\n",
+		count, mapBuild * 1e6, setBuild * 1e6, mapTake * 1e6, setTake * 1e6);
+}
+
 /* 检查每次写出的完整字节，长度包含在工作负载事实中。 */
 static void document(unsigned runs)
 {
@@ -88,6 +149,8 @@ int main(int argc, char** argv)
 	size_t count = smoke ? 4096 : 65536;
 	printf("intmap_count=%zu\n", count);
 	integers(count);
+	shared(count / 4);
+	external(count / 8);
 	document(smoke ? 3 : 96);
 	return 0;
 }

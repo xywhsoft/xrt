@@ -1124,7 +1124,7 @@
 		{
 			"name": "core_paths",
 			"system": "foundation",
-			"description": "IntMap 建表与共享副本首次写入、内存 JSON、跨线程释放和统计快照",
+			"description": "容器建表与公开移交、共享副本写入和清空再填、内存 JSON、跨线程释放和统计快照",
 			"benchmarks": [
 				{
 					"name": "core_paths",
@@ -1132,9 +1132,15 @@
 					"suite": "time,json_read,json_write",
 					"args": [],
 					"smoke_args": ["smoke"],
-					"facts": ["intmap_count", "json_bytes"],
+					"facts": ["intmap_count", "shared_count", "take_count", "json_bytes"],
 					"metrics": {
 						"intmap_build": {"direction": "lower", "unit": "us"},
+						"array_first_write": {"direction": "lower", "unit": "us"},
+						"set_refill": {"direction": "lower", "unit": "us"},
+						"map_build": {"direction": "lower", "unit": "us"},
+						"set_build": {"direction": "lower", "unit": "us"},
+						"map_take": {"direction": "lower", "unit": "us"},
+						"set_take": {"direction": "lower", "unit": "us"},
 						"intmap_first_write": {"direction": "lower", "unit": "us"},
 						"intmap_take": {"direction": "lower", "unit": "us"},
 						"json_read": {"direction": "lower", "unit": "us"},
