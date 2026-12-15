@@ -205,6 +205,7 @@ XRT_API bool xrtReaderReadFull(
 
 
 
+/* 以下四个复制接口以 pCopied 返回已写量。写入失败时 Reader 可能已读得更多，游标不会自动回退。 */
 /* 持续复制到输入 EOF，使用固定大小栈缓冲且不随数据量分配。 */
 XRT_API bool xrtReaderCopy(
 	xreader* pReader,

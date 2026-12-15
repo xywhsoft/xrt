@@ -620,6 +620,10 @@ xreader* xrtReaderOpen(cstr sPath);
 
 ### Reader 读取与复制
 
+四个 `xrtReaderCopy` 系列接口都按块先读后写。写入失败时，`pCopied` 只累计 Writer 实际接收的字节数，Reader 的游标可能已经越过这些数据，函数不会自动回退。例如，读入 6 字节后只写入 2 字节，`pCopied` 为 2，Reader 可能已经前进 6 字节。
+
+需要续传时，可定位的 Reader 应在复制前记录起始位置，失败后用 `xrtReaderSeek` 定位到起始位置加已写量，并检查定位结果。不可定位的流如需重试，应自行分块读写并保留尚未写完的数据。
+
 ### `xrtReaderRead`
 
 单次读取；成功读取零字节表示并锁定 EOF，直到下一次成功 Seek。

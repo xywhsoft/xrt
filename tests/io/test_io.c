@@ -325,6 +325,22 @@ static void testIoCopy(void)
 	uint64 iSize = 0;
 	size_t iRead = 0;
 
+	pReader = xrtReaderFromMemory((xbytesview){ arrInput, 6u });
+	pWriter = xrtWriterFromMemory(arrOutput, 2u);
+	testRequire(pReader && pWriter && !xrtReaderCopyN(pReader, pWriter, 6u, &iCopied) &&
+		iCopied == 2u && xrtErrorKind(xrtGetError()) == XERR_RANGE,
+		"partial copy should report only the written prefix");
+	xrtClearError();
+	testRequire(xrtReaderTell(pReader, &iSize) && iSize == 6u,
+		"failed write must not rewind the consumed input");
+	xrtWriterDestroy(pWriter);
+	pWriter = xrtWriterFromMemory(arrOutput + 2, 4u);
+	testRequire(pWriter && xrtReaderSeek(pReader, (int64)iCopied, XSEEK_START, NULL) &&
+		xrtReaderCopy(pReader, pWriter, &iCopied) && iCopied == 4u &&
+		memcmp(arrOutput, arrInput, 6u) == 0, "resume at the written prefix");
+	xrtReaderDestroy(pReader);
+	xrtWriterDestroy(pWriter);
+
 	memset(arrOutput, 0, sizeof(arrOutput));
 	pReader = xrtReaderFromMemory((xbytesview){ arrInput, 6u });
 	pWriter = xrtWriterFromMemory(arrOutput, sizeof(arrOutput));

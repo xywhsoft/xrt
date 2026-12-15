@@ -39208,7 +39208,7 @@ XRT_API double xrtMathTrunc(double fValue);
 
 
 
-/* 返回 fValue - floor(fValue)，负数的小数部分仍位于 [0, 1)。 */
+/* 有限值按 fValue - floor(fValue) 取小数部分，舍入到 1 时取小于 1 的最大 double。 */
 XRT_API double xrtMathFract(double fValue);
 
 
@@ -41883,6 +41883,7 @@ XRT_API bool xrtReaderReadFull(
 
 
 
+/* 以下四个复制接口以 pCopied 返回已写量。写入失败时 Reader 可能已读得更多，游标不会自动回退。 */
 /* 持续复制到输入 EOF，使用固定大小栈缓冲且不随数据量分配。 */
 XRT_API bool xrtReaderCopy(
 	xreader* pReader,
