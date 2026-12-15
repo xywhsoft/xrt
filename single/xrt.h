@@ -98857,32 +98857,66 @@ struct xfuture {
 	xpromise Promise;
 };
 
-/* Under the physical Future lock/mutation. Do not publish an allocation or
- * timestamps until preparation succeeds. Observational clocks never affect
- * completion/cancellation: this helper runs only on explicit observation. */
-static bool __xrtFutureDebugPrepareLocked(xfuture* pFuture)
+/* 成功时持锁返回。分配、读时钟和报告失败均在锁外执行，重新加锁后
+ * 复核名称长度和终态。并发首次观察只发布一份已准备好的元数据。 */
+static bool __xrtFutureDebugLock(xfuture* pFuture, char** ppCopy)
 {
-	xrt_future_debug* pDebug = pFuture->Debug;
-	xtime Now; xerror* Previous; xerror* ClockError;
-	if (pFuture->OwnershipClaim != NULL || pFuture->OwnershipCleared) {
-		__xrtErrorSetInvalidState(); return false;
+	xrt_future_debug* Candidate = NULL;
+	char* Copy = NULL;
+	size_t Capacity = 0;
+	xtime Now = 0;
+	bool Sampled = false, SampledTerminal = false;
+
+	while (xrtMutexLock(&pFuture->Lock)) {
+		xrt_future_debug* Debug = pFuture->Debug;
+		bool Terminal = pFuture->State != XFUTURE_PENDING;
+		bool Missing = Debug == NULL;
+		bool Observe = Missing || (Terminal && !Debug->TerminalObserved);
+		size_t Required = ppCopy == NULL ? 0 : (Missing ? 1 : Debug->NameSize + 1);
+
+		if (pFuture->OwnershipClaim != NULL || pFuture->OwnershipCleared) {
+			(void)xrtMutexUnlock(&pFuture->Lock);
+			__xrtErrorSetInvalidState();
+			break;
+		}
+		if (Required > Capacity || (Observe && (!Sampled || (Terminal && !SampledTerminal)))) {
+			(void)xrtMutexUnlock(&pFuture->Lock);
+			if (Required > Capacity) {
+				xrtFree(Copy);
+				Copy = (char*)xrtMalloc(Required);
+				if (Copy == NULL) break;
+				Capacity = Required;
+			}
+			if (Missing && Candidate == NULL) {
+				Candidate = (xrt_future_debug*)xrtCalloc(1, sizeof(*Candidate));
+				if (Candidate == NULL) break;
+			}
+			if (Observe) {
+				xerror* Previous = xrtTakeError();
+				Now = xrtNow();
+				if (xrtGetError() != NULL) { xrtErrorFree(Previous); break; }
+				__xrtErrorRestoreOwned(Previous);
+				Sampled = true;
+				SampledTerminal = Terminal;
+			}
+			continue;
+		}
+		if (Missing) {
+			Debug = pFuture->Debug = Candidate;
+			Debug->FirstObserved = Now;
+		} else if (Candidate != NULL) {
+			xrtFree(Candidate);
+		}
+		if (Terminal && Observe) {
+			Debug->FirstTerminalObserved = Now < Debug->FirstObserved ? Debug->FirstObserved : Now;
+			Debug->TerminalObserved = true;
+		}
+		if (ppCopy != NULL) *ppCopy = Copy;
+		return true;
 	}
-	if (pDebug != NULL && (pFuture->State == XFUTURE_PENDING ||
-		pDebug->TerminalObserved)) return true;
-	Previous=xrtTakeError(); Now=xrtNow(); ClockError=xrtTakeError();
-	if (ClockError != NULL) { xrtErrorFree(Previous); xrtSetErrorTake(ClockError); return false; }
-	xrtSetErrorTake(Previous);
-	if (pDebug == NULL) {
-		pDebug = (xrt_future_debug*)xrtCalloc(1,sizeof(*pDebug));
-		if (pDebug == NULL) return false;
-		pDebug->FirstObserved = Now;
-	}
-	if (pFuture->State != XFUTURE_PENDING) {
-		pDebug->FirstTerminalObserved = Now < pDebug->FirstObserved ? pDebug->FirstObserved : Now;
-		pDebug->TerminalObserved = true;
-	}
-	pFuture->Debug = pDebug;
-	return true;
+	xrtFree(Candidate);
+	xrtFree(Copy);
+	return false;
 }
 
 XRT_API bool xrtFutureDebugSnapshot(xfuture* pFuture, xfuturedebugsnapshot* pOutput)
@@ -98890,16 +98924,15 @@ XRT_API bool xrtFutureDebugSnapshot(xfuture* pFuture, xfuturedebugsnapshot* pOut
 	xrtownershipscope Mutation = {0}; xfuturedebugsnapshot Result = {0}; bool Success;
 	if (pFuture == NULL || pOutput == NULL) { __xrtErrorSetInvalidArgument(); return false; }
 	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
-	if (!xrtMutexLock(&pFuture->Lock)) { if (!xrtOwnershipScopeEnd(&Mutation)) abort(); return false; }
-	Success = __xrtFutureDebugPrepareLocked(pFuture);
+	Success = __xrtFutureDebugLock(pFuture, NULL);
 	if (Success) {
 		const xrt_future_debug* pDebug = pFuture->Debug;
 		Result.FirstObserved = pDebug->FirstObserved;
 		Result.FirstTerminalObserved = pDebug->FirstTerminalObserved;
 		for (const xrt_future_waiter* pWaiter=pFuture->Waiters;pWaiter!=NULL;pWaiter=pWaiter->Next)
 			if (pWaiter->PublicWatch) ++Result.PendingWatches;
+		(void)xrtMutexUnlock(&pFuture->Lock);
 	}
-	(void)xrtMutexUnlock(&pFuture->Lock);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (Success) *pOutput = Result;
 	return Success;
@@ -98910,17 +98943,13 @@ XRT_API bool xrtFutureDebugNameCopy(xfuture* pFuture, xstrview* pOutput)
 	xrtownershipscope Mutation = {0}; char* Name; size_t Size; bool Success;
 	if (pFuture == NULL || pOutput == NULL) { __xrtErrorSetInvalidArgument(); return false; }
 	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
-	if (!xrtMutexLock(&pFuture->Lock)) { if (!xrtOwnershipScopeEnd(&Mutation)) abort(); return false; }
-	Size = pFuture->Debug != NULL ? pFuture->Debug->NameSize : 0;
-	/* Allocate first: a failed copy must not publish observation state. */
-	Name = (char*)xrtMalloc(Size+1);
-	Success = Name != NULL && __xrtFutureDebugPrepareLocked(pFuture);
+	Success = __xrtFutureDebugLock(pFuture, &Name);
 	if (Success) {
+		Size = pFuture->Debug->NameSize;
 		if (Size != 0) memcpy(Name,pFuture->Debug->Name,Size);
 		Name[Size]='\0';
+		(void)xrtMutexUnlock(&pFuture->Lock);
 	}
-	(void)xrtMutexUnlock(&pFuture->Lock);
-	if (!Success) xrtFree(Name);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (Success) *pOutput = (xstrview){Name,Size};
 	return Success;
@@ -98937,16 +98966,13 @@ XRT_API bool xrtFutureDebugSetNameN(xfuture* pFuture, cstr Name, size_t Size)
 	if (pName == NULL) { if (!xrtOwnershipScopeEnd(&Mutation)) abort(); return false; }
 	if (Size != 0) memcpy(pName,Name,Size);
 	pName[Size] = '\0';
-	if (!xrtMutexLock(&pFuture->Lock)) {
-		xrtFree(pName); if (!xrtOwnershipScopeEnd(&Mutation)) abort(); return false;
-	}
-	Success = __xrtFutureDebugPrepareLocked(pFuture);
+	Success = __xrtFutureDebugLock(pFuture, NULL);
 	if (Success) {
 		Previous=pFuture->Debug->Name;
 		pFuture->Debug->Name=pName;
 		pFuture->Debug->NameSize=Size;
+		(void)xrtMutexUnlock(&pFuture->Lock);
 	}
-	(void)xrtMutexUnlock(&pFuture->Lock);
 	xrtFree(Previous);
 	if (!Success) xrtFree(pName);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();

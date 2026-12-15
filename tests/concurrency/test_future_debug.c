@@ -21,6 +21,45 @@ static xstrview copy(xfuture* future)
     testRequire(result.Data && result.Data[result.Size] == '\0', "copy terminator");
     return result;
 }
+static unsigned diagnostics;
+static void observeFailure(const xerror* error, ptr context)
+{
+    ++diagnostics;
+    testRequire(xrtErrorKind(error)==XERR_MEMORY &&
+        xrtFutureState((xfuture*)context)==XFUTURE_PENDING,"read Future from OOM handler");
+}
+static void errorBoundary(void)
+{
+    xfuture* future=NULL;
+    xpromise* promise=xrtPromiseCreate(&future,NULL);
+    xfuturedebugsnapshot result;
+    xstrview name;
+    testRequire(promise!=NULL,"debug error fixture");
+    xrtSetErrorHandler(observeFailure,future);
+    testRequire(xrtMemDebugFailAfter(0) && !xrtFutureDebugSnapshot(future,&result),
+        "failed metadata allocation");
+    xrtMemDebugFailClear();
+    testRequire(diagnostics==1 && xrtErrorKind(xrtGetError())==XERR_MEMORY,"metadata OOM reported once");
+    testRequire(xrtMemDebugFailAfter(0) && !xrtFutureDebugNameCopy(future,&name),"failed name copy");
+    xrtMemDebugFailClear();
+    testRequire(diagnostics==2,"copy OOM reported once");
+    xrtSetErrorHandler(NULL,NULL);
+    xrtSetErrorKind(XERR_AGAIN);
+    const xerror* previous=xrtGetError();
+    xrtSetErrorHandler(observeFailure,future);
+    testRequire(xrtFutureDebugSnapshot(future,&result) && xrtFutureDebugSnapshot(future,&result) &&
+        xrtGetError()==previous && diagnostics==2,"pending observation replayed error");
+    xrtSetErrorHandler(NULL,NULL);
+    testRequire(xrtPromiseResolve(promise,NULL),"resolve debug fixture");
+    xrtSetErrorKind(XERR_AGAIN);
+    previous=xrtGetError();
+    xrtSetErrorHandler(observeFailure,future);
+    testRequire(xrtFutureDebugSnapshot(future,&result) && xrtGetError()==previous && diagnostics==2,
+        "terminal observation replayed error");
+    xrtSetErrorHandler(NULL,NULL);
+    xrtClearError();
+    xrtPromiseDestroy(promise); xrtFutureDestroy(future);
+}
 static void lifecycle(void)
 {
     static const char exact[] = "a\0\xe4\xbd\xa0";
@@ -127,6 +166,7 @@ int main(void)
     xmemdebugsnapshot before; xfuture* future=NULL; xpromise* promise; xthread* a; xthread* b;
     testRequire(xrtMemDebugEnable(true),"enable metadata ledger");
     xrtClearError();
+    xrtMemDebugSnapshot(&before); errorBoundary(); balance(&before);
     for(unsigned i=0;i<1000;++i) lifecycle();
     for(unsigned mode=0;mode<5;++mode) attempts+=prefix(mode);
     xrtMemDebugSnapshot(&before); watches(); balance(&before);

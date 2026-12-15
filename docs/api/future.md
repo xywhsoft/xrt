@@ -5150,14 +5150,14 @@ Data/Source 槽并归还引用。支持不同 Finish 顺序和重复 Finish。
 
 ### 可选调试观察状态
 
-`xrtFutureDebugSnapshot` 返回首次观察、首次观察到终态的单调秒及当前注册的
+`xrtFutureDebugSnapshot` 返回首次观察、首次观察到终态的 `xtime` 毫秒时间戳及当前注册的
 完成通知数量。时间不是任务实际提交/完成时间；首次观察一个已结束的 Future，
 两个时间相同。通知数包括原生 continuation、TaskGroup 及公共 Watch，不包括
 阻塞等待/协程等待的内部等待器；通知开始派发后不再计入挂接数量。
 
 `xrtFutureDebugSetNameN` 复制精确字节长度（包括内嵌 NUL）；`(NULL,0)` 置空。
 `xrtFutureDebugNameCopy` 返回独立、以 NUL 结尾的 `xstrview`，调用者用 `xrtFree`
-释放 `Data`。读取与替换在同一 Future 锁下准备，因此不暴露可能被并发替换的
+释放 `Data`。在锁外分配和读取时钟，再持锁核对状态、复制或替换名称。成功观察保留当前错误且不重复通知处理器。调用方不会得到可能被并发替换的
 借用指针，也不为保持旧视图累积历史名称。复制失败输出不变，改名失败保留旧名。
 原生名称是任意字节；语言桥接自行验证 UTF-8。
 
