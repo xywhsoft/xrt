@@ -90,35 +90,6 @@ static size_t __xrtUtfDistanceRun(xstrview LongText, size_t iLongCount,
 
 
 
-/* 在一次遍历中严格校验 UTF-8 并统计标量数。 */
-static bool __xrtUtfDistanceCount(xstrview Text, cstr sOperation,
-	size_t* pCount)
-{
-	size_t iPosition = 0;
-	size_t iCount = 0;
-
-	if ( (Text.Data == NULL) && (Text.Size != 0) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	while ( iPosition < Text.Size ) {
-		xrt_utf_decode Decode = __xrtUtf8Decode(
-			(const unsigned char*)Text.Data + iPosition,
-			Text.Size - iPosition);
-
-		if ( Decode.Status != XUTF_OK ) {
-			__xrtUtfSetInvalid(sOperation, iPosition);
-			return false;
-		}
-		iPosition += Decode.Read;
-		iCount++;
-	}
-	*pCount = iCount;
-	return true;
-}
-
-
-
 /* 计算 UTF-8 编辑距离并返回归一化需要的最大标量数。 */
 static size_t __xrtUtfDistanceMeasure(xstrview Left, xstrview Right,
 	size_t iLimit, size_t* pMaximum)
@@ -137,8 +108,8 @@ static size_t __xrtUtfDistanceMeasure(xstrview Left, xstrview Right,
 	size_t iDistance;
 
 	*pMaximum = 0;
-	if ( !__xrtUtfDistanceCount(Left, "utf8-distance-left", &iLeftCount) ||
-		 !__xrtUtfDistanceCount(Right, "utf8-distance-right", &iRightCount) ) {
+	if ( !__xrtUtf8Count(Left, "utf8-distance-left", &iLeftCount) ||
+		 !__xrtUtf8Count(Right, "utf8-distance-right", &iRightCount) ) {
 		return XRT_NPOS;
 	}
 	LongText = iLeftCount >= iRightCount ? Left : Right;

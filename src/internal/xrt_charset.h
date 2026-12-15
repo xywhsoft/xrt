@@ -16,6 +16,11 @@ typedef struct xrt_utf_decode {
 
 
 
+/* 调用方提供计数输出，操作名可为空。 */
+bool __xrtUtf8Count(xstrview Text, cstr sOperation, size_t* pCount);
+
+
+
 /* 严格解码一个 UTF-8 标量。 */
 xrt_utf_decode __xrtUtf8Decode(const unsigned char* pText, size_t iSize);
 

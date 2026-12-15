@@ -166,6 +166,15 @@ int main(void)
 	xrtClearError();
 
 	xrtClearError();
+	xstrview InvalidTail = XRT_STR_LITERAL("abc\xe4\xb8\xad\xff");
+	testRequire(xrtUtf8Count(InvalidTail) == XRT_NPOS && !xrtGetError(),
+		"plain UTF-8 count must not publish a decoding error");
+	testRequire(!xrtUtf8Range(InvalidTail, 0, 1, &Range) &&
+		xrtErrorCode(xrtGetError()) == XUTF_ERROR_INVALID &&
+		!strcmp(xrtErrorOperation(xrtGetError()), "utf8-range") &&
+		!strcmp(xrtErrorData(xrtGetError()), "offset=6"),
+		"range must validate the tail and report the original byte offset");
+	xrtClearError();
 	testRequire(xrtUtf8Reverse((xstrview){ arrInvalid, sizeof(arrInvalid) }) == NULL,
 		"invalid UTF-8 reverse must fail");
 	testRequire((xrtErrorKind(xrtGetError()) == XERR_VALUE) &&

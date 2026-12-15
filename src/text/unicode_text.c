@@ -63,25 +63,11 @@ static bool __xrtUtf8TextValid(xstrview Text, cstr sOperation)
 /* 严格统计 UTF-8 标量并保留首个非法字节位置。 */
 static bool __xrtUtf8TextCount(xstrview Text, cstr sOperation, size_t* pCount)
 {
-	size_t iPosition = 0;
-	size_t iCount = 0;
-
-	if ( (pCount == NULL) || !__xrtUtf8TextValid(Text, sOperation) ) {
-		if ( pCount == NULL ) {
-			__xrtErrorSetInvalidArgument();
-		}
+	if ( Text.Data && Text.Size == SIZE_MAX ) {
+		__xrtErrorSetSizeOverflow();
 		return false;
 	}
-	while ( iPosition < Text.Size ) {
-		xrt_utf_decode Decode = __xrtUtf8Decode(
-			(const unsigned char*)Text.Data + iPosition,
-			Text.Size - iPosition);
-
-		iPosition += Decode.Read;
-		iCount++;
-	}
-	*pCount = iCount;
-	return true;
+	return __xrtUtf8Count(Text, sOperation, pCount);
 }
 
 

@@ -870,14 +870,14 @@ XRT_API bool xrtUtf32Valid(xutf32view Text, size_t* pError)
 
 
 
-/* 统计 UTF-8 标量数。 */
-XRT_API size_t xrtUtf8Count(xstrview Text)
+/* 严格校验并计数。仅带操作名的调用报告首个非法标量的位置。 */
+bool __xrtUtf8Count(xstrview Text, cstr sOperation, size_t* pCount)
 {
 	size_t iPosition = 0;
 	size_t iCount = 0;
 
 	if ( !__xrtUtfViewValid(Text.Data, Text.Size) ) {
-		return XRT_NPOS;
+		return false;
 	}
 	while ( iPosition < Text.Size ) {
 		size_t iAscii = __xrtUtf8AsciiPrefix(
@@ -894,12 +894,23 @@ XRT_API size_t xrtUtf8Count(xstrview Text)
 			(const unsigned char*)Text.Data + iPosition, Text.Size - iPosition);
 
 		if ( Decode.Status != XUTF_OK ) {
-			return XRT_NPOS;
+			if ( sOperation ) __xrtUtfSetInvalid(sOperation, iPosition);
+			return false;
 		}
 		iPosition += Decode.Read;
 		iCount++;
 	}
-	return iCount;
+	*pCount = iCount;
+	return true;
+}
+
+
+
+/* 统计 UTF-8 标量数。 */
+XRT_API size_t xrtUtf8Count(xstrview Text)
+{
+	size_t iCount;
+	return __xrtUtf8Count(Text, NULL, &iCount) ? iCount : XRT_NPOS;
 }
 
 
