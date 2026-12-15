@@ -285112,11 +285112,15 @@ static bool __xrtTimeParseFormat(xstrview Text, xstrview Format,
 		int iSuffix = (int)(tState.Value.Year % 100);
 		if ( (iSuffix < 0 ? -iSuffix : iSuffix) != tState.ShortYear ) return false;
 	}
+	/* 24 小时字段已给出时，可单独核对 12 小时数或上下午。 */
 	if ( tState.Hour12 >= 0 ) {
-		if ( tState.Value.Hour >= 0 || tState.AMPM < 0 ||
-			 tState.Hour12 < 1 || tState.Hour12 > 12 ) return false;
-		tState.Value.Hour = (tState.Hour12 % 12) + tState.AMPM * 12;
-	} else if ( tState.AMPM >= 0 ) {
+		int iPeriod = tState.AMPM >= 0 ? tState.AMPM : tState.Value.Hour / 12;
+		if ( (tState.AMPM < 0 && tState.Value.Hour < 0) ||
+			 tState.Hour12 < 1 || tState.Hour12 > 12 ||
+			 !__xrtTimeAcceptField(&tState.Value.Hour, tState.Hour12 % 12 + iPeriod * 12) )
+			return false;
+	} else if ( tState.AMPM >= 0 &&
+		(tState.Value.Hour < 0 || tState.Value.Hour / 12 != tState.AMPM) ) {
 		return false;
 	}
 	if ( tState.YearDay >= 0 ) {

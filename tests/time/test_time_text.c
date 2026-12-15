@@ -289,6 +289,8 @@ static void testTimeRepeatedFields(void)
 		{ "25:61:61 12:34:56", "%T %T" }, { "2001 2002", "%Y %Y" },
 		{ "1999 98", "%Y %y" }, { "Feb 03", "%b %m" }, { "Z -01:00", "%z %:z" },
 		{ "Thu 3", "%a %w" }, { "123 234", "%f %f" }, { "12 AM PM", "%I %p %p" },
+		{ "15 04 PM", "%H %I %p" }, { "00 PM", "%H %p" }, { "12 AM", "%H %P" },
+		{ "11 12", "%H %I" }, { "03", "%I" }, { "PM", "%p" }, { "00 00", "%H %I" },
 		{ "01:02 01:03:00", "%R %T" }, { "2024 060 061", "%Y %j %j" }
 	};
 	xtime t = 77;
@@ -305,6 +307,27 @@ static void testTimeRepeatedFields(void)
 	testRequire(xrtTimeParse(XRT_STR_LITERAL("99 1999-02-03 Feb 03 12:34 12:34:56 -0100 -01:00"),
 		XRT_STR_LITERAL("%y %F %b %d %R %T %z %:z"), &t) &&
 		xrtYear(t) == 1999 && xrtHour(t) == 13, "matching repeated time fields");
+}
+
+
+
+/* 两种小时制的重复字段应按同一时刻交叉核对。 */
+static void testTimeHourAgreement(void)
+{
+	const xstrview formats[] = {
+		XRT_STR_LITERAL("%F %T %I %p"), XRT_STR_LITERAL("%F %T %P"),
+		XRT_STR_LITERAL("%F %-I:%M:%S %p %T"), XRT_STR_LITERAL("%F %I %H:%M:%S")
+	};
+	for ( int h = 0; h < 24; ++h ) {
+		xtime t, parsed;
+		testRequire(xrtDateTime(2024, 2, 29, h, 13, 24, 0, &t), "make time");
+		for ( size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); ++i ) {
+			char text[64];
+			size_t n = xrtTimeWrite(text, sizeof(text), t, 0, formats[i]);
+			testRequire(n < sizeof(text) && xrtTimeParse((xstrview){text, n}, formats[i], &parsed) &&
+				parsed == t, "mixed hour fields disagreed");
+		}
+	}
 }
 
 
@@ -349,6 +372,7 @@ int main(void)
 	testTimeFormatBuffers();
 	testTimeCustomParse();
 	testTimeRepeatedFields();
+	testTimeHourAgreement();
 	testTimeAdjacentDigits();
 	testRFC3339();
 	testHTTPDate();
