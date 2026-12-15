@@ -19,7 +19,7 @@ static void __xrtIoFileCleanup(xfile File)
 
 	(void)xrtClose(File);
 	if ( pSaved != NULL ) {
-		__xrtErrorSetOwned(pSaved);
+		__xrtErrorRestoreOwned(pSaved);
 	}
 }
 

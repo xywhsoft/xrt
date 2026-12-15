@@ -6,6 +6,13 @@ static const char testIoFileOomPath[] = "test-io-file-oom.bin";
 
 
 
+static void testIoCountMemoryError(const xerror* Error, ptr Data)
+{
+	if ( xrtErrorKind(Error) == XERR_MEMORY ) ++*(unsigned*)Data;
+}
+
+
+
 /* 对 ReaderOpen 的每个逻辑分配点逐一注入失败。 */
 static void testIoReaderOpenOom(void)
 {
@@ -16,12 +23,15 @@ static void testIoReaderOpenOom(void)
 		bool bTriggered;
 
 		testRequire(xrtMemDebugFailAfter(i), "ReaderOpen OOM setup failed");
+		unsigned Notices = 0;
+		xrtSetErrorHandler(testIoCountMemoryError, &Notices);
 		pReader = xrtReaderOpen(testIoFileOomPath);
+		xrtSetErrorHandler(NULL, NULL);
 		bTriggered = xrtMemDebugFailTriggered();
 		xrtMemDebugFailClear();
 		if ( bTriggered ) {
 			testRequire(
-				(pReader == NULL) &&
+				(pReader == NULL) && (Notices == 1) &&
 				(xrtErrorKind(xrtGetError()) == XERR_MEMORY),
 				"ReaderOpen allocation failure was not propagated"
 			);
@@ -48,12 +58,15 @@ static void testIoWriterOpenOom(void)
 		bool bTriggered;
 
 		testRequire(xrtMemDebugFailAfter(i), "WriterOpen OOM setup failed");
+		unsigned Notices = 0;
+		xrtSetErrorHandler(testIoCountMemoryError, &Notices);
 		pWriter = xrtWriterOpen(testIoFileOomPath);
+		xrtSetErrorHandler(NULL, NULL);
 		bTriggered = xrtMemDebugFailTriggered();
 		xrtMemDebugFailClear();
 		if ( bTriggered ) {
 			testRequire(
-				(pWriter == NULL) &&
+				(pWriter == NULL) && (Notices == 1) &&
 				(xrtErrorKind(xrtGetError()) == XERR_MEMORY),
 				"WriterOpen allocation failure was not propagated"
 			);
