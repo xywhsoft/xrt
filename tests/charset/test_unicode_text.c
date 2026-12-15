@@ -47,6 +47,11 @@ int main(void)
 		"allocated Unicode substring mismatch");
 	xrtFree(sText);
 
+	testRequire(xrtUtf8Find((xstrview){ NULL, 0 }, XRT_STR_LITERAL(""), 0) == 0 &&
+		xrtUtf8Find(XRT_STR_LITERAL("ab\0c"), XRT_STR_LITERAL("c"), 2) == 3 &&
+		xrtUtf8Find(XRT_STR_LITERAL("你a😀b"), XRT_STR_LITERAL("😀"), 2) == 2 &&
+		xrtUtf8Find(XRT_STR_LITERAL("你a😀b"), XRT_STR_LITERAL(""), 4) == 4,
+		"UTF-8 find start, embedded NUL or end mismatch");
 	testRequire(xrtUtf8Find(XRT_STR_LITERAL("甲A乙a甲"),
 		XRT_STR_LITERAL("甲"), 1) == 4,
 		"Unicode forward search index mismatch");

@@ -501,17 +501,17 @@ static size_t __xrtUtf8Find(xstrview Text, xstrview Part,
 		__xrtErrorSetRange();
 		return XRT_NPOS;
 	}
-	iStartByte = xrtUtf8Offset(Text, iStart);
+	iStartByte = iTextCount == Text.Size ? iStart : xrtUtf8Offset(Text, iStart);
 	if ( iStartByte == XRT_NPOS ) {
 		return XRT_NPOS;
 	}
 	iFound = bCaseInsensitive ?
 		xrtStrCaseFind(Text, Part, iStartByte) :
 		xrtStrFind(Text, Part, iStartByte);
-	if ( iFound == XRT_NPOS ) {
-		return XRT_NPOS;
-	}
-	return xrtUtf8Index(Text, iFound);
+	if ( iFound == XRT_NPOS || iTextCount == Text.Size ) return iFound;
+	/* 已知起点的标量索引，只统计本次搜索越过的前缀。 */
+	xstrview Prefix = { Text.Data + iStartByte, iFound - iStartByte };
+	return iStart + xrtUtf8Count(Prefix);
 }
 
 
