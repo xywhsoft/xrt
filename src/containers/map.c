@@ -560,7 +560,7 @@ static void __xrtMapFreeEntry(xmapentry* pEntry)
 
 
 /* 只有正常未命中才允许插入。键回调失败时丢弃其返回值。 */
-static bool __xrtMapProbe(
+static inline bool __xrtMapProbe(
 	const xmap* pMap,
 	xbytesview Key,
 	xmapentry** ppEntry,
