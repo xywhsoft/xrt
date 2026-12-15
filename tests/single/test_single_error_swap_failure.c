@@ -15,6 +15,15 @@ static BOOL WINAPI testSwapNativeSet(DWORD Key,PVOID Value)
 static int testSwapNativeSet(pthread_key_t Key,const void* Value)
 {if(FailNativeSet)return ENOMEM;return pthread_setspecific(Key,Value);}
 #define pthread_setspecific testSwapNativeSet
+#if !defined(__TINYC__)
+static unsigned Reads;
+static void* testNativeGet(pthread_key_t Key)
+{
+    ++Reads;
+    return pthread_getspecific(Key);
+}
+#define pthread_getspecific testNativeGet
+#endif
 #endif
 #define XRT_MODULE_CORE
 #define XRT_IMPLEMENTATION
@@ -23,10 +32,22 @@ static int testSwapNativeSet(pthread_key_t Key,const void* Value)
 #undef FlsSetValue
 #else
 #undef pthread_setspecific
+#undef pthread_getspecific
 #endif
 #include "../test.h"
 int main(void)
 {
+#if !defined(_WIN32) && !defined(_WIN64) && defined(XRT_THREAD_LOCAL)
+    xrt_error_context Bound = { 0 };
+    unsigned Before = Reads;
+    testRequire(!__xrtErrorContextCurrent() && !xrtGetError() && Reads == Before,
+        "empty callback state should not read a pthread key");
+    testRequire(!__xrtErrorContextSwap(&Bound), "bind fresh error context");
+    Before = Reads;
+    testRequire(__xrtErrorContextCurrent() == &Bound && !xrtGetError() && Reads == Before,
+        "bound callback state should not read a pthread key");
+    testRequire(__xrtErrorContextSwap(NULL) == &Bound, "unbind fresh error context");
+#endif
     xerror* A=xrtErrorCreate(XERR_STATE,"swap.native",1,"existing slot owner");xerror* B=xrtErrorCreate(XERR_STATE,"swap.native",2,"incoming caller owner");testRequire(A&&B,"native failure owners");xerror* Old=NULL;
     testRequire(xrtTrySwapErrorTake(A,&Old)&&!Old,"native failure baseline slot");Old=(xerror*)(uintptr_t)1;FailNativeSet=true;bool OK=xrtTrySwapErrorTake(B,&Old);FailNativeSet=false;
     testRequire(!OK&&Old==(xerror*)(uintptr_t)1&&xrtGetError()==A&&xrtErrorCode(B)==2,"native TLS write failure preserves slot, output and incoming owner");

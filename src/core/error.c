@@ -380,7 +380,13 @@ static void __xrtErrorHandlerSetActive(bool bActive)
 
 /* POSIX pthread key 在线程退出时释放仍由线程错误槽持有的对象。 */
 static pthread_key_t __xrtErrorTlsError;
+#if defined(XRT_THREAD_LOCAL)
+/* 绑定只借用上下文。原生错误仍由 pthread key 独占，空槽提示不保存对象地址。 */
+static XRT_THREAD_LOCAL xrt_error_context* __xrtErrorTlsContext;
+static XRT_THREAD_LOCAL bool __xrtThreadErrorPresent;
+#else
 static pthread_key_t __xrtErrorTlsContext;
+#endif
 static pthread_key_t __xrtErrorTlsHandler;
 static pthread_once_t __xrtErrorTlsOnce = PTHREAD_ONCE_INIT;
 static bool __xrtErrorTlsReady = false;
@@ -389,12 +395,15 @@ static bool __xrtErrorTlsReady = false;
 /* 释放线程退出时仍未取走或清除的错误对象。 */
 static void __xrtErrorTlsDestroy(ptr pValue)
 {
+#if defined(XRT_THREAD_LOCAL)
+	__xrtThreadErrorPresent = false;
+#endif
 	xrtErrorFree((xerror*)pValue);
 }
 
 
 
-/* 初始化三个 pthread key，失败时不遗留已创建的 key。 */
+/* 初始化 pthread key，失败时不遗留已创建的 key。 */
 static void __xrtErrorTlsInit(void)
 {
 	if ( pthread_key_create(
@@ -403,12 +412,16 @@ static void __xrtErrorTlsInit(void)
 	) != 0 ) {
 		return;
 	}
+#if !defined(XRT_THREAD_LOCAL)
 	if ( pthread_key_create(&__xrtErrorTlsContext, NULL) != 0 ) {
 		(void)pthread_key_delete(__xrtErrorTlsError);
 		return;
 	}
+#endif
 	if ( pthread_key_create(&__xrtErrorTlsHandler, NULL) != 0 ) {
+#if !defined(XRT_THREAD_LOCAL)
 		(void)pthread_key_delete(__xrtErrorTlsContext);
+#endif
 		(void)pthread_key_delete(__xrtErrorTlsError);
 		return;
 	}
@@ -437,7 +450,11 @@ static inline int __xrtErrorTlsGetState(void)
 static bool __xrtThreadErrorSet(ptr pPrevious, xerror* pError)
 {
 	(void)pPrevious;
-	return pthread_setspecific(__xrtErrorTlsError, pError) == 0;
+	if ( pthread_setspecific(__xrtErrorTlsError, pError) != 0 ) return false;
+#if defined(XRT_THREAD_LOCAL)
+	__xrtThreadErrorPresent = pError != NULL;
+#endif
+	return true;
 }
 
 
@@ -446,7 +463,11 @@ static bool __xrtThreadErrorSet(ptr pPrevious, xerror* pError)
 static xrt_error_context* __xrtBoundErrorContextGet(int iState)
 {
 	(void)iState;
+#if defined(XRT_THREAD_LOCAL)
+	return __xrtErrorTlsContext;
+#else
 	return (xrt_error_context*)pthread_getspecific(__xrtErrorTlsContext);
+#endif
 }
 
 
@@ -455,7 +476,11 @@ static xrt_error_context* __xrtBoundErrorContextGet(int iState)
 static void __xrtBoundErrorContextSet(int iState, xrt_error_context* pContext)
 {
 	(void)iState;
+#if defined(XRT_THREAD_LOCAL)
+	__xrtErrorTlsContext = pContext;
+#else
 	(void)pthread_setspecific(__xrtErrorTlsContext, pContext);
+#endif
 }
 
 
@@ -745,9 +770,13 @@ void __xrtErrorSetInternal(void)
 /* 借用当前绑定，不改变原生线程的错误槽。 */
 xrt_error_context* __xrtErrorContextCurrent(void)
 {
+#if !defined(_WIN32) && !defined(_WIN64) && defined(XRT_THREAD_LOCAL)
+	return __xrtErrorTlsContext;
+#else
 	int iState = __xrtErrorTlsGetState();
 
 	return iState == XRT_ERROR_TLS_FAILED ? NULL : __xrtBoundErrorContextGet(iState);
+#endif
 }
 
 
@@ -1097,6 +1126,10 @@ XRT_API const xerror* xrtGetError(void)
 	}
 	xrt_error_context* pContext = __xrtBoundErrorContextGet(iState);
 	return pContext != NULL ? pContext->Error : XRT_THREAD_ERROR_VALUE(XRT_THREAD_ERROR_GET());
+#elif defined(XRT_THREAD_LOCAL)
+	/* 只有本线程成功写过非空错误才需要访问原生键，此时初始化已完成。 */
+	if ( __xrtErrorTlsContext != NULL ) return __xrtErrorTlsContext->Error;
+	return __xrtThreadErrorPresent ? XRT_THREAD_ERROR_VALUE(XRT_THREAD_ERROR_GET()) : NULL;
 #else
 	int iState = __xrtErrorTlsGetState();
 	if ( iState == XRT_ERROR_TLS_FAILED ) return NULL;
