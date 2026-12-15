@@ -27,6 +27,12 @@ int main(void)
 	size_t iSize = 99;
 	str sText;
 
+	testRequire(xrtUtf8Range((xstrview){ NULL, 0 }, 1, -1, &Range) &&
+		!Range.Data && !Range.Size, "empty range must preserve NULL data");
+	testRequire(xrtUtf8Range(XRT_STR_LITERAL("ab\0cd"), -3, 2, &Range) &&
+		Range.Size == 2 && !memcmp(Range.Data, "\0c", 2), "binary ASCII range");
+	testRequire(xrtUtf8Range(XRT_STR_LITERAL("你😀好"), 1, 0, &Range) &&
+		!Range.Size && !memcmp(Range.Data, "😀", sizeof("😀") - 1u), "empty interior range");
 	testRequire(xrtUtf8Range(XRT_STR_LITERAL("A你😀B"), -2, 1, &Range) &&
 		(Range.Size == sizeof("😀") - 1u) &&
 		(memcmp(Range.Data, "😀", Range.Size) == 0),

@@ -87,43 +87,6 @@ static size_t __xrtUtf8NormalizeIndex(size_t iCount, int64 iIndex)
 
 
 
-/* 在已经验证的文本中查找两个标量边界对应的字节位置。 */
-static void __xrtUtf8RangeOffsets(xstrview Text, size_t iStart,
-	size_t iEnd, size_t* pStartByte, size_t* pEndByte)
-{
-	size_t iPosition = 0;
-	size_t iIndex = 0;
-	size_t iStartByte = Text.Size;
-	size_t iEndByte = Text.Size;
-
-	while ( iPosition < Text.Size ) {
-		xrt_utf_decode Decode;
-
-		if ( iIndex == iStart ) {
-			iStartByte = iPosition;
-		}
-		if ( iIndex == iEnd ) {
-			iEndByte = iPosition;
-			break;
-		}
-		Decode = __xrtUtf8Decode(
-			(const unsigned char*)Text.Data + iPosition,
-			Text.Size - iPosition);
-		iPosition += Decode.Read;
-		iIndex++;
-	}
-	if ( iIndex == iStart ) {
-		iStartByte = iPosition;
-	}
-	if ( iIndex == iEnd ) {
-		iEndByte = iPosition;
-	}
-	*pStartByte = iStartByte;
-	*pEndByte = iEndByte;
-}
-
-
-
 /* 解析带负索引的标量范围，调用方负责验证输出指针。 */
 static bool __xrtUtf8RangeResolve(xstrview Text, int64 iStart,
 	int64 iCount, cstr sOperation, xstrview* pRange)
@@ -146,8 +109,16 @@ static bool __xrtUtf8RangeResolve(xstrview Text, int64 iStart,
 	} else {
 		iEndIndex = iStartIndex + (size_t)iCount;
 	}
-	__xrtUtf8RangeOffsets(Text, iStartIndex, iEndIndex,
-		&iStartByte, &iEndByte);
+	/* 已验证的 ASCII 视图可直接用标量索引。其余只走到所需边界。 */
+	if ( iTextCount == Text.Size ) {
+		iStartByte = iStartIndex;
+		iEndByte = iEndIndex;
+	} else {
+		iStartByte = xrtUtf8Offset(Text, iStartIndex);
+		xstrview Tail = { Text.Data + iStartByte, Text.Size - iStartByte };
+		iEndByte = iEndIndex == iTextCount ? Text.Size :
+			iStartByte + xrtUtf8Offset(Tail, iEndIndex - iStartIndex);
+	}
 	pRange->Data = Text.Data != NULL ? Text.Data + iStartByte : NULL;
 	pRange->Size = iEndByte - iStartByte;
 	return true;
