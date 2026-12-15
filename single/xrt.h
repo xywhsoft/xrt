@@ -133325,19 +133325,6 @@ static xfilechange* __xrtAsyncFileChangeCreate(
 
 
 
-/* 创建不带写入偏移语义的文件大小查询结果。 */
-static xfilesize* __xrtAsyncFileSizeCreate(uint64 iSize)
-{
-	xfilesize* pSize = (xfilesize*)xrtMalloc(sizeof(xfilesize));
-
-	if ( pSize != NULL ) {
-		pSize->Size = iSize;
-	}
-	return pSize;
-}
-
-
-
 /* 使用原生 positioned I/O 执行读取，不修改共享文件游标。 */
 static xtaskoutcome __xrtAsyncFileReadTask(
 	xcancel* pCancel,
@@ -133457,8 +133444,7 @@ static xtaskoutcome __xrtAsyncFileSizeTask(
 	xtaskvalue* pResult
 )
 {
-	xfilesize* pSize = __xrtAsyncFileSizeCreate(0);
-	uint64 iSize = 0;
+	xfilesize* pSize = (xfilesize*)xrtMalloc(sizeof(*pSize));
 
 	if ( pSize == NULL ) {
 		return XTASK_FAILED;
@@ -133467,7 +133453,7 @@ static xtaskoutcome __xrtAsyncFileSizeTask(
 		xrtFree(pSize);
 		return XTASK_CANCELLED;
 	}
-	if ( !xrtFileSize(pTask->File->File, &iSize) ) {
+	if ( !xrtFileSize(pTask->File->File, &pSize->Size) ) {
 		xrtFree(pSize);
 		__xrtFileAsyncError(
 			XFILE_ASYNC_ERROR_SIZE,
@@ -133476,7 +133462,6 @@ static xtaskoutcome __xrtAsyncFileSizeTask(
 		);
 		return XTASK_FAILED;
 	}
-	pSize->Size = iSize;
 	pResult->Value = pSize;
 	pResult->Destroy = __xrtFileAsyncValueFree;
 	return XTASK_SUCCESS;
