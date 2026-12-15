@@ -947,16 +947,17 @@ static xvalue* __xrtValueContainerCreate(xvaluetype Type)
 static bool __xrtValueArrayBackingCopy(
 	xvaluearraybacking* pTarget,
 	const xvaluearraybacking* pSource,
-	bool bEmpty
+	bool bEmpty,
+	size_t iReserve
 )
 {
 	size_t iCount = pSource->Items.Count;
 	ptr const* pFrom;
 	ptr* pTo;
 
-	if ( iCount == 0 ) return true;
-	if ( !xrtPtrArrayReserve(&pTarget->Items, iCount) ) return false;
-	if ( bEmpty ) return true;
+	if ( iReserve < iCount ) iReserve = iCount;
+	if ( iReserve && !xrtPtrArrayReserve(&pTarget->Items, iReserve) ) return false;
+	if ( bEmpty || iCount == 0 ) return true;
 	pFrom = xrtPtrArrayConstData(&pSource->Items);
 	pTo = xrtPtrArrayData(&pTarget->Items);
 	if ( pFrom == NULL || pTo == NULL ) return false;
@@ -990,13 +991,14 @@ static bool __xrtValueIntMapCopyItem(ptr pTarget, const void* pSource, ptr pData
 static bool __xrtValueSetBackingCopy(
 	xvaluesetbacking* pTarget,
 	xvaluesetbacking* pSource,
-	bool bEmpty
+	bool bEmpty,
+	size_t iReserve
 )
 {
 	xsetiter tIterator;
 	const void* pItem;
 
-	if ( !xrtSetReserve(&pTarget->Items, xrtSetCount(&pSource->Items)) ) return false;
+	if ( !xrtSetReserve(&pTarget->Items, iReserve ? iReserve : xrtSetCount(&pSource->Items)) ) return false;
 	if ( bEmpty ) return true;
 	if ( !xrtSetIterBegin(&pSource->Items, &tIterator) ) {
 		return false;
@@ -1017,7 +1019,8 @@ static bool __xrtValueSetBackingCopy(
 static bool __xrtValueObjectBackingCopy(
 	xvalueobjectbacking* pTarget,
 	xvalueobjectbacking* pSource,
-	bool bEmpty
+	bool bEmpty,
+	size_t iReserve
 )
 {
 	xmapiter tIterator;
@@ -1029,7 +1032,7 @@ static bool __xrtValueObjectBackingCopy(
 			&pTarget->Items,
 			__xrtMapDropsReverse(&pSource->Items)
 		 ) ||
-		 !xrtMapReserve(&pTarget->Items, xrtMapCount(&pSource->Items)) ) return false;
+		 !xrtMapReserve(&pTarget->Items, iReserve ? iReserve : xrtMapCount(&pSource->Items)) ) return false;
 	if ( bEmpty ) return true;
 	if ( !xrtMapIterBegin(&pSource->Items, &tIterator) ) {
 		return false;
@@ -1054,7 +1057,7 @@ static bool __xrtValueObjectBackingCopy(
 
 
 /* 共享清空只继承容量策略和对象元数据，不取得即将丢弃的元素引用。 */
-static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource, bool bEmpty)
+static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource, bool bEmpty, size_t iReserve)
 {
 	xvaluetype Type = (xvaluetype)pSource->Type;
 	xvaluebacking* pTarget = __xrtValueBackingCreate(Type);
@@ -1066,7 +1069,7 @@ static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource, bool bEmpty)
 	if ( Type == XVALUE_ARRAY ) {
 		bCopied = __xrtValueArrayBackingCopy(
 			(xvaluearraybacking*)pTarget,
-			(const xvaluearraybacking*)pSource, bEmpty
+			(const xvaluearraybacking*)pSource, bEmpty, iReserve
 		);
 	} else if ( Type == XVALUE_INT_MAP ) {
 		xintmap* pItems = &((xvalueintmapbacking*)pTarget)->Items;
@@ -1075,12 +1078,12 @@ static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource, bool bEmpty)
 	} else if ( Type == XVALUE_SET ) {
 		bCopied = __xrtValueSetBackingCopy(
 			(xvaluesetbacking*)pTarget,
-			(xvaluesetbacking*)pSource, bEmpty
+			(xvaluesetbacking*)pSource, bEmpty, iReserve
 		);
 	} else {
 		bCopied = __xrtValueObjectBackingCopy(
 			(xvalueobjectbacking*)pTarget,
-			(xvalueobjectbacking*)pSource, bEmpty
+			(xvalueobjectbacking*)pSource, bEmpty, iReserve
 		);
 	}
 	if ( !bCopied ) {
@@ -1101,7 +1104,7 @@ static bool __xrtValueBackingUnique(const xvaluebacking* pBacking)
 
 
 /* 只对确认共享的存储执行分离，完整准备成功后再交换。 */
-static bool __xrtValueDetach(xvalue* pValue, xvaluebacking* pOld, bool bEmpty)
+static bool __xrtValueDetach(xvalue* pValue, xvaluebacking* pOld, bool bEmpty, size_t iReserve)
 {
 	xvaluebacking* pCopy;
 
@@ -1113,7 +1116,7 @@ static bool __xrtValueDetach(xvalue* pValue, xvaluebacking* pOld, bool bEmpty)
 		return false;
 	}
 	pValue->Flags |= XRT_VALUE_FLAG_BUSY;
-	pCopy = __xrtValueBackingCopy(pOld, bEmpty);
+	pCopy = __xrtValueBackingCopy(pOld, bEmpty, iReserve);
 	pValue->Flags &= ~XRT_VALUE_FLAG_BUSY;
 	if ( pCopy == NULL ) {
 		return false;
@@ -1125,27 +1128,29 @@ static bool __xrtValueDetach(xvalue* pValue, xvaluebacking* pOld, bool bEmpty)
 
 
 
-/* 容器写入前按需分离共享 backing。 */
-static bool __xrtValueEnsureUnique(xvalue* pValue)
+/* 所有通用容器入口在读 backing 之前统一验证外壳和类型。 */
+static xvaluebacking* __xrtValueContainerBacking(const xvalue* pValue)
 {
-	xvaluebacking* pOld;
-
 	if ( pValue == NULL ) {
 		__xrtErrorSetInvalidArgument();
-		return false;
+		return NULL;
 	}
 	if ( !__xrtValueContainerType((xvaluetype)pValue->Type) ) {
 		__xrtErrorSetType();
-		return false;
+		return NULL;
 	}
-	pOld = __xrtValueBacking(pValue, (xvaluetype)pValue->Type);
-	if ( pOld == NULL ) {
-		return false;
-	}
-	if ( __xrtValueBackingUnique(pOld) ) {
-		return true;
-	}
-	return __xrtValueDetach(pValue, pOld, false);
+	return __xrtValueBacking(pValue, (xvaluetype)pValue->Type);
+}
+
+
+
+/* 容器写入前按需分离共享 backing。 */
+static bool __xrtValueEnsureUnique(xvalue* pValue)
+{
+	xvaluebacking* pOld = __xrtValueContainerBacking(pValue);
+
+	return pOld != NULL &&
+		(__xrtValueBackingUnique(pOld) || __xrtValueDetach(pValue, pOld, false, 0));
 }
 
 
@@ -2077,18 +2082,18 @@ bool __xrtValueObjectLifetimeCopy(xvalue* pTarget, const xvalue* pSource)
 /* 返回任一基础容器的元素数。 */
 XRT_API size_t xrtValueCount(const xvalue* pValue)
 {
-	if ( pValue == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return 0;
-	}
-	if ( !__xrtValueContainerType((xvaluetype)pValue->Type) ) {
-		__xrtErrorSetType();
-		return 0;
-	}
-	if ( __xrtValueBacking(pValue, (xvaluetype)pValue->Type) == NULL ) {
-		return 0;
-	}
-	return __xrtValueContainerCount(pValue);
+	return __xrtValueContainerBacking(pValue) != NULL ? __xrtValueContainerCount(pValue) : 0;
+}
+
+
+
+static size_t __xrtValueBackingCapacity(xvaluebacking* pBacking)
+{
+	if ( pBacking->Type == XVALUE_ARRAY ) return ((xvaluearraybacking*)pBacking)->Items.Capacity;
+	if ( pBacking->Type == XVALUE_SET ) return xrtSetCapacity(&((xvaluesetbacking*)pBacking)->Items);
+	if ( pBacking->Type == XVALUE_OBJECT ) return xrtMapCapacity(&((xvalueobjectbacking*)pBacking)->Items);
+	__xrtErrorSetUnsupported();
+	return 0;
 }
 
 
@@ -2096,92 +2101,34 @@ XRT_API size_t xrtValueCount(const xvalue* pValue)
 /* 返回可预留基础容器的当前容量。 */
 XRT_API size_t xrtValueCapacity(const xvalue* pValue)
 {
-	xvaluetype Type;
-	xvaluebacking* pBacking;
+	xvaluebacking* pBacking = __xrtValueContainerBacking(pValue);
 
-	if ( pValue == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return 0;
-	}
-	Type = (xvaluetype)pValue->Type;
-	if ( !__xrtValueContainerType(Type) ) {
-		__xrtErrorSetType();
-		return 0;
-	}
-	pBacking = __xrtValueBacking(pValue, Type);
-	if ( pBacking == NULL ) {
-		return 0;
-	}
-	if ( Type == XVALUE_ARRAY ) {
-		return ((xvaluearraybacking*)pBacking)->Items.Capacity;
-	}
-	if ( Type == XVALUE_SET ) {
-		return xrtSetCapacity(&((xvaluesetbacking*)pBacking)->Items);
-	}
-	if ( Type == XVALUE_OBJECT ) {
-		return xrtMapCapacity(&((xvalueobjectbacking*)pBacking)->Items);
-	}
-	__xrtErrorSetUnsupported();
-	return 0;
+	return pBacking != NULL ? __xrtValueBackingCapacity(pBacking) : 0;
 }
 
 
 
-/* 保证容器至少可容纳指定数量的元素。 */
+/* 增长时在新存储上一次预留最终容量，失败不提前分离。 */
 static bool __xrtOwnershipBody_ValueReserve(xvalue* pValue, size_t iCapacity)
 {
-	xvaluetype Type;
-	xvaluebacking* pBacking;
+	xvaluebacking* pBacking = __xrtValueContainerBacking(pValue);
 
-	if ( pValue == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	Type = (xvaluetype)pValue->Type;
-	if ( !__xrtValueContainerType(Type) ) {
-		__xrtErrorSetType();
-		return false;
-	}
-	pBacking = __xrtValueBacking(pValue, Type);
-	if ( pBacking == NULL ) {
-		return false;
-	}
-	if ( Type == XVALUE_INT_MAP ) {
+	if ( pBacking == NULL ) return false;
+	if ( pBacking->Type == XVALUE_INT_MAP ) {
 		__xrtErrorSetUnsupported();
 		return false;
 	}
-	if ( (Type == XVALUE_ARRAY) &&
-		 (iCapacity <= ((xvaluearraybacking*)pBacking)->Items.Capacity) ) {
-		return true;
+	if ( iCapacity <= __xrtValueBackingCapacity(pBacking) ) return true;
+	if ( !__xrtValueBackingUnique(pBacking) ) {
+		return __xrtValueDetach(pValue, pBacking, false, iCapacity);
 	}
-	if ( (Type == XVALUE_SET) &&
-		 (iCapacity <= xrtSetCapacity(&((xvaluesetbacking*)pBacking)->Items)) ) {
-		return true;
-	}
-	if ( (Type == XVALUE_OBJECT) &&
-		 (iCapacity <= xrtMapCapacity(&((xvalueobjectbacking*)pBacking)->Items)) ) {
-		return true;
-	}
-	if ( !__xrtValueEnsureUnique(pValue) ) {
-		return false;
-	}
-	pBacking = pValue->Data.Backing;
 	if ( pBacking->Type == XVALUE_ARRAY ) {
-		return xrtPtrArrayReserve(
-			&((xvaluearraybacking*)pBacking)->Items,
-			iCapacity
-		);
+		return xrtPtrArrayReserve(&((xvaluearraybacking*)pBacking)->Items, iCapacity);
 	}
 	if ( pBacking->Type == XVALUE_SET ) {
-		return xrtSetReserve(
-			&((xvaluesetbacking*)pBacking)->Items,
-			iCapacity
-		);
+		return xrtSetReserve(&((xvaluesetbacking*)pBacking)->Items, iCapacity);
 	}
-	return xrtMapReserve(
-		&((xvalueobjectbacking*)pBacking)->Items,
-		iCapacity
-	);
+	return xrtMapReserve(&((xvalueobjectbacking*)pBacking)->Items, iCapacity);
 }
 
 XRT_API bool xrtValueReserve(xvalue* pValue, size_t iCapacity)
@@ -2250,25 +2197,14 @@ XRT_API size_t xrtValueIntMapTrim(xvalue* pMap, size_t iRetainEmpty)
 /* 清空容器并释放其中持有的全部值引用。 */
 static bool __xrtOwnershipBody_ValueClear(xvalue* pValue)
 {
-	xvaluebacking* pBacking;
+	xvaluebacking* pBacking = __xrtValueContainerBacking(pValue);
 
-	if ( pValue == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( !__xrtValueContainerType((xvaluetype)pValue->Type) ) {
-		__xrtErrorSetType();
-		return false;
-	}
-	pBacking = __xrtValueBacking(pValue, (xvaluetype)pValue->Type);
-	if ( pBacking == NULL ) {
-		return false;
-	}
+	if ( pBacking == NULL ) return false;
 	if ( __xrtValueContainerCount(pValue) == 0 ) {
 		return true;
 	}
 	if ( !__xrtValueBackingUnique(pBacking) ) {
-		return __xrtValueDetach(pValue, pBacking, true);
+		return __xrtValueDetach(pValue, pBacking, true, 0);
 	}
 	pValue->Flags |= XRT_VALUE_FLAG_BUSY;
 	if ( pBacking->Type == XVALUE_ARRAY ) {
@@ -3735,7 +3671,7 @@ static xvalueobjectfieldsv1* __xrtValueFieldsPrepare(xvalue* pObject)
 	if (pFields->Observation != NULL) pFields->Prepared = __xrtValueCreate(XVALUE_OBJECT);
 	if (pFields->Prepared != NULL) {
 		pObject->Flags |= XRT_VALUE_FLAG_BUSY;
-		pFields->Prepared->Data.Backing = __xrtValueBackingCopy(pFields->Observation->Data.Backing, false);
+		pFields->Prepared->Data.Backing = __xrtValueBackingCopy(pFields->Observation->Data.Backing, false, 0);
 		pObject->Flags &= (uint16)(UINT16_MAX ^ XRT_VALUE_FLAG_BUSY);
 		if (pFields->Prepared->Data.Backing != NULL) {
 			pFields->Prepared->TypeId = pObject->TypeId;

@@ -507,6 +507,27 @@ static void testValueContainerOomSet(
 
 
 
+/* 共享预留必须在新容量完整就绪之后才能替换原存储。 */
+static void testValueSharedReserve(testvaluecontaineroom* pState, xvalue* pSource)
+{
+	xvalue* pCopy = xrtValueClone(pSource);
+	size_t iOld = xrtValueCapacity(pSource);
+
+	testRequire(pCopy && iOld < 32768, "reserve clone");
+	pState->Calls = 0;
+	pState->FailAt = 1;
+	xrtClearError();
+	testRequire(!xrtValueReserve(pCopy, 32768) && xrtErrorKind(xrtGetError()) == XERR_MEMORY &&
+		xrtValueCapacity(pCopy) == iOld && xrtValueCount(pCopy) == 512, "reserve OOM rollback");
+	pState->FailAt = 0;
+	xrtClearError();
+	testRequire(xrtValueReserve(pCopy, 32768) && xrtValueCapacity(pCopy) >= 32768 &&
+		xrtValueCapacity(pSource) == iOld && xrtValueCount(pCopy) == 512, "reserve retry");
+	xrtValueRelease(pCopy);
+}
+
+
+
 /* 分离失败保留两个外壳，重试仅清空目标。IntMap 的空树无须分配节点。 */
 static void testValueSharedClear(testvaluecontaineroom* pState, xvalue* pSource, bool bTree)
 {
@@ -700,6 +721,9 @@ int main(void)
 	testValueContainerOomIntMap(&tState, pIntMap);
 	testValueContainerOomObject(&tState, pObject);
 	testValueContainerOomSet(&tState, pSet);
+	testValueSharedReserve(&tState, pArray);
+	testValueSharedReserve(&tState, pObject);
+	testValueSharedReserve(&tState, pSet);
 	testValueSharedClear(&tState, pArray, false);
 	testValueSharedClear(&tState, pObject, false);
 	testValueSharedClear(&tState, pSet, false);
