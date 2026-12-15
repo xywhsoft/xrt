@@ -99,6 +99,7 @@ static void finalizer_identity(void)
 		testRequire(xrtValueObjectFinalizerPrepareOwned(object, finalize, &s, borrowed_trace, finalizer_release), "prepare separate finalizer duty");
 		alias = xrtValueClone(object); testRequire(alias != NULL, "sharing unique finalizer is allowed");
 		testRequire(!xrtValueReserve(object, 16), "copyable lifetime does not duplicate finalizer duty"); xrtClearError();
+		testRequire(!xrtValueTrim(object), "trim cannot split a finalizer duty"); xrtClearError();
 		testRequire(!xrtValueClear(object) && xrtValueCount(object) == 1 && xrtValueCount(alias) == 1,
 			"clear cannot split a finalizer duty"); xrtClearError();
 		if (commit) testRequire(xrtValueObjectConstructionCommit(object), "common commit arms real finalizer");

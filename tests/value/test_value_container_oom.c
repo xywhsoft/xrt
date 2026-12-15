@@ -507,6 +507,25 @@ static void testValueContainerOomSet(
 
 
 
+/* 紧凑的共享容器再次 Trim 不应为分离触发分配。 */
+static void testValueNoOpTrim(testvaluecontaineroom* pState, xvalue* pSource)
+{
+	xvalue* pCopy;
+
+	testRequire(xrtValueTrim(pSource), "compact source");
+	pCopy = xrtValueClone(pSource);
+	testRequire(pCopy != NULL, "compact clone");
+	pState->Calls = 0;
+	pState->FailAt = 1;
+	xrtClearError();
+	testRequire(xrtValueTrim(pCopy) && pState->Calls == 0 &&
+		xrtValueCount(pSource) == 512 && xrtValueCount(pCopy) == 512, "redundant trim allocated");
+	pState->FailAt = 0;
+	xrtValueRelease(pCopy);
+}
+
+
+
 /* 共享预留必须在新容量完整就绪之后才能替换原存储。 */
 static void testValueSharedReserve(testvaluecontaineroom* pState, xvalue* pSource)
 {
@@ -729,6 +748,10 @@ int main(void)
 	testValueSharedClear(&tState, pSet, false);
 	testValueSharedClear(&tState, pIntMap, true);
 	testValueContainerOomFinalWrite(&tState, pArray, pObject);
+	testValueNoOpTrim(&tState, pArray);
+	testValueNoOpTrim(&tState, pSet);
+	testValueNoOpTrim(&tState, pObject);
+	testValueNoOpTrim(&tState, pIntMap);
 	testValueContainerOomGraph(&tState);
 
 	tState.FailAt = 0;

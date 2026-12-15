@@ -2138,15 +2138,44 @@ XRT_API bool xrtValueReserve(xvalue* pValue, size_t iCapacity)
 
 
 
+/* 哈希桶数按二次幂增长。除最小桶组外，减半后容量也恰好减半。 */
+static bool __xrtValueTrimNeeded(xvaluebacking* pBacking)
+{
+	if ( pBacking->Type == XVALUE_ARRAY ) {
+		xptrarray* pArray = &((xvaluearraybacking*)pBacking)->Items;
+		return pArray->Count != pArray->Capacity;
+	}
+	if ( pBacking->Type == XVALUE_INT_MAP ) {
+		return ((xvalueintmapbacking*)pBacking)->Items.Tree.Pool.EmptyPages != 0;
+	}
+	if ( pBacking->Type == XVALUE_SET ) {
+		xset* pSet = &((xvaluesetbacking*)pBacking)->Items;
+		return pSet->Count == 0 ? pSet->BucketCount != 0 :
+			pSet->BucketCount > XRT_SET_BUCKETS_MIN && pSet->Count <= pSet->Threshold / 2;
+	}
+	{
+		xvalueobjectbacking* pObject = (xvalueobjectbacking*)pBacking;
+		xmap* pMap = &pObject->Items;
+		/* 仍由分离入口拒绝共享终结器，保持原来的错误契约。 */
+		if ( pObject->FinalizerBound ) return true;
+		return pMap->Count == 0 ? pMap->BucketCount != 0 :
+			pMap->BucketCount > XRT_MAP_BUCKETS_MIN && pMap->Count <= pMap->Threshold / 2;
+	}
+}
+
+
+
 /* 释放容器多余容量，保留现有元素。 */
 static bool __xrtOwnershipBody_ValueTrim(xvalue* pValue)
 {
-	xvaluebacking* pBacking;
+	xvaluebacking* pBacking = __xrtValueContainerBacking(pValue);
 
-	if ( !__xrtValueEnsureUnique(pValue) ) {
-		return false;
+	if ( pBacking == NULL ) return false;
+	if ( !__xrtValueBackingUnique(pBacking) ) {
+		if ( !__xrtValueTrimNeeded(pBacking) ) return true;
+		if ( !__xrtValueDetach(pValue, pBacking, false, 0) ) return false;
+		pBacking = pValue->Data.Backing;
 	}
-	pBacking = pValue->Data.Backing;
 	if ( pBacking->Type == XVALUE_ARRAY ) {
 		return xrtPtrArrayTrim(&((xvaluearraybacking*)pBacking)->Items);
 	}
@@ -2170,20 +2199,13 @@ XRT_API bool xrtValueTrim(xvalue* pValue)
 /* 释放动态 IntMap 的空闲节点池页。 */
 static size_t __xrtOwnershipBody_ValueIntMapTrim(xvalue* pMap, size_t iRetainEmpty)
 {
-	xvalueintmapbacking* pBacking;
+	xvalueintmapbacking* pBacking = (xvalueintmapbacking*)__xrtValueBacking(pMap, XVALUE_INT_MAP);
 
-	if ( pMap == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return 0;
+	if ( pBacking == NULL || pBacking->Items.Tree.Pool.EmptyPages <= iRetainEmpty ) return 0;
+	if ( !__xrtValueBackingUnique(&pBacking->Base) ) {
+		if ( !__xrtValueDetach(pMap, &pBacking->Base, false, 0) ) return 0;
+		pBacking = (xvalueintmapbacking*)pMap->Data.Backing;
 	}
-	if ( pMap->Type != XVALUE_INT_MAP ) {
-		__xrtErrorSetType();
-		return 0;
-	}
-	if ( !__xrtValueEnsureUnique(pMap) ) {
-		return 0;
-	}
-	pBacking = (xvalueintmapbacking*)pMap->Data.Backing;
 	return xrtIntMapTrim(&pBacking->Items, iRetainEmpty);
 }
 
