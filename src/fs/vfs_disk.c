@@ -479,8 +479,7 @@ XRT_API xvfsdisk xrtVfsDiskCreate(cstr sPhysicalRoot, uint32 iAccess)
 		xerror* pBefore = xrtTakeError();
 
 		(void)xrtRootClose(Root);
-		xrtClearError();
-		if ( pBefore != NULL ) __xrtErrorSetOwned(pBefore);
+		__xrtErrorRestoreOwned(pBefore);
 		return NULL;
 	}
 	Disk->RefCount = 1;
@@ -505,8 +504,7 @@ XRT_API void xrtVfsDiskDestroy(xvfsdisk Disk)
 	if ( (Disk == NULL) || (xrtRefRelease(&Disk->RefCount) != 0) ) return;
 	pBefore = xrtTakeError();
 	(void)xrtRootClose(Disk->Root);
-	xrtClearError();
-	if ( pBefore != NULL ) __xrtErrorSetOwned(pBefore);
+	__xrtErrorRestoreOwned(pBefore);
 	xrtFree(Disk);
 }
 

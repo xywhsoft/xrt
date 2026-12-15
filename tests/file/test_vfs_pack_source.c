@@ -157,6 +157,14 @@ static xfile testVfsPackSourceFile(test_vfs_pack_source* pSource)
 
 
 
+static void countNotices(const xerror* Error, ptr Data)
+{
+	(void)Error;
+	++*(unsigned*)Data;
+}
+
+
+
 static void testVfsPackSourceCase(const uint8* pArchive,
 	size_t iArchiveSize, test_vfs_pack_source_mode Mode)
 {
@@ -174,7 +182,14 @@ static void testVfsPackSourceCase(const uint8* pArchive,
 		testRequire((Pack != NULL) &&
 			(xrtVfsPackFormat(Pack) == XVFS_PACK_XRT_V1),
 			"pack parser did not tolerate legal short reads");
+		unsigned Notices = 0;
+		xrtSetErrorKind(XERR_AGAIN);
+		const xerror* Prior = xrtGetError();
+		xrtSetErrorHandler(countNotices, &Notices);
 		xrtVfsPackDestroy(Pack);
+		xrtSetErrorHandler(NULL, NULL);
+		testRequire(Notices == 0 && xrtGetError() == Prior, "pack cleanup replayed error");
+		xrtClearError();
 	} else {
 		testRequire(Pack == NULL,
 			"pack parser accepted an injected source failure");

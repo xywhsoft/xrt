@@ -10,6 +10,14 @@
 
 
 
+static void countNotices(const xerror* Error, ptr Data)
+{
+	(void)Error;
+	++*(unsigned*)Data;
+}
+
+
+
 /* 穷举 context、路径解析、原生打开和目录物化的分配失败。 */
 int main(void)
 {
@@ -55,7 +63,11 @@ int main(void)
 		xrtMemDebugSnapshot(&Before);
 		testRequire(xrtMemDebugFailAfter(iFail),
 			"disk provider OOM injection setup failed");
+		unsigned Notices = 0;
+		xrtSetErrorHandler(countNotices, &Notices);
 		Disk = xrtVfsDiskCreate(sDirectory, XVFS_DISK_READ);
+		xrtSetErrorHandler(NULL, NULL);
+		testRequire(Notices == (Disk == NULL ? 1u : 0u), "duplicate disk creation error");
 		if ( Disk == NULL ) goto cleanup;
 		Vfs = xrtVfsCreate();
 		if ( Vfs == NULL ) goto cleanup;
@@ -84,7 +96,13 @@ cleanup:
 			xrtVfsMountDestroy(Mount);
 		}
 		xrtVfsDestroy(Vfs);
+		if ( bCompleted ) xrtSetErrorKind(XERR_AGAIN);
+		const xerror* Prior = xrtGetError();
+		Notices = 0;
+		xrtSetErrorHandler(countNotices, &Notices);
 		xrtVfsDiskDestroy(Disk);
+		xrtSetErrorHandler(NULL, NULL);
+		testRequire(Notices == 0 && xrtGetError() == Prior, "disk cleanup replayed error");
 		xrtClearError();
 		xrtMemDebugSnapshot(&After);
 		testRequire((After.LiveCount == Before.LiveCount) &&

@@ -736,8 +736,7 @@ static void __xrtVfsPackReleaseMembers(struct xvfs_pack_impl* pPack,
 		xerror* pBefore = xrtTakeError();
 
 		(void)xrtClose(pPack->Source);
-		xrtClearError();
-		if ( pBefore != NULL ) __xrtErrorSetOwned(pBefore);
+		__xrtErrorRestoreOwned(pBefore);
 	}
 }
 
