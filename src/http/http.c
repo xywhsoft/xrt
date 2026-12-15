@@ -4,20 +4,6 @@
 
 #if defined(XRT_FEATURE_HTTP)
 
-/* 返回 uint64 十进制线路文本长度。 */
-size_t __xrtHttpUInt64Size(uint64 iValue)
-{
-	size_t iSize = 1;
-
-	while ( iValue >= UINT64_C(10) ) {
-		iValue /= UINT64_C(10);
-		iSize++;
-	}
-	return iSize;
-}
-
-
-
 /* 返回正式状态码对应的静态原因短语，未知状态保持可扩展。 */
 XRT_API xstrview xrtHttpStatusText(uint16 iStatus)
 {

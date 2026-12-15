@@ -56,7 +56,6 @@ native backend 声明全部普通能力。启用 `XRT_FEATURE_NET_FILE` 时还�
 原生对象及 inline backend state 由 `__xrtFileAlloc()` 在操作系统创建/截断前一次
 预分配；`__xrtFileInitNativePair()` 不分配内存。普通路径、root-relative 和 disk
 provider 使用同一规则，不得在成功创建/截断后因包装分配失败而报告 OOM。
-已有句柄的接管仍可使用 `__xrtFileTakeNativePair()`；失败消费并关闭该句柄。
 2026-09-30 主线整合的 `vfs_write_open_oom_tests` 穷举三条打开路径的分配失败，
 检查原始含 NUL 字节未被截断以及 live allocation 账本平衡。
 

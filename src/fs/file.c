@@ -650,27 +650,6 @@ void __xrtFileInitNativePair(xfile File,
 	#endif
 }
 
-/* Adopt existing handles; newly creating/truncating opens use Alloc before OS IO. */
-xfile __xrtFileTakeNativePair(intptr_t iHandle,
-	intptr_t iControl, uint32 iFlags)
-{
-	xfile File = __xrtFileAlloc();
-	if (File == NULL) {
-		#if defined(_WIN32) || defined(_WIN64)
-			(void)CloseHandle((HANDLE)iHandle);
-			if ((HANDLE)iControl != INVALID_HANDLE_VALUE)
-				(void)CloseHandle((HANDLE)iControl);
-		#else
-			(void)close((int)iHandle);
-		#endif
-		return NULL;
-	}
-	__xrtFileInitNativePair(File, iHandle, iControl, iFlags);
-	return File;
-}
-
-
-
 /* 返回控制操作使用的原生句柄。 */
 intptr_t __xrtFileControlNative(xfile File)
 {

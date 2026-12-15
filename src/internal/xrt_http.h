@@ -97,11 +97,6 @@ unsigned char __xrtHttpAsciiLower(unsigned char iByte);
 
 
 
-/* 返回 uint64 十进制线路文本的精确字节数。 */
-size_t __xrtHttpUInt64Size(uint64 iValue);
-
-
-
 /* 判断一个字节是否属于 RFC tchar 集合。 */
 bool __xrtHttpTokenByte(unsigned char iByte);
 

@@ -53445,11 +53445,6 @@ unsigned char __xrtHttpAsciiLower(unsigned char iByte);
 
 
 
-/* 返回 uint64 十进制线路文本的精确字节数。 */
-size_t __xrtHttpUInt64Size(uint64 iValue);
-
-
-
 /* 判断一个字节是否属于 RFC tchar 集合。 */
 bool __xrtHttpTokenByte(unsigned char iByte);
 
@@ -131007,27 +131002,6 @@ void __xrtFileInitNativePair(xfile File,
 	#endif
 }
 
-/* Adopt existing handles; newly creating/truncating opens use Alloc before OS IO. */
-xfile __xrtFileTakeNativePair(intptr_t iHandle,
-	intptr_t iControl, uint32 iFlags)
-{
-	xfile File = __xrtFileAlloc();
-	if (File == NULL) {
-		#if defined(_WIN32) || defined(_WIN64)
-			(void)CloseHandle((HANDLE)iHandle);
-			if ((HANDLE)iControl != INVALID_HANDLE_VALUE)
-				(void)CloseHandle((HANDLE)iControl);
-		#else
-			(void)close((int)iHandle);
-		#endif
-		return NULL;
-	}
-	__xrtFileInitNativePair(File, iHandle, iControl, iFlags);
-	return File;
-}
-
-
-
 /* 返回控制操作使用的原生句柄。 */
 intptr_t __xrtFileControlNative(xfile File)
 {
@@ -154072,20 +154046,6 @@ XRT_API bool xrtWsMessageFrameEnd(
 
 
 #if defined(XRT_FEATURE_HTTP)
-
-/* 返回 uint64 十进制线路文本长度。 */
-size_t __xrtHttpUInt64Size(uint64 iValue)
-{
-	size_t iSize = 1;
-
-	while ( iValue >= UINT64_C(10) ) {
-		iValue /= UINT64_C(10);
-		iSize++;
-	}
-	return iSize;
-}
-
-
 
 /* 返回正式状态码对应的静态原因短语，未知状态保持可扩展。 */
 XRT_API xstrview xrtHttpStatusText(uint16 iStatus)
