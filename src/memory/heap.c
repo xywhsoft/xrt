@@ -716,19 +716,23 @@ XRT_API size_t xrtHeapTrim(void)
 	__xrtSpinLock(&__xrtHeap.SpanLock);
 	for ( uint16 i = 0; i < XRT_HEAP_CLASS_COUNT; ++i ) {
 		xrt_heap_class* c = &__xrtHeap.Classes[i];
+		bool complete = false;
 		__xrtSpinLock(&c->Lock);
 		for ( xrt_heap_free* node = c->Free; node; node = node->Next ) {
 			xrt_heap_span* span = (xrt_heap_span*)__xrtHeapHeader(node)->Allocation;
-			++span->CentralCount;
+			if ( ++span->CentralCount == span->BlockCount ) complete = true;
 		}
-		xrt_heap_free** slot = &c->Free;
-		while ( *slot ) {
-			xrt_heap_span* span = (xrt_heap_span*)__xrtHeapHeader(*slot)->Allocation;
-			if ( span->CentralCount == span->BlockCount ) {
-				*slot = (*slot)->Next;
-				--c->FreeCount;
-			} else {
-				slot = &(*slot)->Next;
+		/* 没有整段可摘除时，省去锁内的第二遍扫描。 */
+		if ( complete ) {
+			xrt_heap_free** slot = &c->Free;
+			while ( *slot ) {
+				xrt_heap_span* span = (xrt_heap_span*)__xrtHeapHeader(*slot)->Allocation;
+				if ( span->CentralCount == span->BlockCount ) {
+					*slot = (*slot)->Next;
+					--c->FreeCount;
+				} else {
+					slot = &(*slot)->Next;
+				}
 			}
 		}
 		__xrtSpinUnlock(&c->Lock);

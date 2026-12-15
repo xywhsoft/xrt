@@ -63,6 +63,20 @@ int main(void)
 		testRequire(!xrtHeapTrim(), "debug spans must be retained");
 	#else
 		testRequire(xrtHeapTrim() && !xrtHeapTrim(), "trim must release idle spans once");
+		unsigned char* Slots[512];
+		for ( size_t i = 0; i < 512; i++ ) {
+			Slots[i] = xrtMalloc(64);
+			testRequire(Slots[i] != NULL, "partial span allocation");
+			*Slots[i] = (uint8)i;
+		}
+		for ( size_t i = 1; i < 512; i += 2 ) xrtFree(Slots[i]);
+		(void)xrtHeapTrim();
+		testRequire(!xrtHeapTrim() && !xrtHeapTrim(), "partial span counted twice");
+		for ( size_t i = 0; i < 512; i += 2 ) {
+			testRequire(*Slots[i] == (uint8)i, "partial span live data");
+			xrtFree(Slots[i]);
+		}
+		testRequire(xrtHeapTrim() && !xrtHeapTrim(), "completed spans left behind");
 	#endif
 	printf("[PASS] heap\n");
 	return 0;
