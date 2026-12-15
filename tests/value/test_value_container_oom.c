@@ -423,6 +423,25 @@ static void testValueContainerOomSet(
 	size_t iFailures = 0;
 	size_t iSuccesses = 0;
 
+	xvalue* pCopy = xrtValueClone(pSource);
+	xvalue* pAbsent = xrtValueInt(-1);
+	xvalue* pPresent = xrtValueInt(0);
+	testRequire(pCopy && pAbsent && pPresent, "shared Set removal fixture");
+	pState->Calls = 0;
+	pState->FailAt = 1;
+	xrtClearError();
+	testRequire(!xrtValueSetTake(pCopy, pAbsent) && !xrtValueSetRemove(pCopy, pAbsent) &&
+		!pState->Calls && !xrtGetError(), "shared Set miss detached");
+	testRequire(!xrtValueSetTake(pCopy, pPresent) && xrtErrorKind(xrtGetError()) == XERR_MEMORY &&
+		xrtValueSetHas(pCopy, pPresent) && xrtValueSetHas(pSource, pPresent), "Set take OOM");
+	pState->FailAt = 0;
+	xrtClearError();
+	testRequire(xrtValueSetRemove(pCopy, pPresent) && xrtValueSetHas(pSource, pPresent) &&
+		!xrtValueSetHas(pCopy, pPresent), "Set remove COW");
+	xrtValueRelease(pCopy);
+	xrtValueRelease(pPresent);
+	xrtValueRelease(pAbsent);
+
 	for ( size_t iFailAt = 1; iFailAt <= 128; iFailAt++ ) {
 		xvalue* pAttempt;
 		xvalue* pItem;

@@ -114152,6 +114152,14 @@ static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource)
 
 
 
+/* 所有权遍历的临时持有不算用户共享。 */
+static bool __xrtValueBackingUnique(const xvaluebacking* pBacking)
+{
+	return (size_t)__xrtAtomicRefLoad(&pBacking->RefCount) == pBacking->OwnershipHolds + 1u;
+}
+
+
+
 /* 容器写入前按需分离共享 backing。 */
 static bool __xrtValueEnsureUnique(xvalue* pValue)
 {
@@ -114170,7 +114178,7 @@ static bool __xrtValueEnsureUnique(xvalue* pValue)
 	if ( pOld == NULL ) {
 		return false;
 	}
-	if ( (size_t)__xrtAtomicRefLoad(&pOld->RefCount) == pOld->OwnershipHolds + 1u ) {
+	if ( __xrtValueBackingUnique(pOld) ) {
 		return true;
 	}
 	/* A finalizer denotes one reference-identity object.  Sharing its backing is
@@ -116172,33 +116180,32 @@ XRT_API bool xrtValueIntMapHas(const xvalue* pMap, int64 iKey)
 
 
 
+/* 独占时直接删除。共享时先查键，未命中无需分离。 */
+static xintmap* __xrtValueIntMapForRemoval(xvalue* pMap, int64 iKey)
+{
+	xvalueintmapbacking* pBacking = (xvalueintmapbacking*)__xrtValueBacking(pMap, XVALUE_INT_MAP);
+
+	if ( !pBacking ) return NULL;
+	if ( !__xrtValueBackingUnique(&pBacking->Base) ) {
+		if ( !xrtIntMapHas(&pBacking->Items, iKey) || !__xrtValueEnsureUnique(pMap) ) return NULL;
+		pBacking = (xvalueintmapbacking*)pMap->Data.Backing;
+	}
+	return &pBacking->Items;
+}
+
+
+
 /* 删除整数键并释放对应值。 */
 static bool __xrtOwnershipBody_ValueIntMapRemove(xvalue* pMap, int64 iKey)
 {
-	xvalueintmapbacking* pBacking = (xvalueintmapbacking*)__xrtValueBacking(
-		pMap,
-		XVALUE_INT_MAP
-	);
+	xintmap* pItems = __xrtValueIntMapForRemoval(pMap, iKey);
+	bool bResult;
 
-	if ( pBacking == NULL ) {
-		return false;
-	}
-	if ( !xrtIntMapHas(&pBacking->Items, iKey) ) {
-		return false;
-	}
-	if ( !__xrtValueEnsureUnique(pMap) ) {
-		return false;
-	}
+	if ( !pItems ) return false;
 	pMap->Flags |= XRT_VALUE_FLAG_BUSY;
-	if ( !xrtIntMapRemove(
-		&((xvalueintmapbacking*)pMap->Data.Backing)->Items,
-		iKey
-	) ) {
-		pMap->Flags &= ~XRT_VALUE_FLAG_BUSY;
-		return false;
-	}
+	bResult = xrtIntMapRemove(pItems, iKey);
 	pMap->Flags &= ~XRT_VALUE_FLAG_BUSY;
-	return true;
+	return bResult;
 }
 
 XRT_API bool xrtValueIntMapRemove(xvalue* pMap, int64 iKey)
@@ -116211,25 +116218,9 @@ XRT_API bool xrtValueIntMapRemove(xvalue* pMap, int64 iKey)
 /* 移交整数键对应值。 */
 static xvalue* __xrtOwnershipBody_ValueIntMapTake(xvalue* pMap, int64 iKey)
 {
-	xvalueintmapbacking* pBacking = (xvalueintmapbacking*)__xrtValueBacking(
-		pMap,
-		XVALUE_INT_MAP
-	);
-	xintmap* pItems;
+	xintmap* pItems = __xrtValueIntMapForRemoval(pMap, iKey);
 
-	if ( pBacking == NULL ) {
-		return NULL;
-	}
-	if ( !xrtIntMapHas(&pBacking->Items, iKey) ) {
-		return NULL;
-	}
-	if ( !__xrtValueEnsureUnique(pMap) ) {
-		return NULL;
-	}
-	pItems = &((xvalueintmapbacking*)pMap->Data.Backing)->Items;
-	if ( !__xrtIntMapCanMutate(pItems) ) {
-		return NULL;
-	}
+	if ( !pItems || !__xrtIntMapCanMutate(pItems) ) return NULL;
 	if ( pItems->ValueSize != sizeof(ptr) ) {
 		__xrtErrorSetInvalidState();
 		return NULL;
@@ -117132,33 +117123,35 @@ XRT_API bool xrtValueSetHas(const xvalue* pSet, const xvalue* pItem)
 
 
 
+/* 共享集合必须在分离前确认等价键存在，哈希和比较仍受重入保护。 */
+static xset* __xrtValueSetForRemoval(xvalue* pSet, xvalue* pKey)
+{
+	xvaluesetbacking* pBacking = (xvaluesetbacking*)__xrtValueBacking(pSet, XVALUE_SET);
+
+	if ( !pBacking || !__xrtValueSetItemValid(pKey) ) return NULL;
+	if ( !__xrtValueBackingUnique(&pBacking->Base) ) {
+		bool bPresent;
+		pSet->Flags |= XRT_VALUE_FLAG_BUSY;
+		bPresent = xrtSetHas(&pBacking->Items, &pKey);
+		pSet->Flags &= ~XRT_VALUE_FLAG_BUSY;
+		if ( !bPresent || !__xrtValueEnsureUnique(pSet) ) return NULL;
+		pBacking = (xvaluesetbacking*)pSet->Data.Backing;
+	}
+	return &pBacking->Items;
+}
+
+
+
 /* 删除等价值并释放集合持有的引用。 */
 static bool __xrtOwnershipBody_ValueSetRemove(xvalue* pSet, const xvalue* pItem)
 {
-	xvaluesetbacking* pBacking = (xvaluesetbacking*)__xrtValueBacking(
-		pSet,
-		XVALUE_SET
-	);
 	xvalue* pKey = (xvalue*)pItem;
+	xset* pItems = __xrtValueSetForRemoval(pSet, pKey);
 	bool bResult;
 
-	if ( (pBacking == NULL) || !__xrtValueSetItemValid(pItem) ) {
-		return false;
-	}
+	if ( !pItems ) return false;
 	pSet->Flags |= XRT_VALUE_FLAG_BUSY;
-	bResult = xrtSetHas(&pBacking->Items, &pKey);
-	pSet->Flags &= ~XRT_VALUE_FLAG_BUSY;
-	if ( !bResult ) {
-		return false;
-	}
-	if ( !__xrtValueEnsureUnique(pSet) ) {
-		return false;
-	}
-	pSet->Flags |= XRT_VALUE_FLAG_BUSY;
-	bResult = xrtSetRemove(
-		&((xvaluesetbacking*)pSet->Data.Backing)->Items,
-		&pKey
-	);
+	bResult = xrtSetRemove(pItems, &pKey);
 	pSet->Flags &= ~XRT_VALUE_FLAG_BUSY;
 	return bResult;
 }
@@ -117173,35 +117166,16 @@ XRT_API bool xrtValueSetRemove(xvalue* pSet, const xvalue* pItem)
 /* 移交集合中的规范值。 */
 static xvalue* __xrtOwnershipBody_ValueSetTake(xvalue* pSet, const xvalue* pItem)
 {
-	xvaluesetbacking* pBacking = (xvaluesetbacking*)__xrtValueBacking(
-		pSet,
-		XVALUE_SET
-	);
 	xvalue* pKey = (xvalue*)pItem;
-	xvalue* pStored = NULL;
-	bool bResult;
+	xset* pItems = __xrtValueSetForRemoval(pSet, pKey);
+	xvalue* pStored;
 
-	if ( (pBacking == NULL) || !__xrtValueSetItemValid(pItem) ) {
-		return NULL;
-	}
+	if ( !pItems ) return NULL;
 	pSet->Flags |= XRT_VALUE_FLAG_BUSY;
-	bResult = xrtSetHas(&pBacking->Items, &pKey);
-	pSet->Flags &= ~XRT_VALUE_FLAG_BUSY;
-	if ( !bResult ) {
-		return NULL;
-	}
-	if ( !__xrtValueEnsureUnique(pSet) ) {
-		return NULL;
-	}
-	pSet->Flags |= XRT_VALUE_FLAG_BUSY;
-	pStored = __xrtSetTakeStoredPtr(
-		&((xvaluesetbacking*)pSet->Data.Backing)->Items, &pKey
-	);
+	pStored = __xrtSetTakeStoredPtr(pItems, &pKey);
 	pSet->Flags &= ~XRT_VALUE_FLAG_BUSY;
 	return pStored;
 }
-
-
 
 XRT_API xvalue* xrtValueSetTake(xvalue* pSet, const xvalue* pItem)
 {
