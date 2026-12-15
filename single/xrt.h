@@ -315100,14 +315100,14 @@ static bool __xrtTemplateEmitRaw(
 	if ( bResult ) {
 		xrtErrorFree(pCallback);
 		if ( pPrevious != NULL ) {
-			__xrtErrorSetOwned(pPrevious);
+			__xrtErrorRestoreOwned(pPrevious);
 		}
 		pRender->Written += Text.Size;
 		return true;
 	}
 	xrtErrorFree(pPrevious);
 	if ( pCallback != NULL ) {
-		__xrtErrorSetOwned(pCallback);
+		__xrtErrorRestoreOwned(pCallback);
 	} else {
 		__xrtTemplateError(
 			XERR_IO,
@@ -317808,7 +317808,7 @@ static bool __xrtTemplateResolveExternal(
 	if ( bResult ) {
 		xrtErrorFree(pCallback);
 		if ( pPrevious != NULL ) {
-			__xrtErrorSetOwned(pPrevious);
+			__xrtErrorRestoreOwned(pPrevious);
 		}
 		return true;
 	}
@@ -317816,7 +317816,7 @@ static bool __xrtTemplateResolveExternal(
 	*pTemplate = NULL;
 	xrtErrorFree(pPrevious);
 	if ( pCallback != NULL ) {
-		__xrtErrorSetOwned(pCallback);
+		__xrtErrorRestoreOwned(pCallback);
 		__xrtTemplateWrapCurrent(
 			XTEMPLATE_ERROR_CALLBACK,
 			"resolve-include",
@@ -318622,13 +318622,13 @@ xrt_template_flow __xrtTemplateRenderExtension(
 	if ( bResult ) {
 		xrtErrorFree(pCallback);
 		if ( pPrevious != NULL ) {
-			__xrtErrorSetOwned(pPrevious);
+			__xrtErrorRestoreOwned(pPrevious);
 		}
 		return XRT_TEMPLATE_FLOW_OK;
 	}
 	xrtErrorFree(pPrevious);
 	if ( pCallback != NULL ) {
-		__xrtErrorSetOwned(pCallback);
+		__xrtErrorRestoreOwned(pCallback);
 		if ( (xrtErrorDomain(pCallback) == NULL) ||
 			 (strcmp(xrtErrorDomain(pCallback), "xrt.template") != 0) ) {
 			__xrtTemplateWrapCurrent(

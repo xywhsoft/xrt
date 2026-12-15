@@ -475,6 +475,14 @@ static bool testTemplateWriteCallback(ptr pUserData, xstrview Text)
 
 
 
+static void countTemplateErrors(const xerror* Error, ptr UserData)
+{
+	(void)Error;
+	++*(unsigned*)UserData;
+}
+
+
+
 /* 验证 writer 错误隔离、错误透传和无错误拒绝补全。 */
 static void testTemplateWriterErrors(void)
 {
@@ -482,6 +490,7 @@ static void testTemplateWriterErrors(void)
 	xtemplaterenderconfig Render;
 	testtemplatewriter Writer;
 	xerror* pPrevious;
+	unsigned Notices = 0;
 
 	testRequire(pTemplate != NULL, "template writer fixture compile failed");
 	xrtTemplateRenderConfigInit(&Render);
@@ -490,6 +499,9 @@ static void testTemplateWriterErrors(void)
 	pPrevious = xrtErrorCreate(XERR_VALUE, "test.previous", 9, "previous");
 	testRequire(pPrevious != NULL, "previous error allocation failed");
 	xrtSetError(pPrevious);
+	xrtSetErrorHandler(countTemplateErrors, &Notices);
+	testRequire(xrtTemplateWrite(pTemplate, &Render, testTemplateWriteCallback, &Writer) &&
+		Notices == 0 && xrtGetError() == pPrevious, "writer replayed previous error");
 	Writer.SetError = true;
 	testRequire(
 		xrtTemplateWrite(
@@ -501,7 +513,7 @@ static void testTemplateWriterErrors(void)
 		"successful template writer failed"
 	);
 	testRequire(
-		xrtGetError() == pPrevious,
+		xrtGetError() == pPrevious && Notices == 1,
 		"successful writer did not restore the previous error"
 	);
 	xrtClearError();
@@ -520,7 +532,7 @@ static void testTemplateWriterErrors(void)
 	);
 	testRequire(
 		(xrtErrorDomain(xrtGetError()) != NULL) &&
-		(strcmp(xrtErrorDomain(xrtGetError()), "test.writer") == 0),
+		(strcmp(xrtErrorDomain(xrtGetError()), "test.writer") == 0) && Notices == 2,
 		"writer callback error was not preserved"
 	);
 
@@ -539,6 +551,8 @@ static void testTemplateWriterErrors(void)
 		XTEMPLATE_ERROR_WRITE,
 		"silent writer rejection error mismatch"
 	);
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(Notices == 3, "silent writer failure must report once");
 	xrtClearError();
 	xrtStrBufFree(&Writer.Output);
 	xrtTemplateRelease(pTemplate);

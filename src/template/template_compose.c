@@ -131,7 +131,7 @@ static bool __xrtTemplateResolveExternal(
 	if ( bResult ) {
 		xrtErrorFree(pCallback);
 		if ( pPrevious != NULL ) {
-			__xrtErrorSetOwned(pPrevious);
+			__xrtErrorRestoreOwned(pPrevious);
 		}
 		return true;
 	}
@@ -139,7 +139,7 @@ static bool __xrtTemplateResolveExternal(
 	*pTemplate = NULL;
 	xrtErrorFree(pPrevious);
 	if ( pCallback != NULL ) {
-		__xrtErrorSetOwned(pCallback);
+		__xrtErrorRestoreOwned(pCallback);
 		__xrtTemplateWrapCurrent(
 			XTEMPLATE_ERROR_CALLBACK,
 			"resolve-include",

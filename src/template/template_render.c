@@ -74,14 +74,14 @@ static bool __xrtTemplateEmitRaw(
 	if ( bResult ) {
 		xrtErrorFree(pCallback);
 		if ( pPrevious != NULL ) {
-			__xrtErrorSetOwned(pPrevious);
+			__xrtErrorRestoreOwned(pPrevious);
 		}
 		pRender->Written += Text.Size;
 		return true;
 	}
 	xrtErrorFree(pPrevious);
 	if ( pCallback != NULL ) {
-		__xrtErrorSetOwned(pCallback);
+		__xrtErrorRestoreOwned(pCallback);
 	} else {
 		__xrtTemplateError(
 			XERR_IO,
