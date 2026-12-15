@@ -304,6 +304,15 @@ static void testPathRelative(void)
 		(xrtErrorCode(xrtGetError()) == XPATH_ERROR_ROOT),
 		"different roots reported the wrong error");
 
+	testPathText(xrtPathRelative(XRT_STR_LITERAL("//host/share"),
+		XRT_STR_LITERAL("//HOST/SHARE/log"), XPATH_WINDOWS), "log", "UNC root to child");
+	testPathText(xrtPathRelative(XRT_STR_LITERAL("//host/share/log"),
+		XRT_STR_LITERAL("//host/share"), XPATH_WINDOWS), "..", "UNC child to root");
+	testPathText(xrtPathRelative(XRT_STR_LITERAL("//host/share"),
+		XRT_STR_LITERAL("//host/share/"), XPATH_WINDOWS), ".", "equivalent UNC roots");
+	testRequire(!xrtPathRelative(XRT_STR_LITERAL("//host/share"),
+		XRT_STR_LITERAL("//host/other/log"), XPATH_WINDOWS) &&
+		xrtErrorCode(xrtGetError()) == XPATH_ERROR_ROOT, "different UNC shares");
 	testPathText(xrtPathRelative(XRT_STR_LITERAL("../a"),
 		XRT_STR_LITERAL("../../b"), XPATH_POSIX),
 		"../../b", "expressible unresolved-parent relative path failed");

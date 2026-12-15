@@ -995,8 +995,13 @@ XRT_API str xrtPathJoin(cstr sLeft, cstr sRight)
 
 
 /* 比较已经规范化的根；Windows 根按 ASCII 大小写不敏感比较。 */
-static bool __xrtPathRootEqual(xstrview Left, xstrview Right, xpathstyle Style)
+static bool __xrtPathRootEqual(xstrview Left, xstrview Right, xpathstyle Style, xpathroot Kind)
 {
+	/* UNC 子项的根会包含 share 后的分隔符，卷本身可省略它。 */
+	if ( Kind == XPATH_ROOT_UNC ) {
+		if ( __xrtPathIsSep(Left.Data[Left.Size - 1], Style) ) Left.Size--;
+		if ( __xrtPathIsSep(Right.Data[Right.Size - 1], Style) ) Right.Size--;
+	}
 	if ( Left.Size != Right.Size ) {
 		return false;
 	}
@@ -1128,7 +1133,7 @@ XRT_API str xrtPathRelative(xstrview Base, xstrview Target, xpathstyle Style)
 	(void)xrtPathParse(BaseView, Style, &BaseParts);
 	(void)xrtPathParse(TargetView, Style, &TargetParts);
 	if ( (BaseParts.RootKind != TargetParts.RootKind) ||
-		 !__xrtPathRootEqual(BaseParts.Root, TargetParts.Root, Style) ) {
+		 !__xrtPathRootEqual(BaseParts.Root, TargetParts.Root, Style, BaseParts.RootKind) ) {
 		__xrtPathSetError(XERR_VALUE, XPATH_ERROR_ROOT, "relative",
 			"paths have different roots", 0);
 		xrtFree(sBase);
