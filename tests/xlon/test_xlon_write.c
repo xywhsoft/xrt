@@ -329,6 +329,16 @@ typedef struct testxlonsink {
 
 
 
+static bool testAgainSink(xbytesview Data, ptr pUserData)
+{
+	(void)Data;
+	(void)pUserData;
+	xrtSetErrorKind(XERR_AGAIN);
+	return false;
+}
+
+
+
 /* 同步消费输出，并按测试配置注入失败或重入。 */
 static bool testXlonSinkWrite(xbytesview Data, ptr pUserData)
 {
@@ -391,6 +401,10 @@ static void testXlonSink(void)
 	testXlonWriteError(XXLON_ERROR_LIMIT, "XLON output limit error mismatch");
 
 	xrtXlonWriteConfigInit(&Config);
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(!xrtXlonWrite(pValue, &Config, testAgainSink, NULL) &&
+		xrtErrorKind(xrtGetError()) == XERR_AGAIN, "repeated sink error was replaced");
+	xrtClearError();
 	Sink.Fail = true;
 	pStale = xrtErrorCreate(XERR_VALUE, "test.stale", 1, "stale error");
 	testRequire(pStale != NULL, "XLON stale sink error create failed");

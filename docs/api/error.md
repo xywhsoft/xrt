@@ -29,7 +29,8 @@ xrtErrorFree(discarded);
 
 ## 回调中的当前错误
 
-Reader 和 Writer 的操作回调、JSON 和 XLON 的访问器、XLON 自定义编解码器，
+Reader 和 Writer 的操作回调、JSON 和 XLON 的访问器、XLON 自定义编解码器、
+JSON、XLON、JSONL 和 XLONL 的输出回调，
 以及值图复制时的 `CopyObject`、`CopyHandle` 和句柄 `Clone` 回调，
 进入时通过 `xrtGetError()` 看不到调用前的历史错误。需要把历史错误传给回调时，
 请显式保留引用并通过回调上下文传递。

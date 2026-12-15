@@ -14,24 +14,23 @@ typedef struct xtextlinessink {
 static bool __xrtTextLinesSink(xbytesview Data, ptr pUserData)
 {
 	xtextlinessink* pSink = (xtextlinessink*)pUserData;
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	bool bResult;
 	if ( Data.Size > pSink->Limit - pSink->Written ) {
 		__xrtTextLinesError(pSink->Format, XTEXT_LINES_LIMIT, XERR_RANGE,
 			"write", "output exceeds total byte limit", NULL, false);
 		return false;
 	}
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
+	pPrevious = __xrtErrorCallbackBegin();
 	bResult = pSink->Write(Data, pSink->UserData);
 	if ( bResult ) {
+		__xrtErrorCallbackSuccess(pPrevious);
 		pSink->Written += Data.Size;
 	} else {
 		__xrtTextLinesError(pSink->Format, XTEXT_LINES_OUTPUT, XERR_IO,
-			"write", "output callback failed", NULL, xrtGetError() != pPrevious);
+			"write", "output callback failed", NULL, true);
+		xrtErrorFree(pPrevious);
 	}
-	xrtErrorFree(pHeld);
 	return bResult;
 }
 
@@ -84,7 +83,7 @@ bool __xrtTextLinesWrite(
 	{
 		xerror* pError = xrtTakeError();
 		xrtValueIterEnd(&Iterator);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 	}
 	return bResult;
 }
@@ -110,7 +109,7 @@ str __xrtTextLinesStringify(
 		 !xrtBufferAppendByte(&Buffer, 0) ) {
 		xerror* pError = xrtTakeError();
 		xrtBufferUnit(&Buffer);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 		return NULL;
 	}
 	iSize = Buffer.Size - 1;

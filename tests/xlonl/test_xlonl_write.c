@@ -7,8 +7,8 @@ static bool collect(xbytesview Data, ptr pUserData)
 static bool failSink(xbytesview Data, ptr pUserData)
 {
 	(void)Data;
-	(void)pUserData;
-	xrtSetErrorInfo(XERR_IO, "test.sink", 71, "sink failure");
+	if ( pUserData ) xrtSetErrorKind(XERR_AGAIN);
+	else xrtSetErrorInfo(XERR_IO, "test.sink", 71, "sink failure");
 	return false;
 }
 static bool silentSink(xbytesview Data, ptr pUserData)
@@ -122,6 +122,11 @@ int main(void)
 	xrtClearError();
 	xrtBufferClear(&Buffer);
 	xrtXlonlWriteConfigInit(&Config);
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(!xrtXlonlWrite(pArray, &Config, failSink, pArray) &&
+		xrtErrorKind(xrtGetError()) == XERR_AGAIN && xrtErrorCause(xrtGetError()) &&
+		xrtErrorKind(xrtErrorCause(xrtGetError())) == XERR_AGAIN, "repeated sink cause lost");
+	xrtClearError();
 	testRequire(!xrtXlonlWrite(pArray, &Config, failSink, NULL) &&
 		xrtErrorCode(xrtGetError()) == XXLONL_ERROR_OUTPUT &&
 		xrtErrorCause(xrtGetError()) != NULL &&

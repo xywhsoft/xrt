@@ -127,7 +127,7 @@ xvalue* __xrtTextLinesRead(
 		xerror* pError = xrtTakeError();
 		xrtValueRelease(Dom.Item);
 		xrtValueRelease(Dom.Array);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 		return NULL;
 	}
 	return Dom.Array;

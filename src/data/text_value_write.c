@@ -45,29 +45,6 @@ void __xrtTextValueWriterPoison(xtextvaluewriter* pWriter)
 
 
 
-/* 传播下层或输出回调错误，没有新错误时建立格式输出错误。 */
-static bool __xrtTextValueWriterPropagate(
-	xtextvaluewriter* pWriter,
-	const xerror* pPrevious,
-	xerror* pHeld,
-	xerrkind Kind,
-	xtextvaluewriteerror Code,
-	cstr sMessage
-)
-{
-	const xerror* pCurrent = xrtGetError();
-	bool bChanged = pCurrent != pPrevious;
-
-	pWriter->Failed = true;
-	xrtErrorFree(pHeld);
-	if ( !bChanged ) {
-		pWriter->Error(Kind, Code, sMessage);
-	}
-	return false;
-}
-
-
-
 /* 进入一次写调用，并拒绝完成态、失败态和 sink 回调重入。 */
 static bool __xrtTextValueWriterEnter(xtextvaluewriter* pWriter)
 {
@@ -145,8 +122,7 @@ static bool __xrtTextValueWriterEmit(
 	size_t iSize
 )
 {
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	bool bResult;
 
 	if ( iSize == 0 ) {
@@ -172,8 +148,7 @@ static bool __xrtTextValueWriterEmit(
 		pWriter->Written += iSize;
 		return true;
 	}
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( pWriter->Write == NULL ) {
 		bResult = xrtBufferAppend(
 			&pWriter->Output,
@@ -186,16 +161,15 @@ static bool __xrtTextValueWriterEmit(
 		);
 	}
 	if ( !bResult || pWriter->Failed ) {
-		return __xrtTextValueWriterPropagate(
-			pWriter,
-			pPrevious,
-			pHeld,
-			XERR_IO,
-			XTEXT_VALUE_WRITE_ERROR_OUTPUT,
-			"output callback failed"
-		);
+		xrtErrorFree(pPrevious);
+		if ( xrtGetError() == NULL ) {
+			return __xrtTextValueWriterFail(pWriter, XERR_IO,
+				XTEXT_VALUE_WRITE_ERROR_OUTPUT, "output callback failed");
+		}
+		pWriter->Failed = true;
+		return false;
 	}
-	xrtErrorFree(pHeld);
+	__xrtErrorCallbackSuccess(pPrevious);
 	pWriter->Written += iSize;
 	return true;
 }

@@ -368,6 +368,16 @@ typedef struct testjsonsink {
 
 
 
+static bool testAgainSink(xbytesview Data, ptr pUserData)
+{
+	(void)Data;
+	(void)pUserData;
+	xrtSetErrorKind(XERR_AGAIN);
+	return false;
+}
+
+
+
 /* 同步消费输出，并按测试配置注入失败或重入。 */
 static bool testJsonSinkWrite(xbytesview Data, ptr pUserData)
 {
@@ -433,6 +443,10 @@ static void testJsonSink(void)
 	);
 
 	xrtJsonWriteConfigInit(&Config);
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(!xrtJsonWrite(pValue, &Config, testAgainSink, NULL) &&
+		xrtErrorKind(xrtGetError()) == XERR_AGAIN, "repeated sink error was replaced");
+	xrtClearError();
 	Sink.Fail = true;
 	pStale = xrtErrorCreate(XERR_VALUE, "test.stale", 1, "stale error");
 	testRequire(pStale != NULL, "JSON stale sink error create failed");

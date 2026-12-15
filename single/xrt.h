@@ -306772,29 +306772,6 @@ void __xrtTextValueWriterPoison(xtextvaluewriter* pWriter)
 
 
 
-/* 传播下层或输出回调错误，没有新错误时建立格式输出错误。 */
-static bool __xrtTextValueWriterPropagate(
-	xtextvaluewriter* pWriter,
-	const xerror* pPrevious,
-	xerror* pHeld,
-	xerrkind Kind,
-	xtextvaluewriteerror Code,
-	cstr sMessage
-)
-{
-	const xerror* pCurrent = xrtGetError();
-	bool bChanged = pCurrent != pPrevious;
-
-	pWriter->Failed = true;
-	xrtErrorFree(pHeld);
-	if ( !bChanged ) {
-		pWriter->Error(Kind, Code, sMessage);
-	}
-	return false;
-}
-
-
-
 /* 进入一次写调用，并拒绝完成态、失败态和 sink 回调重入。 */
 static bool __xrtTextValueWriterEnter(xtextvaluewriter* pWriter)
 {
@@ -306872,8 +306849,7 @@ static bool __xrtTextValueWriterEmit(
 	size_t iSize
 )
 {
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	bool bResult;
 
 	if ( iSize == 0 ) {
@@ -306899,8 +306875,7 @@ static bool __xrtTextValueWriterEmit(
 		pWriter->Written += iSize;
 		return true;
 	}
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( pWriter->Write == NULL ) {
 		bResult = xrtBufferAppend(
 			&pWriter->Output,
@@ -306913,16 +306888,15 @@ static bool __xrtTextValueWriterEmit(
 		);
 	}
 	if ( !bResult || pWriter->Failed ) {
-		return __xrtTextValueWriterPropagate(
-			pWriter,
-			pPrevious,
-			pHeld,
-			XERR_IO,
-			XTEXT_VALUE_WRITE_ERROR_OUTPUT,
-			"output callback failed"
-		);
+		xrtErrorFree(pPrevious);
+		if ( xrtGetError() == NULL ) {
+			return __xrtTextValueWriterFail(pWriter, XERR_IO,
+				XTEXT_VALUE_WRITE_ERROR_OUTPUT, "output callback failed");
+		}
+		pWriter->Failed = true;
+		return false;
 	}
-	xrtErrorFree(pHeld);
+	__xrtErrorCallbackSuccess(pPrevious);
 	pWriter->Written += iSize;
 	return true;
 }
@@ -311212,7 +311186,7 @@ xvalue* __xrtTextLinesRead(
 		xerror* pError = xrtTakeError();
 		xrtValueRelease(Dom.Item);
 		xrtValueRelease(Dom.Array);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 		return NULL;
 	}
 	return Dom.Array;
@@ -311354,24 +311328,23 @@ typedef struct xtextlinessink {
 static bool __xrtTextLinesSink(xbytesview Data, ptr pUserData)
 {
 	xtextlinessink* pSink = (xtextlinessink*)pUserData;
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	bool bResult;
 	if ( Data.Size > pSink->Limit - pSink->Written ) {
 		__xrtTextLinesError(pSink->Format, XTEXT_LINES_LIMIT, XERR_RANGE,
 			"write", "output exceeds total byte limit", NULL, false);
 		return false;
 	}
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
+	pPrevious = __xrtErrorCallbackBegin();
 	bResult = pSink->Write(Data, pSink->UserData);
 	if ( bResult ) {
+		__xrtErrorCallbackSuccess(pPrevious);
 		pSink->Written += Data.Size;
 	} else {
 		__xrtTextLinesError(pSink->Format, XTEXT_LINES_OUTPUT, XERR_IO,
-			"write", "output callback failed", NULL, xrtGetError() != pPrevious);
+			"write", "output callback failed", NULL, true);
+		xrtErrorFree(pPrevious);
 	}
-	xrtErrorFree(pHeld);
 	return bResult;
 }
 
@@ -311424,7 +311397,7 @@ bool __xrtTextLinesWrite(
 	{
 		xerror* pError = xrtTakeError();
 		xrtValueIterEnd(&Iterator);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 	}
 	return bResult;
 }
@@ -311450,7 +311423,7 @@ str __xrtTextLinesStringify(
 		 !xrtBufferAppendByte(&Buffer, 0) ) {
 		xerror* pError = xrtTakeError();
 		xrtBufferUnit(&Buffer);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 		return NULL;
 	}
 	iSize = Buffer.Size - 1;
