@@ -68395,7 +68395,12 @@ XRT_API void xrtOwnershipSnapshotDestroy(xrtownershipsnapshot* pSnapshot)
  * Frozen is read under any one lane lock and written under ALL lane locks.
  * Non-queuing freeze admission rolls back every acquired lock on contention
  * or an active mutation; an admitted reader can always enter nested work. */
-enum { XRT_OWNERSHIP_LANES = 64 };
+#if defined(XRT_OWNERSHIP_COMPACT) && XRT_OWNERSHIP_COMPACT
+	#define XRT_OWNERSHIP_LANE_BITS 2
+#else
+	#define XRT_OWNERSHIP_LANE_BITS 6
+#endif
+enum { XRT_OWNERSHIP_LANES = 1 << XRT_OWNERSHIP_LANE_BITS };
 typedef union __xrtownershiplane {
 	struct { xrt_spinlock Lock; size_t Mutators; } State;
 	unsigned char Padding[128];
@@ -68407,7 +68412,11 @@ static xrt_spinlock __xrtOwnershipCoordinator = { PTHREAD_MUTEX_INITIALIZER };
 #define __XRT_OWNERSHIP_LANE_4 __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT
 #define __XRT_OWNERSHIP_LANE_16 __XRT_OWNERSHIP_LANE_4, __XRT_OWNERSHIP_LANE_4, __XRT_OWNERSHIP_LANE_4, __XRT_OWNERSHIP_LANE_4
 static __xrtownershiplane __xrtOwnershipLanes[XRT_OWNERSHIP_LANES] = {
-	__XRT_OWNERSHIP_LANE_16, __XRT_OWNERSHIP_LANE_16, __XRT_OWNERSHIP_LANE_16, __XRT_OWNERSHIP_LANE_16
+	#if XRT_OWNERSHIP_LANE_BITS == 2
+		__XRT_OWNERSHIP_LANE_4
+	#else
+		__XRT_OWNERSHIP_LANE_16, __XRT_OWNERSHIP_LANE_16, __XRT_OWNERSHIP_LANE_16, __XRT_OWNERSHIP_LANE_16
+	#endif
 };
 #undef __XRT_OWNERSHIP_LANE_16
 #undef __XRT_OWNERSHIP_LANE_4
@@ -68426,7 +68435,7 @@ enum {
 
 static __xrtownershiplane* __xrtOwnershipLane(uint64 iThread)
 {
-	return &__xrtOwnershipLanes[(iThread * UINT64_C(0x9E3779B97F4A7C15)) >> 58];
+	return &__xrtOwnershipLanes[(iThread * UINT64_C(0x9E3779B97F4A7C15)) >> (64 - XRT_OWNERSHIP_LANE_BITS)];
 }
 
 static bool __xrtOwnershipTryLock(xrt_spinlock* pLock)
