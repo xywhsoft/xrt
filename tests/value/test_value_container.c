@@ -242,6 +242,39 @@ static void testValueArrayOps(void)
 
 
 
+/* 非顺序建树后触发分离，原树释放后仍能迭代、删除、旋转和重新插入。 */
+static void testValueIntMapCopyShape(void)
+{
+	xvalue* source = xrtValueIntMap();
+	xvalueiter iter;
+	xvaluekey key;
+
+	testRequire(source != NULL, "copy tree create");
+	for (int i = 0; i < 1024; ++i) {
+		int k = ((i * 367) & 1023) - 512;
+		testRequire(xrtValueIntMapSetNew(source, k, xrtValueInt(k + 9000)), "copy tree fill");
+	}
+	xvalue* copy = xrtValueClone(source);
+	testRequire(copy && xrtValueIntMapRemove(copy, 0) && xrtValueIntMapHas(source, 0),
+		"copy tree detach");
+	xrtValueRelease(source);
+	for (int i = 1; i < 512; ++i)
+		testRequire(xrtValueIntMapRemove(copy, i), "copy tree remove");
+	for (int i = 0; i < 512; ++i)
+		testRequire(xrtValueIntMapSetNew(copy, i, xrtValueInt(i + 9000)), "copy tree insert");
+	testRequire(xrtValueIterBegin(copy, &iter), "copy tree iterator");
+	for (int i = -512; i < 512; ++i) {
+		xvalue* item = xrtValueIterNext(&iter, &key);
+		testRequire(item && key.Integer == i && testValueReadInt(item) == i + 9000,
+			"copy tree order and retained values");
+	}
+	testRequire(!xrtValueIterNext(&iter, &key), "copy tree end");
+	xrtValueIterEnd(&iter);
+	xrtValueRelease(copy);
+}
+
+
+
 /* 验证稀疏整数键保持负键和有序迭代。 */
 static void testValueIntMapOps(void)
 {
@@ -634,6 +667,7 @@ int main(void)
 	testValueObjectFinalizerLifecycle();
 	testValueArrayOps();
 	testValueIntMapOps();
+	testValueIntMapCopyShape();
 	testValueOwnedIterator();
 	testValueOrderedAt();
 	testValueObjectOps();

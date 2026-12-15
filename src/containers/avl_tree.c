@@ -347,6 +347,48 @@ bool __xrtAVLTreeTakePart(
 
 
 #if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 源是已平衡的私有 AVL。中序分配保留原复制顺序，无需比较、旋转和路径重建。
+ * 左子树先挂在当前链接，父节点提交前失败也能由目标树统一释放已初始化的槽。 */
+static bool __xrtAVLTreeCopyBranch(xavltree* pTree, xavlnode** ppLink,
+	const xavlnode* pSource, xavltreeinit pCopy, ptr pData)
+{
+	xavlnode* pNode;
+
+	if ( !pSource ) return true;
+	if ( !__xrtAVLTreeCopyBranch(pTree, ppLink, pSource->Left, pCopy, pData) ) return false;
+	pNode = (xavlnode*)xrtPoolAlloc(&pTree->Pool);
+	if ( !pNode ) return false;
+	if ( !pCopy(__xrtAVLTreeItem(pTree, pNode), __xrtAVLTreeItem(pTree, pSource), pData) ) {
+		xrtPoolFree(&pTree->Pool, pNode);
+		return false;
+	}
+	pNode->Height = pSource->Height;
+	pNode->Left = *ppLink;
+	pNode->Right = NULL;
+	*ppLink = pNode;
+	pTree->Base.Count++;
+	return __xrtAVLTreeCopyBranch(pTree, &pNode->Right, pSource->Right, pCopy, pData);
+}
+
+
+
+bool __xrtAVLTreeCopyShape(xavltree* pTarget, const xavltree* pSource,
+	xavltreeinit pCopy, ptr pData)
+{
+	if ( !__xrtAVLTreeCanMutate(pTarget) || !__xrtAVLTreeValid(pSource) ) return false;
+	if ( pTarget->Base.Count || pTarget->ItemOffset != pSource->ItemOffset ||
+		 pTarget->ItemSize != pSource->ItemSize ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	if ( !__xrtAVLTreeCopyBranch(pTarget, &pTarget->Base.Root, pSource->Base.Root, pCopy, pData) )
+		return false;
+	pTarget->Base.Version = pTarget->Base.Count;
+	return true;
+}
+
+
+
 /* 局部指针不会与节点池重叠；此入口不接受调用方输出区间。 */
 ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset)
 {

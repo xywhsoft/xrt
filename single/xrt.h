@@ -50346,6 +50346,9 @@ void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting);
 	);
 
 	#if defined(XRT_FEATURE_VALUE_CONTAINER)
+		/* 同布局的新树按原拓扑复制。失败时目标仅供 Unit 清理。 */
+		bool __xrtAVLTreeCopyShape(xavltree* pTarget, const xavltree* pSource,
+			xavltreeinit pCopy, ptr pData);
 		ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset);
 	#endif
 #endif
@@ -107944,6 +107947,48 @@ bool __xrtAVLTreeTakePart(
 
 
 #if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 源是已平衡的私有 AVL。中序分配保留原复制顺序，无需比较、旋转和路径重建。
+ * 左子树先挂在当前链接，父节点提交前失败也能由目标树统一释放已初始化的槽。 */
+static bool __xrtAVLTreeCopyBranch(xavltree* pTree, xavlnode** ppLink,
+	const xavlnode* pSource, xavltreeinit pCopy, ptr pData)
+{
+	xavlnode* pNode;
+
+	if ( !pSource ) return true;
+	if ( !__xrtAVLTreeCopyBranch(pTree, ppLink, pSource->Left, pCopy, pData) ) return false;
+	pNode = (xavlnode*)xrtPoolAlloc(&pTree->Pool);
+	if ( !pNode ) return false;
+	if ( !pCopy(__xrtAVLTreeItem(pTree, pNode), __xrtAVLTreeItem(pTree, pSource), pData) ) {
+		xrtPoolFree(&pTree->Pool, pNode);
+		return false;
+	}
+	pNode->Height = pSource->Height;
+	pNode->Left = *ppLink;
+	pNode->Right = NULL;
+	*ppLink = pNode;
+	pTree->Base.Count++;
+	return __xrtAVLTreeCopyBranch(pTree, &pNode->Right, pSource->Right, pCopy, pData);
+}
+
+
+
+bool __xrtAVLTreeCopyShape(xavltree* pTarget, const xavltree* pSource,
+	xavltreeinit pCopy, ptr pData)
+{
+	if ( !__xrtAVLTreeCanMutate(pTarget) || !__xrtAVLTreeValid(pSource) ) return false;
+	if ( pTarget->Base.Count || pTarget->ItemOffset != pSource->ItemOffset ||
+		 pTarget->ItemSize != pSource->ItemSize ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	if ( !__xrtAVLTreeCopyBranch(pTarget, &pTarget->Base.Root, pSource->Base.Root, pCopy, pData) )
+		return false;
+	pTarget->Base.Version = pTarget->Base.Count;
+	return true;
+}
+
+
+
 /* 局部指针不会与节点池重叠；此入口不接受调用方输出区间。 */
 ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset)
 {
@@ -114017,33 +114062,14 @@ static bool __xrtValueArrayBackingCopy(
 
 
 
-/* 从旧 backing 浅拷贝 IntMap 并保持整数键顺序。 */
-static bool __xrtValueIntMapBackingCopy(
-	xvalueintmapbacking* pTarget,
-	xvalueintmapbacking* pSource
-)
+/* IntMap 两端均由同一私有布局创建。先取得引用，再提交完整键值槽。 */
+static bool __xrtValueIntMapCopyItem(ptr pTarget, const void* pSource, ptr pData)
 {
-	xintmapiter tIterator;
-	ptr pSlot;
-	int64 iKey;
+	const xintmap* pMap = (const xintmap*)pData;
+	const xvalue* pItem = *(xvalue* const*)((const uint8*)pSource + pMap->ValueOffset);
 
-	if ( !xrtIntMapIterBegin(&pSource->Items, &tIterator) ) {
-		return false;
-	}
-	while ( (pSlot = xrtIntMapIterNext(&tIterator, &iKey)) != NULL ) {
-		xvalue* pItem = xrtValueRetain(*(xvalue**)pSlot);
-
-		if ( pItem == NULL ) {
-			xrtIntMapIterEnd(&tIterator);
-			return false;
-		}
-		if ( !xrtIntMapSetPtr(&pTarget->Items, iKey, pItem) ) {
-			xrtValueRelease(pItem);
-			xrtIntMapIterEnd(&tIterator);
-			return false;
-		}
-	}
-	xrtIntMapIterEnd(&tIterator);
+	if ( !xrtValueRetain(pItem) ) return false;
+	memcpy(pTarget, pSource, pMap->Tree.ItemSize);
 	return true;
 }
 
@@ -114128,10 +114154,9 @@ static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource)
 			(const xvaluearraybacking*)pSource
 		);
 	} else if ( Type == XVALUE_INT_MAP ) {
-		bCopied = __xrtValueIntMapBackingCopy(
-			(xvalueintmapbacking*)pTarget,
-			(xvalueintmapbacking*)pSource
-		);
+		xintmap* pItems = &((xvalueintmapbacking*)pTarget)->Items;
+		bCopied = __xrtAVLTreeCopyShape(&pItems->Tree,
+			&((xvalueintmapbacking*)pSource)->Items.Tree, __xrtValueIntMapCopyItem, pItems);
 	} else if ( Type == XVALUE_SET ) {
 		bCopied = __xrtValueSetBackingCopy(
 			(xvaluesetbacking*)pTarget,

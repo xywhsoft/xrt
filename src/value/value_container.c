@@ -970,33 +970,14 @@ static bool __xrtValueArrayBackingCopy(
 
 
 
-/* 从旧 backing 浅拷贝 IntMap 并保持整数键顺序。 */
-static bool __xrtValueIntMapBackingCopy(
-	xvalueintmapbacking* pTarget,
-	xvalueintmapbacking* pSource
-)
+/* IntMap 两端均由同一私有布局创建。先取得引用，再提交完整键值槽。 */
+static bool __xrtValueIntMapCopyItem(ptr pTarget, const void* pSource, ptr pData)
 {
-	xintmapiter tIterator;
-	ptr pSlot;
-	int64 iKey;
+	const xintmap* pMap = (const xintmap*)pData;
+	const xvalue* pItem = *(xvalue* const*)((const uint8*)pSource + pMap->ValueOffset);
 
-	if ( !xrtIntMapIterBegin(&pSource->Items, &tIterator) ) {
-		return false;
-	}
-	while ( (pSlot = xrtIntMapIterNext(&tIterator, &iKey)) != NULL ) {
-		xvalue* pItem = xrtValueRetain(*(xvalue**)pSlot);
-
-		if ( pItem == NULL ) {
-			xrtIntMapIterEnd(&tIterator);
-			return false;
-		}
-		if ( !xrtIntMapSetPtr(&pTarget->Items, iKey, pItem) ) {
-			xrtValueRelease(pItem);
-			xrtIntMapIterEnd(&tIterator);
-			return false;
-		}
-	}
-	xrtIntMapIterEnd(&tIterator);
+	if ( !xrtValueRetain(pItem) ) return false;
+	memcpy(pTarget, pSource, pMap->Tree.ItemSize);
 	return true;
 }
 
@@ -1081,10 +1062,9 @@ static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource)
 			(const xvaluearraybacking*)pSource
 		);
 	} else if ( Type == XVALUE_INT_MAP ) {
-		bCopied = __xrtValueIntMapBackingCopy(
-			(xvalueintmapbacking*)pTarget,
-			(xvalueintmapbacking*)pSource
-		);
+		xintmap* pItems = &((xvalueintmapbacking*)pTarget)->Items;
+		bCopied = __xrtAVLTreeCopyShape(&pItems->Tree,
+			&((xvalueintmapbacking*)pSource)->Items.Tree, __xrtValueIntMapCopyItem, pItems);
 	} else if ( Type == XVALUE_SET ) {
 		bCopied = __xrtValueSetBackingCopy(
 			(xvaluesetbacking*)pTarget,

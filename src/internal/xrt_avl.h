@@ -63,6 +63,9 @@
 	);
 
 	#if defined(XRT_FEATURE_VALUE_CONTAINER)
+		/* 同布局的新树按原拓扑复制。失败时目标仅供 Unit 清理。 */
+		bool __xrtAVLTreeCopyShape(xavltree* pTarget, const xavltree* pSource,
+			xavltreeinit pCopy, ptr pData);
 		ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset);
 	#endif
 #endif
