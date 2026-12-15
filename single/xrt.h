@@ -299562,7 +299562,7 @@ static void __xrtMemPoolPageRebuild(xmempool* pPool)
 
 
 /* 从一个尺寸类分配小块并同步全局页索引。 */
-static ptr __xrtMemPoolAllocSmall(xmempool* pPool, size_t iClass, bool bZero)
+static ptr __xrtMemPoolAllocSmall(xmempool* pPool, size_t iClass)
 {
 	xpool* pClass = &pPool->Buckets[iClass].Pool;
 	size_t iOldPageCount = pClass->PageCount;
@@ -299583,7 +299583,7 @@ static ptr __xrtMemPoolAllocSmall(xmempool* pPool, size_t iClass, bool bZero)
 	) {
 		return NULL;
 	}
-	pMemory = __xrtPoolAllocObject(pClass, bZero, &pPage);
+	pMemory = __xrtPoolAllocObject(pClass, false, &pPage);
 	if ( pMemory == NULL ) {
 		return NULL;
 	}
@@ -299609,8 +299609,7 @@ static ptr __xrtMemPoolAllocSmall(xmempool* pPool, size_t iClass, bool bZero)
 static ptr __xrtMemPoolAllocLarge(
 	xmempool* pPool,
 	size_t iSize,
-	size_t iAlignment,
-	bool bZero
+	size_t iAlignment
 )
 {
 	size_t iAllocationSize;
@@ -299643,9 +299642,6 @@ static ptr __xrtMemPoolAllocLarge(
 	if ( !__xrtPoolAlignAfter(pRaw, iAlignment, &pUser) ) {
 		xrtFree(pRaw);
 		return NULL;
-	}
-	if ( bZero ) {
-		memset(pUser, 0, iSize);
 	}
 	__xrtMemPoolLargeInsert(pPool, pUser, pRaw, iSize, iAlignment);
 	pPool->LiveCount++;
@@ -299832,9 +299828,9 @@ XRT_API ptr xrtMemPoolAllocAligned(xmempool* pPool, size_t iSize, size_t iAlignm
 	}
 	if ( (iAlignment <= XRT_POOL_ALIGNMENT_DEFAULT) && (iSize <= pPool->Cutoff) ) {
 		iClass = (iSize - 1) / XRT_MEMPOOL_CLASS_STEP;
-		return __xrtMemPoolAllocSmall(pPool, iClass, false);
+		return __xrtMemPoolAllocSmall(pPool, iClass);
 	}
-	return __xrtMemPoolAllocLarge(pPool, iSize, iAlignment, false);
+	return __xrtMemPoolAllocLarge(pPool, iSize, iAlignment);
 }
 
 
