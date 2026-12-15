@@ -103,6 +103,18 @@ static bool testInvalidRead(
 
 
 
+static bool testAgainRead(ptr pContext, ptr pBuffer, size_t iRequest, size_t* pRead)
+{
+	(void)pContext;
+	(void)pBuffer;
+	(void)iRequest;
+	*pRead = 0;
+	xrtSetErrorKind(XERR_AGAIN);
+	return false;
+}
+
+
+
 /* 不设置错误直接失败，用于验证 IO 层不会沿用旧错误。 */
 static bool testSilentReadFailure(
 	ptr pContext,
@@ -435,11 +447,27 @@ static void testIoContracts(void)
 	} Alias;
 	size_t iDone = 0;
 
+	memset(&ReaderOps, 0, sizeof(ReaderOps));
+	ReaderOps.Read = testAgainRead;
+	pReader = xrtReaderCreate(&ReaderOps, NULL);
+	testRequire(pReader != NULL, "retry reader setup failed");
+	for ( int i = 0; i < 3; ++i ) {
+		testRequire(!xrtReaderRead(pReader, Alias.Data, 1u, &iDone) &&
+			xrtErrorKind(xrtGetError()) == XERR_AGAIN, "retry lost callback error");
+	}
+	xrtReaderDestroy(pReader);
+	pWriter = xrtWriterFromMemory(Alias.Data, 1u);
+	testRequire(pWriter && xrtWriterWrite(pWriter, "x", 1, &iDone) &&
+		xrtErrorKind(xrtGetError()) == XERR_AGAIN, "successful write lost prior error");
+	for ( int i = 0; i < 3; ++i ) {
+		testRequire(!xrtWriterWrite(pWriter, "x", 1, &iDone) &&
+			xrtErrorKind(xrtGetError()) == XERR_RANGE, "full writer lost range error");
+	}
+	xrtWriterDestroy(pWriter);
 	pStale = xrtErrorCreate(XERR_VALUE, "test.stale", 7, "stale error");
 	testRequire(pStale != NULL, "stale error setup failed");
 	xrtSetError(pStale);
 	xrtErrorFree(pStale);
-	memset(&ReaderOps, 0, sizeof(ReaderOps));
 	ReaderOps.Read = testSilentReadFailure;
 	pReader = xrtReaderCreate(&ReaderOps, NULL);
 	testRequire(

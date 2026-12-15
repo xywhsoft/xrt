@@ -631,6 +631,21 @@ xerror* __xrtErrorSwapOwned(xerror* pError);
 /* 静默恢复已经报告过的错误，接管引用并释放被替换的错误。 */
 void __xrtErrorRestoreOwned(xerror* pError);
 
+/* 只在有历史错误时取走引用。回调即使重复报告同一静态错误也可识别。 */
+static inline xerror* __xrtErrorCallbackBegin(void)
+{
+	return xrtGetError() != NULL ? xrtTakeError() : NULL;
+}
+
+/* 回调成功且没有新错误时，静默恢复调用方的历史错误。 */
+static inline void __xrtErrorCallbackSuccess(xerror* pPrior)
+{
+	if ( pPrior == NULL ) return;
+	if ( xrtGetError() == NULL ) __xrtErrorRestoreOwned(pPrior);
+	else xrtErrorFree(pPrior);
+}
+
+
 
 
 /* 构建并安装带稳定域、代码和可选原因链的结构化错误。 */

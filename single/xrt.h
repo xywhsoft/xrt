@@ -46604,6 +46604,21 @@ xerror* __xrtErrorSwapOwned(xerror* pError);
 /* 静默恢复已经报告过的错误，接管引用并释放被替换的错误。 */
 void __xrtErrorRestoreOwned(xerror* pError);
 
+/* 只在有历史错误时取走引用。回调即使重复报告同一静态错误也可识别。 */
+static inline xerror* __xrtErrorCallbackBegin(void)
+{
+	return xrtGetError() != NULL ? xrtTakeError() : NULL;
+}
+
+/* 回调成功且没有新错误时，静默恢复调用方的历史错误。 */
+static inline void __xrtErrorCallbackSuccess(xerror* pPrior)
+{
+	if ( pPrior == NULL ) return;
+	if ( xrtGetError() == NULL ) __xrtErrorRestoreOwned(pPrior);
+	else xrtErrorFree(pPrior);
+}
+
+
 
 
 /* 构建并安装带稳定域、代码和可选原因链的结构化错误。 */
@@ -301434,13 +301449,14 @@ void __xrtIoError(
 
 /* 回调没有提供错误时补充 IO 层上下文。 */
 static void __xrtIoFallback(
-	const xerror* pPrevious,
+	xerror* pPrevious,
 	xioerror Code,
 	cstr sOperation,
 	cstr sMessage
 )
 {
-	if ( (xrtGetError() == NULL) || (xrtGetError() == pPrevious) ) {
+	xrtErrorFree(pPrevious);
+	if ( xrtGetError() == NULL ) {
 		__xrtIoError(XERR_IO, Code, sOperation, sMessage);
 	}
 }
@@ -301900,7 +301916,7 @@ XRT_API bool xrtReaderRead(
 )
 {
 	size_t iDone = 0;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( (pReader == NULL) ||
 		 !__xrtRangeValid(pReader, sizeof(*pReader)) ||
@@ -301932,7 +301948,7 @@ XRT_API bool xrtReaderRead(
 		}
 		return true;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pReader->Ops.Read(pReader->Context, pBuffer, iRequest, &iDone) ) {
 		__xrtIoFallback(
 			pPrevious,
@@ -301942,6 +301958,7 @@ XRT_API bool xrtReaderRead(
 		);
 		return false;
 	}
+	__xrtErrorCallbackSuccess(pPrevious);
 	if ( iDone > iRequest ) {
 		__xrtIoError(
 			XERR_INTERNAL,
@@ -302211,7 +302228,7 @@ XRT_API bool xrtReaderSeek(
 {
 	uint64 iResult;
 	int64 iPhysicalOffset = iOffset;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( (pReader == NULL) ||
 		 ((Origin != XSEEK_START) &&
@@ -302243,7 +302260,7 @@ XRT_API bool xrtReaderSeek(
 		}
 		iPhysicalOffset--;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pReader->Ops.Seek(
 		pReader->Context,
 		iPhysicalOffset,
@@ -302258,6 +302275,7 @@ XRT_API bool xrtReaderSeek(
 		);
 		return false;
 	}
+	__xrtErrorCallbackSuccess(pPrevious);
 	pReader->AtEnd = false;
 	pReader->HasPending = false;
 	if ( pPosition != NULL ) {
@@ -302272,7 +302290,7 @@ XRT_API bool xrtReaderSeek(
 XRT_API bool xrtReaderTell(xreader* pReader, uint64* pPosition)
 {
 	uint64 iResult;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( (pReader == NULL) || (pPosition == NULL) ||
 		 !__xrtIoUint64Output(
@@ -302294,7 +302312,7 @@ XRT_API bool xrtReaderTell(xreader* pReader, uint64* pPosition)
 		);
 		return false;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pReader->Ops.Tell(pReader->Context, &iResult) ) {
 		__xrtIoFallback(
 			pPrevious,
@@ -302304,6 +302322,7 @@ XRT_API bool xrtReaderTell(xreader* pReader, uint64* pPosition)
 		);
 		return false;
 	}
+	__xrtErrorCallbackSuccess(pPrevious);
 	if ( pReader->HasPending ) {
 		if ( iResult == 0u ) {
 			__xrtIoError(XERR_INTERNAL, XIO_ERROR_TELL, "tell", "reader position precedes pending byte");
@@ -302321,7 +302340,7 @@ XRT_API bool xrtReaderTell(xreader* pReader, uint64* pPosition)
 XRT_API bool xrtReaderSize(xreader* pReader, uint64* pSize)
 {
 	uint64 iResult;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( (pReader == NULL) || (pSize == NULL) ||
 		 !__xrtIoUint64Output(
@@ -302343,7 +302362,7 @@ XRT_API bool xrtReaderSize(xreader* pReader, uint64* pSize)
 		);
 		return false;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pReader->Ops.Size(pReader->Context, &iResult) ) {
 		__xrtIoFallback(
 			pPrevious,
@@ -302353,6 +302372,7 @@ XRT_API bool xrtReaderSize(xreader* pReader, uint64* pSize)
 		);
 		return false;
 	}
+	__xrtErrorCallbackSuccess(pPrevious);
 	*pSize = iResult;
 	return true;
 }
@@ -302387,12 +302407,12 @@ XRT_API bool xrtReaderEOF(const xreader* pReader)
 XRT_API bool xrtReaderDestroy(xreader* pReader)
 {
 	bool bResult = true;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( pReader == NULL ) {
 		return true;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( (pReader->Ops.Close != NULL) &&
 		 !pReader->Ops.Close(pReader->Context) ) {
 		__xrtIoFallback(
@@ -302402,6 +302422,8 @@ XRT_API bool xrtReaderDestroy(xreader* pReader)
 			"reader close failed"
 		);
 		bResult = false;
+	} else {
+		__xrtErrorCallbackSuccess(pPrevious);
 	}
 	xrtFree(pReader);
 	return bResult;
@@ -302418,7 +302440,7 @@ XRT_API bool xrtWriterWrite(
 )
 {
 	size_t iDone = 0;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( (pWriter == NULL) ||
 		 !__xrtRangeValid(pWriter, sizeof(*pWriter)) ||
@@ -302439,7 +302461,7 @@ XRT_API bool xrtWriterWrite(
 	if ( iRequest == 0u ) {
 		return true;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pWriter->Ops.Write(
 		pWriter->Context,
 		pBuffer,
@@ -302454,6 +302476,7 @@ XRT_API bool xrtWriterWrite(
 		);
 		return false;
 	}
+	__xrtErrorCallbackSuccess(pPrevious);
 	if ( iDone > iRequest ) {
 		__xrtIoError(
 			XERR_INTERNAL,
@@ -302535,7 +302558,7 @@ XRT_API bool xrtWriterSeek(
 )
 {
 	uint64 iResult;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( (pWriter == NULL) ||
 		 ((Origin != XSEEK_START) &&
@@ -302560,7 +302583,7 @@ XRT_API bool xrtWriterSeek(
 		);
 		return false;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pWriter->Ops.Seek(
 		pWriter->Context,
 		iOffset,
@@ -302575,6 +302598,7 @@ XRT_API bool xrtWriterSeek(
 		);
 		return false;
 	}
+	__xrtErrorCallbackSuccess(pPrevious);
 	if ( pPosition != NULL ) {
 		*pPosition = iResult;
 	}
@@ -302587,7 +302611,7 @@ XRT_API bool xrtWriterSeek(
 XRT_API bool xrtWriterTell(xwriter* pWriter, uint64* pPosition)
 {
 	uint64 iResult;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( (pWriter == NULL) || (pPosition == NULL) ||
 		 !__xrtIoUint64Output(
@@ -302609,7 +302633,7 @@ XRT_API bool xrtWriterTell(xwriter* pWriter, uint64* pPosition)
 		);
 		return false;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pWriter->Ops.Tell(pWriter->Context, &iResult) ) {
 		__xrtIoFallback(
 			pPrevious,
@@ -302619,6 +302643,7 @@ XRT_API bool xrtWriterTell(xwriter* pWriter, uint64* pPosition)
 		);
 		return false;
 	}
+	__xrtErrorCallbackSuccess(pPrevious);
 	*pPosition = iResult;
 	return true;
 }
@@ -302629,7 +302654,7 @@ XRT_API bool xrtWriterTell(xwriter* pWriter, uint64* pPosition)
 XRT_API bool xrtWriterSize(xwriter* pWriter, uint64* pSize)
 {
 	uint64 iResult;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( (pWriter == NULL) || (pSize == NULL) ||
 		 !__xrtIoUint64Output(
@@ -302651,7 +302676,7 @@ XRT_API bool xrtWriterSize(xwriter* pWriter, uint64* pSize)
 		);
 		return false;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pWriter->Ops.Size(pWriter->Context, &iResult) ) {
 		__xrtIoFallback(
 			pPrevious,
@@ -302661,6 +302686,7 @@ XRT_API bool xrtWriterSize(xwriter* pWriter, uint64* pSize)
 		);
 		return false;
 	}
+	__xrtErrorCallbackSuccess(pPrevious);
 	*pSize = iResult;
 	return true;
 }
@@ -302686,7 +302712,7 @@ XRT_API bool xrtWriterCanSize(const xwriter* pWriter)
 /* 显式刷新 Writer，没有回调时为空操作。 */
 XRT_API bool xrtWriterFlush(xwriter* pWriter)
 {
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( pWriter == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -302695,7 +302721,7 @@ XRT_API bool xrtWriterFlush(xwriter* pWriter)
 	if ( pWriter->Ops.Flush == NULL ) {
 		return true;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pWriter->Ops.Flush(pWriter->Context) ) {
 		__xrtIoFallback(
 			pPrevious,
@@ -302705,6 +302731,7 @@ XRT_API bool xrtWriterFlush(xwriter* pWriter)
 		);
 		return false;
 	}
+	__xrtErrorCallbackSuccess(pPrevious);
 	return true;
 }
 
@@ -302714,12 +302741,12 @@ XRT_API bool xrtWriterFlush(xwriter* pWriter)
 XRT_API bool xrtWriterDestroy(xwriter* pWriter)
 {
 	bool bResult = true;
-	const xerror* pPrevious;
+	xerror* pPrevious;
 
 	if ( pWriter == NULL ) {
 		return true;
 	}
-	pPrevious = xrtGetError();
+	pPrevious = __xrtErrorCallbackBegin();
 	if ( (pWriter->Ops.Close != NULL) &&
 		 !pWriter->Ops.Close(pWriter->Context) ) {
 		__xrtIoFallback(
@@ -302729,6 +302756,8 @@ XRT_API bool xrtWriterDestroy(xwriter* pWriter)
 			"writer close failed"
 		);
 		bResult = false;
+	} else {
+		__xrtErrorCallbackSuccess(pPrevious);
 	}
 	xrtFree(pWriter);
 	return bResult;
