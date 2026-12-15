@@ -118,6 +118,12 @@ int main(void)
     testRequire(result && xrtGetError()==prior,"projection changed the incoming error");
     xrtValueRelease(result); xrtClearError();
     xmemdebugsnapshot baseline=live();
+    state.Mode=3;
+    for (int i=0;i<3;++i) {
+        testRequire(!xrtValueGraphCopyV1(state.Root,&config) && xrtErrorKind(xrtGetError())==XERR_IO,
+            "repeated adapter failure lost its specific error");
+    }
+    xrtClearError(); balanced(baseline);
     for (state.Mode=1;state.Mode<=4;++state.Mode) {
         testRequire(!xrtValueGraphCopyV1(state.Root,&config),"invalid object projection accepted");
         requireError(state.Mode==3 ? XERR_IO : XERR_STATE); balanced(baseline);

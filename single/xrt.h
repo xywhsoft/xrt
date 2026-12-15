@@ -118637,7 +118637,7 @@ static int __xrtValueCloneAdapt(xvalueclonecontext* pContext,
 {
 	xvaluegraphnextv1 Next;
 	xvalueclonestate* pState;
-	const xerror* pBefore;
+	xerror* pBefore;
 	int iResult;
 	if (bObject ? !pContext->Config.CopyObject : !pContext->Config.CopyHandle) return 0;
 	if (!__xrtValueCloneStart(pContext, pSource, NULL) ||
@@ -118647,7 +118647,7 @@ static int __xrtValueCloneAdapt(xvalueclonecontext* pContext,
 	}
 	Next = (xvaluegraphnextv1){pContext, pSource, iDepth, pContext->ActiveCount};
 	pContext->Cursor = &Next;
-	pBefore = xrtGetError();
+	pBefore = __xrtErrorCallbackBegin();
 	if (bObject)
 		iResult = pContext->Config.CopyObject(pSource->TypeId,
 			&Next, pTarget, pContext->Config.UserData);
@@ -118659,21 +118659,23 @@ static int __xrtValueCloneAdapt(xvalueclonecontext* pContext,
 	Next.Context = NULL;
 	__xrtValueCallbackUnprotect(pContext->Active, pContext->ActiveCount);
 	pState = __xrtValueCloneState(pContext, pSource);
-	if (iResult == 1 && *pTarget != NULL && xrtGetError() == pBefore) {
+	if (iResult == 1 && *pTarget != NULL && xrtGetError() == NULL) {
 		pState->Target = *pTarget;
 		if (!__xrtValueCloneFinish(pContext, pSource)) {
 			__xrtValueCloneRelease(pContext, *pTarget); *pTarget = NULL;
 			iResult = -1;
 		}
-	} else if (iResult == 0 && *pTarget == NULL && xrtGetError() == pBefore) {
+	} else if (iResult == 0 && *pTarget == NULL && xrtGetError() == NULL) {
 		/* Ordinary policy will fill this placeholder; do not leave an active
 		 * entry to make that policy mistake a declined adapter for a cycle. */
 		pState->Active = false;
 	} else {
-		if (xrtGetError() == pBefore) __xrtErrorSetInvalidState();
+		if (xrtGetError() == NULL) __xrtErrorSetInvalidState();
 		__xrtValueCloneRelease(pContext, *pTarget); *pTarget = NULL;
 		iResult = -1;
 	}
+	if (iResult < 0) xrtErrorFree(pBefore);
+	else __xrtErrorCallbackSuccess(pBefore);
 	__xrtValueClonePop(pContext); return iResult;
 }
 
@@ -118711,7 +118713,7 @@ static xvalue* __xrtValueCloneHandle(
 	ptr pUserData = pSource->Data.Handle.UserData;
 	ptr pClone = NULL;
 	xvalue* pTarget;
-	const xerror* pErrorBefore;
+	xerror* pErrorBefore;
 	bool bCloned;
 	int iFound;
 
@@ -118736,7 +118738,7 @@ static xvalue* __xrtValueCloneHandle(
 		__xrtValueClonePop(pContext);
 		return NULL;
 	}
-	pErrorBefore = xrtGetError();
+	pErrorBefore = __xrtErrorCallbackBegin();
 	bCloned = pOps->Clone(
 		pSource->Data.Handle.Data,
 		&pClone,
@@ -118753,12 +118755,14 @@ static xvalue* __xrtValueCloneHandle(
 		pContext->ActiveCount
 	);
 	if ( !bCloned ) {
+		xrtErrorFree(pErrorBefore);
 		__xrtValueClonePop(pContext);
-		if ( xrtGetError() == pErrorBefore ) {
+		if ( xrtGetError() == NULL ) {
 			__xrtErrorSetInvalidState();
 		}
 		return NULL;
 	}
+	__xrtErrorCallbackSuccess(pErrorBefore);
 	pTarget = xrtValueHandleTake(&pClone, pOps, pUserData);
 	if (pTarget != NULL) {
 		pTarget->OwnershipTrace = pSource->OwnershipTrace;
