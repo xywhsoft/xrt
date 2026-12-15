@@ -656,6 +656,7 @@ static bool __xrtTimeNextTokenNumeric(xstrview Format, size_t iPosition)
 	}
 	iToken = Format.Data[iTokenPosition];
 	return (iToken == 'y') || (iToken == 'm') || (iToken == 'd') ||
+		(iToken == 'e') || (iToken == 'T') || (iToken == 'R') ||
 		(iToken == 'H') || (iToken == 'I') || (iToken == 'M') ||
 		(iToken == 'S') || (iToken == 'f') || (iToken == 'w') ||
 		(iToken == 'j') || (iToken == 'q');

@@ -134,6 +134,17 @@ static void testTimeCustomParse(void)
 		"extended-year %F did not roundtrip");
 	xrtFree(sExtended);
 
+	/* 年份紧邻复合时间或空格填充的日期时，不能吞掉后续数字。 */
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("202413:14:15"), XRT_STR_LITERAL("%Y%T"), &iParsedExtended) &&
+		xrtYear(iParsedExtended) == 2024 && xrtHour(iParsedExtended) == 13 &&
+		xrtMinute(iParsedExtended) == 14 && xrtSecond(iParsedExtended) == 15, "compact year and time");
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("202413:14"), XRT_STR_LITERAL("%Y%R"), &iParsedExtended) &&
+		xrtHour(iParsedExtended) == 13 && xrtMinute(iParsedExtended) == 14, "compact short time");
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("202419"), XRT_STR_LITERAL("%Y%e"), &iParsedExtended) &&
+		xrtDay(iParsedExtended) == 19, "compact year and day");
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("20249"), XRT_STR_LITERAL("%Y%-e"), &iParsedExtended) &&
+		xrtDay(iParsedExtended) == 9, "compact unpadded day");
+
 	xrtSetErrorHandler(testTimeErrorHandler, &iHandlerCount);
 	testRequire(!xrtTimeParse(XRT_STR_LITERAL("2024-02-30"),
 		XRT_STR_LITERAL("%F"), &iTime), "invalid complete input was accepted");
