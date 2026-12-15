@@ -114161,21 +114161,22 @@ static bool __xrtValueArrayBackingCopy(
 	const xvaluearraybacking* pSource
 )
 {
-	if ( !xrtPtrArrayReserve(&pTarget->Items, pSource->Items.Count) ) {
-		return false;
-	}
-	for ( size_t i = 0; i < pSource->Items.Count; i++ ) {
-		xvalue* pItem = xrtValueRetain(
-			(const xvalue*)xrtPtrArrayGet(&pSource->Items, i)
-		);
+	size_t iCount = pSource->Items.Count;
+	ptr const* pFrom;
+	ptr* pTo;
 
-		if ( pItem == NULL ) {
-			return false;
-		}
-		if ( !xrtPtrArrayPush(&pTarget->Items, pItem) ) {
-			xrtValueRelease(pItem);
-			return false;
-		}
+	if ( iCount == 0 ) return true;
+	if ( !xrtPtrArrayReserve(&pTarget->Items, iCount) ) return false;
+	pFrom = xrtPtrArrayConstData(&pSource->Items);
+	pTo = xrtPtrArrayData(&pTarget->Items);
+	if ( pFrom == NULL || pTo == NULL ) return false;
+
+	/* 目标是新建的空数组。逐项提交，让失败清理只释放已取得的引用。 */
+	for ( size_t i = 0; i < iCount; i++ ) {
+		xvalue* pItem = xrtValueRetain((const xvalue*)pFrom[i]);
+
+		if ( pItem == NULL ) return false;
+		pTo[pTarget->Items.Count++] = pItem;
 	}
 	return true;
 }

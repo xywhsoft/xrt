@@ -725,6 +725,35 @@ static void testValueContainerSharedDag(void)
 
 
 
+/* 分离后先释放源，逐项验证混合单例和重复动态引用。 */
+static void testValueArrayCopyViews(void)
+{
+	xvalue* pSource = xrtValueArray();
+	xvalue* pItem = xrtValueInt(73);
+	xvalue* pCopy;
+	int64 iValue = 0;
+
+	testRequire(pSource && pItem, "array copy fixture");
+	for ( size_t i = 0; i < 513; i++ ) {
+		testRequire(xrtValueArrayAppend(pSource, i % 2 ? xrtValueBool(true) : pItem),
+			"array copy append");
+	}
+	xrtValueRelease(pItem);
+	pCopy = xrtValueClone(pSource);
+	testRequire(pCopy && xrtValueArrayAppend(pCopy, xrtValueNull()) &&
+		xrtValueCount(pSource) == 513, "array copy isolation");
+	xrtValueRelease(pSource);
+	for ( size_t i = 0; i < 513; i++ ) {
+		testRequire(xrtValueArrayGet(pCopy, i) == (i % 2 ? xrtValueBool(true) : pItem),
+			"array copy identity");
+	}
+	testRequire(xrtValueGetInt(pItem, &iValue) && iValue == 73 &&
+		xrtValueArrayGet(pCopy, 513) == xrtValueNull(), "array copy lifetime");
+	xrtValueRelease(pCopy);
+}
+
+
+
 /* 运行 Value 容器所有权、别名和重入契约回归。 */
 int main(void)
 {
@@ -739,6 +768,7 @@ int main(void)
 	testValueContainerObjectLifoMutation();
 	testValueContainerObjectLifoClear();
 	testValueContainerSharedDag();
+	testValueArrayCopyViews();
 	printf("[PASS] value container contract\n");
 	return 0;
 }
