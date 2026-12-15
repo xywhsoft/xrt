@@ -79,6 +79,33 @@ static bool testPoolVisitMutation(ptr pObject, size_t iIndex, ptr pUserData)
 
 
 
+/* 单槽页每次释放即移除，置换次序覆盖索引头、中间和尾部。 */
+static void testPoolPageIndex(void)
+{
+	xpool pool;
+	ptr slots[256];
+
+	testRequire(xrtPoolInitLayout(&pool, 16, 16, 1), "page index layout");
+	xrtPoolSetRetain(&pool, 0);
+	for (size_t i = 0; i < 256; ++i) {
+		slots[i] = xrtPoolAlloc(&pool);
+		testRequire(slots[i] != NULL, "page index allocation");
+	}
+	for (size_t i = 0; i < 256; ++i) {
+		ptr slot = slots[(i * 73u) & 255u];
+		testRequire(xrtPoolOwns(&pool, slot) && !xrtPoolOwns(&pool, (bytes)slot + 1),
+			"page index exact ownership");
+		testRequire(xrtPoolFree(&pool, slot) && pool.PageCount == 255u - i,
+			"page index release");
+		for (size_t j = 1; j < pool.PageCount; ++j)
+			testRequire((uintptr_t)pool.Index[j-1]->Memory < (uintptr_t)pool.Index[j]->Memory,
+				"page index ordering");
+	}
+	xrtPoolUnit(&pool);
+}
+
+
+
 /* 交错回收后，索引仍按地址排序，存活对象及保留页次序不变。 */
 static void testPoolBatchTrim(void)
 {
@@ -129,6 +156,7 @@ int main(void)
 	size_t iVisited = 0;
 	int iForeign = 0;
 
+	testPoolPageIndex();
 	testPoolBatchTrim();
 	testRequire(xrtPoolInitAligned(&tPool, 24, 32), "fixed pool init failed");
 	for ( size_t i = 0; i < 600; i++ ) {

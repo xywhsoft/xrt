@@ -63,11 +63,6 @@ void __xrtPoolSetError(xerrkind Kind, int32 iCode, cstr sOperation, cstr sMessag
 
 #if defined(XRT_FEATURE_POOL)
 
-/* pool.c 与 memory_pool.c 共用的页查找入口。 */
-xpoolpage* __xrtPoolFindPage(const xpool* pPool, const void* pMemory);
-
-
-
 /* 分配对象并返回所属页，供变长池同步全局页索引。 */
 ptr __xrtPoolAllocObject(xpool* pPool, bool bZero, xpoolpage** ppPage);
 
