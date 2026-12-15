@@ -1,3 +1,5 @@
+#define XRT_MODULE_MEMORY_POOL
+#define XRT_MODULE_VALUE_COLLECTION
 #define XRT_MODULE_TIME
 #define XRT_MODULE_JSON_READ
 #define XRT_MODULE_JSON_WRITE
@@ -143,6 +145,52 @@ static void document(unsigned runs)
 		1e6 * read / runs, 1e6 * write / runs);
 }
 
+/* 建池不计时，置换释放 1 KiB 对象并校验首字节，检查默认空页保留策略。 */
+static void pages(size_t count)
+{
+	xmempool pool;
+	bytes* data = calloc(count, sizeof(*data));
+	CHECK(data && xrtMemPoolInit(&pool, 0));
+	for (size_t i = 0; i < count; ++i) {
+		data[i] = xrtMemPoolAlloc(&pool, 1024);
+		CHECK(data[i]);
+		data[i][0] = (uint8)i;
+	}
+	size_t before = pool.PageCount;
+	double start = xrtTimer();
+	for (size_t i = 0; i < count; ++i) {
+		size_t j = (40503u * i + 19u) & (count - 1);
+		CHECK(data[j][0] == (uint8)j && xrtMemPoolFree(&pool, data[j]));
+	}
+	double elapsed = xrtTimer() - start;
+	CHECK(!pool.LiveCount && !pool.LiveBytes && pool.PageCount == 1 &&
+		xrtMemPoolTrim(&pool, 0) == 1 && !pool.PageCount);
+	xrtMemPoolUnit(&pool);
+	free(data);
+	printf("mempool_pages=%zu\nmempool_free=%.3f\n", before, elapsed * 1e6);
+}
+
+/* 计时预留空数组上的连续追加，结束后核对容量和每个元素的身份。 */
+static void extend(size_t batches)
+{
+	xvalue* target = xrtValueArray();
+	xvalue* source = xrtValueArray();
+	CHECK(target && source && xrtValueReserve(target, batches * 64));
+	for (size_t i = 0; i < 64; ++i)
+		CHECK(xrtValueArrayAppendNew(source, xrtValueInt((int64)i + 1000)));
+	size_t capacity = xrtValueCapacity(target);
+	double start = xrtTimer();
+	for (size_t i = 0; i < batches; ++i) CHECK(xrtValueArrayExtend(target, source));
+	double elapsed = xrtTimer() - start;
+	CHECK(xrtValueCount(target) == batches * 64 && xrtValueCount(source) == 64 &&
+		xrtValueCapacity(target) == capacity);
+	for (size_t i = 0; i < batches * 64; ++i)
+		CHECK(xrtValueArrayGet(target, i) == xrtValueArrayGet(source, i % 64));
+	xrtValueRelease(source);
+	xrtValueRelease(target);
+	printf("extend_batches=%zu\narray_extend=%.3f\n", batches, elapsed * 1e6);
+}
+
 int main(int argc, char** argv)
 {
 	bool smoke = argc == 2 && !strcmp(argv[1], "smoke");
@@ -152,5 +200,7 @@ int main(int argc, char** argv)
 	shared(count / 4);
 	external(count / 8);
 	document(smoke ? 3 : 96);
+	pages(count);
+	extend(count / 512);
 	return 0;
 }
