@@ -551,7 +551,9 @@ XRT_API size_t xrtStrRFind(xstrview Text, xstrview Part)
 	for ( size_t i = (Text.Size - Part.Size) + 1u; i > 0; i-- ) {
 		size_t iPosition = i - 1u;
 
-		if ( memcmp(Text.Data + iPosition, Part.Data, Part.Size) == 0 ) {
+		if ( Text.Data[iPosition] == Part.Data[0] &&
+			 Text.Data[iPosition + Part.Size - 1u] == Part.Data[Part.Size - 1u] &&
+			 memcmp(Text.Data + iPosition, Part.Data, Part.Size) == 0 ) {
 			return iPosition;
 		}
 	}

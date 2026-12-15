@@ -113,6 +113,11 @@ int main(void)
 	char arrSet[16];
 	uint32 iState = UINT32_C(0xC001D00D);
 
+	testRequire(xrtStrRFind(XRT_STR_LITERAL("abaaca"), XRT_STR_LITERAL("aba")) == 0 &&
+		xrtStrRFind(XRT_STR_LITERAL("aaaaa"), XRT_STR_LITERAL("aaa")) == 2 &&
+		xrtStrRFind(XRT_STR_LITERAL("\xff\0x\xff\0z"), XRT_STR_LITERAL("\xff\0")) == 3,
+		"reverse search must check interiors, overlaps and binary suffixes");
+
 	for ( size_t iRound = 0; iRound < 200000u; iRound++ ) {
 		size_t iTextSize = testNext(&iState) % sizeof(arrText);
 		size_t iPartSize = testNext(&iState) % sizeof(arrPart);
