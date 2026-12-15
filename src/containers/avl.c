@@ -79,32 +79,26 @@ static xavlnode* __xrtAVLRotateLeft(xavlnode* pRoot)
 
 
 
-/* 从变动位置向根逐层恢复 AVL 高度和平衡约束。 */
-static void __xrtAVLRebalance(xavlnode*** pPath, size_t iDepth)
+/* 修复一个子树。旋转后父链接指向该子树的新根。 */
+static inline void __xrtAVLRebalanceAt(xavlnode** ppRoot)
 {
-	while ( iDepth != 0 ) {
-		xavlnode** ppRoot = pPath[--iDepth];
-		xavlnode* pRoot = *ppRoot;
-		int iBalance;
+	xavlnode* pRoot = *ppRoot;
+	int iBalance;
 
-		if ( pRoot == NULL ) {
-			continue;
-		}
-		__xrtAVLUpdateHeight(pRoot);
-		iBalance = __xrtAVLBalance(pRoot);
+	__xrtAVLUpdateHeight(pRoot);
+	iBalance = __xrtAVLBalance(pRoot);
 
-		/* 双旋转先修正高子树方向，再完成根旋转。 */
-		if ( iBalance < -1 ) {
-			if ( __xrtAVLBalance(pRoot->Left) > 0 ) {
-				pRoot->Left = __xrtAVLRotateLeft(pRoot->Left);
-			}
-			*ppRoot = __xrtAVLRotateRight(pRoot);
-		} else if ( iBalance > 1 ) {
-			if ( __xrtAVLBalance(pRoot->Right) < 0 ) {
-				pRoot->Right = __xrtAVLRotateRight(pRoot->Right);
-			}
-			*ppRoot = __xrtAVLRotateLeft(pRoot);
+	/* 双旋转先修正高子树方向，再完成根旋转。 */
+	if ( iBalance < -1 ) {
+		if ( __xrtAVLBalance(pRoot->Left) > 0 ) {
+			pRoot->Left = __xrtAVLRotateLeft(pRoot->Left);
 		}
+		*ppRoot = __xrtAVLRotateRight(pRoot);
+	} else if ( iBalance > 1 ) {
+		if ( __xrtAVLBalance(pRoot->Right) < 0 ) {
+			pRoot->Right = __xrtAVLRotateRight(pRoot->Right);
+		}
+		*ppRoot = __xrtAVLRotateLeft(pRoot);
 	}
 }
 
@@ -319,7 +313,14 @@ XRT_API xavlnode* xrtAVLInsert(
 	pNode->Right = NULL;
 	pNode->Height = 1;
 	*ppNode = pNode;
-	__xrtAVLRebalance(pPath, iDepth);
+	/* 插入后若子树高度未变，所有更高祖先的高度和平衡因子均未改变。 */
+	while ( iDepth != 0 ) {
+		xavlnode** ppRoot = pPath[--iDepth];
+		uint8 iHeight = (*ppRoot)->Height;
+
+		__xrtAVLRebalanceAt(ppRoot);
+		if ( (*ppRoot)->Height == iHeight ) break;
+	}
 	pTree->Count++;
 	__xrtAVLChanged(pTree);
 	if ( pNew != NULL ) {
@@ -406,7 +407,11 @@ XRT_API xavlnode* xrtAVLRemove(
 		}
 	}
 
-	__xrtAVLRebalance(pPath, iDepth);
+	/* 删除可能移植后继，仍须完整回溯。 */
+	while ( iDepth != 0 ) {
+		xavlnode** ppRoot = pPath[--iDepth];
+		if ( *ppRoot != NULL ) __xrtAVLRebalanceAt(ppRoot);
+	}
 	pTree->Count--;
 	__xrtAVLChanged(pTree);
 	xrtAVLNodeInit(pDelete);

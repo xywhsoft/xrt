@@ -364,6 +364,25 @@ static void testAVLStress(void)
 		testAVLValidate(&tTree);
 	}
 	testRequire((tTree.Root == NULL) && (tTree.Count == 0), "AVL stress final state mismatch");
+
+	/* 交错插入与删除，重复使用刚摘下的节点，每步验证整棵树。 */
+	for ( uint32 i = 0, seed = 31; i < 4096; ++i ) {
+		testavlnode* pNode;
+		size_t iKey;
+
+		seed = seed * 1664525u + 1013904223u;
+		iKey = seed % 257u;
+		pNode = &pNodes[iKey];
+		if ( pRemoved[iKey] ) {
+			testRequire(xrtAVLInsert(&tTree, &pNode->Link, &pNode->Key,
+				testAVLCompare, NULL, NULL) == &pNode->Link, "mixed insert");
+		} else {
+			testRequire(xrtAVLRemove(&tTree, &pNode->Key,
+				testAVLCompare, NULL) == &pNode->Link, "mixed remove");
+		}
+		pRemoved[iKey] = !pRemoved[iKey];
+		testAVLValidate(&tTree);
+	}
 }
 
 
