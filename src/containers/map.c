@@ -898,31 +898,24 @@ static xmapentry* __xrtMapInsertEntry(
 
 
 
-/* 返回已有条目，或失败原子地创建一条新条目。 */
-static xmapentry* __xrtMapGetOrAddEntry(
+/* 调用方已校验输入并清除新增标记，只有缺失键才需要创建和初始化。 */
+static inline ptr __xrtMapGetOrCreate(
 	xmap* pMap,
 	xbytesview Key,
+	xmapinit pInit,
+	ptr pUserData,
 	bool* pNew
 )
 {
 	xmapentry* pEntry;
 	uint64 iHash;
 
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
 	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return NULL;
-	if ( pEntry != NULL ) {
-		return pEntry;
-	}
-	pEntry = __xrtMapInsertEntry(pMap, Key, iHash, NULL, NULL, NULL);
 	if ( pEntry == NULL ) {
-		return NULL;
+		pEntry = __xrtMapInsertEntry(pMap, Key, iHash, NULL, pInit, pUserData);
+		if ( pEntry != NULL && pNew != NULL ) *pNew = true;
 	}
-	if ( pNew != NULL ) {
-		*pNew = true;
-	}
-	return pEntry;
+	return __xrtMapValue(pMap, pEntry);
 }
 
 
@@ -1327,16 +1320,13 @@ XRT_API size_t xrtMapCapacity(const xmap* pMap)
 /* 返回已有值槽，或复制键并原地创建、清零一个新值槽。 */
 XRT_API ptr xrtMapGetOrAdd(xmap* pMap, xbytesview Key, bool* pNew)
 {
-	xmapentry* pEntry;
-
 	if ( pNew != NULL ) {
 		*pNew = false;
 	}
 	if ( !__xrtMapCanMutate(pMap) || !__xrtMapKeyValid(Key) ) {
 		return NULL;
 	}
-	pEntry = __xrtMapGetOrAddEntry(pMap, Key, pNew);
-	return __xrtMapValue(pMap, pEntry);
+	return __xrtMapGetOrCreate(pMap, Key, NULL, NULL, pNew);
 }
 
 
@@ -1350,9 +1340,6 @@ XRT_API ptr xrtMapGetOrInit(
 	bool* pNew
 )
 {
-	xmapentry* pEntry;
-	uint64 iHash;
-
 	if ( pNew != NULL ) {
 		*pNew = false;
 	}
@@ -1366,20 +1353,7 @@ XRT_API ptr xrtMapGetOrInit(
 		}
 		return NULL;
 	}
-	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return NULL;
-	if ( pEntry != NULL ) {
-		return __xrtMapValue(pMap, pEntry);
-	}
-	pEntry = __xrtMapInsertEntry(
-		pMap, Key, iHash, NULL, pInit, pUserData
-	);
-	if ( pEntry != NULL ) {
-		if ( pNew != NULL ) {
-			*pNew = true;
-		}
-		return __xrtMapValue(pMap, pEntry);
-	}
-	return NULL;
+	return __xrtMapGetOrCreate(pMap, Key, pInit, pUserData, pNew);
 }
 
 
