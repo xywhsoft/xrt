@@ -120210,11 +120210,11 @@ static bool __xrtTempTlsSet(xrt_temp_thread_state* pState)
 
 
 /* 获取或创建当前原生线程状态。 */
-static xrt_temp_thread_state* __xrtTempThreadState(bool bCreate)
+static xrt_temp_thread_state* __xrtTempThreadState(void)
 {
 	xrt_temp_thread_state* pState = __xrtTempTlsGet();
 
-	if ( (pState == NULL) && bCreate ) {
+	if ( pState == NULL ) {
 		pState = (xrt_temp_thread_state*)__xrtBackingAlloc(sizeof(xrt_temp_thread_state));
 		if ( pState == NULL ) {
 			__xrtErrorSetOutOfMemory();
@@ -120235,7 +120235,7 @@ static xrt_temp_thread_state* __xrtTempThreadState(bool bCreate)
 /* 返回当前线程或绑定执行上下文的 arena。 */
 XRT_API xtemparena* xrtTempCurrent(void)
 {
-	xrt_temp_thread_state* pState = __xrtTempThreadState(true);
+	xrt_temp_thread_state* pState = __xrtTempThreadState();
 	xtemparena* pArena;
 
 	if ( pState == NULL ) {
@@ -120270,7 +120270,7 @@ XRT_API bool xrtTempClear(void)
 /* 切换协程或任务绑定的 arena，并返回先前显式绑定。 */
 xtemparena* __xrtTempContextSwap(xtemparena* pArena)
 {
-	xrt_temp_thread_state* pState = __xrtTempThreadState(true);
+	xrt_temp_thread_state* pState = __xrtTempThreadState();
 	xtemparena* pPrevious;
 
 	if ( pState == NULL ) {
