@@ -13709,6 +13709,7 @@
 			],
 			"benchmarks": [
 				"dev/bench/map/bench_map.c",
+				"dev/bench/map/bench_map_lookup.c",
 				"dev/bench/map/README.md",
 				"dev/bench/map/MAP_BENCH_20260728.md"
 			],
