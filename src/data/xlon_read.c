@@ -525,8 +525,7 @@ static xvalue* __xrtXlonDecodeCustom(
 	const xxlonevent* pEvent
 )
 {
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	xvalue* pValue;
 
 	if ( pBuilder->Config.Decode == NULL ) {
@@ -539,14 +538,13 @@ static xvalue* __xrtXlonDecodeCustom(
 		);
 		return NULL;
 	}
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
+	pPrevious = __xrtErrorCallbackBegin();
 	pValue = pBuilder->Config.Decode(
 		pEvent->Value.Tag.Name,
 		pEvent->Value.Tag.Payload,
 		pBuilder->Config.DecodeData
 	);
-	if ( (pValue == NULL) && (xrtGetError() == pPrevious) ) {
+	if ( (pValue == NULL) && (xrtGetError() == NULL) ) {
 		__xrtXlonError(
 			XERR_VALUE,
 			XXLON_ERROR_TAG,
@@ -555,7 +553,8 @@ static xvalue* __xrtXlonDecodeCustom(
 			&pEvent->Location
 		);
 	}
-	xrtErrorFree(pHeld);
+	if ( pValue != NULL ) __xrtErrorCallbackSuccess(pPrevious);
+	else xrtErrorFree(pPrevious);
 	return pValue;
 }
 
@@ -778,7 +777,7 @@ xvalue* __xrtXlonReadBudget(
 		xerror* pError = xrtTakeError();
 		__xrtTextDomCleanup(&Builder.Stack, Builder.Root);
 		xrtBufferUnit(&Builder.Bytes);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 		return NULL;
 	}
 	xrtBufferUnit(&Builder.Bytes);

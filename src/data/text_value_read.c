@@ -571,8 +571,7 @@ static bool __xrtTextValueParserEmit(
 	xtextvalueevent* pEvent
 )
 {
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	xtextvaluevisitaction Action;
 
 	if ( pParser->Visitor == NULL ) {
@@ -582,19 +581,18 @@ static bool __xrtTextValueParserEmit(
 		pEvent->Raw.Data = pParser->Text.Data + pEvent->Location.Offset;
 		pEvent->Raw.Size = pParser->Offset - pEvent->Location.Offset;
 	}
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
+	pPrevious = __xrtErrorCallbackBegin();
 	Action = pParser->Visitor(pEvent, pParser->VisitorData);
 	if ( Action == XTEXT_VALUE_VISIT_NEXT ) {
-		xrtErrorFree(pHeld);
+		__xrtErrorCallbackSuccess(pPrevious);
 		return true;
 	}
 	if ( Action == XTEXT_VALUE_VISIT_STOP ) {
-		xrtErrorFree(pHeld);
+		__xrtErrorCallbackSuccess(pPrevious);
 		pParser->Stopped = true;
 		return false;
 	}
-	if ( xrtGetError() == pPrevious ) {
+	if ( xrtGetError() == NULL ) {
 		__xrtTextValueLocationError(
 			pParser,
 			XERR_STATE,
@@ -603,7 +601,7 @@ static bool __xrtTextValueParserEmit(
 			&pEvent->Location
 		);
 	}
-	xrtErrorFree(pHeld);
+	xrtErrorFree(pPrevious);
 	return false;
 }
 

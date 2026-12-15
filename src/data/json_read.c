@@ -487,7 +487,7 @@ xvalue* __xrtJsonReadBudget(
 	if ( Result != XTEXT_VALUE_VISIT_DONE ) {
 		xerror* pError = xrtTakeError();
 		__xrtTextDomCleanup(&Builder.Stack, Builder.Root);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 		return NULL;
 	}
 	return Builder.Root;

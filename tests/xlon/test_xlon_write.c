@@ -464,6 +464,10 @@ static xxloncoderesult testXlonEncode(
 	testxlonencoder* pEncoder = (testxlonencoder*)pUserData;
 
 	pEncoder->Calls++;
+	if ( pEncoder->Mode == 6 ) {
+		xrtSetErrorKind(XERR_AGAIN);
+		return XXLON_CODE_ERROR;
+	}
 	if ( xrtValueType(pValue) != XVALUE_POINTER ) {
 		return XXLON_CODE_UNSUPPORTED;
 	}
@@ -550,6 +554,11 @@ static void testXlonCustomWrite(void)
 	);
 	testXlonWriteError(XXLON_ERROR_UNSUPPORTED, "XLON reserved tag error mismatch");
 
+	Encoder.Mode = 6;
+	for ( int i = 0; i < 3; ++i ) {
+		testRequire(!testXlonWriteText(pPointer, &Config, &iSize) &&
+			xrtErrorKind(xrtGetError()) == XERR_AGAIN, "repeated XLON encoder error");
+	}
 	Encoder.Mode = 2;
 	testRequire(
 		testXlonWriteText(pPointer, &Config, &iSize) == NULL,

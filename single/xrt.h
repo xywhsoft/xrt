@@ -305658,8 +305658,7 @@ static bool __xrtTextValueParserEmit(
 	xtextvalueevent* pEvent
 )
 {
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	xtextvaluevisitaction Action;
 
 	if ( pParser->Visitor == NULL ) {
@@ -305669,19 +305668,18 @@ static bool __xrtTextValueParserEmit(
 		pEvent->Raw.Data = pParser->Text.Data + pEvent->Location.Offset;
 		pEvent->Raw.Size = pParser->Offset - pEvent->Location.Offset;
 	}
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
+	pPrevious = __xrtErrorCallbackBegin();
 	Action = pParser->Visitor(pEvent, pParser->VisitorData);
 	if ( Action == XTEXT_VALUE_VISIT_NEXT ) {
-		xrtErrorFree(pHeld);
+		__xrtErrorCallbackSuccess(pPrevious);
 		return true;
 	}
 	if ( Action == XTEXT_VALUE_VISIT_STOP ) {
-		xrtErrorFree(pHeld);
+		__xrtErrorCallbackSuccess(pPrevious);
 		pParser->Stopped = true;
 		return false;
 	}
-	if ( xrtGetError() == pPrevious ) {
+	if ( xrtGetError() == NULL ) {
 		__xrtTextValueLocationError(
 			pParser,
 			XERR_STATE,
@@ -305690,7 +305688,7 @@ static bool __xrtTextValueParserEmit(
 			&pEvent->Location
 		);
 	}
-	xrtErrorFree(pHeld);
+	xrtErrorFree(pPrevious);
 	return false;
 }
 
@@ -307015,7 +307013,7 @@ xvalue* __xrtJsonReadBudget(
 	if ( Result != XTEXT_VALUE_VISIT_DONE ) {
 		xerror* pError = xrtTakeError();
 		__xrtTextDomCleanup(&Builder.Stack, Builder.Root);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 		return NULL;
 	}
 	return Builder.Root;
@@ -309789,8 +309787,7 @@ static xvalue* __xrtXlonDecodeCustom(
 	const xxlonevent* pEvent
 )
 {
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	xvalue* pValue;
 
 	if ( pBuilder->Config.Decode == NULL ) {
@@ -309803,14 +309800,13 @@ static xvalue* __xrtXlonDecodeCustom(
 		);
 		return NULL;
 	}
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
+	pPrevious = __xrtErrorCallbackBegin();
 	pValue = pBuilder->Config.Decode(
 		pEvent->Value.Tag.Name,
 		pEvent->Value.Tag.Payload,
 		pBuilder->Config.DecodeData
 	);
-	if ( (pValue == NULL) && (xrtGetError() == pPrevious) ) {
+	if ( (pValue == NULL) && (xrtGetError() == NULL) ) {
 		__xrtXlonError(
 			XERR_VALUE,
 			XXLON_ERROR_TAG,
@@ -309819,7 +309815,8 @@ static xvalue* __xrtXlonDecodeCustom(
 			&pEvent->Location
 		);
 	}
-	xrtErrorFree(pHeld);
+	if ( pValue != NULL ) __xrtErrorCallbackSuccess(pPrevious);
+	else xrtErrorFree(pPrevious);
 	return pValue;
 }
 
@@ -310042,7 +310039,7 @@ xvalue* __xrtXlonReadBudget(
 		xerror* pError = xrtTakeError();
 		__xrtTextDomCleanup(&Builder.Stack, Builder.Root);
 		xrtBufferUnit(&Builder.Bytes);
-		xrtSetErrorTake(pError);
+		__xrtErrorRestoreOwned(pError);
 		return NULL;
 	}
 	xrtBufferUnit(&Builder.Bytes);
@@ -310413,8 +310410,7 @@ static bool __xrtXlonWriterCustomValue(
 {
 	const xvalue* arrValues[1] = { pValue };
 	xvalue Snapshot;
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	xstrview Tag = { NULL, 0 };
 	xstrview Payload = { NULL, 0 };
 	xxloncoderesult Result;
@@ -310436,13 +310432,11 @@ static bool __xrtXlonWriterCustomValue(
 	Snapshot.RefCount = INT32_MAX;
 	Snapshot.Flags &= ~XRT_VALUE_FLAG_BUSY;
 	Snapshot.Flags |= XRT_VALUE_FLAG_STATIC;
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
 	if ( !__xrtTextValueWriterCallbackEnter(&pWriter->Core) ) {
-		xrtErrorFree(pHeld);
 		__xrtValueCallbackUnprotect(arrValues, 1u);
 		return false;
 	}
+	pPrevious = __xrtErrorCallbackBegin();
 	Result = pWriter->Config.Encode(
 		&Snapshot,
 		&Tag,
@@ -310467,7 +310461,7 @@ static bool __xrtXlonWriterCustomValue(
 			);
 		}
 	} else if ( Result == XXLON_CODE_ERROR ) {
-		if ( xrtGetError() == pPrevious ) {
+		if ( xrtGetError() == NULL ) {
 			bWritten = __xrtTextValueWriterFail(
 				&pWriter->Core,
 				XERR_VALUE,
@@ -310492,7 +310486,8 @@ static bool __xrtXlonWriterCustomValue(
 			"custom XLON encoder returned an invalid result"
 		);
 	}
-	xrtErrorFree(pHeld);
+	if ( bWritten ) __xrtErrorCallbackSuccess(pPrevious);
+	else xrtErrorFree(pPrevious);
 	__xrtValueCallbackUnprotect(arrValues, 1u);
 	return bWritten;
 }

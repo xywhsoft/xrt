@@ -483,6 +483,16 @@ static xjsonvisitaction testJsonVisitor(
 
 
 
+static xjsonvisitaction testJsonRetry(const xjsonevent* pEvent, ptr pUserData)
+{
+	(void)pEvent;
+	(void)pUserData;
+	xrtSetErrorKind(XERR_AGAIN);
+	return XJSON_VISIT_FAIL;
+}
+
+
+
 /* 验证完整访问、提前停止和错误位置提取。 */
 static void testJsonVisit(void)
 {
@@ -541,6 +551,11 @@ static void testJsonVisit(void)
 		"JSON visitor early stop mismatch"
 	);
 
+	for ( int i = 0; i < 3; ++i ) {
+		testRequire(xrtJsonVisit(XRT_STR_LITERAL("1"), &Config, testJsonRetry, NULL)
+			== XJSON_VISIT_ERROR && xrtErrorKind(xrtGetError()) == XERR_AGAIN,
+			"repeated JSON visitor error was overwritten");
+	}
 	/* 调用前旧错误不能遮蔽 visitor 的通用失败错误。 */
 	pStale = xrtErrorCreate(XERR_VALUE, "test.stale", 1, "stale error");
 	testRequire(pStale != NULL, "JSON stale error create failed");

@@ -178,6 +178,10 @@ static xvalue* testXlonDecode(
 	int* pCalls = (int*)pUserData;
 
 	(*pCalls)++;
+	if ( Tag.Size == 5 && !memcmp(Tag.Data, "retry", 5) ) {
+		xrtSetErrorKind(XERR_AGAIN);
+		return NULL;
+	}
 	if (
 		(Tag.Size != 4u) || (memcmp(Tag.Data, "demo", 4u) != 0)
 	) {
@@ -388,6 +392,11 @@ static void testXlonCustom(void)
 	testRequire(iCalls == 1, "XLON custom decoder call count mismatch");
 	xrtValueRelease(pValue);
 
+	for ( int i = 0; i < 3; ++i ) {
+		testRequire(!xrtXlonRead(XRT_STR_LITERAL("retry(\"x\")"), &Config) &&
+			xrtErrorKind(xrtGetError()) == XERR_AGAIN, "repeated XLON decoder error");
+	}
+	xrtClearError();
 	/* 即使 KEEP 丢弃子树或集合去重，解码产生的引用也只释放一次。 */
 	for ( int i = 0; i < 2; ++i ) {
 		Config.Duplicate = i ? XXLON_DUPLICATE_REPLACE : XXLON_DUPLICATE_KEEP;

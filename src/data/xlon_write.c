@@ -281,8 +281,7 @@ static bool __xrtXlonWriterCustomValue(
 {
 	const xvalue* arrValues[1] = { pValue };
 	xvalue Snapshot;
-	const xerror* pPrevious;
-	xerror* pHeld;
+	xerror* pPrevious;
 	xstrview Tag = { NULL, 0 };
 	xstrview Payload = { NULL, 0 };
 	xxloncoderesult Result;
@@ -304,13 +303,11 @@ static bool __xrtXlonWriterCustomValue(
 	Snapshot.RefCount = INT32_MAX;
 	Snapshot.Flags &= ~XRT_VALUE_FLAG_BUSY;
 	Snapshot.Flags |= XRT_VALUE_FLAG_STATIC;
-	pPrevious = xrtGetError();
-	pHeld = xrtErrorRef(pPrevious);
 	if ( !__xrtTextValueWriterCallbackEnter(&pWriter->Core) ) {
-		xrtErrorFree(pHeld);
 		__xrtValueCallbackUnprotect(arrValues, 1u);
 		return false;
 	}
+	pPrevious = __xrtErrorCallbackBegin();
 	Result = pWriter->Config.Encode(
 		&Snapshot,
 		&Tag,
@@ -335,7 +332,7 @@ static bool __xrtXlonWriterCustomValue(
 			);
 		}
 	} else if ( Result == XXLON_CODE_ERROR ) {
-		if ( xrtGetError() == pPrevious ) {
+		if ( xrtGetError() == NULL ) {
 			bWritten = __xrtTextValueWriterFail(
 				&pWriter->Core,
 				XERR_VALUE,
@@ -360,7 +357,8 @@ static bool __xrtXlonWriterCustomValue(
 			"custom XLON encoder returned an invalid result"
 		);
 	}
-	xrtErrorFree(pHeld);
+	if ( bWritten ) __xrtErrorCallbackSuccess(pPrevious);
+	else xrtErrorFree(pPrevious);
 	__xrtValueCallbackUnprotect(arrValues, 1u);
 	return bWritten;
 }
