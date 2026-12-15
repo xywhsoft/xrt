@@ -86,7 +86,7 @@ int main(void)
 ```term
 $ gcc -O1 -I single hello.c -lws2_32 -liphlpapi
 $ ./a.exe
-Hello, XRT 2.0.0-dev!
+Hello, XRT 2.1.0!
 ```
 
 **刚才发生了什么。** 两行宏出现在包含之前：`XRT_MODULE_ALL` 选择启用全部模块（也可以只列需要的，见下节）；`XRT_IMPLEMENTATION` 让这个编译单元"长出"函数体——单头模式下实现与声明在同一个文件里，靠这个宏切换。`xrtFormat` 的返回值类型是 `str`（XRT 托管字符串，第 3 章展开类型别名），**谁取得返回值谁负责 `xrtFree`**——这是全库统一的所有权约定，第 5 章会完整展开。

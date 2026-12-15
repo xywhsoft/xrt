@@ -86,7 +86,7 @@ int main(void)
 ```term
 $ gcc -O1 -I single hello.c -lws2_32 -liphlpapi
 $ ./a.exe
-Hello, XRT 2.0.0-dev!
+Hello, XRT 2.1.0!
 ```
 
 **What just happened.** Two macro lines appear before the include: `XRT_MODULE_ALL` selects all modules (you can also list only what you need — see the next section); `XRT_IMPLEMENTATION` makes this translation unit "grow" the function bodies — in single-header mode, implementation and declaration live in one file, switched by this macro. `xrtFormat`'s return type is `str` (an XRT-managed string; Chapter 3 expands the type aliases), and **whoever receives the return value is responsible for `xrtFree`** — the library-wide ownership convention, fully developed in Chapter 5.

@@ -68,7 +68,7 @@ C 库的构建系统常见三种病：**清单漂移**（CMakeLists 与实际源
 
 ```term
 $ gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c examples/core/version_limits/main.c -lws2_32 -liphlpapi
-version=2.0.0-dev
+version=2.1.0
 limits: depth=128 entries=100000 input=268435456
 ```
 

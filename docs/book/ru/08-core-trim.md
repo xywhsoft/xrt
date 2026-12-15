@@ -109,7 +109,7 @@ int main(void)
 ```term
 $ gcc -O1 -DXRT_MODULE_STRING -DXRT_IMPLEMENTATION -I single probe.c -o probe.exe
 $ ./probe.exe
-version=2.0.0-dev
+version=2.1.0
 feature: string = yes
 feature: tls = no
 ```

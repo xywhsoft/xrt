@@ -68,7 +68,7 @@ api: core, error
 
 ```term
 $ gcc -O1 -I single -include xrt.h impl.c examples/core/version_limits/main.c -lws2_32 -liphlpapi
-version=2.0.0-dev
+version=2.1.0
 limits: depth=128 entries=100000 input=268435456
 ```
 

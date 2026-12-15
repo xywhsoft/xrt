@@ -374,7 +374,7 @@ typedef void (*xfreeproc)(ptr pContext, ptr pMemory);
 | 常量 | 值 | 语义 |
 |---|---|---|
 | `XRT_VERSION_MAJOR` | `2` | XRT 版本信息。 |
-| `XRT_VERSION_MINOR` | `0` | VERSIONMINOR |
+| `XRT_VERSION_MINOR` | `1` | VERSIONMINOR |
 | `XRT_VERSION_PATCH` | `0` | VERSIONPATCH |
 | `XRT_NPOS` | `SIZE_MAX` | 所有基于 size_t 的查找接口共用的未找到标记。 |
 | `XRT_RESOURCE_LIMITS_VERSION` | `1u` | 解析器、压缩器与归档器共用的资源边界。零值表示不限制对应项目。 |
