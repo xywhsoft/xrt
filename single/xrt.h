@@ -128587,8 +128587,6 @@ xrt_utf_decode __xrtUtf8Decode(const unsigned char* pText, size_t iSize)
 
 	/* 缺少第二字节时，现有内容仍可能是合法序列前缀。 */
 	if ( iSize < 2u ) {
-		Decode.Status = XUTF_MORE;
-		Decode.Read = iSize;
 		return Decode;
 	}
 	if ( (pText[1] < iSecondMin) || (pText[1] > iSecondMax) ) {
@@ -128599,18 +128597,27 @@ xrt_utf_decode __xrtUtf8Decode(const unsigned char* pText, size_t iSize)
 	Decode.Scalar = (Decode.Scalar << 6) | (uint32)(pText[1] & 0x3Fu);
 
 	/* 后续字节必须连续；错误前的合法前缀就是最大子部件。 */
-	for ( size_t i = 2; i < iNeed; i++ ) {
-		if ( i >= iSize ) {
-			Decode.Status = XUTF_MORE;
-			Decode.Read = iSize;
+	if ( iNeed >= 3u ) {
+		if ( iSize < 3u ) {
 			return Decode;
 		}
-		if ( (pText[i] < 0x80u) || (pText[i] > 0xBFu) ) {
+		if ( (pText[2] & 0xC0u) != 0x80u ) {
 			Decode.Status = XUTF_INVALID;
-			Decode.Read = i;
+			Decode.Read = 2;
 			return Decode;
 		}
-		Decode.Scalar = (Decode.Scalar << 6) | (uint32)(pText[i] & 0x3Fu);
+		Decode.Scalar = (Decode.Scalar << 6) | (uint32)(pText[2] & 0x3Fu);
+	}
+	if ( iNeed == 4u ) {
+		if ( iSize < 4u ) {
+			return Decode;
+		}
+		if ( (pText[3] & 0xC0u) != 0x80u ) {
+			Decode.Status = XUTF_INVALID;
+			Decode.Read = 3;
+			return Decode;
+		}
+		Decode.Scalar = (Decode.Scalar << 6) | (uint32)(pText[3] & 0x3Fu);
 	}
 	Decode.Status = XUTF_OK;
 	Decode.Read = iNeed;

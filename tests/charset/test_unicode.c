@@ -26,6 +26,14 @@ static void testValidUtf8(void)
 		testRequire(xrtUtf8Decode(Text, &iScalar, &iRead) == XUTF_OK,
 			"valid UTF-8 boundary did not decode");
 		testRequire(iRead == arrSize[i], "UTF-8 decoder consumed wrong length");
+		for ( size_t j = 1; j < Text.Size; j++ ) {
+			unsigned char arrBad[4] = { 0 };
+			memcpy(arrBad, Text.Data, j);
+			testRequire(xrtUtf8Decode((xstrview){ (cstr)arrBad, j }, &iScalar, &iRead)
+				== XUTF_MORE && iRead == j, "truncated UTF-8 prefix length changed");
+			testRequire(xrtUtf8Decode((xstrview){ (cstr)arrBad, j + 1 }, &iScalar, &iRead)
+				== XUTF_INVALID && iRead == j, "invalid UTF-8 continuation consumed");
+		}
 	}
 }
 
