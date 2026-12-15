@@ -483,7 +483,9 @@ XRT_API bool xrtIntMapSet(xintmap* pMap, int64 iKey, const void* pValue)
 	}
 
 	if ( pItem == NULL ) {
-		pStored = xrtIntMapGetOrAdd(pMap, iKey, NULL);
+		pItem = __xrtAVLTreeAddMissing(&pMap->Tree, &iKey, __xrtIntMapInitEntry,
+			NULL, NULL, NULL, NULL);
+		pStored = __xrtIntMapValue(pMap, pItem);
 		if ( pStored == NULL ) {
 			return false;
 		}

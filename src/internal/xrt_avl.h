@@ -52,6 +52,18 @@
 	);
 
 
+	/* 调用方已验证可写、初始化器有效且键缺失，分配后仍重新定位插入点。 */
+	ptr __xrtAVLTreeAddMissing(
+		xavltree* pTree,
+		const void* pKey,
+		xavltreeinit pInit,
+		ptr pInitUserData,
+		xavltreerollback pRollback,
+		ptr pRollbackUserData,
+		bool* pNew
+	);
+
+
 
 	/* 删除对象并移交指定字节区间，不调用对象释放器。 */
 	bool __xrtAVLTreeTakePart(

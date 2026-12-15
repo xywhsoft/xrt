@@ -616,6 +616,8 @@ static void testIntMapPageBounds(void)
 	for ( i = 0; i < 4096; ++i ) testRequire(xrtIntMapSet(&Map, (int64)i, &i), "tree growth");
 	pOld = xrtIntMapGet(&Map, 0);
 	testRequire(pOld && pPool->IndexCapacity > 8, "tree index grew");
+	testRequire(xrtIntMapSet(&Map, 0, pOld) && xrtIntMapGet(&Map, 0) == pOld,
+		"self assignment must keep its slot");
 	testRequire(!xrtIntMapSet(&Map, -1, pOld) && !xrtIntMapTake(&Map, 1, (bytes)pOld - 1) &&
 		!xrtIntMapTake(&Map, 1, pPool->Pages) &&
 		!xrtIntMapTake(&Map, 1, pPool->Index + pPool->IndexCapacity) &&

@@ -227,10 +227,7 @@ ptr __xrtAVLTreeGetOrAdd(
 	bool* pNew
 )
 {
-	xavlnode* pNode;
 	xavlnode* pActual;
-	ptr pItem;
-	bool bNew = false;
 
 	if ( pNew != NULL ) {
 		*pNew = false;
@@ -247,6 +244,26 @@ ptr __xrtAVLTreeGetOrAdd(
 	if ( pActual != NULL ) {
 		return __xrtAVLTreeItem(pTree, pActual);
 	}
+
+	return __xrtAVLTreeAddMissing(pTree, pKey, pInit, pInitUserData, pRollback, pRollbackUserData, pNew);
+}
+
+
+
+ptr __xrtAVLTreeAddMissing(
+	xavltree* pTree,
+	const void* pKey,
+	xavltreeinit pInit,
+	ptr pInitUserData,
+	xavltreerollback pRollback,
+	ptr pRollbackUserData,
+	bool* pNew
+)
+{
+	xavlnode* pNode;
+	xavlnode* pActual;
+	ptr pItem;
+	bool bNew = false;
 
 	pNode = (xavlnode*)xrtPoolAlloc(&pTree->Pool);
 	if ( pNode == NULL ) {

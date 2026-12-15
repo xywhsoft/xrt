@@ -50380,6 +50380,18 @@ void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting);
 	);
 
 
+	/* 调用方已验证可写、初始化器有效且键缺失，分配后仍重新定位插入点。 */
+	ptr __xrtAVLTreeAddMissing(
+		xavltree* pTree,
+		const void* pKey,
+		xavltreeinit pInit,
+		ptr pInitUserData,
+		xavltreerollback pRollback,
+		ptr pRollbackUserData,
+		bool* pNew
+	);
+
+
 
 	/* 删除对象并移交指定字节区间，不调用对象释放器。 */
 	bool __xrtAVLTreeTakePart(
@@ -108012,10 +108024,7 @@ ptr __xrtAVLTreeGetOrAdd(
 	bool* pNew
 )
 {
-	xavlnode* pNode;
 	xavlnode* pActual;
-	ptr pItem;
-	bool bNew = false;
 
 	if ( pNew != NULL ) {
 		*pNew = false;
@@ -108032,6 +108041,26 @@ ptr __xrtAVLTreeGetOrAdd(
 	if ( pActual != NULL ) {
 		return __xrtAVLTreeItem(pTree, pActual);
 	}
+
+	return __xrtAVLTreeAddMissing(pTree, pKey, pInit, pInitUserData, pRollback, pRollbackUserData, pNew);
+}
+
+
+
+ptr __xrtAVLTreeAddMissing(
+	xavltree* pTree,
+	const void* pKey,
+	xavltreeinit pInit,
+	ptr pInitUserData,
+	xavltreerollback pRollback,
+	ptr pRollbackUserData,
+	bool* pNew
+)
+{
+	xavlnode* pNode;
+	xavlnode* pActual;
+	ptr pItem;
+	bool bNew = false;
 
 	pNode = (xavlnode*)xrtPoolAlloc(&pTree->Pool);
 	if ( pNode == NULL ) {
@@ -109196,7 +109225,9 @@ XRT_API bool xrtIntMapSet(xintmap* pMap, int64 iKey, const void* pValue)
 	}
 
 	if ( pItem == NULL ) {
-		pStored = xrtIntMapGetOrAdd(pMap, iKey, NULL);
+		pItem = __xrtAVLTreeAddMissing(&pMap->Tree, &iKey, __xrtIntMapInitEntry,
+			NULL, NULL, NULL, NULL);
+		pStored = __xrtIntMapValue(pMap, pItem);
 		if ( pStored == NULL ) {
 			return false;
 		}
