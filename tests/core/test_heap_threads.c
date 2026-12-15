@@ -136,6 +136,8 @@ static int testHeapThreadRun(ptr pData)
 		if ( iSize != 0 ) {
 			memset(pMemory, iValue, iSize);
 		}
+		/* 多线程在仍持有数据时并发回收，下一步验证跨尺寸类复制。 */
+		if ( (i & 255u) == 0 ) (void)xrtHeapTrim();
 		pMemory = (unsigned char*)xrtRealloc(pMemory, iNewSize);
 		if ( iNewSize == 0 ) {
 			if ( pMemory != NULL ) {
@@ -212,7 +214,6 @@ int main(void)
 		arrThread[i].Data = &arrContext[i];
 	}
 	testThreadsStart(arrThread, TEST_HEAP_THREAD_COUNT);
-	(void)xrtHeapTrim();
 	testThreadsJoin(arrThread, TEST_HEAP_THREAD_COUNT);
 	(void)xrtHeapTrim();
 	for ( int i = 0; i < TEST_HEAP_THREAD_COUNT; i++ ) {
