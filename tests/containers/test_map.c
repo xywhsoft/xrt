@@ -696,6 +696,10 @@ static void testMapPointers(void)
 	xrtClearError();
 	testRequire(!xrtMapSetPtr(&tWrong, XRT_BYTES_LITERAL("key"), NULL), "wrong pointer map set should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "wrong pointer map error mismatch");
+	pTaken = (ptr)(uintptr_t)1;
+	xrtClearError();
+	testRequire(!xrtMapTakePtr(&tWrong, XRT_BYTES_LITERAL("key"), &pTaken) &&
+		!pTaken && xrtErrorKind(xrtGetError()) == XERR_STATE, "wrong pointer map take");
 	xrtMapUnit(&tWrong);
 
 	xrtMapUnit(&tMap);

@@ -1455,8 +1455,17 @@ XRT_API bool xrtMapRemove(xmap* pMap, xbytesview Key)
 
 
 
-/* 将指定键的值字节移交给调用方后删除。 */
-static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, bool bExternal)
+/* 只有内部局部指针输出无需排除与映射存储重叠。 */
+typedef enum xrt_map_take_kind {
+	XRT_MAP_TAKE_VALUE,
+	XRT_MAP_TAKE_PTR,
+	XRT_MAP_TAKE_LOCAL_PTR
+} xrt_map_take_kind;
+
+
+
+/* 在同一入口校验映射、值大小和输出，成功移交后删除条目。 */
+static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, xrt_map_take_kind Kind)
 {
 	xmapentry** pLink;
 	xmapentry* pEntry;
@@ -1464,6 +1473,7 @@ static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, bool bExterna
 	if (
 		(pValue == NULL) ||
 		!__xrtMapCanMutate(pMap) ||
+		(Kind != XRT_MAP_TAKE_VALUE && !__xrtMapPtrSizeValid(pMap)) ||
 		!__xrtMapKeyValid(Key)
 	) {
 		if ( pValue == NULL ) {
@@ -1475,7 +1485,7 @@ static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, bool bExterna
 	if ( pEntry == NULL ) {
 		return false;
 	}
-	if ( bExternal && __xrtMapCheckRange(pMap, pValue, pMap->ValueSize, true) ) {
+	if ( Kind != XRT_MAP_TAKE_LOCAL_PTR && __xrtMapCheckRange(pMap, pValue, pMap->ValueSize, true) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -1489,7 +1499,7 @@ static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, bool bExterna
 
 XRT_API bool xrtMapTake(xmap* pMap, xbytesview Key, ptr pValue)
 {
-	return __xrtMapTakeTo(pMap, Key, pValue, true);
+	return __xrtMapTakeTo(pMap, Key, pValue, XRT_MAP_TAKE_VALUE);
 }
 
 
@@ -1526,8 +1536,7 @@ bool __xrtMapCopyStoredPtrs(xmap* pTarget, const xmap* pSource, xrtmapreplacepro
 ptr __xrtMapTakeStoredPtr(xmap* pMap, xbytesview Key)
 {
 	ptr pStored = NULL;
-	if ( !pMap || !__xrtMapPtrSizeValid(pMap) ||
-		!__xrtMapTakeTo(pMap, Key, &pStored, false) ) return NULL;
+	if ( !pMap || !__xrtMapTakeTo(pMap, Key, &pStored, XRT_MAP_TAKE_LOCAL_PTR) ) return NULL;
 	return pStored;
 }
 #endif
@@ -1623,21 +1632,8 @@ XRT_API ptr xrtMapGetPtr(xmap* pMap, xbytesview Key)
 /* 从 sizeof(ptr) 值映射中移交指针。 */
 XRT_API bool xrtMapTakePtr(xmap* pMap, xbytesview Key, ptr* pValue)
 {
-	if ( pValue != NULL ) {
-		*pValue = NULL;
-	}
-	if (
-		(pValue == NULL) ||
-		!__xrtMapCanMutate(pMap) ||
-		!__xrtMapPtrSizeValid(pMap) ||
-		!__xrtMapKeyValid(Key)
-	) {
-		if ( pValue == NULL ) {
-			__xrtErrorSetInvalidArgument();
-		}
-		return false;
-	}
-	return xrtMapTake(pMap, Key, pValue);
+	if ( pValue != NULL ) *pValue = NULL;
+	return __xrtMapTakeTo(pMap, Key, pValue, XRT_MAP_TAKE_PTR);
 }
 
 
