@@ -281,11 +281,40 @@ static void testTimeParseAnyShapes(void)
 
 
 
+/* 重复字段按解析值核对，包括复合占位符、短年份和时区。 */
+static void testTimeRepeatedFields(void)
+{
+	static const struct { const char* Text; const char* Format; } Cases[] = {
+		{ "2024-02-30 29", "%F %d" }, { "2024-02-28 03", "%F %m" },
+		{ "25:61:61 12:34:56", "%T %T" }, { "2001 2002", "%Y %Y" },
+		{ "1999 98", "%Y %y" }, { "Feb 03", "%b %m" }, { "Z -01:00", "%z %:z" },
+		{ "Thu 3", "%a %w" }, { "123 234", "%f %f" }, { "12 AM PM", "%I %p %p" },
+		{ "01:02 01:03:00", "%R %T" }, { "2024 060 061", "%Y %j %j" }
+	};
+	xtime t = 77;
+	for ( size_t i = 0; i < sizeof(Cases) / sizeof(Cases[0]); ++i ) {
+		xstrview Text = { Cases[i].Text, strlen(Cases[i].Text) };
+		xstrview Format = { Cases[i].Format, strlen(Cases[i].Format) };
+		testRequire(!xrtTimeParse(Text, Format, &t) && t == 77 &&
+			xrtErrorCode(xrtGetError()) == XTIME_ERROR_PARSE, "conflicting time fields");
+		xrtClearError();
+	}
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("20242024"), XRT_STR_LITERAL("%Y%Y"), &t) &&
+		xrtTimeParse(XRT_STR_LITERAL("20242024-02-19"), XRT_STR_LITERAL("%Y%F"), &t) &&
+		xrtYear(t) == 2024 && xrtDay(t) == 19, "adjacent repeated years");
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("99 1999-02-03 Feb 03 12:34 12:34:56 -0100 -01:00"),
+		XRT_STR_LITERAL("%y %F %b %d %R %T %z %:z"), &t) &&
+		xrtYear(t) == 1999 && xrtHour(t) == 13, "matching repeated time fields");
+}
+
+
+
 /* 执行格式化、严格解析与协议日期测试。 */
 int main(void)
 {
 	testTimeFormatBuffers();
 	testTimeCustomParse();
+	testTimeRepeatedFields();
 	testRFC3339();
 	testHTTPDate();
 	testTimeParseAnyShapes();

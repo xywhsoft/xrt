@@ -77,6 +77,8 @@ xrtTimeToUnixMs(Moment, &UnixMs);
 
 格式化支持 `%Y %y %m %d %e %H %I %M %S %f %p %P %a %A %b %B %w %j %q %z %F %T %R %%` 和支持的无填充数字字段，例如 `%-m`。缓冲写入返回所需长度；拥有型字符串由 `xrtFree` 释放。
 
+自定义格式中，同一日期、时间、星期或偏移字段重复出现时，解析值必须一致，否则返回 XTIME_ERROR_PARSE 并保留输出。两位年份单独使用时按 2000 至 2099 年解释，与完整年份同时出现时核对完整年份绝对值的末两位。紧邻数字字段的完整年份固定读取四位，扩展年份请加分隔符。
+
 ## 裁剪与错误
 
 `XRT_FEATURE_TIME` 提供核心；`XRT_FEATURE_TIME_LOCAL` 和 `XRT_FEATURE_TIME_TEXT` 独立依赖核心。稳定错误为 `XTIME_ERROR_RANGE`、`XTIME_ERROR_OVERFLOW`、`XTIME_ERROR_FORMAT`、`XTIME_ERROR_PARSE`、`XTIME_ERROR_LOCAL_GAP`、`XTIME_ERROR_LOCAL_FOLD`、`XTIME_ERROR_LOCAL_UNSUPPORTED`，枚举类型为 `xtimeerror`、`xtimeweekday`、`xtimefold`。

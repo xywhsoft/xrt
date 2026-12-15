@@ -494,15 +494,8 @@ XRT_API str xrtTimeFormat(xtime iTime, int iOffset, xstrview Format)
 /* 自定义格式解析期间保存字段存在性和待验证派生值。 */
 typedef struct __xrt_time_parse_state {
 	xdatetime Value;
-	bool HasYear;
-	bool HasMonth;
-	bool HasDay;
-	bool HasHour24;
-	bool HasHour12;
-	bool HasAMPM;
-	bool HasWeekday;
-	bool HasYearDay;
-	bool HasQuarter;
+	int ShortYear;
+	int Hour12;
 	int AMPM;
 	int Weekday;
 	int YearDay;
@@ -655,7 +648,8 @@ static bool __xrtTimeNextTokenNumeric(xstrview Format, size_t iPosition)
 		return false;
 	}
 	iToken = Format.Data[iTokenPosition];
-	return (iToken == 'y') || (iToken == 'm') || (iToken == 'd') ||
+	return (iToken == 'Y') || (iToken == 'F') ||
+		(iToken == 'y') || (iToken == 'm') || (iToken == 'd') ||
 		(iToken == 'e') || (iToken == 'T') || (iToken == 'R') ||
 		(iToken == 'H') || (iToken == 'I') || (iToken == 'M') ||
 		(iToken == 'S') || (iToken == 'f') || (iToken == 'w') ||
@@ -766,223 +760,108 @@ static bool __xrtTimeParseOffset(xstrview Text, size_t* pPosition,
 
 
 
-/* 解析一个格式占位符并更新字段状态。 */
-static bool __xrtTimeParseToken(xstrview Text, size_t* pTextPosition,
+/* -1 表示字段未出现。偏移总是整分钟，其余字段非负。 */
+static bool __xrtTimeAcceptField(int* pField, int iValue)
+{
+	if ( *pField != -1 && *pField != iValue ) return false;
+	*pField = iValue;
+	return true;
+}
+
+
+
+static bool __xrtTimeReadField(xstrview Text, size_t* pPosition,
+	int iWidth, bool bNoPad, int* pField)
+{
+	int iValue;
+	bool bParsed = bNoPad ?
+		__xrtTimeParseVariableDigits(Text, pPosition, iWidth, &iValue) :
+		__xrtTimeParseDigits(Text, pPosition, iWidth, &iValue);
+	return bParsed && __xrtTimeAcceptField(pField, iValue);
+}
+
+
+
+/* 单字段和复合占位符共享相同的冲突检查。 */
+static bool __xrtTimeParseToken(xstrview Text, size_t* pPos,
 	xstrview Format, size_t iFormatPosition, char iToken, bool bColon, bool bNoPad,
 	__xrt_time_parse_state* pState)
 {
+	xdatetime* pDate = &pState->Value;
+	int64 iYear;
 	int iValue;
 
 	switch ( iToken ) {
 		case '%':
-			if ( (*pTextPosition >= Text.Size) ||
-				 (Text.Data[*pTextPosition] != '%') ) {
-				return false;
-			}
-			(*pTextPosition)++;
-			break;
+			return *pPos < Text.Size && Text.Data[(*pPos)++] == '%';
 		case 'Y':
-			if ( !__xrtTimeParseYear(Text, pTextPosition,
-				__xrtTimeNextTokenNumeric(Format, iFormatPosition),
-				&pState->Value.Year) ) {
-				return false;
-			}
-			pState->HasYear = true;
-			break;
+		case 'F':
+			if ( !__xrtTimeParseYear(Text, pPos, iToken == 'Y' &&
+					__xrtTimeNextTokenNumeric(Format, iFormatPosition), &iYear) ||
+				 iYear == 0 || (pDate->Year && pDate->Year != iYear) ) return false;
+			pDate->Year = iYear;
+			if ( iToken == 'Y' ) return true;
+			return *pPos < Text.Size && Text.Data[(*pPos)++] == '-' &&
+				__xrtTimeReadField(Text, pPos, 2, false, &pDate->Month) &&
+				*pPos < Text.Size && Text.Data[(*pPos)++] == '-' &&
+				__xrtTimeReadField(Text, pPos, 2, false, &pDate->Day);
 		case 'y':
-			if ( !__xrtTimeParseDigits(Text, pTextPosition, 2, &iValue) ) {
-				return false;
-			}
-			pState->Value.Year = 2000 + iValue;
-			pState->HasYear = true;
-			break;
+			return __xrtTimeReadField(Text, pPos, 2, false, &pState->ShortYear);
 		case 'm':
-			if ( !(bNoPad ?
-				__xrtTimeParseVariableDigits(Text, pTextPosition, 2,
-					&pState->Value.Month) :
-				__xrtTimeParseDigits(Text, pTextPosition, 2,
-					&pState->Value.Month)) ) {
-				return false;
-			}
-			pState->HasMonth = true;
-			break;
+			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Month);
 		case 'b':
-			if ( !__xrtTimeParseMonthName(Text, pTextPosition, false, false,
-				&pState->Value.Month) ) {
-				return false;
-			}
-			pState->HasMonth = true;
-			break;
 		case 'B':
-			if ( !__xrtTimeParseMonthName(Text, pTextPosition, true, false,
-				&pState->Value.Month) ) {
-				return false;
-			}
-			pState->HasMonth = true;
-			break;
-		case 'd':
-			if ( !(bNoPad ?
-				__xrtTimeParseVariableDigits(Text, pTextPosition, 2,
-					&pState->Value.Day) :
-				__xrtTimeParseDigits(Text, pTextPosition, 2,
-					&pState->Value.Day)) ) {
-				return false;
-			}
-			pState->HasDay = true;
-			break;
+			return __xrtTimeParseMonthName(Text, pPos, iToken == 'B', false, &iValue) &&
+				__xrtTimeAcceptField(&pDate->Month, iValue);
 		case 'e':
-			if ( bNoPad ) {
-				if ( !__xrtTimeParseVariableDigits(Text, pTextPosition, 2,
-					&pState->Value.Day) ) {
-					return false;
-				}
-			} else if ( (*pTextPosition < Text.Size) &&
-				 (Text.Data[*pTextPosition] == ' ') ) {
-				(*pTextPosition)++;
-				if ( !__xrtTimeParseDigits(Text, pTextPosition, 1,
-					&pState->Value.Day) ) {
-					return false;
-				}
-			} else if ( !__xrtTimeParseDigits(Text, pTextPosition, 2, &pState->Value.Day) ) {
-				return false;
+			if ( !bNoPad && *pPos < Text.Size && Text.Data[*pPos] == ' ' ) {
+				(*pPos)++;
+				return __xrtTimeReadField(Text, pPos, 1, false, &pDate->Day);
 			}
-			pState->HasDay = true;
-			break;
+			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Day);
+		case 'd':
+			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Day);
 		case 'H':
-			if ( !(bNoPad ?
-				__xrtTimeParseVariableDigits(Text, pTextPosition, 2,
-					&pState->Value.Hour) :
-				__xrtTimeParseDigits(Text, pTextPosition, 2,
-					&pState->Value.Hour)) ) {
-				return false;
-			}
-			pState->HasHour24 = true;
-			break;
+			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Hour);
 		case 'I':
-			if ( !(bNoPad ?
-				__xrtTimeParseVariableDigits(Text, pTextPosition, 2,
-					&pState->Value.Hour) :
-				__xrtTimeParseDigits(Text, pTextPosition, 2,
-					&pState->Value.Hour)) ) {
-				return false;
-			}
-			pState->HasHour12 = true;
-			break;
+			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pState->Hour12);
 		case 'M':
-			if ( !(bNoPad ?
-				__xrtTimeParseVariableDigits(Text, pTextPosition, 2,
-					&pState->Value.Minute) :
-				__xrtTimeParseDigits(Text, pTextPosition, 2,
-					&pState->Value.Minute)) ) {
-				return false;
-			}
-			break;
+			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Minute);
 		case 'S':
-			if ( !(bNoPad ?
-				__xrtTimeParseVariableDigits(Text, pTextPosition, 2,
-					&pState->Value.Second) :
-				__xrtTimeParseDigits(Text, pTextPosition, 2,
-					&pState->Value.Second)) ) {
-				return false;
-			}
-			break;
+			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Second);
 		case 'f':
-			if ( !__xrtTimeParseDigits(Text, pTextPosition, 3,
-				&pState->Value.Millisecond) ) {
-				return false;
-			}
-			break;
+			return __xrtTimeReadField(Text, pPos, 3, false, &pDate->Millisecond);
 		case 'p':
 		case 'P':
-			if ( (Text.Size - *pTextPosition) < 2 ) {
-				return false;
-			}
-			if ( __xrtTimeTextCaseEqual(Text.Data + *pTextPosition, 2, "AM") ) {
-				pState->AMPM = 0;
-			} else if ( __xrtTimeTextCaseEqual(Text.Data + *pTextPosition, 2, "PM") ) {
-				pState->AMPM = 1;
-			} else {
-				return false;
-			}
-			*pTextPosition += 2;
-			pState->HasAMPM = true;
-			break;
+			if ( Text.Size - *pPos < 2 ) return false;
+			if ( __xrtTimeTextCaseEqual(Text.Data + *pPos, 2, "AM") ) iValue = 0;
+			else if ( __xrtTimeTextCaseEqual(Text.Data + *pPos, 2, "PM") ) iValue = 1;
+			else return false;
+			*pPos += 2;
+			return __xrtTimeAcceptField(&pState->AMPM, iValue);
 		case 'a':
-			if ( !__xrtTimeParseWeekName(Text, pTextPosition, false, false,
-				&pState->Weekday) ) {
-				return false;
-			}
-			pState->HasWeekday = true;
-			break;
 		case 'A':
-			if ( !__xrtTimeParseWeekName(Text, pTextPosition, true, false,
-				&pState->Weekday) ) {
-				return false;
-			}
-			pState->HasWeekday = true;
-			break;
+			return __xrtTimeParseWeekName(Text, pPos, iToken == 'A', false, &iValue) &&
+				__xrtTimeAcceptField(&pState->Weekday, iValue);
 		case 'w':
-			if ( !__xrtTimeParseDigits(Text, pTextPosition, 1,
-				&pState->Weekday) ) {
-				return false;
-			}
-			pState->HasWeekday = true;
-			break;
+			return __xrtTimeReadField(Text, pPos, 1, false, &pState->Weekday);
 		case 'j':
-			if ( !__xrtTimeParseDigits(Text, pTextPosition, 3,
-				&pState->YearDay) ) {
-				return false;
-			}
-			pState->HasYearDay = true;
-			break;
+			return __xrtTimeReadField(Text, pPos, 3, false, &pState->YearDay);
 		case 'q':
-			if ( !__xrtTimeParseDigits(Text, pTextPosition, 1,
-				&pState->Quarter) ) {
-				return false;
-			}
-			pState->HasQuarter = true;
-			break;
+			return __xrtTimeReadField(Text, pPos, 1, false, &pState->Quarter);
 		case 'z':
-			if ( !__xrtTimeParseOffset(Text, pTextPosition, bColon,
-				&pState->Value.Offset) ) {
-				return false;
-			}
-			break;
-		case 'F':
-			if ( !__xrtTimeParseYear(Text, pTextPosition, false, &pState->Value.Year) ||
-				 (*pTextPosition >= Text.Size) || (Text.Data[(*pTextPosition)++] != '-') ||
-				 !__xrtTimeParseDigits(Text, pTextPosition, 2, &pState->Value.Month) ||
-				 (*pTextPosition >= Text.Size) || (Text.Data[(*pTextPosition)++] != '-') ||
-				 !__xrtTimeParseDigits(Text, pTextPosition, 2,
-					&pState->Value.Day) ) {
-				return false;
-			}
-			pState->HasYear = pState->HasMonth = pState->HasDay = true;
-			break;
+			return __xrtTimeParseOffset(Text, pPos, bColon, &iValue) &&
+				__xrtTimeAcceptField(&pDate->Offset, iValue);
 		case 'T':
-			if ( !__xrtTimeParseDigits(Text, pTextPosition, 2, &pState->Value.Hour) ||
-				 (*pTextPosition >= Text.Size) || (Text.Data[(*pTextPosition)++] != ':') ||
-				 !__xrtTimeParseDigits(Text, pTextPosition, 2, &pState->Value.Minute) ||
-				 (*pTextPosition >= Text.Size) || (Text.Data[(*pTextPosition)++] != ':') ||
-				 !__xrtTimeParseDigits(Text, pTextPosition, 2,
-					&pState->Value.Second) ) {
-				return false;
-			}
-			pState->HasHour24 = true;
-			break;
 		case 'R':
-			if ( !__xrtTimeParseDigits(Text, pTextPosition, 2, &pState->Value.Hour) ||
-				 (*pTextPosition >= Text.Size) || (Text.Data[(*pTextPosition)++] != ':') ||
-				 !__xrtTimeParseDigits(Text, pTextPosition, 2,
-					&pState->Value.Minute) ) {
-				return false;
-			}
-			pState->HasHour24 = true;
-			break;
+			if ( !__xrtTimeReadField(Text, pPos, 2, false, &pDate->Hour) ||
+				 *pPos >= Text.Size || Text.Data[(*pPos)++] != ':' ||
+				 !__xrtTimeReadField(Text, pPos, 2, false, &pDate->Minute) ) return false;
+			return iToken == 'R' || (*pPos < Text.Size && Text.Data[(*pPos)++] == ':' &&
+				__xrtTimeReadField(Text, pPos, 2, false, &pDate->Second));
 		default:
 			return false;
 	}
-	return true;
 }
 
 
@@ -999,9 +878,10 @@ static bool __xrtTimeParseFormat(xstrview Text, xstrview Format,
 
 	memset(&tState, 0, sizeof(tState));
 	*pFormatValid = true;
-	tState.Value.Year = 1970;
-	tState.Value.Month = 1;
-	tState.Value.Day = 1;
+	tState.Value.Month = tState.Value.Day = tState.Value.Hour = -1;
+	tState.Value.Minute = tState.Value.Second = tState.Value.Millisecond = -1;
+	tState.Value.Offset = tState.ShortYear = tState.Hour12 = tState.AMPM = -1;
+	tState.Weekday = tState.YearDay = tState.Quarter = -1;
 	tState.Value.IsDST = -1;
 	while ( iFormatPosition < Format.Size ) {
 		char iByte = Format.Data[iFormatPosition++];
@@ -1059,22 +939,20 @@ static bool __xrtTimeParseFormat(xstrview Text, xstrview Format,
 	if ( iTextPosition != Text.Size ) {
 		return false;
 	}
-	if ( tState.HasHour12 ) {
-		if ( !tState.HasAMPM || (tState.Value.Hour < 1) || (tState.Value.Hour > 12) ) {
-			return false;
-		}
-		if ( (tState.AMPM == 1) && (tState.Value.Hour != 12) ) {
-			tState.Value.Hour += 12;
-		} else if ( (tState.AMPM == 0) && (tState.Value.Hour == 12) ) {
-			tState.Value.Hour = 0;
-		}
-	} else if ( tState.HasAMPM ) {
+	if ( !tState.Value.Year ) {
+		tState.Value.Year = tState.ShortYear < 0 ? 1970 : 2000 + tState.ShortYear;
+	} else if ( tState.ShortYear >= 0 ) {
+		int iSuffix = (int)(tState.Value.Year % 100);
+		if ( (iSuffix < 0 ? -iSuffix : iSuffix) != tState.ShortYear ) return false;
+	}
+	if ( tState.Hour12 >= 0 ) {
+		if ( tState.Value.Hour >= 0 || tState.AMPM < 0 ||
+			 tState.Hour12 < 1 || tState.Hour12 > 12 ) return false;
+		tState.Value.Hour = (tState.Hour12 % 12) + tState.AMPM * 12;
+	} else if ( tState.AMPM >= 0 ) {
 		return false;
 	}
-	if ( tState.HasHour24 && tState.HasHour12 ) {
-		return false;
-	}
-	if ( tState.HasYearDay ) {
+	if ( tState.YearDay >= 0 ) {
 		int iMonth = 1;
 		int iDay = tState.YearDay;
 
@@ -1086,32 +964,26 @@ static bool __xrtTimeParseFormat(xstrview Text, xstrview Format,
 			iDay -= xrtDaysInMonth(tState.Value.Year, iMonth);
 			iMonth++;
 		}
-		if ( (tState.HasMonth && (tState.Value.Month != iMonth)) ||
-			 (tState.HasDay && (tState.Value.Day != iDay)) ) {
-			return false;
-		}
-		tState.Value.Month = iMonth;
-		tState.Value.Day = iDay;
-		tState.HasMonth = true;
-		tState.HasDay = true;
+		if ( !__xrtTimeAcceptField(&tState.Value.Month, iMonth) ||
+			 !__xrtTimeAcceptField(&tState.Value.Day, iDay) ) return false;
 	}
-	if ( tState.HasQuarter ) {
-		if ( (tState.Quarter < 1) || (tState.Quarter > 4) ) {
-			return false;
-		}
-		if ( tState.HasMonth ) {
-			if ( (((tState.Value.Month - 1) / 3) + 1) != tState.Quarter ) {
-				return false;
-			}
-		} else {
-			tState.Value.Month = ((tState.Quarter - 1) * 3) + 1;
-		}
+	if ( tState.Quarter >= 0 ) {
+		if ( tState.Quarter < 1 || tState.Quarter > 4 ) return false;
+		if ( tState.Value.Month < 0 ) tState.Value.Month = (tState.Quarter - 1) * 3 + 1;
+		else if ( (tState.Value.Month - 1) / 3 + 1 != tState.Quarter ) return false;
 	}
+	if ( tState.Value.Month < 0 ) tState.Value.Month = 1;
+	if ( tState.Value.Day < 0 ) tState.Value.Day = 1;
+	if ( tState.Value.Hour < 0 ) tState.Value.Hour = 0;
+	if ( tState.Value.Minute < 0 ) tState.Value.Minute = 0;
+	if ( tState.Value.Second < 0 ) tState.Value.Second = 0;
+	if ( tState.Value.Millisecond < 0 ) tState.Value.Millisecond = 0;
+	if ( tState.Value.Offset == -1 ) tState.Value.Offset = 0;
 	if ( (__xrtTimeMakeValue(&tState.Value, &iTime) != __XRT_TIME_MAKE_OK) ||
 		 !xrtTimeSplitAt(iTime, tState.Value.Offset, &tCanonical) ) {
 		return false;
 	}
-	if ( tState.HasWeekday && (tState.Weekday != tCanonical.Weekday) ) {
+	if ( tState.Weekday >= 0 && (tState.Weekday != tCanonical.Weekday) ) {
 		return false;
 	}
 	*pDateTime = tCanonical;
