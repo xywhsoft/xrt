@@ -46300,7 +46300,7 @@ static inline uint64 __xrtReadLe64(const void* pData)
 
 
 
-#if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET) || defined(XRT_FEATURE_AVL_TREE)
+#if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET) || defined(XRT_FEATURE_POOL)
 /* 内部分配的保守半开区间。移除时不缩小，重建时重新计算。 */
 typedef struct xrtallocationbounds {
 	uintptr_t First;
@@ -50254,6 +50254,7 @@ ptr __xrtArrayAddValid(xarray* pArray, size_t iCount);
 #define XRT_POOL_PAGE_FLAG_VISITING	0x0002u
 #define XRT_POOL_FLAG_READY			0x0001u
 #define XRT_POOL_FLAG_VISITING		0x0002u
+#define XRT_POOL_FLAG_TREE_BOUNDS	0x0004u
 #define XRT_MEMPOOL_FLAG_READY		0x0001u
 #define XRT_MEMPOOL_FLAG_VISITING	0x0002u
 #define XRT_MEMPOOL_FLAG_PAGE_PENDING_SHIFT 26u
@@ -107030,6 +107031,7 @@ static void __xrtPoolAvailableRemove(xpool* pPool, xpoolpage* pPage)
 static bool __xrtPoolIndexReserve(xpool* pPool, size_t iNeed)
 {
 	size_t iCapacity;
+	size_t iExtra = (pPool->Flags & XRT_POOL_FLAG_TREE_BOUNDS) ? sizeof(xrtallocationbounds) : 0;
 	xpoolpage** pIndex;
 
 	if ( iNeed <= pPool->IndexCapacity ) {
@@ -107043,13 +107045,17 @@ static bool __xrtPoolIndexReserve(xpool* pPool, size_t iNeed)
 		}
 		iCapacity *= 2;
 	}
-	if ( iCapacity > (SIZE_MAX / sizeof(xpoolpage*)) ) {
+	if ( iCapacity > ((SIZE_MAX - iExtra) / sizeof(xpoolpage*)) ) {
 		__xrtErrorSetSizeOverflow();
 		return false;
 	}
-	pIndex = (xpoolpage**)xrtRealloc(pPool->Index, iCapacity * sizeof(xpoolpage*));
+	pIndex = (xpoolpage**)xrtRealloc(pPool->Index, iCapacity * sizeof(xpoolpage*) + iExtra);
 	if ( pIndex == NULL ) {
 		return false;
+	}
+	/* 移动旧尾部记录。失败时 realloc 已保留原索引和记录。 */
+	if ( iExtra && pPool->PageCount ) {
+		memmove(pIndex + iCapacity, pIndex + pPool->IndexCapacity, iExtra);
 	}
 	pPool->Index = pIndex;
 	pPool->IndexCapacity = iCapacity;
@@ -107096,6 +107102,15 @@ static void __xrtPoolIndexInsert(xpool* pPool, xpoolpage* pPage)
 		);
 	}
 	pPool->Index[iPosition] = pPage;
+	if ( pPool->Flags & XRT_POOL_FLAG_TREE_BOUNDS ) {
+		xrtallocationbounds Bounds = { UINTPTR_MAX, 0 };
+		ptr pTail = pPool->Index + pPool->IndexCapacity;
+
+		if ( pPool->PageCount ) memcpy(&Bounds, pTail, sizeof(Bounds));
+		__xrtBoundsInclude(&Bounds, pPage, sizeof(*pPage));
+		__xrtBoundsInclude(&Bounds, pPage->Memory, pPage->MemorySize);
+		memcpy(pTail, &Bounds, sizeof(Bounds));
+	}
 }
 
 
@@ -107839,22 +107854,25 @@ bool __xrtAVLTreeOwnsRange(
 	size_t iSize
 )
 {
+	const xpool* pPool = &pTree->Pool;
 	xpoolpage* pPage;
 
-	if ( __xrtRangesOverlap(pMemory, iSize, pTree, sizeof(xavltree)) ) {
+	if ( !__xrtRangeValid(pMemory, iSize) ||
+		 __xrtRangesOverlap(pMemory, iSize, pTree, sizeof(xavltree)) ) {
 		return true;
 	}
-	if (
-		(pTree->Pool.Index != NULL) &&
-		(pTree->Pool.IndexCapacity <= (SIZE_MAX / sizeof(xpoolpage*))) &&
-		__xrtRangesOverlap(
-			pMemory,
-			iSize,
-			pTree->Pool.Index,
-			pTree->Pool.IndexCapacity * sizeof(xpoolpage*)
-		)
-	) {
-		return true;
+	if ( pPool->Index != NULL ) {
+		size_t iExtra = (pPool->Flags & XRT_POOL_FLAG_TREE_BOUNDS) ? sizeof(xrtallocationbounds) : 0;
+
+		if ( pPool->IndexCapacity > (SIZE_MAX - iExtra) / sizeof(xpoolpage*) ||
+			 __xrtRangesOverlap(pMemory, iSize, pPool->Index,
+				pPool->IndexCapacity * sizeof(xpoolpage*) + iExtra) ) {
+			return true;
+		}
+		if ( iExtra && pPool->PageCount &&
+			 __xrtBoundsOutside(pPool->Index + pPool->IndexCapacity, pMemory, iSize) ) {
+			return false;
+		}
 	}
 	for ( pPage = pTree->Pool.Pages; pPage != NULL; pPage = pPage->Next ) {
 		if (
@@ -107970,6 +107988,8 @@ static bool __xrtAVLTreeInit(
 		return false;
 	}
 
+	/* 仅拥有式树需要排除调用方缓冲区与任意池页的重叠。 */
+	pTree->Pool.Flags |= XRT_POOL_FLAG_TREE_BOUNDS;
 	pTree->ItemSize = iItemSize;
 	pTree->ItemOffset = iItemOffset;
 	pTree->Alignment = iAlignment;

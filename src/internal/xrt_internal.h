@@ -327,7 +327,7 @@ static inline uint64 __xrtReadLe64(const void* pData)
 
 
 
-#if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET) || defined(XRT_FEATURE_AVL_TREE)
+#if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET) || defined(XRT_FEATURE_POOL)
 /* 内部分配的保守半开区间。移除时不缩小，重建时重新计算。 */
 typedef struct xrtallocationbounds {
 	uintptr_t First;

@@ -134,6 +134,7 @@ static void __xrtPoolAvailableRemove(xpool* pPool, xpoolpage* pPage)
 static bool __xrtPoolIndexReserve(xpool* pPool, size_t iNeed)
 {
 	size_t iCapacity;
+	size_t iExtra = (pPool->Flags & XRT_POOL_FLAG_TREE_BOUNDS) ? sizeof(xrtallocationbounds) : 0;
 	xpoolpage** pIndex;
 
 	if ( iNeed <= pPool->IndexCapacity ) {
@@ -147,13 +148,17 @@ static bool __xrtPoolIndexReserve(xpool* pPool, size_t iNeed)
 		}
 		iCapacity *= 2;
 	}
-	if ( iCapacity > (SIZE_MAX / sizeof(xpoolpage*)) ) {
+	if ( iCapacity > ((SIZE_MAX - iExtra) / sizeof(xpoolpage*)) ) {
 		__xrtErrorSetSizeOverflow();
 		return false;
 	}
-	pIndex = (xpoolpage**)xrtRealloc(pPool->Index, iCapacity * sizeof(xpoolpage*));
+	pIndex = (xpoolpage**)xrtRealloc(pPool->Index, iCapacity * sizeof(xpoolpage*) + iExtra);
 	if ( pIndex == NULL ) {
 		return false;
+	}
+	/* 移动旧尾部记录。失败时 realloc 已保留原索引和记录。 */
+	if ( iExtra && pPool->PageCount ) {
+		memmove(pIndex + iCapacity, pIndex + pPool->IndexCapacity, iExtra);
 	}
 	pPool->Index = pIndex;
 	pPool->IndexCapacity = iCapacity;
@@ -200,6 +205,15 @@ static void __xrtPoolIndexInsert(xpool* pPool, xpoolpage* pPage)
 		);
 	}
 	pPool->Index[iPosition] = pPage;
+	if ( pPool->Flags & XRT_POOL_FLAG_TREE_BOUNDS ) {
+		xrtallocationbounds Bounds = { UINTPTR_MAX, 0 };
+		ptr pTail = pPool->Index + pPool->IndexCapacity;
+
+		if ( pPool->PageCount ) memcpy(&Bounds, pTail, sizeof(Bounds));
+		__xrtBoundsInclude(&Bounds, pPage, sizeof(*pPage));
+		__xrtBoundsInclude(&Bounds, pPage->Memory, pPage->MemorySize);
+		memcpy(pTail, &Bounds, sizeof(Bounds));
+	}
 }
 
 

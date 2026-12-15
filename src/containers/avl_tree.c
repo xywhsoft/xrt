@@ -69,22 +69,25 @@ bool __xrtAVLTreeOwnsRange(
 	size_t iSize
 )
 {
+	const xpool* pPool = &pTree->Pool;
 	xpoolpage* pPage;
 
-	if ( __xrtRangesOverlap(pMemory, iSize, pTree, sizeof(xavltree)) ) {
+	if ( !__xrtRangeValid(pMemory, iSize) ||
+		 __xrtRangesOverlap(pMemory, iSize, pTree, sizeof(xavltree)) ) {
 		return true;
 	}
-	if (
-		(pTree->Pool.Index != NULL) &&
-		(pTree->Pool.IndexCapacity <= (SIZE_MAX / sizeof(xpoolpage*))) &&
-		__xrtRangesOverlap(
-			pMemory,
-			iSize,
-			pTree->Pool.Index,
-			pTree->Pool.IndexCapacity * sizeof(xpoolpage*)
-		)
-	) {
-		return true;
+	if ( pPool->Index != NULL ) {
+		size_t iExtra = (pPool->Flags & XRT_POOL_FLAG_TREE_BOUNDS) ? sizeof(xrtallocationbounds) : 0;
+
+		if ( pPool->IndexCapacity > (SIZE_MAX - iExtra) / sizeof(xpoolpage*) ||
+			 __xrtRangesOverlap(pMemory, iSize, pPool->Index,
+				pPool->IndexCapacity * sizeof(xpoolpage*) + iExtra) ) {
+			return true;
+		}
+		if ( iExtra && pPool->PageCount &&
+			 __xrtBoundsOutside(pPool->Index + pPool->IndexCapacity, pMemory, iSize) ) {
+			return false;
+		}
 	}
 	for ( pPage = pTree->Pool.Pages; pPage != NULL; pPage = pPage->Next ) {
 		if (
@@ -200,6 +203,8 @@ static bool __xrtAVLTreeInit(
 		return false;
 	}
 
+	/* 仅拥有式树需要排除调用方缓冲区与任意池页的重叠。 */
+	pTree->Pool.Flags |= XRT_POOL_FLAG_TREE_BOUNDS;
 	pTree->ItemSize = iItemSize;
 	pTree->ItemOffset = iItemOffset;
 	pTree->Alignment = iAlignment;

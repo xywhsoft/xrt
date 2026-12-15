@@ -604,9 +604,39 @@ static void testIntMapAlignmentAndErrors(void)
 
 
 
+/* 首批页必须在索引扩容后继续受到保护，清空并释放所有页后可复用。 */
+static void testIntMapPageBounds(void)
+{
+	xintmap Map;
+	xpool* pPool = &Map.Tree.Pool;
+	uint64 out, i;
+	ptr pOld;
+
+	testRequire(xrtIntMapInitAligned(&Map, sizeof(i), 64), "tree bounds init");
+	for ( i = 0; i < 4096; ++i ) testRequire(xrtIntMapSet(&Map, (int64)i, &i), "tree growth");
+	pOld = xrtIntMapGet(&Map, 0);
+	testRequire(pOld && pPool->IndexCapacity > 8, "tree index grew");
+	testRequire(!xrtIntMapSet(&Map, -1, pOld) && !xrtIntMapTake(&Map, 1, (bytes)pOld - 1) &&
+		!xrtIntMapTake(&Map, 1, pPool->Pages) &&
+		!xrtIntMapTake(&Map, 1, pPool->Index + pPool->IndexCapacity) &&
+		xrtIntMapCount(&Map) == 4096, "tree range alias");
+	xrtClearError();
+	testRequire(xrtIntMapTake(&Map, 1, &out) && out == 1, "tree external take");
+	xrtIntMapClear(&Map);
+	(void)xrtIntMapTrim(&Map, 0);
+	testRequire(!pPool->PageCount && xrtIntMapSet(&Map, 2, &i) &&
+		!xrtIntMapTake(&Map, 2, xrtIntMapGet(&Map, 2)), "tree range reset");
+	xrtClearError();
+	testRequire(xrtIntMapTake(&Map, 2, &out) && out == i, "tree take after reset");
+	xrtIntMapUnit(&Map);
+}
+
+
+
 /* 运行整数映射全部合同测试。 */
 int main(void)
 {
+	testIntMapPageBounds();
 	testIntMapBasic();
 	testIntMapGetOrInit();
 	testIntMapOrderAndIteration();
