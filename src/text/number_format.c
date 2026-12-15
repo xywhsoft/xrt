@@ -437,11 +437,11 @@ static bool __xrtNumberIntegerFormat(
 	xrt_number_format_options Options;
 	xrt_number_format_layout Layout;
 	char sCore[70];
-	uint32 iBase;
-	uint32 iFlags;
+	uint32 iBase = 10u;
+	uint32 iFlags = 0;
 	size_t iCoreSize;
 	size_t iPrefixSize;
-	size_t iGroupWidth;
+	size_t iGroupWidth = 3u;
 
 	if ( !__xrtNumberFormatTarget(sOutput, iCapacity, pOutputSize) ||
 		 !__xrtNumberFormatParse(Format, &Options, sOperation) ) {
