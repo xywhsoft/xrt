@@ -99,10 +99,25 @@ static void finalizer_identity(void)
 		testRequire(xrtValueObjectFinalizerPrepareOwned(object, finalize, &s, borrowed_trace, finalizer_release), "prepare separate finalizer duty");
 		alias = xrtValueClone(object); testRequire(alias != NULL, "sharing unique finalizer is allowed");
 		testRequire(!xrtValueReserve(object, 16), "copyable lifetime does not duplicate finalizer duty"); xrtClearError();
+		testRequire(!xrtValueClear(object) && xrtValueCount(object) == 1 && xrtValueCount(alias) == 1,
+			"clear cannot split a finalizer duty"); xrtClearError();
 		if (commit) testRequire(xrtValueObjectConstructionCommit(object), "common commit arms real finalizer");
 		xrtValueRelease(object); testRequire(!s.releases && !s.finalizers, "alias retains unique duty");
 		xrtValueRelease(alias); testRequire(s.releases == 1, "finalizer lifetime release"); balanced(&before);
 	}
+}
+static void shared_clear(void)
+{
+	Lifetime s = {0}; xmemdebugsnapshot before; xvalue *object, *alias;
+	xrtMemDebugSnapshot(&before);
+	object = make(&s);
+	testRequire(xrtValueObjectConstructionPrepare(object) &&
+		xrtValueObjectSetNew(object, XRT_STR_LITERAL("field"), xrtValueInt(42)), "clear lifetime fixture");
+	alias = xrtValueClone(object);
+	testRequire(alias && xrtValueClear(object) && !xrtValueCount(object) && xrtValueCount(alias) == 1 &&
+		xrtValueObjectConstructionCommit(object), "clear keeps lifetime and construction state");
+	xrtValueRelease(alias); testRequire(!s.releases, "empty object still owns lifetime");
+	xrtValueRelease(object); testRequire(s.releases == 1, "clear lifetime released once"); balanced(&before);
 }
 static void empty_merge(void)
 {
@@ -162,7 +177,7 @@ int main(void)
 {
 	unsigned refused;
 	testRequire(xrtMemDebugEnable(true), "enable lifetime debug");
-	copy_families(); finalizer_identity(); empty_merge(); bind_failures(); refused = faults();
+	copy_families(); finalizer_identity(); shared_clear(); empty_merge(); bind_failures(); refused = faults();
 	printf("Value lifetime copy: 200 shallow/COW/deep/cursor families, 50 unique finalizer duties, 50 destination-preserving empty merges, 5 atomic bind refusals, %u actual deep-clone allocation refusals; graph and allocator balance\n", refused);
 	testRequire(xrtMemDebugReset(), "reset lifetime debug"); return 0;
 }

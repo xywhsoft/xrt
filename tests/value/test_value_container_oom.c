@@ -507,6 +507,32 @@ static void testValueContainerOomSet(
 
 
 
+/* 分离失败保留两个外壳，重试仅清空目标。IntMap 的空树无须分配节点。 */
+static void testValueSharedClear(testvaluecontaineroom* pState, xvalue* pSource, bool bTree)
+{
+	xvalue* pCopy = xrtValueClone(pSource);
+	bool bCleared;
+
+	testRequire(pCopy != NULL, "shared clear clone");
+	pState->Calls = 0;
+	pState->FailAt = 1;
+	xrtClearError();
+	bCleared = xrtValueClear(pCopy);
+	pState->FailAt = 0;
+	if ( !bCleared ) {
+		testRequire(xrtErrorKind(xrtGetError()) == XERR_MEMORY && xrtValueCount(pCopy) == 512 &&
+			xrtValueCount(pSource) == 512, "shared clear OOM rollback");
+		xrtClearError();
+		testRequire(xrtValueClear(pCopy), "shared clear retry");
+	} else {
+		testRequire(bTree, "expected backing storage allocation failure");
+	}
+	testRequire(!xrtValueCount(pCopy) && xrtValueCount(pSource) == 512, "shared clear isolation");
+	xrtValueRelease(pCopy);
+}
+
+
+
 /* 验证已经完成 COW 分离后，最终写入分配失败仍保持来源。 */
 static void testValueContainerOomFinalWrite(
 	testvaluecontaineroom* pState,
@@ -674,6 +700,10 @@ int main(void)
 	testValueContainerOomIntMap(&tState, pIntMap);
 	testValueContainerOomObject(&tState, pObject);
 	testValueContainerOomSet(&tState, pSet);
+	testValueSharedClear(&tState, pArray, false);
+	testValueSharedClear(&tState, pObject, false);
+	testValueSharedClear(&tState, pSet, false);
+	testValueSharedClear(&tState, pIntMap, true);
 	testValueContainerOomFinalWrite(&tState, pArray, pObject);
 	testValueContainerOomGraph(&tState);
 

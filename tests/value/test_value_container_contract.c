@@ -645,6 +645,7 @@ static void testValueContainerObjectLifoClear(void)
 	};
 	testvaluecontainerstate tState = { 0 };
 	xvalue* pObject = xrtValueObjectLifo();
+	xvalue* pCopy;
 
 	testRequire(
 		(pObject != NULL) &&
@@ -662,10 +663,13 @@ static void testValueContainerObjectLifoClear(void)
 			pObject,
 			XRT_STR_LITERAL("third"),
 			testValueContainerHandle(3, &tOps, &tState)
-		) &&
-		xrtValueClear(pObject),
+		),
 		"LIFO object clear fixture failed"
 	);
+	pCopy = xrtValueClone(pObject);
+	testRequire(pCopy && xrtValueClear(pCopy) && !xrtValueCount(pCopy) &&
+		xrtValueCount(pObject) == 3 && !tState.DropCount, "shared clear preserves source");
+	testRequire(xrtValueClear(pObject), "exclusive clear");
 	testRequire(
 		(tState.DropCount == 3) &&
 		(tState.DropValues[0] == 3) &&
@@ -676,15 +680,18 @@ static void testValueContainerObjectLifoClear(void)
 	);
 	testRequire(
 		xrtValueObjectSetNew(
-			pObject,
+			pCopy,
 			XRT_STR_LITERAL("after-clear"),
 			testValueContainerHandle(4, &tOps, &tState)
 		),
 		"LIFO object lost policy after clear"
 	);
+	testRequire(xrtValueObjectSetNew(pCopy, XRT_STR_LITERAL("last"),
+		testValueContainerHandle(5, &tOps, &tState)), "refill cleared LIFO");
 	xrtValueRelease(pObject);
+	xrtValueRelease(pCopy);
 	testRequire(
-		(tState.DropCount == 4) && (tState.DropValues[3] == 4),
+		(tState.DropCount == 5) && tState.DropValues[3] == 5 && tState.DropValues[4] == 4,
 		"LIFO object leaked value after clear"
 	);
 }

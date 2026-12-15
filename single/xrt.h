@@ -114158,7 +114158,8 @@ static xvalue* __xrtValueContainerCreate(xvaluetype Type)
 /* 从旧 backing 浅拷贝数组并增加全部子值引用。 */
 static bool __xrtValueArrayBackingCopy(
 	xvaluearraybacking* pTarget,
-	const xvaluearraybacking* pSource
+	const xvaluearraybacking* pSource,
+	bool bEmpty
 )
 {
 	size_t iCount = pSource->Items.Count;
@@ -114167,6 +114168,7 @@ static bool __xrtValueArrayBackingCopy(
 
 	if ( iCount == 0 ) return true;
 	if ( !xrtPtrArrayReserve(&pTarget->Items, iCount) ) return false;
+	if ( bEmpty ) return true;
 	pFrom = xrtPtrArrayConstData(&pSource->Items);
 	pTo = xrtPtrArrayData(&pTarget->Items);
 	if ( pFrom == NULL || pTo == NULL ) return false;
@@ -114199,14 +114201,16 @@ static bool __xrtValueIntMapCopyItem(ptr pTarget, const void* pSource, ptr pData
 /* 从旧 backing 浅拷贝 Set 并保持规范值与插入顺序。 */
 static bool __xrtValueSetBackingCopy(
 	xvaluesetbacking* pTarget,
-	xvaluesetbacking* pSource
+	xvaluesetbacking* pSource,
+	bool bEmpty
 )
 {
 	xsetiter tIterator;
 	const void* pItem;
 
-	if ( !xrtSetReserve(&pTarget->Items, xrtSetCount(&pSource->Items)) ||
-		 !xrtSetIterBegin(&pSource->Items, &tIterator) ) {
+	if ( !xrtSetReserve(&pTarget->Items, xrtSetCount(&pSource->Items)) ) return false;
+	if ( bEmpty ) return true;
+	if ( !xrtSetIterBegin(&pSource->Items, &tIterator) ) {
 		return false;
 	}
 	while ( (pItem = xrtSetIterNext(&tIterator)) != NULL ) {
@@ -114224,7 +114228,8 @@ static bool __xrtValueSetBackingCopy(
 /* 从旧 backing 浅拷贝 Object 并保持首次插入顺序。 */
 static bool __xrtValueObjectBackingCopy(
 	xvalueobjectbacking* pTarget,
-	xvalueobjectbacking* pSource
+	xvalueobjectbacking* pSource,
+	bool bEmpty
 )
 {
 	xmapiter tIterator;
@@ -114236,8 +114241,9 @@ static bool __xrtValueObjectBackingCopy(
 			&pTarget->Items,
 			__xrtMapDropsReverse(&pSource->Items)
 		 ) ||
-		 !xrtMapReserve(&pTarget->Items, xrtMapCount(&pSource->Items)) ||
-		 !xrtMapIterBegin(&pSource->Items, &tIterator) ) {
+		 !xrtMapReserve(&pTarget->Items, xrtMapCount(&pSource->Items)) ) return false;
+	if ( bEmpty ) return true;
+	if ( !xrtMapIterBegin(&pSource->Items, &tIterator) ) {
 		return false;
 	}
 	while ( (pSlot = xrtMapIterNext(&tIterator, &Key)) != NULL ) {
@@ -114259,8 +114265,8 @@ static bool __xrtValueObjectBackingCopy(
 
 
 
-/* 创建内容相同但引用独立的浅拷贝 backing。 */
-static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource)
+/* 共享清空只继承容量策略和对象元数据，不取得即将丢弃的元素引用。 */
+static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource, bool bEmpty)
 {
 	xvaluetype Type = (xvaluetype)pSource->Type;
 	xvaluebacking* pTarget = __xrtValueBackingCreate(Type);
@@ -114272,21 +114278,21 @@ static xvaluebacking* __xrtValueBackingCopy(xvaluebacking* pSource)
 	if ( Type == XVALUE_ARRAY ) {
 		bCopied = __xrtValueArrayBackingCopy(
 			(xvaluearraybacking*)pTarget,
-			(const xvaluearraybacking*)pSource
+			(const xvaluearraybacking*)pSource, bEmpty
 		);
 	} else if ( Type == XVALUE_INT_MAP ) {
 		xintmap* pItems = &((xvalueintmapbacking*)pTarget)->Items;
-		bCopied = __xrtAVLTreeCopyShape(&pItems->Tree,
+		bCopied = bEmpty || __xrtAVLTreeCopyShape(&pItems->Tree,
 			&((xvalueintmapbacking*)pSource)->Items.Tree, __xrtValueIntMapCopyItem, pItems);
 	} else if ( Type == XVALUE_SET ) {
 		bCopied = __xrtValueSetBackingCopy(
 			(xvaluesetbacking*)pTarget,
-			(xvaluesetbacking*)pSource
+			(xvaluesetbacking*)pSource, bEmpty
 		);
 	} else {
 		bCopied = __xrtValueObjectBackingCopy(
 			(xvalueobjectbacking*)pTarget,
-			(xvalueobjectbacking*)pSource
+			(xvalueobjectbacking*)pSource, bEmpty
 		);
 	}
 	if ( !bCopied ) {
@@ -114306,11 +114312,35 @@ static bool __xrtValueBackingUnique(const xvaluebacking* pBacking)
 
 
 
+/* 只对确认共享的存储执行分离，完整准备成功后再交换。 */
+static bool __xrtValueDetach(xvalue* pValue, xvaluebacking* pOld, bool bEmpty)
+{
+	xvaluebacking* pCopy;
+
+	/* A finalizer denotes one reference-identity object.  Sharing its backing is
+	 * allowed, but splitting it would duplicate a single destruction duty. */
+	if ( pOld->Type == XVALUE_OBJECT &&
+		 ((xvalueobjectbacking*)pOld)->FinalizerBound ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	pValue->Flags |= XRT_VALUE_FLAG_BUSY;
+	pCopy = __xrtValueBackingCopy(pOld, bEmpty);
+	pValue->Flags &= ~XRT_VALUE_FLAG_BUSY;
+	if ( pCopy == NULL ) {
+		return false;
+	}
+	pValue->Data.Backing = pCopy;
+	__xrtValueBackingRelease(pOld);
+	return true;
+}
+
+
+
 /* 容器写入前按需分离共享 backing。 */
 static bool __xrtValueEnsureUnique(xvalue* pValue)
 {
 	xvaluebacking* pOld;
-	xvaluebacking* pCopy;
 
 	if ( pValue == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -114327,22 +114357,7 @@ static bool __xrtValueEnsureUnique(xvalue* pValue)
 	if ( __xrtValueBackingUnique(pOld) ) {
 		return true;
 	}
-	/* A finalizer denotes one reference-identity object.  Sharing its backing is
-	 * allowed, but splitting it would duplicate a single destruction duty. */
-	if ( pOld->Type == XVALUE_OBJECT &&
-		 ((xvalueobjectbacking*)pOld)->FinalizerBound ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	pValue->Flags |= XRT_VALUE_FLAG_BUSY;
-	pCopy = __xrtValueBackingCopy(pOld);
-	pValue->Flags &= ~XRT_VALUE_FLAG_BUSY;
-	if ( pCopy == NULL ) {
-		return false;
-	}
-	pValue->Data.Backing = pCopy;
-	__xrtValueBackingRelease(pOld);
-	return true;
+	return __xrtValueDetach(pValue, pOld, false);
 }
 
 
@@ -115464,10 +115479,9 @@ static bool __xrtOwnershipBody_ValueClear(xvalue* pValue)
 	if ( __xrtValueContainerCount(pValue) == 0 ) {
 		return true;
 	}
-	if ( !__xrtValueEnsureUnique(pValue) ) {
-		return false;
+	if ( !__xrtValueBackingUnique(pBacking) ) {
+		return __xrtValueDetach(pValue, pBacking, true);
 	}
-	pBacking = pValue->Data.Backing;
 	pValue->Flags |= XRT_VALUE_FLAG_BUSY;
 	if ( pBacking->Type == XVALUE_ARRAY ) {
 		xvaluearraybacking* pArray = (xvaluearraybacking*)pBacking;
@@ -116933,7 +116947,7 @@ static xvalueobjectfieldsv1* __xrtValueFieldsPrepare(xvalue* pObject)
 	if (pFields->Observation != NULL) pFields->Prepared = __xrtValueCreate(XVALUE_OBJECT);
 	if (pFields->Prepared != NULL) {
 		pObject->Flags |= XRT_VALUE_FLAG_BUSY;
-		pFields->Prepared->Data.Backing = __xrtValueBackingCopy(pFields->Observation->Data.Backing);
+		pFields->Prepared->Data.Backing = __xrtValueBackingCopy(pFields->Observation->Data.Backing, false);
 		pObject->Flags &= (uint16)(UINT16_MAX ^ XRT_VALUE_FLAG_BUSY);
 		if (pFields->Prepared->Data.Backing != NULL) {
 			pFields->Prepared->TypeId = pObject->TypeId;
