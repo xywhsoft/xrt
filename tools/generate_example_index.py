@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
 from xrt_text import write_utf8
+from xrt_version import header_version
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +78,29 @@ def _render(entries: dict[str, list[str]]) -> str:
 
 
 
+def _version_outputs(root: Path, version: str) -> dict[Path, str]:
+	"""只同步版本示例和各语种教程中对应的输出行。"""
+
+	def update(path: Path, pattern: str, output: str) -> None:
+		text = path.read_text(encoding="utf-8")
+		updated, count = re.subn(pattern, output, text, flags=re.MULTILINE)
+		if count != 1:
+			raise ValueError(f"expected one version sample in {path}")
+		if updated != text:
+			changes[path] = updated
+
+	changes = {}
+	line = f"version={version}"
+	update(root / "examples/core/version_limits/main.c", r"^ \*   version=\S+$", " *   " + line)
+	for lang in ("", "en", "ru"):
+		book = root / "docs/book" / lang
+		update(book / "02-intro.md", r"^Hello, XRT \S+!$", f"Hello, XRT {version}!")
+		for chapter in ("03-first", "08-core-trim", "130-build", "131-trim", "132-package", "136-perf-analysis"):
+			update(book / f"{chapter}.md", r"^version=\S+$", line)
+	return changes
+
+
+
 def main() -> int:
 	"""生成索引，或检查现有文件没有漂移。"""
 
@@ -84,15 +109,19 @@ def main() -> int:
 	args = parser.parse_args()
 	try:
 		content = _render(_load_entries(ROOT, MANIFEST))
-	except ValueError as error:
+		changes = _version_outputs(ROOT, header_version(ROOT / "include/xrt/core.h"))
+	except (OSError, ValueError) as error:
 		raise SystemExit(str(error)) from error
+	if not OUTPUT.is_file() or OUTPUT.read_text(encoding="utf-8") != content:
+		changes[OUTPUT] = content
 	if args.check:
-		if not OUTPUT.is_file() or OUTPUT.read_text(encoding="utf-8") != content:
-			raise SystemExit("docs/EXAMPLES.md is out of date")
-		print("[pass] example index is current")
+		if changes:
+			raise SystemExit("out of date: " + ", ".join(str(p.relative_to(ROOT)) for p in changes))
+		print("[pass] example index and version samples are current")
 		return 0
-	write_utf8(OUTPUT, content)
-	print(f"[generate] {OUTPUT.relative_to(ROOT)}")
+	for path, text in changes.items():
+		write_utf8(path, text)
+		print(f"[generate] {path.relative_to(ROOT)}")
 	return 0
 
 

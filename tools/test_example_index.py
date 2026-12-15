@@ -30,6 +30,21 @@ class ExampleIndexTest(unittest.TestCase):
 		manifest = root / "modules.json"
 		return temporary, root, manifest
 
+	def test_version_samples_round_trip(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp:
+			root = Path(tmp)
+			changes = example_index._version_outputs(example_index.ROOT, "99.9.8-dev")
+			self.assertEqual(len(changes), 22)
+			for original, text in changes.items():
+				target = root / original.relative_to(example_index.ROOT)
+				target.parent.mkdir(parents=True, exist_ok=True)
+				target.write_text(text, encoding="utf-8")
+			self.assertFalse(example_index._version_outputs(root, "99.9.8-dev"))
+			sample = root / "docs/book/ru/03-first.md"
+			sample.write_text("version=0.1.0\nversion=0.2.0\n", encoding="utf-8")
+			with self.assertRaisesRegex(ValueError, "expected one"):
+				example_index._version_outputs(root, "1.0.0")
+
 	def test_render_uses_manifest_owner(self) -> None:
 		"""有效示例必须在索引中保留所属模块。"""
 
