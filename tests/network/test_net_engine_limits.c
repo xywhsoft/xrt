@@ -60,6 +60,23 @@ static void testEngineLimitsHit(xnetworker* pWorker, ptr pData)
 
 
 
+/* 满队列首个回调执行时只有当前槽可复用，下一项仍须保留容量。 */
+static void testEngineLimitsRepost(xnetworker* pWorker, ptr pData)
+{
+	xnetworkerstats stats;
+	xnetengine* engine = xrtNetWorkerEngine(pWorker);
+	testRequire(xrtNetWorkerStats(pWorker, &stats) && stats.PendingCommands == 1,
+		"queued callback missing from pending count");
+	testRequire(xrtNetEnginePost(engine, 0, testEngineLimitsHit, pData),
+		"could not reuse the current command slot");
+	testRequire(!xrtNetEnginePost(engine, 0, testEngineLimitsHit, pData) &&
+		xrtErrorKind(xrtGetError()) == XERR_AGAIN, "prefetch released a pending slot");
+	xrtClearError();
+	testEngineLimitsHit(pWorker, pData);
+}
+
+
+
 /* 记录受硬上限保护的 Timer 终态。 */
 static void testEngineLimitsTimer(
 	xnetworker* pWorker,
@@ -212,7 +229,7 @@ int main(void)
 	testRequire(xrtNetEnginePost(
 		pEngine,
 		0,
-		testEngineLimitsHit,
+		testEngineLimitsRepost,
 		&Context
 	), "limited queue first post failed");
 	testRequire(xrtNetEnginePost(
@@ -231,7 +248,7 @@ int main(void)
 		"full engine queue error mismatch");
 	xrtClearError();
 	xrtAtomic32Store(&Context.Release, 1, XMEMORY_RELEASE);
-	testEngineLimitsWait(&Context.Hits, 2,
+	testEngineLimitsWait(&Context.Hits, 3,
 		"limited engine did not drain accepted posts");
 
 	testRequire(xrtNetEnginePost(
