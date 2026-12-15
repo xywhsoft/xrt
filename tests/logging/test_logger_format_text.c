@@ -8,6 +8,7 @@ typedef struct testlogtextoutput {
 	size_t Size;
 	size_t Calls;
 	size_t FailAt;
+	size_t ReportAt;
 } testlogtextoutput;
 
 
@@ -18,6 +19,8 @@ static bool testLogTextWrite(xbytesview Data, ptr pUserData)
 	testlogtextoutput* pOutput = (testlogtextoutput*)pUserData;
 
 	pOutput->Calls++;
+	testRequire(xrtGetError() == NULL, "writer inherited an error");
+	if ( pOutput->Calls == pOutput->ReportAt ) xrtSetErrorKind(XERR_AGAIN);
 	if ( pOutput->Calls == pOutput->FailAt ) {
 		return false;
 	}
@@ -217,6 +220,14 @@ static bool testLogTextContains(
 
 
 
+static void testLogNotice(const xerror* Error, ptr Data)
+{
+	(void)Error;
+	++*(unsigned*)Data;
+}
+
+
+
 /* 验证 Writer 失败建立稳定错误，并且成功恢复旧错误。 */
 static void testLogTextErrors(void)
 {
@@ -236,7 +247,9 @@ static void testLogTextErrors(void)
 	);
 	pPrevious = xrtErrorCreate(XERR_VALUE, "previous", 1, "old");
 	testRequire(pPrevious != NULL, "previous text error creation failed");
+	unsigned Notices = 0;
 	xrtSetError(pPrevious);
+	xrtSetErrorHandler(testLogNotice, &Notices);
 	testRequire(
 		xrtLogTextWrite(
 			&Record,
@@ -249,6 +262,8 @@ static void testLogTextErrors(void)
 		"successful text formatting changed previous error"
 	);
 	memset(&Output, 0, sizeof(Output));
+	testRequire(Notices == 0 && xrtGetError() == pPrevious, "formatter replayed old error");
+	xrtSetErrorHandler(NULL, NULL);
 	Output.FailAt = 1u;
 	testRequire(
 		!xrtLogTextWrite(
@@ -264,6 +279,18 @@ static void testLogTextErrors(void)
 	);
 	xrtClearError();
 	xrtErrorFree(pPrevious);
+	Record.Message = XRT_STR_LITERAL("a\nb");
+	for ( size_t i = 1; i <= 2; ++i ) {
+		memset(&Output, 0, sizeof(Output));
+		Output.ReportAt = i;
+		Output.FailAt = 2u;
+		testRequire(!xrtLogTextWrite(&Record, &Config, testLogTextWrite, &Output, &iWritten) &&
+			iWritten == Output.Size && iWritten != 0 && Output.Calls == 2 &&
+			(i == 1 ? xrtErrorCode(xrtGetError()) == XLOG_ERROR_TEXT_OUTPUT :
+				xrtErrorKind(xrtGetError()) == XERR_AGAIN), "wrong writer failure or byte count");
+		xrtClearError();
+	}
+
 	Config.UtcOffset = 90000;
 	testRequire(
 		!xrtLogTextWrite(

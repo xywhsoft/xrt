@@ -129,6 +129,8 @@ static bool __xrtLogJsonEmit(
 		pWriter->Failed = true;
 		return false;
 	}
+	/* 成功片段的临时错误不能传给下次写入。 */
+	if ( xrtGetError() != NULL ) xrtErrorFree(xrtTakeError());
 	pWriter->Written += iSize;
 	return true;
 }
@@ -654,8 +656,7 @@ XRT_API bool xrtLogJsonWrite(
 	Writer.NonFinite = pConfig->NonFinite;
 	Writer.MaxErrorDepth = pConfig->MaxErrorDepth;
 	Writer.Failed = false;
-	pPrevious = xrtErrorRef(xrtGetError());
-	xrtClearError();
+	pPrevious = __xrtErrorCallbackBegin();
 	bHasSource =
 		(pRecord->File.Size != 0) ||
 		(pRecord->Function.Size != 0) ||
@@ -719,7 +720,7 @@ XRT_API bool xrtLogJsonWrite(
 		*pWritten = Writer.Written;
 	}
 	if ( bResult ) {
-		__xrtErrorSetOwned(pPrevious);
+		if ( pPrevious != NULL ) __xrtErrorRestoreOwned(pPrevious);
 		return true;
 	}
 	xrtErrorFree(pPrevious);

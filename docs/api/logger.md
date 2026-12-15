@@ -765,7 +765,7 @@ typedef struct xlogsink xlogsink;
 
 ### `xlogwriteproc`
 
-通用字节 Writer 必须在返回前消费借用数据。
+通用字节 Writer 必须在返回前消费借用数据。 `xrtLogTextWrite` 和 `xrtLogJsonWrite` 逐段调用 Writer，每段开始时当前错误为空。成功段留下的临时错误会被丢弃，失败段保留自己的错误，静默失败时由格式器补充输出错误。整次成功后静默恢复调用前的错误。
 
 ```c
 typedef bool (*xlogwriteproc)(xbytesview Data, ptr pUserData);

@@ -10,6 +10,7 @@ typedef struct testlogjsonoutput {
 	size_t Size;
 	size_t Calls;
 	size_t FailAt;
+	size_t ReportAt;
 } testlogjsonoutput;
 
 
@@ -20,6 +21,8 @@ static bool testLogJsonWrite(xbytesview Data, ptr pUserData)
 	testlogjsonoutput* pOutput = (testlogjsonoutput*)pUserData;
 
 	pOutput->Calls++;
+	testRequire(xrtGetError() == NULL, "writer inherited an error");
+	if ( pOutput->Calls == pOutput->ReportAt ) xrtSetErrorKind(XERR_AGAIN);
 	if ( pOutput->Calls == pOutput->FailAt ) {
 		return false;
 	}
@@ -277,6 +280,14 @@ static void testLogJsonPolicies(void)
 
 
 
+static void testLogNotice(const xerror* Error, ptr Data)
+{
+	(void)Error;
+	++*(unsigned*)Data;
+}
+
+
+
 /* 验证错误原因深度、UTF-8、Writer 失败和旧错误恢复。 */
 static void testLogJsonErrors(void)
 {
@@ -297,7 +308,9 @@ static void testLogJsonErrors(void)
 	Config.Flags = XLOG_JSON_MESSAGE;
 	pPrevious = xrtErrorCreate(XERR_VALUE, "previous", 1, "old");
 	testRequire(pPrevious != NULL, "previous JSON error fixture failed");
+	unsigned Notices = 0;
 	xrtSetError(pPrevious);
+	xrtSetErrorHandler(testLogNotice, &Notices);
 	testRequire(
 		xrtLogJsonWrite(
 			&Record,
@@ -310,6 +323,8 @@ static void testLogJsonErrors(void)
 		"successful JSON formatting changed previous error"
 	);
 	memset(&Output, 0, sizeof(Output));
+	testRequire(Notices == 0 && xrtGetError() == pPrevious, "formatter replayed old error");
+	xrtSetErrorHandler(NULL, NULL);
 	Output.FailAt = 1u;
 	testRequire(
 		!xrtLogJsonWrite(
@@ -326,6 +341,18 @@ static void testLogJsonErrors(void)
 	);
 	xrtClearError();
 	xrtErrorFree(pPrevious);
+	Record.Message = XRT_STR_LITERAL("a\nb");
+	for ( size_t i = 1; i <= 2; ++i ) {
+		memset(&Output, 0, sizeof(Output));
+		Output.ReportAt = i;
+		Output.FailAt = 2u;
+		testRequire(!xrtLogJsonWrite(&Record, &Config, testLogJsonWrite, &Output, &iWritten) &&
+			iWritten == Output.Size && iWritten != 0 && Output.Calls == 2 &&
+			(i == 1 ? xrtErrorCode(xrtGetError()) == XLOG_ERROR_JSON_OUTPUT :
+				xrtErrorKind(xrtGetError()) == XERR_AGAIN), "wrong writer failure or byte count");
+		xrtClearError();
+	}
+
 
 	memset(&Output, 0, sizeof(Output));
 	Record.Message = (xstrview){ arrInvalid, sizeof(arrInvalid) };
