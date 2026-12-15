@@ -485,25 +485,6 @@ static void __xrtLogNameCopy(char* sTarget, xstrview* pName, xstrview Name)
 
 
 
-/* 保存当前错误并暂时清空执行上下文。 */
-static xerror* __xrtLogErrorHold(void)
-{
-	xerror* pError = xrtErrorRef(xrtGetError());
-
-	xrtClearError();
-	return pError;
-}
-
-
-
-/* 恢复由调用方持有的错误所有权。 */
-static void __xrtLogErrorRestore(xerror* pError)
-{
-	__xrtErrorSetOwned(pError);
-}
-
-
-
 /* 返回稳定的英文日志级别名称。 */
 XRT_API cstr xrtLogLevelName(xloglevel Level)
 {
@@ -681,12 +662,12 @@ XRT_API void xrtLogFree(xlogger* pLogger)
 	) {
 		return;
 	}
-	pPrevious = __xrtLogErrorHold();
+	pPrevious = xrtTakeError();
 	pSnapshot = pLogger->Sinks;
 	(void)xrtMutexUnit(&pLogger->Lock);
 	xrtFree(pLogger);
 	__xrtLogSnapshotFree(pSnapshot);
-	__xrtLogErrorRestore(pPrevious);
+	__xrtErrorRestoreOwned(pPrevious);
 }
 
 
@@ -795,12 +776,12 @@ XRT_API void xrtLogSinkFree(xlogsink* pSink)
 	) {
 		return;
 	}
-	pPrevious = __xrtLogErrorHold();
+	pPrevious = xrtTakeError();
 	if ( pSink->Drop != NULL ) {
 		pSink->Drop(pSink->UserData);
 	}
 	xrtFree(pSink);
-	__xrtLogErrorRestore(pPrevious);
+	__xrtErrorRestoreOwned(pPrevious);
 }
 
 
@@ -871,7 +852,7 @@ static xlogresult __xrtLogSinkSubmit(
 		);
 		return Result;
 	}
-	pPrevious = __xrtLogErrorHold();
+	pPrevious = xrtTakeError();
 	Result = pSink->Write(pRecord, pSink->UserData);
 	if (
 		(Result < XLOG_RESULT_ERROR) ||
@@ -886,7 +867,7 @@ static xlogresult __xrtLogSinkSubmit(
 		}
 		xrtErrorFree(pPrevious);
 	} else {
-		__xrtLogErrorRestore(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 	}
 	__xrtLogStatsAdd(
 		&pSink->Written,
@@ -913,10 +894,10 @@ static bool __xrtLogSinkFlush(xlogsink* pSink)
 	if ( pSink->Flush == NULL ) {
 		return true;
 	}
-	pPrevious = __xrtLogErrorHold();
+	pPrevious = xrtTakeError();
 	bResult = pSink->Flush(pSink->UserData);
 	if ( bResult ) {
-		__xrtLogErrorRestore(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 	} else {
 		xrtErrorFree(pPrevious);
 		if ( xrtGetError() == NULL ) {
@@ -1250,22 +1231,25 @@ static xlogresult __xrtLogSubmit(
 	}
 	Record = *pRecord;
 	Record.Logger = pLogger->Name;
-	pPrevious = xrtErrorRef(xrtGetError());
+	pPrevious = xrtTakeError();
 	for ( size_t i = 0; i < pSnapshot->Count; i++ ) {
 		xlogresult Next = xrtLogSinkSubmit(pSnapshot->Items[i], &Record);
 
-		if ( (Next == XLOG_RESULT_ERROR) && (pFirstError == NULL) ) {
-			pFirstError = xrtErrorRef(xrtGetError());
+		if ( Next == XLOG_RESULT_ERROR ) {
+			if ( pFirstError == NULL ) {
+				pFirstError = xrtTakeError();
+			} else {
+				xrtClearError();
+			}
 		}
 		Result = __xrtLogResultMerge(Result, Next);
-		__xrtErrorSetOwned(xrtErrorRef(pPrevious));
 	}
 	__xrtLogSnapshotFree(pSnapshot);
 	if ( pFirstError != NULL ) {
-		__xrtErrorSetOwned(pFirstError);
+		__xrtErrorRestoreOwned(pFirstError);
 		xrtErrorFree(pPrevious);
 	} else {
-		__xrtErrorSetOwned(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 	}
 	__xrtLogStatsAdd(
 		&pLogger->Written,
@@ -1363,22 +1347,23 @@ static bool __xrtLogFlush(xlogger* pLogger)
 	if ( pSnapshot == NULL ) {
 		return true;
 	}
-	pPrevious = xrtErrorRef(xrtGetError());
+	pPrevious = xrtTakeError();
 	for ( size_t i = 0; i < pSnapshot->Count; i++ ) {
 		if ( !xrtLogSinkFlush(pSnapshot->Items[i]) ) {
 			if ( pFirstError == NULL ) {
-				pFirstError = xrtErrorRef(xrtGetError());
+				pFirstError = xrtTakeError();
+			} else {
+				xrtClearError();
 			}
 			bResult = false;
 		}
-		__xrtErrorSetOwned(xrtErrorRef(pPrevious));
 	}
 	__xrtLogSnapshotFree(pSnapshot);
 	if ( pFirstError != NULL ) {
-		__xrtErrorSetOwned(pFirstError);
+		__xrtErrorRestoreOwned(pFirstError);
 		xrtErrorFree(pPrevious);
 	} else {
-		__xrtErrorSetOwned(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 	}
 	return bResult;
 }

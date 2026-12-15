@@ -352,6 +352,20 @@ static void testLogSharingAndDefault(void)
 
 
 
+static unsigned testLogNotices;
+static const xerror* testFirstError;
+
+static void testLogNotice(const xerror* Error, ptr UserData)
+{
+	if ( testLogNotices++ == 0 ) testFirstError = Error;
+	if ( UserData != NULL ) {
+		testRequire(xrtLog((xlogger*)UserData, XLOG_INFO, XRT_STR_LITERAL("handler")) ==
+			XLOG_RESULT_SKIPPED, "log within error handler");
+	}
+}
+
+
+
 /* 验证成功路径保存旧错误，失败路径建立稳定日志错误。 */
 static void testLogErrorsAndResults(void)
 {
@@ -386,6 +400,7 @@ static void testLogErrorsAndResults(void)
 	);
 	testRequire(pPrevious != NULL, "previous error creation failed");
 	xrtSetError(pPrevious);
+	xrtSetErrorHandler(testLogNotice, NULL);
 	testRequire(
 		xrtLog(pLogger, XLOG_INFO, XRT_STR_LITERAL("no sink")) ==
 			XLOG_RESULT_SKIPPED &&
@@ -402,6 +417,8 @@ static void testLogErrorsAndResults(void)
 		(strcmp(xrtErrorDomain(xrtGetError()), "test.previous") == 0),
 		"successful result merge or error isolation failed"
 	);
+	testRequire(xrtLogFlush(pLogger) && xrtGetError() == pPrevious && testLogNotices == 0,
+		"successful log or flush replayed the prior error");
 	testRequire(
 		xrtLogAttach(pLogger, pFailed),
 		"failing Sink attach failed"
@@ -414,6 +431,21 @@ static void testLogErrorsAndResults(void)
 		(Failed.Calls == 1u),
 		"Sink failure did not preserve first error or continue dispatch"
 	);
+	testRequire(testLogNotices == 1 && xrtGetError() == testFirstError, "duplicate sink error");
+	Written.FlushResult = Failed.FlushResult = false;
+	testLogNotices = 0;
+	testRequire(!xrtLogFlush(pLogger) && testLogNotices == 2 && xrtGetError() == testFirstError,
+		"flush must report each failure once and retain the first");
+	Written.Result = XLOG_RESULT_ERROR;
+	testLogNotices = 0;
+	testRequire(xrtLog(pLogger, XLOG_INFO, XRT_STR_LITERAL("two failures")) == XLOG_RESULT_ERROR &&
+		testLogNotices == 2 && xrtGetError() == testFirstError, "write lost the first error");
+	testRequire(xrtLogSetLevel(pLogger, XLOG_OFF), "disable logger for handler");
+	xrtSetErrorHandler(testLogNotice, pLogger);
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(testLogNotices == 3 && xrtErrorKind(xrtGetError()) == XERR_AGAIN,
+		"handler logging must preserve the primary error");
+	xrtSetErrorHandler(NULL, NULL);
 	xrtClearError();
 	xrtErrorFree(pPrevious);
 	xrtLogFree(pLogger);
