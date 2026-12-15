@@ -309,12 +309,47 @@ static void testTimeRepeatedFields(void)
 
 
 
+/* 无填充数字必须保留固定后缀，无法确定宽度时保持输出不变。 */
+static void testTimeAdjacentDigits(void)
+{
+	const xstrview Format = XRT_STR_LITERAL("%Y-%-m%d");
+	xtime t = 0;
+	for ( int m = 1; m <= 12; ++m ) {
+		for ( int d = 1; d <= xrtDaysInMonth(2024, m); ++d ) {
+			xtime original;
+			testRequire(xrtDate(2024, m, d, &original), "make calendar date");
+			str text = xrtTimeFormat(original, 0, Format);
+			testRequire(text && xrtTimeParse((xstrview){ text, strlen(text) }, Format, &t) &&
+				t == original, "no-pad month swallowed fixed day");
+			xrtFree(text);
+		}
+	}
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("202400112"), XRT_STR_LITERAL("%Y0%m%d"), &t) &&
+		xrtYear(t) == 2024 && xrtMonth(t) == 1 && xrtDay(t) == 12, "year digit literal");
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("20241-10203"), XRT_STR_LITERAL("%Y1-%-H%M%S"), &t) &&
+		xrtYear(t) == 2024 && xrtHour(t) == 1 && xrtMinute(t) == 2 && xrtSecond(t) == 3,
+		"fixed time suffix");
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("1 2 303:05"), XRT_STR_LITERAL("%-m%e %-H%R"), &t)
+		&& xrtDay(t) == 2 && xrtMinute(t) == 5, "space padding and composite time");
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("2024-12"), XRT_STR_LITERAL("%Y-%-m%-d"), &t)
+		&& xrtMonth(t) == 1 && xrtDay(t) == 2, "two one-digit fields");
+	testRequire(xrtTimeParse(XRT_STR_LITERAL("2024-1112"), XRT_STR_LITERAL("%Y-%-m%-d"), &t)
+		&& xrtMonth(t) == 11 && xrtDay(t) == 12, "two two-digit fields");
+	t = 77;
+	testRequire(!xrtTimeParse(XRT_STR_LITERAL("2024-112"), XRT_STR_LITERAL("%Y-%-m%-d"), &t)
+		&& t == 77 && xrtErrorCode(xrtGetError()) == XTIME_ERROR_PARSE, "ambiguous date");
+	xrtClearError();
+}
+
+
+
 /* 执行格式化、严格解析与协议日期测试。 */
 int main(void)
 {
 	testTimeFormatBuffers();
 	testTimeCustomParse();
 	testTimeRepeatedFields();
+	testTimeAdjacentDigits();
 	testRFC3339();
 	testHTTPDate();
 	testTimeParseAnyShapes();

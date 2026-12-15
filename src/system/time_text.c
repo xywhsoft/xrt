@@ -556,30 +556,6 @@ static bool __xrtTimeParseDigits(xstrview Text, size_t* pPosition,
 
 
 
-/* 解析一到最大宽度位数字，供无填充数字占位符使用。 */
-static bool __xrtTimeParseVariableDigits(xstrview Text, size_t* pPosition,
-	int iMaximum, int* pValue)
-{
-	size_t iPosition = *pPosition;
-	int iValue = 0;
-	int iCount = 0;
-
-	while ( (iPosition < Text.Size) && (iCount < iMaximum) &&
-		 (Text.Data[iPosition] >= '0') && (Text.Data[iPosition] <= '9') ) {
-		iValue = (iValue * 10) + (int)(Text.Data[iPosition] - '0');
-		iPosition++;
-		iCount++;
-	}
-	if ( iCount == 0 ) {
-		return false;
-	}
-	*pPosition = iPosition;
-	*pValue = iValue;
-	return true;
-}
-
-
-
 /* 解析完整有符号年份；紧邻数字占位符时固定消费四位。 */
 static bool __xrtTimeParseYear(xstrview Text, size_t* pPosition,
 	bool bFourDigits, int64* pYear)
@@ -630,30 +606,56 @@ static bool __xrtTimeParseYear(xstrview Text, size_t* pPosition,
 
 
 
-/* 判断格式当前位置是否紧邻另一个数字占位符。 */
-static bool __xrtTimeNextTokenNumeric(xstrview Format, size_t iPosition)
+/* 读取紧邻的数字宽度。负数表示无填充，零表示数字段结束。 */
+static int __xrtTimeNumericWidth(xstrview Format, size_t* pPos)
 {
-	char iToken;
-	size_t iTokenPosition;
+	char c;
+	if ( *pPos == Format.Size ) return 0;
+	c = Format.Data[(*pPos)++];
+	if ( c != '%' ) return (c >= '0' && c <= '9') ? 1 : 0;
+	if ( *pPos == Format.Size ) return 0;
+	c = Format.Data[(*pPos)++];
+	switch ( c ) {
+		case '-':
+			if ( *pPos == Format.Size ) return 0;
+			return __xrtTimeNoPadTokenValid(Format.Data[(*pPos)++]) ? -1 : 0;
+		case 'Y': case 'F': return 4;
+		case 'j': case 'f': return 3;
+		case 'w': case 'q': return 1;
+		case 'y': case 'T': case 'R': return 2;
+		default: return __xrtTimeNoPadTokenValid(c) ? 2 : 0;
+	}
+}
 
-	if ( (iPosition + 1) >= Format.Size || (Format.Data[iPosition] != '%') ) {
-		return false;
+
+
+/* 每段连续数字只扫描一次。扣除固定宽度后，不猜测混合宽度的拆分。 */
+static int __xrtTimeNoPadWidth(xstrview Text, size_t iText,
+	xstrview Format, size_t iFormat, size_t* pEnd)
+{
+	size_t iEnd = iText;
+	size_t iFields = 1;
+	size_t iDigits;
+	int iWidth;
+
+	while ( iEnd < Text.Size && Text.Data[iEnd] >= '0' && Text.Data[iEnd] <= '9' ) ++iEnd;
+	*pEnd = iEnd;
+	iDigits = iEnd - iText;
+	while ( (iWidth = __xrtTimeNumericWidth(Format, &iFormat)) != 0 ) {
+		char c = Format.Data[iFormat - 1];
+		if ( iWidth < 0 ) {
+			++iFields;
+			continue;
+		}
+		if ( iEnd < Text.Size && iDigits <= iFields * 2 &&
+			((c == 'e' && Text.Data[iEnd] == ' ') ||
+			 (iWidth == 4 && (Text.Data[iEnd] == '-' || Text.Data[iEnd] == '+'))) ) break;
+		if ( (size_t)iWidth > iDigits ) return 0;
+		iDigits -= (size_t)iWidth;
+		if ( c == 'F' || c == 'R' || c == 'T' ) break;
 	}
-	iTokenPosition = iPosition + 1;
-	if ( (Format.Data[iTokenPosition] == '-') ||
-		 (Format.Data[iTokenPosition] == ':') ) {
-		iTokenPosition++;
-	}
-	if ( iTokenPosition >= Format.Size ) {
-		return false;
-	}
-	iToken = Format.Data[iTokenPosition];
-	return (iToken == 'Y') || (iToken == 'F') ||
-		(iToken == 'y') || (iToken == 'm') || (iToken == 'd') ||
-		(iToken == 'e') || (iToken == 'T') || (iToken == 'R') ||
-		(iToken == 'H') || (iToken == 'I') || (iToken == 'M') ||
-		(iToken == 'S') || (iToken == 'f') || (iToken == 'w') ||
-		(iToken == 'j') || (iToken == 'q');
+	if ( iDigits == iFields ) return 1;
+	return iDigits == iFields * 2 ? 2 : 0;
 }
 
 
@@ -771,20 +773,18 @@ static bool __xrtTimeAcceptField(int* pField, int iValue)
 
 
 static bool __xrtTimeReadField(xstrview Text, size_t* pPosition,
-	int iWidth, bool bNoPad, int* pField)
+	int iWidth, int* pField)
 {
 	int iValue;
-	bool bParsed = bNoPad ?
-		__xrtTimeParseVariableDigits(Text, pPosition, iWidth, &iValue) :
-		__xrtTimeParseDigits(Text, pPosition, iWidth, &iValue);
-	return bParsed && __xrtTimeAcceptField(pField, iValue);
+	return __xrtTimeParseDigits(Text, pPosition, iWidth, &iValue) &&
+		__xrtTimeAcceptField(pField, iValue);
 }
 
 
 
 /* 单字段和复合占位符共享相同的冲突检查。 */
 static bool __xrtTimeParseToken(xstrview Text, size_t* pPos,
-	xstrview Format, size_t iFormatPosition, char iToken, bool bColon, bool bNoPad,
+	xstrview Format, size_t iFormatPosition, char iToken, bool bColon, int iWidth,
 	__xrt_time_parse_state* pState)
 {
 	xdatetime* pDate = &pState->Value;
@@ -797,40 +797,40 @@ static bool __xrtTimeParseToken(xstrview Text, size_t* pPos,
 		case 'Y':
 		case 'F':
 			if ( !__xrtTimeParseYear(Text, pPos, iToken == 'Y' &&
-					__xrtTimeNextTokenNumeric(Format, iFormatPosition), &iYear) ||
+					__xrtTimeNumericWidth(Format, &iFormatPosition) != 0, &iYear) ||
 				 iYear == 0 || (pDate->Year && pDate->Year != iYear) ) return false;
 			pDate->Year = iYear;
 			if ( iToken == 'Y' ) return true;
 			return *pPos < Text.Size && Text.Data[(*pPos)++] == '-' &&
-				__xrtTimeReadField(Text, pPos, 2, false, &pDate->Month) &&
+				__xrtTimeReadField(Text, pPos, 2, &pDate->Month) &&
 				*pPos < Text.Size && Text.Data[(*pPos)++] == '-' &&
-				__xrtTimeReadField(Text, pPos, 2, false, &pDate->Day);
+				__xrtTimeReadField(Text, pPos, 2, &pDate->Day);
 		case 'y':
-			return __xrtTimeReadField(Text, pPos, 2, false, &pState->ShortYear);
+			return __xrtTimeReadField(Text, pPos, 2, &pState->ShortYear);
 		case 'm':
-			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Month);
+			return __xrtTimeReadField(Text, pPos, iWidth, &pDate->Month);
 		case 'b':
 		case 'B':
 			return __xrtTimeParseMonthName(Text, pPos, iToken == 'B', false, &iValue) &&
 				__xrtTimeAcceptField(&pDate->Month, iValue);
 		case 'e':
-			if ( !bNoPad && *pPos < Text.Size && Text.Data[*pPos] == ' ' ) {
+			if ( iWidth == 2 && *pPos < Text.Size && Text.Data[*pPos] == ' ' ) {
 				(*pPos)++;
-				return __xrtTimeReadField(Text, pPos, 1, false, &pDate->Day);
+				return __xrtTimeReadField(Text, pPos, 1, &pDate->Day);
 			}
-			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Day);
+			return __xrtTimeReadField(Text, pPos, iWidth, &pDate->Day);
 		case 'd':
-			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Day);
+			return __xrtTimeReadField(Text, pPos, iWidth, &pDate->Day);
 		case 'H':
-			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Hour);
+			return __xrtTimeReadField(Text, pPos, iWidth, &pDate->Hour);
 		case 'I':
-			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pState->Hour12);
+			return __xrtTimeReadField(Text, pPos, iWidth, &pState->Hour12);
 		case 'M':
-			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Minute);
+			return __xrtTimeReadField(Text, pPos, iWidth, &pDate->Minute);
 		case 'S':
-			return __xrtTimeReadField(Text, pPos, 2, bNoPad, &pDate->Second);
+			return __xrtTimeReadField(Text, pPos, iWidth, &pDate->Second);
 		case 'f':
-			return __xrtTimeReadField(Text, pPos, 3, false, &pDate->Millisecond);
+			return __xrtTimeReadField(Text, pPos, 3, &pDate->Millisecond);
 		case 'p':
 		case 'P':
 			if ( Text.Size - *pPos < 2 ) return false;
@@ -844,21 +844,21 @@ static bool __xrtTimeParseToken(xstrview Text, size_t* pPos,
 			return __xrtTimeParseWeekName(Text, pPos, iToken == 'A', false, &iValue) &&
 				__xrtTimeAcceptField(&pState->Weekday, iValue);
 		case 'w':
-			return __xrtTimeReadField(Text, pPos, 1, false, &pState->Weekday);
+			return __xrtTimeReadField(Text, pPos, 1, &pState->Weekday);
 		case 'j':
-			return __xrtTimeReadField(Text, pPos, 3, false, &pState->YearDay);
+			return __xrtTimeReadField(Text, pPos, 3, &pState->YearDay);
 		case 'q':
-			return __xrtTimeReadField(Text, pPos, 1, false, &pState->Quarter);
+			return __xrtTimeReadField(Text, pPos, 1, &pState->Quarter);
 		case 'z':
 			return __xrtTimeParseOffset(Text, pPos, bColon, &iValue) &&
 				__xrtTimeAcceptField(&pDate->Offset, iValue);
 		case 'T':
 		case 'R':
-			if ( !__xrtTimeReadField(Text, pPos, 2, false, &pDate->Hour) ||
+			if ( !__xrtTimeReadField(Text, pPos, 2, &pDate->Hour) ||
 				 *pPos >= Text.Size || Text.Data[(*pPos)++] != ':' ||
-				 !__xrtTimeReadField(Text, pPos, 2, false, &pDate->Minute) ) return false;
+				 !__xrtTimeReadField(Text, pPos, 2, &pDate->Minute) ) return false;
 			return iToken == 'R' || (*pPos < Text.Size && Text.Data[(*pPos)++] == ':' &&
-				__xrtTimeReadField(Text, pPos, 2, false, &pDate->Second));
+				__xrtTimeReadField(Text, pPos, 2, &pDate->Second));
 		default:
 			return false;
 	}
@@ -873,6 +873,8 @@ static bool __xrtTimeParseFormat(xstrview Text, xstrview Format,
 	__xrt_time_parse_state tState;
 	size_t iTextPosition = 0;
 	size_t iFormatPosition = 0;
+	size_t iDigitsEnd = 0;
+	int iNoPadWidth = 0;
 	xtime iTime;
 	xdatetime tCanonical;
 
@@ -931,8 +933,13 @@ static bool __xrtTimeParseFormat(xstrview Text, xstrview Format,
 			*pFormatValid = false;
 			return false;
 		}
+		if ( bNoPad && iTextPosition >= iDigitsEnd ) {
+			iNoPadWidth = __xrtTimeNoPadWidth(Text, iTextPosition, Format,
+				iFormatPosition, &iDigitsEnd);
+			if ( iNoPadWidth == 0 ) return false;
+		}
 		if ( !__xrtTimeParseToken(Text, &iTextPosition, Format,
-			iFormatPosition, iToken, bColon, bNoPad, &tState) ) {
+			iFormatPosition, iToken, bColon, bNoPad ? iNoPadWidth : 2, &tState) ) {
 			return false;
 		}
 	}
