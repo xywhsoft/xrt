@@ -322,6 +322,39 @@ static void testAVLIteration(void)
 
 
 
+/* 覆盖直接前驱、深层前驱、单子树接入与两层连续右旋。 */
+static void testAVLRemovalPaths(void)
+{
+	static const int Cases[][15] = {
+		/* 插入数量、待删键、删除后的根、插入序列。 */
+		{ 3, 2, 1, 2, 1, 3 },
+		{ 7, 4, 3, 4, 2, 6, 1, 3, 5, 7 },
+		{ 2, 1, 2, 1, 2 },
+		{ 2, 2, 1, 2, 1 },
+		{ 12, 12, 5, 8, 5, 11, 3, 6, 10, 12, 2, 4, 7, 9, 1 }
+	};
+
+	for ( size_t i = 0; i < sizeof(Cases) / sizeof(*Cases); ++i ) {
+		xavl Tree;
+		testavlnode Nodes[13] = {0};
+		const int* pCase = Cases[i];
+
+		testRequire(xrtAVLInit(&Tree), "removal init");
+		for ( int j = 0; j < pCase[0]; ++j ) {
+			int Key = pCase[j + 3];
+			Nodes[Key].Key = Key;
+			testRequire(xrtAVLInsert(&Tree, &Nodes[Key].Link, &Key, testAVLCompare,
+				NULL, NULL) == &Nodes[Key].Link, "removal insert");
+		}
+		testRequire(xrtAVLRemove(&Tree, pCase + 1, testAVLCompare, NULL) ==
+			&Nodes[pCase[1]].Link, "removal identity");
+		testRequire(Tree.Root == &Nodes[pCase[2]].Link, "removal root");
+		testAVLValidate(&Tree);
+	}
+}
+
+
+
 /* 以稳定排列反复插入和删除，覆盖全部旋转及前驱替换路径。 */
 static void testAVLStress(void)
 {
@@ -392,6 +425,7 @@ int main(void)
 {
 	testAVLBasic();
 	testAVLIteration();
+	testAVLRemovalPaths();
 	testAVLStress();
 	printf("[PASS] avl\n");
 	return 0;

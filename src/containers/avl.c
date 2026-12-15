@@ -80,7 +80,7 @@ static xavlnode* __xrtAVLRotateLeft(xavlnode* pRoot)
 
 
 /* 从变动位置向根逐层恢复 AVL 高度和平衡约束。 */
-static void __xrtAVLRebalance(xavlnode*** pPath, size_t iDepth, bool bInserted)
+static void __xrtAVLRebalance(xavlnode*** pPath, size_t iDepth)
 {
 	while ( iDepth != 0 ) {
 		xavlnode** ppRoot = pPath[--iDepth];
@@ -88,9 +88,6 @@ static void __xrtAVLRebalance(xavlnode*** pPath, size_t iDepth, bool bInserted)
 		uint8 iBefore;
 		int iBalance;
 
-		if ( pRoot == NULL ) {
-			continue;
-		}
 		iBefore = pRoot->Height;
 		iBalance = __xrtAVLBalance(pRoot);
 
@@ -108,8 +105,8 @@ static void __xrtAVLRebalance(xavlnode*** pPath, size_t iDepth, bool bInserted)
 		} else {
 			__xrtAVLUpdateHeight(pRoot);
 		}
-		/* 旋转已更新新根高度。只有插入可在子树等高时直接停止。 */
-		if ( bInserted && (*ppRoot)->Height == iBefore ) break;
+		/* 旋转已更新新根高度。等高时上层的平衡因子不变。 */
+		if ( (*ppRoot)->Height == iBefore ) break;
 	}
 }
 
@@ -324,7 +321,7 @@ XRT_API xavlnode* xrtAVLInsert(
 	pNode->Right = NULL;
 	pNode->Height = 1;
 	*ppNode = pNode;
-	__xrtAVLRebalance(pPath, iDepth, true);
+	__xrtAVLRebalance(pPath, iDepth);
 	pTree->Count++;
 	__xrtAVLChanged(pTree);
 	if ( pNew != NULL ) {
@@ -379,9 +376,10 @@ XRT_API xavlnode* xrtAVLRemove(
 	}
 	pDelete = *ppNode;
 
-	if ( pDelete->Left == NULL ) {
-		/* 零或一个右子节点时可直接用右子树替换。 */
-		*ppNode = pDelete->Right;
+	if ( !pDelete->Left || !pDelete->Right ) {
+		/* 剩余子树已平衡。从父节点开始，不能拿子树自身的高度判断早停。 */
+		*ppNode = pDelete->Left ? pDelete->Left : pDelete->Right;
+		iDepth--;
 	} else {
 		xavlnode** ppDelete = ppNode;
 		size_t iDeleteDepth = iDepth;
@@ -411,8 +409,8 @@ XRT_API xavlnode* xrtAVLRemove(
 		}
 	}
 
-	/* 删除可能移植前驱，仍须完整回溯。 */
-	__xrtAVLRebalance(pPath, iDepth, false);
+	/* 移植前驱继承原位置的高度，左子树等高时无需继续更新。 */
+	__xrtAVLRebalance(pPath, iDepth);
 	pTree->Count--;
 	__xrtAVLChanged(pTree);
 	xrtAVLNodeInit(pDelete);
