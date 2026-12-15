@@ -168,15 +168,15 @@ static bool __xrtPoolIndexReserve(xpool* pPool, size_t iNeed)
 
 
 /* 插入和归属查找共用地址上界。 */
-static size_t __xrtPoolUpperBound(const xpool* pPool, uintptr_t iAddress)
+static size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintptr_t iAddress)
 {
 	size_t iLeft = 0;
-	size_t iRight = pPool->PageCount;
+	size_t iRight = iCount;
 
 	while ( iLeft < iRight ) {
 		size_t iMiddle = iLeft + ((iRight - iLeft) / 2);
 
-		if ( (uintptr_t)pPool->Index[iMiddle]->Memory <= iAddress ) {
+		if ( (uintptr_t)pIndex[iMiddle]->Memory <= iAddress ) {
 			iLeft = iMiddle + 1;
 		} else {
 			iRight = iMiddle;
@@ -188,44 +188,35 @@ static size_t __xrtPoolUpperBound(const xpool* pPool, uintptr_t iAddress)
 
 
 /* 地址递增时直接追加，其他情况只搬移后缀。 */
-static void __xrtPoolIndexInsert(xpool* pPool, xpoolpage* pPage)
+void __xrtPoolIndexInsert(xpoolpage** pIndex, size_t iCount, xpoolpage* pPage)
 {
-	size_t iPosition = pPool->PageCount;
+	size_t iPosition = iCount;
 	uintptr_t iBase = (uintptr_t)pPage->Memory;
 
-	if ( iPosition && (uintptr_t)pPool->Index[iPosition - 1]->Memory > iBase ) {
-		iPosition = iBase < (uintptr_t)pPool->Index[0]->Memory ? 0 :
-			__xrtPoolUpperBound(pPool, iBase);
+	if ( iPosition && (uintptr_t)pIndex[iPosition - 1]->Memory > iBase ) {
+		iPosition = iBase < (uintptr_t)pIndex[0]->Memory ? 0 :
+			__xrtPoolUpperBound(pIndex, iCount, iBase);
 	}
-	if ( iPosition < pPool->PageCount ) {
+	if ( iPosition < iCount ) {
 		memmove(
-			&pPool->Index[iPosition + 1],
-			&pPool->Index[iPosition],
-			(pPool->PageCount - iPosition) * sizeof(xpoolpage*)
+			&pIndex[iPosition + 1],
+			&pIndex[iPosition],
+			(iCount - iPosition) * sizeof(xpoolpage*)
 		);
 	}
-	pPool->Index[iPosition] = pPage;
-	if ( pPool->Flags & XRT_POOL_FLAG_TREE_BOUNDS ) {
-		xrtallocationbounds Bounds = { UINTPTR_MAX, 0 };
-		ptr pTail = pPool->Index + pPool->IndexCapacity;
-
-		if ( pPool->PageCount ) memcpy(&Bounds, pTail, sizeof(Bounds));
-		__xrtBoundsInclude(&Bounds, pPage, sizeof(*pPage));
-		__xrtBoundsInclude(&Bounds, pPage->Memory, pPage->MemorySize);
-		memcpy(pTail, &Bounds, sizeof(Bounds));
-	}
+	pIndex[iPosition] = pPage;
 }
 
 
 
 /* 将页从有序索引移除。 */
-static void __xrtPoolIndexRemove(xpool* pPool, size_t iPosition)
+void __xrtPoolIndexRemove(xpoolpage** pIndex, size_t iCount, size_t iPosition)
 {
-	if ( (iPosition + 1) < pPool->PageCount ) {
+	if ( (iPosition + 1) < iCount ) {
 		memmove(
-			&pPool->Index[iPosition],
-			&pPool->Index[iPosition + 1],
-			(pPool->PageCount - iPosition - 1) * sizeof(xpoolpage*)
+			&pIndex[iPosition],
+			&pIndex[iPosition + 1],
+			(iCount - iPosition - 1) * sizeof(xpoolpage*)
 		);
 	}
 }
@@ -253,7 +244,16 @@ static xpoolpage* __xrtPoolAddPage(xpool* pPool)
 	if ( pPool->Pages != NULL ) {
 		pPool->Pages->Prev = pPage;
 	}
-	__xrtPoolIndexInsert(pPool, pPage);
+	__xrtPoolIndexInsert(pPool->Index, pPool->PageCount, pPage);
+	if ( pPool->Flags & XRT_POOL_FLAG_TREE_BOUNDS ) {
+		xrtallocationbounds Bounds = { UINTPTR_MAX, 0 };
+		ptr pTail = pPool->Index + pPool->IndexCapacity;
+
+		if ( pPool->PageCount ) memcpy(&Bounds, pTail, sizeof(Bounds));
+		__xrtBoundsInclude(&Bounds, pPage, sizeof(*pPage));
+		__xrtBoundsInclude(&Bounds, pPage->Memory, pPage->MemorySize);
+		memcpy(pTail, &Bounds, sizeof(Bounds));
+	}
 	pPool->Pages = pPage;
 	__xrtPoolAvailableAdd(pPool, pPage);
 	pPool->PageCount++;
@@ -328,33 +328,25 @@ void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting)
 
 
 /* 通过有序地址区间索引查找指针所属页。 */
+xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const void* pMemory, size_t* pPosition)
+{
+	uintptr_t iValue = (uintptr_t)pMemory;
+	size_t iEnd = __xrtPoolUpperBound(pIndex, iCount, iValue);
+	xpoolpage* pPage;
+
+	if ( !iEnd ) return NULL;
+	pPage = pIndex[iEnd - 1];
+	if ( iValue - (uintptr_t)pPage->Memory >= pPage->MemorySize ) return NULL;
+	if ( pPosition ) *pPosition = iEnd - 1;
+	return pPage;
+}
+
+
+
 static xpoolpage* __xrtPoolFindPage(const xpool* pPool, const void* pMemory, size_t* pPosition)
 {
-	size_t iLeft;
-	uintptr_t iValue;
-	xpoolpage* pPage;
-	uintptr_t iBase;
-
-	if (
-		(pPool == NULL) ||
-		((pPool->Flags & XRT_POOL_FLAG_READY) == 0) ||
-		(pMemory == NULL) ||
-		(pPool->PageCount == 0)
-	) {
-		return NULL;
-	}
-	iValue = (uintptr_t)pMemory;
-	iLeft = __xrtPoolUpperBound(pPool, iValue);
-	if ( iLeft == 0 ) {
-		return NULL;
-	}
-	pPage = pPool->Index[iLeft - 1];
-	iBase = (uintptr_t)pPage->Memory;
-	if ( (iValue - iBase) >= pPage->MemorySize ) {
-		return NULL;
-	}
-	if ( pPosition ) *pPosition = iLeft - 1;
-	return pPage;
+	if ( !pPool || !(pPool->Flags & XRT_POOL_FLAG_READY) || !pMemory ) return NULL;
+	return __xrtPoolIndexFind(pPool->Index, pPool->PageCount, pMemory, pPosition);
 }
 
 
@@ -643,7 +635,7 @@ XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
 	if ( pPage->LiveCount == 0 ) {
 		pPool->EmptyPages++;
 		if ( pPool->EmptyPages > pPool->RetainEmpty ) {
-			__xrtPoolIndexRemove(pPool, iPosition);
+			__xrtPoolIndexRemove(pPool->Index, pPool->PageCount, iPosition);
 			__xrtPoolDetachEmptyPage(pPool, pPage);
 			xrtPoolPageDestroy(pPage);
 		}

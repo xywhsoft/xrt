@@ -127,6 +127,39 @@ static bool testMemPoolVisitMutation(
 
 
 
+/* 跨过旧的 64 页边界，反复移除首、中、尾页，检查存活页仍能定位。 */
+static void testPageIndex(void)
+{
+	xmempool Pool;
+	size_t iCount = 65;
+	testRequire(xrtMemPoolInit(&Pool, 0), "index init");
+	for ( size_t i = 0; i < iCount * 64; ++i ) {
+		testRequire(xrtMemPoolAlloc(&Pool, 1024) != NULL, "index allocation");
+	}
+	testRequire(Pool.PageCount == iCount && !xrtMemPoolTrim(&Pool, 0), "full index");
+	while ( iCount ) {
+		/* 第一个空页留在索引首位，其余空页自动退还。 */
+		size_t iPos = iCount == 65 ? 0 : (iCount % 3 == 0 ? 1 : (iCount % 3 == 1 ? iCount / 2 + 1 : iCount));
+		xpoolpage* pPage = Pool.Pages[iPos];
+		bytes pMemory = (bytes)pPage->Memory;
+		for ( size_t i = 0; i < 64; i++ ) {
+			testRequire(xrtMemPoolFree(&Pool, pMemory + i * 1024), "index free");
+		}
+		iCount--;
+		testRequire(Pool.PageCount == iCount + 1, "index count");
+		for ( size_t i = 0; i <= iCount; ++i ) {
+			testRequire(!i || (uintptr_t)Pool.Pages[i - 1]->Memory <
+				(uintptr_t)Pool.Pages[i]->Memory, "index ordering");
+			testRequire(xrtMemPoolSize(&Pool, Pool.Pages[i]->Memory) == (i ? 1024u : 0u), "index lookup");
+		}
+	}
+	testRequire(!Pool.LiveCount && !Pool.LiveBytes, "index totals");
+	testRequire(xrtMemPoolTrim(&Pool, 0) == 1 && !Pool.PageCount, "index trim");
+	xrtMemPoolUnit(&Pool);
+}
+
+
+
 /* 验证变长池尺寸类、大块、对齐、哈希登记、重分配和 GC。 */
 int main(void)
 {
@@ -151,6 +184,7 @@ int main(void)
 	size_t iVisited = 0;
 	int iForeign = 0;
 
+	testPageIndex();
 	testRequire(xrtMemPoolInit(&tPool, 100), "variable pool init failed");
 	p1 = xrtMemPoolAlloc(&tPool, 1);
 	p16 = xrtMemPoolAlloc(&tPool, 16);

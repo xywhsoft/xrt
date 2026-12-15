@@ -12,9 +12,6 @@
 #define XRT_POOL_FLAG_TREE_BOUNDS	0x0004u
 #define XRT_MEMPOOL_FLAG_READY		0x0001u
 #define XRT_MEMPOOL_FLAG_VISITING	0x0002u
-#define XRT_MEMPOOL_FLAG_PAGE_PENDING_SHIFT 26u
-#define XRT_MEMPOOL_FLAG_PAGE_PENDING_MASK \
-	(UINT32_C(0x3F) << XRT_MEMPOOL_FLAG_PAGE_PENDING_SHIFT)
 
 
 
@@ -63,6 +60,13 @@ void __xrtPoolSetError(xerrkind Kind, int32 iCode, cstr sOperation, cstr sMessag
 
 
 #if defined(XRT_FEATURE_POOL)
+
+/* 固定池和变长池共享按页基址排序的索引，容量及页数由各自的池维护。 */
+void __xrtPoolIndexInsert(xpoolpage** pIndex, size_t iCount, xpoolpage* pPage);
+void __xrtPoolIndexRemove(xpoolpage** pIndex, size_t iCount, size_t iPosition);
+xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const void* pMemory, size_t* pPosition);
+
+
 
 /* 分配对象并返回所属页，供变长池同步全局页索引。 */
 ptr __xrtPoolAllocObject(xpool* pPool, bool bZero, xpoolpage** ppPage);
