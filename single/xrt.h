@@ -46601,6 +46601,9 @@ void __xrtErrorSetOwned(xerror* pError);
 /* 静默交换当前错误所有权，不通知处理器也不改变引用计数。 */
 xerror* __xrtErrorSwapOwned(xerror* pError);
 
+/* 静默恢复已经报告过的错误，接管引用并释放被替换的错误。 */
+void __xrtErrorRestoreOwned(xerror* pError);
+
 
 
 /* 构建并安装带稳定域、代码和可选原因链的结构化错误。 */
@@ -71305,6 +71308,19 @@ XRT_API bool xrtTrySwapErrorTake(xerror* pError,xerror** pPrevious)
 	else if (!__xrtThreadErrorSet(pSlot,pError)) return false;
 	*pPrevious=pOld;
 	return true;
+}
+
+
+
+/* 恢复已通知的错误，避免清理和回调退出时重复通知处理器。 */
+void __xrtErrorRestoreOwned(xerror* pError)
+{
+	xerror* pPrevious;
+	if ( xrtTrySwapErrorTake(pError, &pPrevious) ) {
+		xrtErrorFree(pPrevious);
+	} else {
+		xrtErrorFree(pError);
+	}
 }
 
 
@@ -104201,10 +104217,10 @@ static bool __xrtOwnershipBody_ValueHash(const xvalue* pValue, uint64* pHash)
 	}
 	if ( pFailure != NULL ) {
 		xrtErrorFree(pPrior);
-		xrtClearError(); xrtSetErrorTake(pFailure);
+		__xrtErrorRestoreOwned(pFailure);
 		return false;
 	}
-	xrtClearError(); xrtSetErrorTake(pPrior);
+	__xrtErrorRestoreOwned(pPrior);
 	*pHash = iHash;
 	return true;
 }
@@ -104264,10 +104280,10 @@ static bool __xrtOwnershipBody_ValueScalarEqual(
 		pFailure = xrtTakeError();
 		__xrtValueCallbackUnprotect(tValues, 2);
 		if ( pFailure != NULL ) {
-			xrtErrorFree(pPrior); xrtClearError(); xrtSetErrorTake(pFailure);
+			xrtErrorFree(pPrior); __xrtErrorRestoreOwned(pFailure);
 			return false;
 		}
-		xrtClearError(); xrtSetErrorTake(pPrior);
+		__xrtErrorRestoreOwned(pPrior);
 		return bEqual;
 	}
 	return __xrtValueEqualKnown(pLeft, pRight);
@@ -111657,13 +111673,11 @@ bool __xrtSetCanMutate(xset* pSet)
  * This also preserves the original failure through later rollback callbacks. */
 static bool __xrtSetKeyFinish(xerror* pPrior)
 {
-	xerror* pFailure = xrtTakeError();
-	if ( pFailure != NULL ) {
+	if ( xrtGetError() != NULL ) {
 		xrtErrorFree(pPrior);
-		xrtClearError(); xrtSetErrorTake(pFailure);
 		return false;
 	}
-	xrtSetErrorTake(pPrior);
+	if ( pPrior != NULL ) __xrtErrorRestoreOwned(pPrior);
 	return true;
 }
 
@@ -112043,7 +112057,7 @@ static xsetentry* __xrtSetAllocEntry(
 			pFailure = xrtTakeError();
 			__xrtSetDropItem((xset*)pSet, pStored);
 			xrtFree(pAllocation);
-			xrtClearError(); xrtSetErrorTake(pFailure);
+			__xrtErrorRestoreOwned(pFailure);
 			return NULL;
 		}
 	}
@@ -112346,7 +112360,7 @@ static void __xrtSetDestroyPreserveError(xset* pSet)
 {
 	xerror* pFailure = xrtTakeError();
 	xrtSetDestroy(pSet);
-	xrtClearError(); xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 static xset* __xrtSetCreateLike(const xset* pSource)
@@ -112417,7 +112431,7 @@ static void __xrtSetReleaseStaged(xset* pSet, xsetentry* pFirst)
 		xrtFree(__xrtSetAllocation(pSet, pEntry));
 		pEntry = pNext;
 	}
-	xrtClearError(); xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 
@@ -114215,8 +114229,8 @@ static bool __xrtValueObjectAdapterFinalize(const void* pData, const void* pToke
 	pReceiver->Flags &= (uint16)(UINT16_MAX ^ XRT_VALUE_FLAG_FINALIZING);
 	pObject->Base.Flags &= (uint16)(UINT16_MAX ^ XRT_VALUE_BACKING_FINALIZING);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if (pPrior != NULL) { xrtSetErrorTake(pPrior); xrtErrorFree(pFailure); }
-	else xrtSetErrorTake(pFailure);
+	if (pPrior != NULL) { __xrtErrorRestoreOwned(pPrior); xrtErrorFree(pFailure); }
+	else __xrtErrorRestoreOwned(pFailure);
 	return bOk;
 }
 static bool __xrtValueObjectAdapterFinish(const void* pData, const void* pToken)
@@ -115418,14 +115432,14 @@ static xvalue* __xrtOwnershipBody_ValueObjectFinalizerBindTake(
 	xerror* pPrior = xrtTakeError();
 	xerror* pFailure;
 	if (xrtValueObjectFinalizerBind(pObject, pFinalizer, pUserData)) {
-		if (pPrior != NULL) { xrtClearError(); xrtSetErrorTake(pPrior); }
+		if (pPrior != NULL) { __xrtErrorRestoreOwned(pPrior); }
 		return pObject;
 	}
 	pFailure = xrtTakeError();
 	xrtValueRelease(pObject);
 	xrtClearError();
 	if (pPrior != NULL) { xrtErrorFree(pFailure); pFailure = pPrior; }
-	xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 	return NULL;
 }
 
@@ -115983,7 +115997,7 @@ static bool __xrtValueConsumeNewResult(bool bResult, xvalue* pItem)
 	xerror* pFailure = bResult ? NULL : xrtTakeError();
 	xrtValueRelease(pItem);
 	if ( pFailure != NULL ) {
-		xrtClearError(); xrtSetErrorTake(pFailure);
+		__xrtErrorRestoreOwned(pFailure);
 	}
 	return bResult;
 }
@@ -116745,8 +116759,8 @@ done:
 	 * backing or run foreign release code. Restore the selected error last. */
 	while (iPins != 0) __xrtValueBackingRelease(tPins[--iPins]);
 	xrtClearError();
-	if (bSuccess && pFailure == NULL) xrtSetErrorTake(pPrior);
-	else { xrtErrorFree(pPrior); xrtSetErrorTake(pFailure); bSuccess = false; }
+	if (bSuccess && pFailure == NULL) __xrtErrorRestoreOwned(pPrior);
+	else { xrtErrorFree(pPrior); __xrtErrorRestoreOwned(pFailure); bSuccess = false; }
 	return bSuccess;
 }
 XRT_API bool xrtValueObjectReadV1(const xvalue* pLeft, const xvalue* pRight,
@@ -117156,10 +117170,10 @@ XRT_API bool xrtValueObjectSetNewPostCommit(xvalue* pObject, xstrview Key, xvalu
  * operation/retirement diagnostic even if releasing that pin raises again. */
 	xerror* pPrimary = xrtTakeError();
 	xrtValueRelease(bResult ? pOld : pItem);
-	if (pPrimary != NULL) { xrtClearError(); xrtSetErrorTake(pPrimary); }
+	if (pPrimary != NULL) { __xrtErrorRestoreOwned(pPrimary); }
 	xerror* pFailure = xrtTakeError();
 	xrtValueRelease(pPin);
-	if (pFailure != NULL) { xrtClearError(); xrtSetErrorTake(pFailure); }
+	if (pFailure != NULL) { __xrtErrorRestoreOwned(pFailure); }
 	return bResult;
 }
 
@@ -117200,7 +117214,7 @@ XRT_API void xrtValueObjectFieldsFreeV1(xvalueobjectfieldsv1* pFields)
 		if (pPrimary == NULL) pPrimary = xrtTakeError();
 		else xrtClearError();
 	}
-	xrtSetErrorTake(pPrimary);
+	__xrtErrorRestoreOwned(pPrimary);
 }
 static xvalueobjectfieldsv1* __xrtValueFieldsPrepare(xvalue* pObject)
 {
@@ -118472,7 +118486,7 @@ static void __xrtValueCloneUnit(xvalueclonecontext* pContext)
 		xrtMapUnit(&pContext->Overflow);
 		pContext->OverflowReady = false;
 	}
-	xrtClearError(); xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 
@@ -118525,8 +118539,7 @@ static void __xrtValueCloneDropHandle(
 			pContext->ActiveCount
 		);
 	}
-	xrtClearError();
-	xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 
@@ -118550,8 +118563,7 @@ static void __xrtValueCloneRelease(
 			pContext->ActiveCount
 		);
 	}
-	xrtClearError();
-	xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 /* Only the currently executing callback owns this stack capability. Suspend
@@ -118718,7 +118730,7 @@ static xvalue* __xrtValueCloneHandle(
 	if ( !bCloned && (pClone != NULL) ) {
 		xerror* pFailure = xrtTakeError();
 		pOps->Drop(pClone, pUserData);
-		xrtClearError(); xrtSetErrorTake(pFailure);
+		__xrtErrorRestoreOwned(pFailure);
 		pClone = NULL;
 	}
 	__xrtValueCallbackUnprotect(
@@ -119512,10 +119524,10 @@ static bool __xrtOwnershipBody_ValueEqual(const xvalue* pLeft, const xvalue* pRi
 	__xrtValueEqualUnit(&Context);
 	xrtClearError();
 	if ( pFailure != NULL ) {
-		xrtErrorFree(pPrior); xrtClearError(); xrtSetErrorTake(pFailure);
+		xrtErrorFree(pPrior); __xrtErrorRestoreOwned(pFailure);
 		return false;
 	}
-	xrtSetErrorTake(pPrior);
+	__xrtErrorRestoreOwned(pPrior);
 	return bEqual;
 }
 

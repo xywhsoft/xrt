@@ -197,13 +197,11 @@ bool __xrtSetCanMutate(xset* pSet)
  * This also preserves the original failure through later rollback callbacks. */
 static bool __xrtSetKeyFinish(xerror* pPrior)
 {
-	xerror* pFailure = xrtTakeError();
-	if ( pFailure != NULL ) {
+	if ( xrtGetError() != NULL ) {
 		xrtErrorFree(pPrior);
-		xrtClearError(); xrtSetErrorTake(pFailure);
 		return false;
 	}
-	xrtSetErrorTake(pPrior);
+	if ( pPrior != NULL ) __xrtErrorRestoreOwned(pPrior);
 	return true;
 }
 
@@ -583,7 +581,7 @@ static xsetentry* __xrtSetAllocEntry(
 			pFailure = xrtTakeError();
 			__xrtSetDropItem((xset*)pSet, pStored);
 			xrtFree(pAllocation);
-			xrtClearError(); xrtSetErrorTake(pFailure);
+			__xrtErrorRestoreOwned(pFailure);
 			return NULL;
 		}
 	}
@@ -886,7 +884,7 @@ static void __xrtSetDestroyPreserveError(xset* pSet)
 {
 	xerror* pFailure = xrtTakeError();
 	xrtSetDestroy(pSet);
-	xrtClearError(); xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 static xset* __xrtSetCreateLike(const xset* pSource)
@@ -957,7 +955,7 @@ static void __xrtSetReleaseStaged(xset* pSet, xsetentry* pFirst)
 		xrtFree(__xrtSetAllocation(pSet, pEntry));
 		pEntry = pNext;
 	}
-	xrtClearError(); xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 

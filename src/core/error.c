@@ -1122,6 +1122,19 @@ XRT_API bool xrtTrySwapErrorTake(xerror* pError,xerror** pPrevious)
 
 
 
+/* 恢复已通知的错误，避免清理和回调退出时重复通知处理器。 */
+void __xrtErrorRestoreOwned(xerror* pError)
+{
+	xerror* pPrevious;
+	if ( xrtTrySwapErrorTake(pError, &pPrevious) ) {
+		xrtErrorFree(pPrevious);
+	} else {
+		xrtErrorFree(pError);
+	}
+}
+
+
+
 /* 将错误对象设置到当前执行上下文，函数会增加引用。 */
 XRT_API void xrtSetError(const xerror* pError)
 {

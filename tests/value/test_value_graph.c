@@ -1,5 +1,12 @@
 #include "../test.h"
 
+static void testCountNotification(const xerror* pError, ptr pUser)
+{
+	(void)pError;
+	++*(int*)pUser;
+}
+
+
 
 
 /* 句柄图状态记录深拷贝和释放次数。 */
@@ -137,6 +144,17 @@ static void testValueGraphEqual(void)
 	testRequire(xrtValueObjectSetNew(pLeft, XRT_STR_LITERAL("b"), xrtValueInt(2)), "equal left b failed");
 	testRequire(xrtValueObjectSetNew(pRight, XRT_STR_LITERAL("b"), xrtValueFloat(2.0)), "equal right b failed");
 	testRequire(xrtValueObjectSetNew(pRight, XRT_STR_LITERAL("a"), xrtValueFloat(1.0)), "equal right a failed");
+	{
+		int iNotifications = 0;
+		xrtSetErrorTake(xrtErrorCreate(XERR_AGAIN, "test", 9, "prior"));
+		const xerror* pPrior = xrtGetError();
+		xrtSetErrorHandler(testCountNotification, &iNotifications);
+		testRequire(xrtValueEqual(pLeft, pRight), "lookup with prior error failed");
+		xrtSetErrorHandler(NULL, NULL);
+		testRequire(pPrior && pPrior == xrtGetError() && iNotifications == 0,
+			"successful lookup changed or republished prior error");
+		xrtClearError();
+	}
 	testRequire(xrtValueEqual(pLeft, pRight), "object order-independent equality failed");
 	testRequire(xrtValueArrayAppendNew(pArrayA, xrtValueInt(1)) && xrtValueArrayAppendNew(pArrayA, xrtValueInt(2)), "equal array A failed");
 	testRequire(xrtValueArrayAppendNew(pArrayB, xrtValueInt(2)) && xrtValueArrayAppendNew(pArrayB, xrtValueInt(1)), "equal array B failed");

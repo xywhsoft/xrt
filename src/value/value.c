@@ -2235,10 +2235,10 @@ static bool __xrtOwnershipBody_ValueHash(const xvalue* pValue, uint64* pHash)
 	}
 	if ( pFailure != NULL ) {
 		xrtErrorFree(pPrior);
-		xrtClearError(); xrtSetErrorTake(pFailure);
+		__xrtErrorRestoreOwned(pFailure);
 		return false;
 	}
-	xrtClearError(); xrtSetErrorTake(pPrior);
+	__xrtErrorRestoreOwned(pPrior);
 	*pHash = iHash;
 	return true;
 }
@@ -2298,10 +2298,10 @@ static bool __xrtOwnershipBody_ValueScalarEqual(
 		pFailure = xrtTakeError();
 		__xrtValueCallbackUnprotect(tValues, 2);
 		if ( pFailure != NULL ) {
-			xrtErrorFree(pPrior); xrtClearError(); xrtSetErrorTake(pFailure);
+			xrtErrorFree(pPrior); __xrtErrorRestoreOwned(pFailure);
 			return false;
 		}
-		xrtClearError(); xrtSetErrorTake(pPrior);
+		__xrtErrorRestoreOwned(pPrior);
 		return bEqual;
 	}
 	return __xrtValueEqualKnown(pLeft, pRight);

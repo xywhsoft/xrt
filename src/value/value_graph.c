@@ -291,7 +291,7 @@ static void __xrtValueCloneUnit(xvalueclonecontext* pContext)
 		xrtMapUnit(&pContext->Overflow);
 		pContext->OverflowReady = false;
 	}
-	xrtClearError(); xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 
@@ -344,8 +344,7 @@ static void __xrtValueCloneDropHandle(
 			pContext->ActiveCount
 		);
 	}
-	xrtClearError();
-	xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 
@@ -369,8 +368,7 @@ static void __xrtValueCloneRelease(
 			pContext->ActiveCount
 		);
 	}
-	xrtClearError();
-	xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 }
 
 /* Only the currently executing callback owns this stack capability. Suspend
@@ -537,7 +535,7 @@ static xvalue* __xrtValueCloneHandle(
 	if ( !bCloned && (pClone != NULL) ) {
 		xerror* pFailure = xrtTakeError();
 		pOps->Drop(pClone, pUserData);
-		xrtClearError(); xrtSetErrorTake(pFailure);
+		__xrtErrorRestoreOwned(pFailure);
 		pClone = NULL;
 	}
 	__xrtValueCallbackUnprotect(
@@ -1331,10 +1329,10 @@ static bool __xrtOwnershipBody_ValueEqual(const xvalue* pLeft, const xvalue* pRi
 	__xrtValueEqualUnit(&Context);
 	xrtClearError();
 	if ( pFailure != NULL ) {
-		xrtErrorFree(pPrior); xrtClearError(); xrtSetErrorTake(pFailure);
+		xrtErrorFree(pPrior); __xrtErrorRestoreOwned(pFailure);
 		return false;
 	}
-	xrtSetErrorTake(pPrior);
+	__xrtErrorRestoreOwned(pPrior);
 	return bEqual;
 }
 

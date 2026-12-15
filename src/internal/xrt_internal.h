@@ -628,6 +628,9 @@ void __xrtErrorSetOwned(xerror* pError);
 /* 静默交换当前错误所有权，不通知处理器也不改变引用计数。 */
 xerror* __xrtErrorSwapOwned(xerror* pError);
 
+/* 静默恢复已经报告过的错误，接管引用并释放被替换的错误。 */
+void __xrtErrorRestoreOwned(xerror* pError);
+
 
 
 /* 构建并安装带稳定域、代码和可选原因链的结构化错误。 */

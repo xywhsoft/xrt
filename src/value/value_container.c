@@ -717,8 +717,8 @@ static bool __xrtValueObjectAdapterFinalize(const void* pData, const void* pToke
 	pReceiver->Flags &= (uint16)(UINT16_MAX ^ XRT_VALUE_FLAG_FINALIZING);
 	pObject->Base.Flags &= (uint16)(UINT16_MAX ^ XRT_VALUE_BACKING_FINALIZING);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if (pPrior != NULL) { xrtSetErrorTake(pPrior); xrtErrorFree(pFailure); }
-	else xrtSetErrorTake(pFailure);
+	if (pPrior != NULL) { __xrtErrorRestoreOwned(pPrior); xrtErrorFree(pFailure); }
+	else __xrtErrorRestoreOwned(pFailure);
 	return bOk;
 }
 static bool __xrtValueObjectAdapterFinish(const void* pData, const void* pToken)
@@ -1920,14 +1920,14 @@ static xvalue* __xrtOwnershipBody_ValueObjectFinalizerBindTake(
 	xerror* pPrior = xrtTakeError();
 	xerror* pFailure;
 	if (xrtValueObjectFinalizerBind(pObject, pFinalizer, pUserData)) {
-		if (pPrior != NULL) { xrtClearError(); xrtSetErrorTake(pPrior); }
+		if (pPrior != NULL) { __xrtErrorRestoreOwned(pPrior); }
 		return pObject;
 	}
 	pFailure = xrtTakeError();
 	xrtValueRelease(pObject);
 	xrtClearError();
 	if (pPrior != NULL) { xrtErrorFree(pFailure); pFailure = pPrior; }
-	xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 	return NULL;
 }
 
@@ -2485,7 +2485,7 @@ static bool __xrtValueConsumeNewResult(bool bResult, xvalue* pItem)
 	xerror* pFailure = bResult ? NULL : xrtTakeError();
 	xrtValueRelease(pItem);
 	if ( pFailure != NULL ) {
-		xrtClearError(); xrtSetErrorTake(pFailure);
+		__xrtErrorRestoreOwned(pFailure);
 	}
 	return bResult;
 }
@@ -3247,8 +3247,8 @@ done:
 	 * backing or run foreign release code. Restore the selected error last. */
 	while (iPins != 0) __xrtValueBackingRelease(tPins[--iPins]);
 	xrtClearError();
-	if (bSuccess && pFailure == NULL) xrtSetErrorTake(pPrior);
-	else { xrtErrorFree(pPrior); xrtSetErrorTake(pFailure); bSuccess = false; }
+	if (bSuccess && pFailure == NULL) __xrtErrorRestoreOwned(pPrior);
+	else { xrtErrorFree(pPrior); __xrtErrorRestoreOwned(pFailure); bSuccess = false; }
 	return bSuccess;
 }
 XRT_API bool xrtValueObjectReadV1(const xvalue* pLeft, const xvalue* pRight,
@@ -3658,10 +3658,10 @@ XRT_API bool xrtValueObjectSetNewPostCommit(xvalue* pObject, xstrview Key, xvalu
  * operation/retirement diagnostic even if releasing that pin raises again. */
 	xerror* pPrimary = xrtTakeError();
 	xrtValueRelease(bResult ? pOld : pItem);
-	if (pPrimary != NULL) { xrtClearError(); xrtSetErrorTake(pPrimary); }
+	if (pPrimary != NULL) { __xrtErrorRestoreOwned(pPrimary); }
 	xerror* pFailure = xrtTakeError();
 	xrtValueRelease(pPin);
-	if (pFailure != NULL) { xrtClearError(); xrtSetErrorTake(pFailure); }
+	if (pFailure != NULL) { __xrtErrorRestoreOwned(pFailure); }
 	return bResult;
 }
 
@@ -3702,7 +3702,7 @@ XRT_API void xrtValueObjectFieldsFreeV1(xvalueobjectfieldsv1* pFields)
 		if (pPrimary == NULL) pPrimary = xrtTakeError();
 		else xrtClearError();
 	}
-	xrtSetErrorTake(pPrimary);
+	__xrtErrorRestoreOwned(pPrimary);
 }
 static xvalueobjectfieldsv1* __xrtValueFieldsPrepare(xvalue* pObject)
 {

@@ -1,5 +1,12 @@
 #include "../test.h"
 
+static void testCountNotification(const xerror* pError, ptr pUser)
+{
+	(void)pError;
+	++*(int*)pUser;
+}
+
+
 
 
 /* 自定义元素用于验证规范元素、碰撞和策略扩展。 */
@@ -361,6 +368,17 @@ static void testSetPolicyAndOrder(void)
 	);
 	testRequire(xrtSetAdd(&tSet, &tFirst), "policy set first add failed");
 	testRequire(xrtSetAdd(&tSet, &tEqual), "policy set duplicate add failed");
+	{
+		int iNotifications = 0;
+		xrtSetErrorTake(xrtErrorCreate(XERR_AGAIN, "test", 9, "prior"));
+		const xerror* pPrior = xrtGetError();
+		xrtSetErrorHandler(testCountNotification, &iNotifications);
+		testRequire(xrtSetHas(&tSet, &tEqual), "lookup with prior error failed");
+		xrtSetErrorHandler(NULL, NULL);
+		testRequire(pPrior && pPrior == xrtGetError() && iNotifications == 0,
+			"successful lookup changed or republished prior error");
+		xrtClearError();
+	}
 	pStored = (const testsetitem*)xrtSetGet(&tSet, &tEqual);
 	testRequire(
 		(pStored != NULL) &&
