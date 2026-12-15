@@ -45,7 +45,6 @@ typedef struct xrt_heap_class {
 	xrt_spinlock Lock;
 	xrt_heap_free* Free;
 	uint32 FreeCount;
-	uint32 SpanCount;
 } xrt_heap_class;
 
 
@@ -826,9 +825,6 @@ static xrt_heap_free* __xrtHeapAllocSpan(uint16 iClass)
 		pHead = pReserved->Next;
 		pReserved->Next = NULL;
 		__xrtHeapPush(iClass, pHead, pTail, iBlockCount - 1u);
-		__xrtSpinLock(&__xrtHeap.Classes[iClass].Lock);
-		__xrtHeap.Classes[iClass].SpanCount++;
-		__xrtSpinUnlock(&__xrtHeap.Classes[iClass].Lock);
 		return pReserved;
 	}
 }
