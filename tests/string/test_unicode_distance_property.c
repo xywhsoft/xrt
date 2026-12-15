@@ -47,14 +47,31 @@ static size_t testDistance(cstr sLeft, size_t iLeftSize,
 
 
 
+/* 按符号一一映射到 1 到 4 字节的标量，包含相同首字节或尾字节的不同标量。 */
+static xstrview testEncode(const char* pInput, size_t n, char* pOut)
+{
+	static const char* const tokens[] = { "a", "é", "天", "😀", "😁" };
+	size_t used = 0;
+	for ( size_t i = 0; i < n; ++i ) {
+		const char* token = tokens[pInput[i] - 'a'];
+		size_t size = strlen(token);
+		memcpy(pOut + used, token, size);
+		used += size;
+	}
+	return (xstrview){ pOut, used };
+}
+
+
+
 /* 随机交叉验证精确距离和全部小阈值带状路径。 */
 int main(void)
 {
 	char arrLeft[16];
 	char arrRight[16];
+	char encodedLeft[64], encodedRight[64];
 	uint32 iState = UINT32_C(0x51A17EED);
 
-	for ( size_t iRound = 0; iRound < 100000u; iRound++ ) {
+	for ( size_t iRound = 0; iRound < 200000u; iRound++ ) {
 		size_t iLeftSize = testNext(&iState) % (sizeof(arrLeft) + 1u);
 		size_t iRightSize = testNext(&iState) % (sizeof(arrRight) + 1u);
 		size_t iExpected;
@@ -69,6 +86,10 @@ int main(void)
 		}
 		Left = (xstrview){ arrLeft, iLeftSize };
 		Right = (xstrview){ arrRight, iRightSize };
+		if ( iRound >= 100000u ) {
+			Left = testEncode(arrLeft, iLeftSize, encodedLeft);
+			Right = testEncode(arrRight, iRightSize, encodedRight);
+		}
 		iExpected = testDistance(arrLeft, iLeftSize, arrRight, iRightSize);
 		testRequire(xrtUtf8Distance(Left, Right, XRT_NPOS) == iExpected,
 			"random exact Unicode distance mismatch");

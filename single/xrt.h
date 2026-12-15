@@ -150135,6 +150135,28 @@ static size_t __xrtUtfDistanceMeasure(xstrview Left, xstrview Right,
 	if ( (iLimit != XRT_NPOS) && ((iLongCount - iShortCount) > iLimit) ) {
 		return XRT_NPOS;
 	}
+	/* 校验后，相同的 UTF-8 首字节保证标量等宽。剔除公共前后缀，
+	 * 只给中间部分分配 DP 行，归一化仍用原始长度。 */
+	while ( iShortCount && ShortText.Data[0] == LongText.Data[0] ) {
+		size_t n = __xrtUtf8Decode((cbytes)ShortText.Data, ShortText.Size).Read;
+		if ( n > 1 && memcmp(ShortText.Data, LongText.Data, n) ) break;
+		ShortText.Data += n;
+		LongText.Data += n;
+		ShortText.Size -= n;
+		LongText.Size -= n;
+		--iShortCount;
+		--iLongCount;
+	}
+	while ( iShortCount && ShortText.Data[ShortText.Size - 1] == LongText.Data[LongText.Size - 1] ) {
+		size_t n = 1;
+		while ( ((unsigned char)ShortText.Data[ShortText.Size - n] & 0xC0u) == 0x80u ) ++n;
+		if ( n > LongText.Size || (n > 1 &&
+			 memcmp(ShortText.Data + ShortText.Size - n, LongText.Data + LongText.Size - n, n)) ) break;
+		ShortText.Size -= n;
+		LongText.Size -= n;
+		--iShortCount;
+		--iLongCount;
+	}
 	if ( iShortCount == 0 ) {
 		return iLongCount;
 	}
