@@ -59,6 +59,11 @@ int main(void)
 	xrtFree(pNextClass);
 	xrtFree(pPooledAgain);
 	xrtFree(pZero);
+	#if defined(XRT_FEATURE_MEMORY_DEBUG)
+		testRequire(!xrtHeapTrim(), "debug spans must be retained");
+	#else
+		testRequire(xrtHeapTrim() && !xrtHeapTrim(), "trim must release idle spans once");
+	#endif
 	printf("[PASS] heap\n");
 	return 0;
 }

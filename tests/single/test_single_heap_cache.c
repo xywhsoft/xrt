@@ -2,9 +2,6 @@
 #ifndef XRT_HEAP_CACHE_BYTES
 #define XRT_HEAP_CACHE_BYTES 32768
 #endif
-#ifndef XRT_HEAP_TRIM_ON_THREAD_EXIT
-#define XRT_HEAP_TRIM_ON_THREAD_EXIT 1
-#endif
 #define XRT_IMPLEMENTATION
 #include "../../single/xrt.h"
 
@@ -33,29 +30,20 @@ int main(void)
 	}
 	if (bound > (uint64)XRT_HEAP_CACHE_BYTES) return 3;
 	if (bound) {
-		xrt_heap_cache* cache = __xrtHeapCacheGet();
+		xrt_heap_cache* cache = __xrtHeapCacheGet(false);
 		if (!cache) return 4;
 		for (uint16 c = 0; c < XRT_HEAP_CLASS_COUNT; ++c) {
 			if (cache->Count[c] > __xrtHeap.CacheLimit[c]) return 5;
 		}
 	}
-	#if XRT_HEAP_TRIM_ENABLED
-		/* 保留一个活动槽，其余槽分别在本地和中央链，跨两次扫描再回收。 */
+	#if !defined(XRT_FEATURE_MEMORY_DEBUG)
 		unsigned char* live = xrtMalloc(64);
 		if (!live) return 8;
 		live[63] = 73;
-		__xrtHeapTrimCentral();
-		if (live[63] != 73) return 9;
-		if (bound) {
-			xrt_heap_cache* cache = __xrtHeapCacheGet();
-			for (uint16 c = 0; c < XRT_HEAP_CLASS_COUNT; ++c) __xrtHeapCacheDrain(cache, c, 0);
-		}
-		__xrtHeapTrimCentral();
-		if (!__xrtHeap.Spans || __xrtHeap.Spans->Next || live[63] != 73) return 10;
+		if (!xrtHeapTrim() || live[63] != 73) return 9;
+		if (!__xrtHeap.Spans || __xrtHeap.Spans->Next || xrtHeapTrim()) return 10;
 		xrtFree(live);
-		if (bound) __xrtHeapCacheDrain(__xrtHeapCacheGet(), __xrtHeapClass(64), 0);
-		__xrtHeapTrimCentral();
-		if (__xrtHeap.Spans) return 11;
+		if (xrtHeapTrim() != 1 || __xrtHeap.Spans || xrtHeapTrim()) return 11;
 		for (uint16 c = 0; c < XRT_HEAP_CLASS_COUNT; ++c)
 			if (__xrtHeap.Classes[c].Free || __xrtHeap.Classes[c].FreeCount) return 12;
 	#endif

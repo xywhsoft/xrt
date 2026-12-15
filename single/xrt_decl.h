@@ -8613,6 +8613,11 @@ XRT_API void xrtFree(ptr pMemory);
 
 
 
+/* 排空当前小块缓存，返回已归还底层分配器的完整 span 数。内存调试构建返回 0。 */
+XRT_API size_t xrtHeapTrim(void);
+
+
+
 /* 复制一段二进制内存。 */
 XRT_API ptr xrtMemDup(const void* pData, size_t iSize);
 

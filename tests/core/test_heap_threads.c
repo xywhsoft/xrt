@@ -212,7 +212,9 @@ int main(void)
 		arrThread[i].Data = &arrContext[i];
 	}
 	testThreadsStart(arrThread, TEST_HEAP_THREAD_COUNT);
+	(void)xrtHeapTrim();
 	testThreadsJoin(arrThread, TEST_HEAP_THREAD_COUNT);
+	(void)xrtHeapTrim();
 	for ( int i = 0; i < TEST_HEAP_THREAD_COUNT; i++ ) {
 		if ( arrThread[i].Result != 0 ) {
 			fprintf(
