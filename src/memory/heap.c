@@ -137,6 +137,47 @@ static uint64 __xrtBudgetOwner(void)
 	return __xrtNativeThreadId(pthread_self());
 #endif
 }
+/* 只在额度竞争时退避。轮询仅是提示，仍须成功 CAS 才能读写计费状态。 */
+#if !defined(__TINYC__)
+static void __xrtBudgetWait(xrt_spinlock* pLock)
+{
+	unsigned delay = 1, rounds = 0;
+	do {
+		for ( unsigned i = 0; i < delay; ++i ) {
+			#if defined(_MSC_VER)
+				YieldProcessor();
+			#elif defined(__i386__) || defined(__x86_64__)
+				__asm__ volatile ("pause");
+			#elif defined(__aarch64__)
+				__asm__ volatile ("yield");
+			#else
+				__atomic_signal_fence(__ATOMIC_SEQ_CST);
+			#endif
+		}
+		if ( delay < 16 ) delay *= 2;
+		if ( ++rounds == 32 ) {
+			#if defined(_WIN32) || defined(_WIN64)
+				(void)SwitchToThread();
+			#else
+				(void)sched_yield();
+			#endif
+			rounds = 0;
+		}
+	} while ( __xrtMemoryLoad(&pLock->Value) ||
+		__xrtAtomicRefCompareExchange(&pLock->Value, 1, 0) != 0 );
+}
+#endif
+
+static inline void __xrtBudgetLock(xallocationbudget* p)
+{
+	#if defined(__TINYC__)
+		__xrtSpinLock(&p->Lock);
+	#else
+		if ( __xrtAtomicRefCompareExchange(&p->Lock.Value, 1, 0) != 0 )
+			__xrtBudgetWait(&p->Lock);
+	#endif
+}
+
 /* 显式引用和块引用沿用原来的合计上限。以下检查均持有额度锁。 */
 static bool __xrtBudgetCanRetain(const xallocationbudget* p)
 {
@@ -157,7 +198,7 @@ static void __xrtBudgetUnlockAfterDrop(xallocationbudget* p)
 static void __xrtBudgetDrop(xallocationbudget* p)
 {
 	if ( !p ) return;
-	__xrtSpinLock(&p->Lock);
+	__xrtBudgetLock(p);
 	--p->Refs;
 	__xrtBudgetUnlockAfterDrop(p);
 }
@@ -166,7 +207,7 @@ static bool __xrtBudgetCharge(xallocationbudget* p, size_t bytes)
 {
 	if ( !p ) return true;
 	if ( !bytes ) bytes = 1;
-	__xrtSpinLock(&p->Lock);
+	__xrtBudgetLock(p);
 	bool ok = bytes <= p->Info.Limit - p->Info.LiveBytes && __xrtBudgetCanRetain(p);
 	if ( ok ) {
 		p->Info.LiveBytes += bytes;
@@ -188,7 +229,7 @@ static void __xrtBudgetUncharge(xallocationbudget* p, size_t bytes)
 {
 	if ( !p ) return;
 	if ( !bytes ) bytes = 1;
-	__xrtSpinLock(&p->Lock);
+	__xrtBudgetLock(p);
 	p->Info.LiveBytes -= bytes;
 	--p->Info.LiveCount;
 	__xrtBudgetUnlockAfterDrop(p);
@@ -205,26 +246,26 @@ XRT_API void xrtAllocationBudgetFree(xallocationbudget* p) {__xrtBudgetDrop(p);}
 XRT_API bool xrtAllocationBudgetAddRef(xallocationbudget* p)
 {
 	if(!p){__xrtErrorSetInvalidArgument();return false;}
-	__xrtSpinLock(&p->Lock);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
+	__xrtBudgetLock(p);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
 	if(!ok)__xrtErrorSetOutOfMemory();
 	return ok;
 }
 XRT_API bool xrtAllocationBudgetInfo(xallocationbudget* p,xallocationbudgetinfo* out)
 {
 	if(!p||!out||out->Size!=sizeof(*out)){__xrtErrorSetInvalidArgument();return false;}
-	__xrtSpinLock(&p->Lock);*out=p->Info;__xrtSpinUnlock(&p->Lock);return true;
+	__xrtBudgetLock(p);*out=p->Info;__xrtSpinUnlock(&p->Lock);return true;
 }
 XRT_API bool xrtAllocationBudgetSetLimit(xallocationbudget* p,size_t limit)
 {
 	if(!p||!limit){__xrtErrorSetInvalidArgument();return false;}
-	__xrtSpinLock(&p->Lock);bool ok=limit>=p->Info.LiveBytes;if(ok)p->Info.Limit=limit;__xrtSpinUnlock(&p->Lock);
+	__xrtBudgetLock(p);bool ok=limit>=p->Info.LiveBytes;if(ok)p->Info.Limit=limit;__xrtSpinUnlock(&p->Lock);
 	if(!ok)__xrtErrorSetInvalidArgument();
 	return ok;
 }
 XRT_API bool xrtAllocationBudgetEnter(xallocationbudget* p,xallocationscope* scope)
 {
 	if(!p||!scope||scope->Owner||scope->Budget||scope->Previous||scope->Rejections){__xrtErrorSetInvalidArgument();return false;}
-	__xrtSpinLock(&p->Lock);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
+	__xrtBudgetLock(p);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
 	if(!ok){__xrtErrorSetOutOfMemory();return false;}
 	scope->Previous=__xrtBudgetTop();scope->Budget=p;scope->Owner=__xrtBudgetOwner();
 	if(!__xrtBudgetSetTop(scope)){memset(scope,0,sizeof(*scope));__xrtBudgetDrop(p);__xrtErrorSetOutOfMemory();return false;}return true;
