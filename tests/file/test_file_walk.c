@@ -195,6 +195,17 @@ static void testWalkDepth(cstr sRoot)
 
 
 
+static unsigned walkNotices;
+
+static void testWalkNotice(const xerror* Error, ptr Data)
+{
+	(void)Error;
+	(void)Data;
+	++walkNotices;
+}
+
+
+
 /* 成功停止必须关闭未完成迭代器并保留调用前错误。 */
 static void testWalkStop(cstr sRoot)
 {
@@ -208,8 +219,12 @@ static void testWalkStop(cstr sRoot)
 	memset(&Context, 0, sizeof(Context));
 	Context.Expected = &Context;
 	Context.StopAtItem = true;
+	walkNotices = 0;
+	xrtSetErrorHandler(testWalkNotice, NULL);
 	testRequire(xrtFileWalk(sRoot, NULL, testWalkProc, &Context, &Stats),
 		"successful walk stop failed");
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(walkNotices == 0u, "walk error notification count");
 	testRequire(Stats.Stopped && (Context.Item == 1u),
 		"walk stop did not stop at the first item");
 	testRequire((xrtGetError() != NULL) &&
@@ -239,8 +254,12 @@ static void testWalkCallbackErrors(cstr sRoot)
 	memset(&Context, 0, sizeof(Context));
 	Context.Expected = &Context;
 	Context.FailAtItem = true;
+	walkNotices = 0;
+	xrtSetErrorHandler(testWalkNotice, NULL);
 	testRequire(!xrtFileWalk(sRoot, NULL, testWalkProc, &Context, NULL),
 		"walk ignored callback failure");
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(walkNotices == 1u, "walk error notification count");
 	testRequire((xrtGetError() != NULL) &&
 		(strcmp(xrtErrorDomain(xrtGetError()), "test.walk") == 0) &&
 		(xrtErrorCode(xrtGetError()) == 77),
@@ -267,8 +286,12 @@ static void testWalkRootAndFailure(cstr sFile)
 		"single-file walk statistics are incorrect");
 	memset(&Stats, 0xA5, sizeof(Stats));
 	Saved = Stats;
+	walkNotices = 0;
+	xrtSetErrorHandler(testWalkNotice, NULL);
 	testRequire(!xrtFileWalk(sMissing, NULL, NULL, NULL, &Stats),
 		"missing walk root unexpectedly succeeded");
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(walkNotices == 1u, "walk error notification count");
 	testRequire(memcmp(&Stats, &Saved, sizeof(Stats)) == 0,
 		"failed file walk modified statistics output");
 	xrtClearError();
@@ -306,8 +329,12 @@ static void testWalkRootAndFailure(cstr sFile)
 	Context.ErrorPath = sMissing;
 	Context.ErrorAction = XWALK_ERROR_ABORT;
 	Context.ReplaceError = true;
+	walkNotices = 0;
+	xrtSetErrorHandler(testWalkNotice, NULL);
 	testRequire(!xrtFileWalk(sMissing, &Options,
 		NULL, &Context, NULL), "walk error abort unexpectedly succeeded");
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(walkNotices == 2u, "walk error notification count");
 	testRequire((xrtGetError() != NULL) &&
 		(strcmp(xrtErrorDomain(xrtGetError()), "test.walk.error") == 0) &&
 		(xrtErrorCode(xrtGetError()) == 88),

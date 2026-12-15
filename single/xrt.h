@@ -287406,7 +287406,7 @@ static xwalkerroraction __xrtWalkHandleError(
 	}
 	if ( (pOptions->OnError == NULL) || !__xrtWalkRecoverable(pFailure) ) {
 		if ( pFailure != NULL ) {
-			__xrtErrorSetOwned(pFailure);
+			__xrtErrorRestoreOwned(pFailure);
 		}
 		return XWALK_ERROR_ABORT;
 	}
@@ -287422,9 +287422,9 @@ static xwalkerroraction __xrtWalkHandleError(
 	if ( Action == XWALK_ERROR_ABORT ) {
 		if ( pReplacement != NULL ) {
 			xrtErrorFree(pFailure);
-			__xrtErrorSetOwned(pReplacement);
+			__xrtErrorRestoreOwned(pReplacement);
 		} else if ( pFailure != NULL ) {
-			__xrtErrorSetOwned(pFailure);
+			__xrtErrorRestoreOwned(pFailure);
 		}
 	} else {
 		xrtErrorFree(pFailure);
@@ -287439,10 +287439,7 @@ static xwalkerroraction __xrtWalkHandleError(
 static bool __xrtWalkFinish(bool bSuccess, xerror* pPrevious)
 {
 	if ( bSuccess ) {
-		xrtClearError();
-		if ( pPrevious != NULL ) {
-			__xrtErrorSetOwned(pPrevious);
-		}
+		__xrtErrorRestoreOwned(pPrevious);
 	} else {
 		xrtErrorFree(pPrevious);
 	}
@@ -287505,12 +287502,12 @@ static bool __xrtWalkCleanup(__xrt_walk_stack* pStack, bool bFailure)
 	pStack->Capacity = 0;
 	if ( bFailure && (pSaved != NULL) ) {
 		xrtErrorFree(pCloseError);
-		__xrtErrorSetOwned(pSaved);
+		__xrtErrorRestoreOwned(pSaved);
 	} else if ( pCloseError != NULL ) {
 		xrtErrorFree(pSaved);
-		__xrtErrorSetOwned(pCloseError);
+		__xrtErrorRestoreOwned(pCloseError);
 	} else if ( pSaved != NULL ) {
-		__xrtErrorSetOwned(pSaved);
+		__xrtErrorRestoreOwned(pSaved);
 	}
 	return bResult;
 }
@@ -287600,7 +287597,7 @@ static xwalkcontrol __xrtWalkEmit(const __xrt_walk_frame* pFrame,
 	if ( Control == XWALK_ERROR ) {
 		xrtErrorFree(pBefore);
 		if ( pAfter != NULL ) {
-			__xrtErrorSetOwned(pAfter);
+			__xrtErrorRestoreOwned(pAfter);
 		} else {
 			__xrtWalkError(XERR_INTERNAL, XWALK_ERROR_CALLBACK, "callback",
 				"the file walk callback failed without setting an error");
@@ -287609,7 +287606,7 @@ static xwalkcontrol __xrtWalkEmit(const __xrt_walk_frame* pFrame,
 	}
 	xrtErrorFree(pAfter);
 	if ( pBefore != NULL ) {
-		__xrtErrorSetOwned(pBefore);
+		__xrtErrorRestoreOwned(pBefore);
 	}
 	return Control;
 }
