@@ -119694,6 +119694,19 @@ static bool __xrtTempEnsureCurrent(xtemparena* pArena, size_t iNeed)
 
 
 
+/* 常规块只向后分配，当前块之后的保留块已经是空闲状态。 */
+static void __xrtTempRewindBlocks(xtempblock* pBlock, const xtempblock* pCurrent)
+{
+	xtempblock* pEnd = pCurrent ? pCurrent->Next : NULL;
+
+	while ( pBlock && pBlock != pEnd ) {
+		pBlock->Used = 0;
+		pBlock = pBlock->Next;
+	}
+}
+
+
+
 /* 在 arena 空闲时释放超过保留上限的常规块。 */
 static void __xrtTempTrimIdle(xtemparena* pArena, size_t iRetainBytes)
 {
@@ -119861,9 +119874,7 @@ XRT_API bool xrtTempReset(xtemparena* pArena)
 	if ( pArena->CurrentBytes != 0 ) {
 		__xrtMemDebugTempRelease(pArena->CurrentBytes, XMEMDEBUG_TEMP_RESET, __FILE__, (uint32)__LINE__);
 	}
-	for ( xtempblock* pBlock = pArena->Blocks; pBlock != NULL; pBlock = pBlock->Next ) {
-		pBlock->Used = 0;
-	}
+	__xrtTempRewindBlocks(pArena->Blocks, pArena->Current);
 	__xrtTempBlockFreeChain(pArena->Spill);
 	pArena->Spill = NULL;
 	pArena->Current = pArena->Blocks;
@@ -119987,10 +119998,7 @@ XRT_API bool xrtTempEnd(xtempmark* pMark)
 	} else {
 		pBlock = pArena->Blocks;
 	}
-	while ( pBlock != NULL ) {
-		pBlock->Used = 0;
-		pBlock = pBlock->Next;
-	}
+	__xrtTempRewindBlocks(pBlock, pArena->Current);
 	if ( pArena->CurrentBytes > pMark->CurrentBytes ) {
 		__xrtMemDebugTempRelease(pArena->CurrentBytes - pMark->CurrentBytes,
 			XMEMDEBUG_TEMP_REWIND, __FILE__, (uint32)__LINE__);

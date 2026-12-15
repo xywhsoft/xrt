@@ -30,6 +30,37 @@ static void testTempSecure(void)
 
 
 
+/* 峰值后反复使用保留链的不同前缀，包含同块嵌套和跨块回退。 */
+static void testTempRewind(void)
+{
+	xtemparena arena;
+	xtempconfig config = { 256, 512, 4096 };
+	ptr blocks[16];
+
+	testRequire(xrtTempInit(&arena, &config), "rewind init");
+	for ( size_t i = 0; i < 16; ++i ) {
+		blocks[i] = xrtTempAlloc(&arena, 256);
+		testRequire(blocks[i] != NULL, "rewind fixture");
+	}
+	testRequire(xrtTempReset(&arena), "rewind reset");
+	for ( size_t n = 1; n <= 16; n *= 2 ) {
+		xtempmark outer = xrtTempBegin(&arena);
+		testRequire(xrtTempAlloc(&arena, 128) == blocks[0], "outer allocation");
+		xtempmark inner = xrtTempBegin(&arena);
+		testRequire(xrtTempAlloc(&arena, 128) == (bytes)blocks[0] + 128, "inner allocation");
+		for ( size_t j = 1; j < n; ++j )
+			testRequire(xrtTempAlloc(&arena, 256) == blocks[j], "rewind prefix");
+		testRequire(xrtTempEnd(&inner) && xrtTempAlloc(&arena, 128) == (bytes)blocks[0] + 128 &&
+			xrtTempEnd(&outer) && arena.CurrentBytes == 0, "nested rewind");
+		for ( size_t j = 0; j < n; ++j )
+			testRequire(xrtTempAlloc(&arena, 256) == blocks[j], "reuse prefix");
+		testRequire(xrtTempReset(&arena) && arena.RetainedBytes == 4096, "retained bytes");
+	}
+	xrtTempUnit(&arena);
+}
+
+
+
 /* 验证旧版 arena 边界以及新增的有界保留契约。 */
 int main(void)
 {
@@ -149,6 +180,7 @@ int main(void)
 		testRequire(xrtMemDebugReset(), "final memory debug reset failed");
 	#endif
 	xrtTempUnit(&tArena);
+	testTempRewind();
 	testTempSecure();
 	printf("[PASS] temp\n");
 	return 0;
