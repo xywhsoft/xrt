@@ -88,6 +88,15 @@ int main(void)
 		"damaged split iterator error mismatch");
 	xrtClearError();
 
+	pList = xrtStrSplit(XRT_STR_LITERAL("aaaaa"), XRT_STR_LITERAL("aa"));
+	testRequire(pList && pList->Count == 3 && pList->DataSize == 4 &&
+		testItemEqual(pList, 0, "", 0) && testItemEqual(pList, 1, "", 0) &&
+		testItemEqual(pList, 2, "a", 1), "overlapping separator layout mismatch");
+	xrtStrListFree(pList);
+	pList = xrtStrSplit(XRT_STR_LITERAL("abc"), XRT_STR_LITERAL(""));
+	testRequire(pList && pList->Count == 1 && pList->DataSize == 4 &&
+		testItemEqual(pList, 0, "abc", 3), "empty separator layout mismatch");
+	xrtStrListFree(pList);
 	pList = xrtStrSplit(XRT_STR_LITERAL("abc"), XRT_STR_LITERAL("separator-is-longer"));
 	testRequire((pList != NULL) && (pList->Count == 1) && testItemEqual(pList, 0, "abc", 3),
 		"long separator boundary mismatch");

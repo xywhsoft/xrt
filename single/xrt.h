@@ -149394,28 +149394,25 @@ XRT_API xstrlist* xrtStrSplit(xstrview Text, xstrview Separator)
 	xstrsplit tSplit;
 	xstrview Item;
 	xstrlist* pList;
-	size_t iCount = 0;
-	size_t iDataSize = 0;
+	size_t iMatches;
+	size_t iDataSize;
 	size_t iIndex = 0;
 	size_t iOffset = 0;
 
 	if ( !xrtStrSplitInit(&tSplit, Text, Separator) ) {
 		return NULL;
 	}
-	while ( xrtStrSplitNext(&tSplit, &Item) ) {
-		if ( (iCount == SIZE_MAX) || (Item.Size == SIZE_MAX) ||
-			 ((Item.Size + 1u) > (SIZE_MAX - iDataSize)) ) {
-			__xrtErrorSetSizeOverflow();
-			return NULL;
-		}
-		iCount++;
-		iDataSize += Item.Size + 1u;
+	/* 分隔符互不重叠。每个分隔符换成一个零字节，末项再补一个。 */
+	iMatches = xrtStrCount(Text, Separator);
+	iDataSize = Text.Size - iMatches * Separator.Size;
+	if ( iMatches >= SIZE_MAX - iDataSize ) {
+		__xrtErrorSetSizeOverflow();
+		return NULL;
 	}
-	pList = xrtStrListAlloc(iCount, iDataSize);
+	pList = xrtStrListAlloc(iMatches + 1u, iDataSize + iMatches + 1u);
 	if ( pList == NULL ) {
 		return NULL;
 	}
-	(void)xrtStrSplitInit(&tSplit, Text, Separator);
 	while ( xrtStrSplitNext(&tSplit, &Item) ) {
 		if ( !xrtStrListWrite(pList, iIndex++, Item, &iOffset) ) {
 			xrtStrListFree(pList);
