@@ -46334,7 +46334,40 @@ static inline bool __xrtBoundsOutside(const void* pTail, const void* pData, size
 #if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET)
 /* 小桶组不增加内存，也不改变原有的堆尺寸类。 */
 #define XRT_BUCKET_BOUNDS_MIN 512u
+/* 两种布局使用不同的内部标志，禁止把短记录当成长记录读取。 */
+#ifndef XRT_BUCKET_TAKE_CACHE
+#define XRT_BUCKET_TAKE_CACHE 0
+#endif
+#if XRT_BUCKET_TAKE_CACHE
+#define XRT_BUCKET_BOUNDS_FLAG 0x0020u
+#define XRT_BUCKET_TAIL_SIZE (sizeof(xrtallocationbounds) + sizeof(uintptr_t))
+
+/* 仅固定长度的公开 Take 可以读写。记录地址数值，不持有接收区。 */
+static inline bool __xrtBucketTakeHit(const void* pTail, const void* pData)
+{
+	uintptr_t iLast;
+	memcpy(&iLast, (cbytes)pTail + sizeof(xrtallocationbounds), sizeof(iLast));
+	return iLast == (uintptr_t)pData;
+}
+
+static inline void __xrtBucketRememberTake(ptr pTail, const void* pData)
+{
+	uintptr_t iLast = (uintptr_t)pData;
+	memcpy((bytes)pTail + sizeof(xrtallocationbounds), &iLast, sizeof(iLast));
+}
+#else
 #define XRT_BUCKET_BOUNDS_FLAG 0x0010u
+#define XRT_BUCKET_TAIL_SIZE sizeof(xrtallocationbounds)
+#endif
+
+/* 新分配的桶已经清零。每次链接条目时，旧输出地址可能已被重新分配。 */
+static inline void __xrtBucketLinkBounds(ptr pTail, const xrtallocationbounds* pBounds)
+{
+	memcpy(pTail, pBounds, sizeof(*pBounds));
+#if XRT_BUCKET_TAKE_CACHE
+	__xrtBucketRememberTake(pTail, NULL);
+#endif
+}
 #endif
 
 
@@ -109866,7 +109899,7 @@ static bool __xrtMapOwnsCoreRange(
 		return true;
 	}
 	iBucketBytes = pMap->BucketCount * sizeof(xmapentry*);
-	if ( pMap->Flags & XRT_BUCKET_BOUNDS_FLAG ) iBucketBytes += sizeof(xrtallocationbounds);
+	if ( pMap->Flags & XRT_BUCKET_BOUNDS_FLAG ) iBucketBytes += XRT_BUCKET_TAIL_SIZE;
 	if (
 		(pMap->Buckets != NULL) &&
 		__xrtRangesOverlap(
@@ -109925,10 +109958,11 @@ static bool __xrtMapEntryOwnsRange(
 
 
 /* 判断一个完整区间是否触及映射拥有的任意内存。 */
-bool __xrtMapOwnsRange(
+static bool __xrtMapCheckRange(
 	const xmap* pMap,
 	const void* pMemory,
-	size_t iSize
+	size_t iSize,
+	bool bTake
 )
 {
 	xmapentry* pEntry;
@@ -109940,13 +109974,34 @@ bool __xrtMapOwnsRange(
 		 __xrtBoundsOutside(pMap->Buckets + pMap->BucketCount, pMemory, iSize) ) {
 		return false;
 	}
+#if XRT_BUCKET_TAKE_CACHE
+	ptr pTail = (bTake && (pMap->Flags & XRT_BUCKET_BOUNDS_FLAG))
+		? pMap->Buckets + pMap->BucketCount : NULL;
+	if ( pTail && __xrtBucketTakeHit(pTail, pMemory) ) return false;
+#else
+	(void)bTake;
+#endif
 	for ( pEntry = pMap->First; pEntry != NULL; pEntry = pEntry->OrderNext ) {
 		if ( __xrtMapEntryOwnsRange(pMap, pEntry, pMemory, iSize) ) {
 			return true;
 		}
 	}
-
+#if XRT_BUCKET_TAKE_CACHE
+	if ( pTail ) __xrtBucketRememberTake(pTail, pMemory);
+#endif
 	return false;
+}
+
+
+
+/* 通用区间查询不读写固定长度接收地址。 */
+bool __xrtMapOwnsRange(
+	const xmap* pMap,
+	const void* pMemory,
+	size_t iSize
+)
+{
+	return __xrtMapCheckRange(pMap, pMemory, iSize, false);
 }
 
 
@@ -110058,7 +110113,7 @@ static bool __xrtMapBucketCount(size_t iCapacity, size_t* pBucketCount)
 /* 分配并清零一个桶数组。 */
 static xmapentry** __xrtMapAllocBuckets(size_t iBucketCount)
 {
-	size_t iExtra = iBucketCount >= XRT_BUCKET_BOUNDS_MIN ? sizeof(xrtallocationbounds) : 0;
+	size_t iExtra = iBucketCount >= XRT_BUCKET_BOUNDS_MIN ? XRT_BUCKET_TAIL_SIZE : 0;
 
 	if ( iBucketCount == 0 ) return NULL;
 	if ( iBucketCount > (SIZE_MAX - iExtra) / sizeof(xmapentry*) ) {
@@ -110391,7 +110446,7 @@ static void __xrtMapLink(xmap* pMap, xmapentry* pEntry)
 
 		if ( pMap->Count ) memcpy(&Bounds, pTail, sizeof(Bounds));
 		__xrtBoundsInclude(&Bounds, pEntry->Allocation, __xrtMapEntrySize(pMap, pEntry));
-		memcpy(pTail, &Bounds, sizeof(Bounds));
+		__xrtBucketLinkBounds(pTail, &Bounds);
 	}
 	pMap->Count++;
 	__xrtMapChange(pMap);
@@ -111068,7 +111123,7 @@ static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, bool bExterna
 	if ( pEntry == NULL ) {
 		return false;
 	}
-	if ( bExternal && __xrtMapOwnsRange(pMap, pValue, pMap->ValueSize) ) {
+	if ( bExternal && __xrtMapCheckRange(pMap, pValue, pMap->ValueSize, true) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -111678,7 +111733,7 @@ static bool __xrtSetOwnsCoreRange(
 		return true;
 	}
 	iBucketBytes = pSet->BucketCount * sizeof(xsetentry*);
-	if ( pSet->Flags & XRT_BUCKET_BOUNDS_FLAG ) iBucketBytes += sizeof(xrtallocationbounds);
+	if ( pSet->Flags & XRT_BUCKET_BOUNDS_FLAG ) iBucketBytes += XRT_BUCKET_TAIL_SIZE;
 	return
 		(pSet->Buckets != NULL) &&
 		__xrtRangesOverlap(
@@ -111731,10 +111786,11 @@ static bool __xrtSetEntryOwnsRange(
 
 
 /* 判断完整区间是否触及集合拥有的任意内存。 */
-bool __xrtSetOwnsRange(
+static bool __xrtSetCheckRange(
 	const xset* pSet,
 	const void* pMemory,
-	size_t iSize
+	size_t iSize,
+	bool bTake
 )
 {
 	xsetentry* pEntry;
@@ -111746,13 +111802,34 @@ bool __xrtSetOwnsRange(
 		 __xrtBoundsOutside(pSet->Buckets + pSet->BucketCount, pMemory, iSize) ) {
 		return false;
 	}
+#if XRT_BUCKET_TAKE_CACHE
+	ptr pTail = (bTake && (pSet->Flags & XRT_BUCKET_BOUNDS_FLAG))
+		? pSet->Buckets + pSet->BucketCount : NULL;
+	if ( pTail && __xrtBucketTakeHit(pTail, pMemory) ) return false;
+#else
+	(void)bTake;
+#endif
 	for ( pEntry = pSet->First; pEntry != NULL; pEntry = pEntry->OrderNext ) {
 		if ( __xrtSetEntryOwnsRange(pSet, pEntry, pMemory, iSize) ) {
 			return true;
 		}
 	}
-
+#if XRT_BUCKET_TAKE_CACHE
+	if ( pTail ) __xrtBucketRememberTake(pTail, pMemory);
+#endif
 	return false;
+}
+
+
+
+/* 通用区间查询不读写固定长度接收地址。 */
+bool __xrtSetOwnsRange(
+	const xset* pSet,
+	const void* pMemory,
+	size_t iSize
+)
+{
+	return __xrtSetCheckRange(pSet, pMemory, iSize, false);
 }
 
 
@@ -111803,7 +111880,7 @@ static bool __xrtSetBucketCount(size_t iCapacity, size_t* pBucketCount)
 /* 分配并清零桶数组。 */
 static xsetentry** __xrtSetAllocBuckets(size_t iBucketCount)
 {
-	size_t iExtra = iBucketCount >= XRT_BUCKET_BOUNDS_MIN ? sizeof(xrtallocationbounds) : 0;
+	size_t iExtra = iBucketCount >= XRT_BUCKET_BOUNDS_MIN ? XRT_BUCKET_TAIL_SIZE : 0;
 
 	if ( iBucketCount == 0 ) return NULL;
 	if ( iBucketCount > (SIZE_MAX - iExtra) / sizeof(xsetentry*) ) {
@@ -112069,7 +112146,7 @@ static void __xrtSetLink(xset* pSet, xsetentry* pEntry)
 
 		if ( pSet->Count ) memcpy(&Bounds, pTail, sizeof(Bounds));
 		__xrtBoundsInclude(&Bounds, __xrtSetAllocation(pSet, pEntry), __xrtSetEntrySize(pSet));
-		memcpy(pTail, &Bounds, sizeof(Bounds));
+		__xrtBucketLinkBounds(pTail, &Bounds);
 	}
 	pSet->Count++;
 	__xrtSetChange(pSet);
@@ -112752,7 +112829,7 @@ static bool __xrtSetTakeTo(xset* pSet, const void* pItem, ptr pValue, bool bExte
 	if ( pEntry == NULL ) {
 		return false;
 	}
-	if ( bExternal && __xrtSetOwnsRange(pSet, pValue, pSet->ItemSize) ) {
+	if ( bExternal && __xrtSetCheckRange(pSet, pValue, pSet->ItemSize, true) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}

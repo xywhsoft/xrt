@@ -361,7 +361,40 @@ static inline bool __xrtBoundsOutside(const void* pTail, const void* pData, size
 #if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET)
 /* 小桶组不增加内存，也不改变原有的堆尺寸类。 */
 #define XRT_BUCKET_BOUNDS_MIN 512u
+/* 两种布局使用不同的内部标志，禁止把短记录当成长记录读取。 */
+#ifndef XRT_BUCKET_TAKE_CACHE
+#define XRT_BUCKET_TAKE_CACHE 0
+#endif
+#if XRT_BUCKET_TAKE_CACHE
+#define XRT_BUCKET_BOUNDS_FLAG 0x0020u
+#define XRT_BUCKET_TAIL_SIZE (sizeof(xrtallocationbounds) + sizeof(uintptr_t))
+
+/* 仅固定长度的公开 Take 可以读写。记录地址数值，不持有接收区。 */
+static inline bool __xrtBucketTakeHit(const void* pTail, const void* pData)
+{
+	uintptr_t iLast;
+	memcpy(&iLast, (cbytes)pTail + sizeof(xrtallocationbounds), sizeof(iLast));
+	return iLast == (uintptr_t)pData;
+}
+
+static inline void __xrtBucketRememberTake(ptr pTail, const void* pData)
+{
+	uintptr_t iLast = (uintptr_t)pData;
+	memcpy((bytes)pTail + sizeof(xrtallocationbounds), &iLast, sizeof(iLast));
+}
+#else
 #define XRT_BUCKET_BOUNDS_FLAG 0x0010u
+#define XRT_BUCKET_TAIL_SIZE sizeof(xrtallocationbounds)
+#endif
+
+/* 新分配的桶已经清零。每次链接条目时，旧输出地址可能已被重新分配。 */
+static inline void __xrtBucketLinkBounds(ptr pTail, const xrtallocationbounds* pBounds)
+{
+	memcpy(pTail, pBounds, sizeof(*pBounds));
+#if XRT_BUCKET_TAKE_CACHE
+	__xrtBucketRememberTake(pTail, NULL);
+#endif
+}
 #endif
 
 
