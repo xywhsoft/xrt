@@ -499,11 +499,12 @@ static bool __xrtMapPrepareInsert(
 
 
 
-/* 分配一条紧凑条目，并复制键、清零值槽。 */
+/* 分配条目并复制键。复制设置直接填值，其余入口取得零值槽。 */
 static xmapentry* __xrtMapAllocEntry(
 	const xmap* pMap,
 	xbytesview Key,
-	uint64 iHash
+	uint64 iHash,
+	const void* pInitial
 )
 {
 	size_t iBytes;
@@ -534,13 +535,14 @@ static xmapentry* __xrtMapAllocEntry(
 	}
 	iAddress = ((uintptr_t)pAllocation + iExtra) & ~((uintptr_t)pMap->Alignment - 1u);
 	pEntry = (xmapentry*)iAddress;
-	pEntry->BucketNext = NULL;
-	pEntry->OrderPrev = NULL;
-	pEntry->OrderNext = NULL;
 	pEntry->Allocation = pAllocation;
 	pEntry->Hash = iHash;
 	pEntry->KeySize = Key.Size;
-	memset(__xrtMapValue(pMap, pEntry), 0, pMap->ValueSize);
+	if ( pInitial != NULL ) {
+		memcpy(__xrtMapValue(pMap, pEntry), pInitial, pMap->ValueSize);
+	} else {
+		memset(__xrtMapValue(pMap, pEntry), 0, pMap->ValueSize);
+	}
 	pKey = (bytes)pEntry + pMap->KeyOffset;
 	if ( Key.Size != 0 ) {
 		memcpy(pKey, Key.Data, Key.Size);
@@ -730,6 +732,7 @@ static xmapentry* __xrtMapInsertEntry(
 	xmap* pMap,
 	xbytesview Key,
 	uint64 iHash,
+	const void* pInitial,
 	xmapinit pInit,
 	ptr pUserData
 );
@@ -784,6 +787,7 @@ ptr __xrtMapSetOrInit(
 			pMap,
 			Key,
 			iHash,
+			NULL,
 			pInit,
 			pInitData
 		);
@@ -823,6 +827,7 @@ static void __xrtMapLink(xmap* pMap, xmapentry* pEntry)
 	pEntry->BucketNext = pMap->Buckets[iBucket];
 	pMap->Buckets[iBucket] = pEntry;
 	pEntry->OrderPrev = pMap->Last;
+	pEntry->OrderNext = NULL;
 	if ( pMap->Last != NULL ) {
 		pMap->Last->OrderNext = pEntry;
 	} else {
@@ -848,6 +853,7 @@ static xmapentry* __xrtMapInsertEntry(
 	xmap* pMap,
 	xbytesview Key,
 	uint64 iHash,
+	const void* pInitial,
 	xmapinit pInit,
 	ptr pUserData
 )
@@ -860,7 +866,7 @@ static xmapentry* __xrtMapInsertEntry(
 	if ( !__xrtMapPrepareInsert(pMap, &pNewBuckets, &iNewBucketCount) ) {
 		return NULL;
 	}
-	pEntry = __xrtMapAllocEntry(pMap, Key, iHash);
+	pEntry = __xrtMapAllocEntry(pMap, Key, iHash, pInitial);
 	if ( pEntry == NULL ) {
 		xrtFree(pNewBuckets);
 		return NULL;
@@ -909,7 +915,7 @@ static xmapentry* __xrtMapGetOrAddEntry(
 	if ( pEntry != NULL ) {
 		return pEntry;
 	}
-	pEntry = __xrtMapInsertEntry(pMap, Key, iHash, NULL, NULL);
+	pEntry = __xrtMapInsertEntry(pMap, Key, iHash, NULL, NULL, NULL);
 	if ( pEntry == NULL ) {
 		return NULL;
 	}
@@ -962,13 +968,7 @@ static bool __xrtMapSetValue(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	pEntry = __xrtMapInsertEntry(pMap, Key, iHash, NULL, NULL);
-	if ( pEntry == NULL ) {
-		return false;
-	}
-	pStored = __xrtMapValue(pMap, pEntry);
-	memcpy(pStored, pValue, pMap->ValueSize);
-	return true;
+	return __xrtMapInsertEntry(pMap, Key, iHash, pValue, NULL, NULL) != NULL;
 }
 
 
@@ -1371,7 +1371,7 @@ XRT_API ptr xrtMapGetOrInit(
 		return __xrtMapValue(pMap, pEntry);
 	}
 	pEntry = __xrtMapInsertEntry(
-		pMap, Key, iHash, pInit, pUserData
+		pMap, Key, iHash, NULL, pInit, pUserData
 	);
 	if ( pEntry != NULL ) {
 		if ( pNew != NULL ) {
@@ -1534,7 +1534,7 @@ bool __xrtMapCopyStoredPtrs(xmap* pTarget, const xmap* pSource, xrtmapreplacepro
 		return false;
 	}
 	for ( pEntry = pSource->First; pEntry != NULL; pEntry = pEntry->OrderNext ) {
-		xmapentry* pNew = __xrtMapAllocEntry(pTarget, __xrtMapKey(pSource, pEntry), pEntry->Hash);
+		xmapentry* pNew = __xrtMapAllocEntry(pTarget, __xrtMapKey(pSource, pEntry), pEntry->Hash, NULL);
 
 		if ( !pNew ) return false;
 		if ( !pCopy(__xrtMapValue(pTarget, pNew), __xrtMapValue(pSource, pEntry), NULL) ) {

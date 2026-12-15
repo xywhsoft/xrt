@@ -68,6 +68,7 @@ static bool testMapInitValue(
 		(Key.Data != NULL) && (Key.Data[Key.Size] == 0),
 		"map initializer did not receive the stored key"
 	);
+	testRequire(*(int*)pValue == 0, "map initializer did not receive a zero value");
 	pState->Calls++;
 	if ( pState->Map != NULL ) {
 		xrtClearError();
