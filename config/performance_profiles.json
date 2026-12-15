@@ -1229,6 +1229,12 @@
 					"suite": "time,value_container,pool",
 					"args": [],
 					"smoke_args": [],
+					"observations": [
+						"pool_build_128",
+						"pool_build_512",
+						"pool_build_2048",
+						"pool_build_8192"
+					],
 					"metrics": {
 						"object_128": {
 							"direction": "lower",

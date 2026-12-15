@@ -45,15 +45,18 @@ static double drain(size_t n, bool set)
 	return elapsed * 1e6 / passes;
 }
 
-static double trimOnce(size_t pages)
+static double trimOnce(size_t pages, double* build)
 {
 	xpool pool;
 	CHECK(xrtPoolInitLayout(&pool, 64, 16, 8));
 	xrtPoolSetRetain(&pool, pages);
+	double start = xrtTimer();
 	for (size_t i = 0; i < pages * 8; ++i) CHECK(xrtPoolAlloc(&pool));
+	*build += xrtTimer() - start;
+	CHECK(pool.PageCount == pages && pool.LiveCount == pages * 8);
 	xrtPoolReset(&pool);
 	CHECK(pool.EmptyPages == pages);
-	double start = xrtTimer();
+	start = xrtTimer();
 	size_t freed = xrtPoolTrim(&pool, 0);
 	double elapsed = xrtTimer() - start;
 	CHECK(freed == pages && !pool.PageCount);
@@ -67,8 +70,9 @@ int main(void)
 		printf("object_%zu=%.3f\n", n, drain(n, false));
 		printf("set_%zu=%.3f\n", n, drain(n, true));
 		size_t passes = 32768 / n;
-		double elapsed = 0;
-		for (size_t i = 0; i < passes; ++i) elapsed += trimOnce(n);
+		double elapsed = 0, build = 0;
+		for (size_t i = 0; i < passes; ++i) elapsed += trimOnce(n, &build);
+		printf("pool_build_%zu=%.3f\n", n, build * 1e6 / passes);
 		printf("trim_%zu=%.3f\n", n, elapsed / passes);
 	}
 	return 0;
