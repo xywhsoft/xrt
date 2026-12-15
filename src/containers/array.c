@@ -330,6 +330,13 @@ static void __xrtArraySwapItems(xarray* pArray, size_t iLeft, size_t iRight)
 	bytes pRight = pArray->Data + (iRight * pArray->ItemSize);
 	size_t iOffset = 0;
 
+	/* 常见指针宽度采用定长复制，保留任意元素类型和对齐方式。 */
+	if ( pArray->ItemSize == sizeof(ptr) ) {
+		memcpy(pTemp, pLeft, sizeof(ptr));
+		memcpy(pLeft, pRight, sizeof(ptr));
+		memcpy(pRight, pTemp, sizeof(ptr));
+		return;
+	}
 	while ( iOffset < pArray->ItemSize ) {
 		size_t iRemain = pArray->ItemSize - iOffset;
 		size_t iChunk = iRemain < sizeof(pTemp) ? iRemain : sizeof(pTemp);

@@ -161,6 +161,10 @@ int main(void)
 		xrtPtrArrayPush(pCreated, NULL) && pCreated->Count == 3 &&
 		xrtPtrArrayGet(pCreated, 1) == &pNumbers[0] && xrtPtrArrayGet(pCreated, 2) == NULL,
 		"push captured pointer and NULL across growth");
+	testRequire(xrtPtrArrayReverse(pCreated) && !xrtPtrArrayGet(pCreated, 0) &&
+		xrtPtrArrayGet(pCreated, 1) == &pNumbers[0] && xrtPtrArrayGet(pCreated, 2) == &pNumbers[0] &&
+		xrtPtrArraySwap(pCreated, 0, 2) && xrtPtrArrayGet(pCreated, 0) == &pNumbers[0] &&
+		!xrtPtrArrayGet(pCreated, 2), "pointer-sized swap and reverse mismatch");
 	xrtPtrArrayDestroy(pCreated);
 	testPointerArrayAliasAndType();
 	printf("[PASS] ptr_array\n");
