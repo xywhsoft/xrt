@@ -484,7 +484,7 @@ bool xrtTempEnd(xtempmark* pMark)
 
 ### `xrtTempEndDup`
 
-结束作用域并把二进制结果复制到父作用域。
+结束作用域并把二进制结果复制到父作用域。结果在父作用域结束时失效。若没有父作用域，则在 arena 重置或销毁时失效。
 
 ```c
 ptr xrtTempEndDup(xtempmark* pMark, const void* pData, size_t iSize)
@@ -495,15 +495,15 @@ ptr xrtTempEndDup(xtempmark* pMark, const void* pData, size_t iSize)
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pMark` | 输入/输出 | 非空、后进先出 | 目标标记 |
-| `pData` | 输入 | 非空 | 源数据 |
+| `pData` | 输入 | 仅长度为零时可为空 | 源数据 |
 | `iSize` | 输入 | — | 字节数 |
 
 #### 返回值
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
-| 非空 | 16 字节对齐父作用域临时内存，下次重置前有效 | — |
-| `NULL` | 分配失败 | 见错误 |
+| 非空 | 16 字节对齐父作用域临时内存 | — |
+| `NULL` | 复制失败 | 内存不足或尺寸溢出时保留原作用域和源数据，可重试或调用 `xrtTempEnd` |
 
 #### 错误
 
@@ -523,7 +523,7 @@ ptr xrtTempEndDup(xtempmark* pMark, const void* pData, size_t iSize)
 
 ### `xrtTempEndStr`
 
-结束作用域并把字符串结果复制到父作用域。
+结束作用域并把字符串结果复制到父作用域。结果在父作用域结束时失效。若没有父作用域，则在 arena 重置或销毁时失效。
 
 ```c
 str xrtTempEndStr(xtempmark* pMark, xstrview Text)
@@ -541,7 +541,7 @@ str xrtTempEndStr(xtempmark* pMark, xstrview Text)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | 非空 | 父作用域零结尾字符串借用 | — |
-| `NULL` | 复制失败 | 见错误 |
+| `NULL` | 复制失败 | 内存不足或尺寸溢出时保留原作用域和源数据，可重试或调用 `xrtTempEnd` |
 
 #### 错误
 

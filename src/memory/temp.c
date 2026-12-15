@@ -31,7 +31,7 @@ typedef struct xrt_temp_thread_state {
 
 
 /* 将大小向全局内存对齐单位上取整。 */
-static bool __xrtTempAlign(size_t iSize, size_t* pAligned)
+static bool __xrtTempAlign(size_t iSize, size_t iCurrentBytes, size_t* pAligned)
 {
 	if ( iSize == 0 ) {
 		iSize = 1;
@@ -41,6 +41,10 @@ static bool __xrtTempAlign(size_t iSize, size_t* pAligned)
 		return false;
 	}
 	*pAligned = (iSize + (XRT_HEAP_ALIGNMENT - 1)) & ~((size_t)XRT_HEAP_ALIGNMENT - 1);
+	if ( *pAligned > SIZE_MAX - iCurrentBytes ) {
+		__xrtErrorSetSizeOverflow();
+		return false;
+	}
 	return true;
 }
 
@@ -136,18 +140,18 @@ static bool __xrtTempEnsureArena(xtemparena* pArena)
 
 
 /* 追加常规块，不覆盖已经存在的复用链。 */
-static bool __xrtTempAppendBlock(xtemparena* pArena, size_t iNeed)
+static xtempblock* __xrtTempAppendBlock(xtemparena* pArena, size_t iNeed)
 {
 	size_t iCapacity = pArena->BlockSize > iNeed ? pArena->BlockSize : iNeed;
 	xtempblock* pBlock;
 
 	if ( iCapacity > (SIZE_MAX - pArena->RetainedBytes) ) {
 		__xrtErrorSetSizeOverflow();
-		return false;
+		return NULL;
 	}
 	pBlock = __xrtTempBlockAlloc(iCapacity);
 	if ( pBlock == NULL ) {
-		return false;
+		return NULL;
 	}
 	if ( pArena->Tail != NULL ) {
 		pArena->Tail->Next = pBlock;
@@ -155,24 +159,23 @@ static bool __xrtTempAppendBlock(xtemparena* pArena, size_t iNeed)
 		pArena->Blocks = pBlock;
 	}
 	pArena->Tail = pBlock;
-	pArena->Current = pBlock;
 	pArena->RetainedBytes += iCapacity;
-	return true;
+	return pBlock;
 }
 
 
 
-/* 找到可复用常规块，没有时追加新块。 */
-static bool __xrtTempEnsureCurrent(xtemparena* pArena, size_t iNeed)
+/* 在当前或即将回退到的游标预留空间。后续常规块届时均为空，独立大块稍后挂链。 */
+static xtempblock* __xrtTempReserve(xtemparena* pArena, xtempblock* pCurrent,
+	size_t iUsed, size_t iNeed)
 {
-	xtempblock* pBlock = pArena->Current != NULL ? pArena->Current : pArena->Blocks;
+	xtempblock* pBlock = pCurrent ? pCurrent : pArena->Blocks;
 
-	while ( pBlock != NULL ) {
-		if ( iNeed <= (pBlock->Capacity - pBlock->Used) ) {
-			pArena->Current = pBlock;
-			return true;
-		}
+	if ( iNeed > pArena->SpillLimit ) return __xrtTempBlockAlloc(iNeed);
+	while ( pBlock ) {
+		if ( iNeed <= pBlock->Capacity - iUsed ) return pBlock;
 		pBlock = pBlock->Next;
+		iUsed = 0;
 	}
 	return __xrtTempAppendBlock(pArena, iNeed);
 }
@@ -262,37 +265,19 @@ XRT_API void xrtTempUnit(xtemparena* pArena)
 
 
 
-/* 从显式 arena 分配临时内存。 */
-XRT_API ptr xrtTempAlloc(xtemparena* pArena, size_t iSize)
+/* 游标已就位，提交预留空间并统一更新统计。 */
+static ptr __xrtTempCommit(xtemparena* pArena, xtempblock* pBlock,
+	size_t iSize, size_t iNeed)
 {
-	size_t iNeed;
-	xtempblock* pBlock;
-	ptr pMemory;
+	ptr pMemory = (unsigned char*)__xrtTempBlockData(pBlock) + pBlock->Used;
 
-	if ( !__xrtTempEnsureArena(pArena) || !__xrtTempAlign(iSize, &iNeed) ) {
-		return NULL;
-	}
-	if ( iNeed > (SIZE_MAX - pArena->CurrentBytes) ) {
-		__xrtErrorSetSizeOverflow();
-		return NULL;
-	}
 	if ( iNeed > pArena->SpillLimit ) {
-		pBlock = __xrtTempBlockAlloc(iNeed);
-		if ( pBlock == NULL ) {
-			return NULL;
-		}
-		pBlock->Used = iNeed;
 		pBlock->Next = pArena->Spill;
 		pArena->Spill = pBlock;
-		pMemory = __xrtTempBlockData(pBlock);
 	} else {
-		if ( !__xrtTempEnsureCurrent(pArena, iNeed) ) {
-			return NULL;
-		}
-		pBlock = pArena->Current;
-		pMemory = (unsigned char*)__xrtTempBlockData(pBlock) + pBlock->Used;
-		pBlock->Used += iNeed;
+		pArena->Current = pBlock;
 	}
+	pBlock->Used += iNeed;
 	pArena->CurrentBytes += iNeed;
 	if ( pArena->CurrentBytes > pArena->PeakBytes ) {
 		pArena->PeakBytes = pArena->CurrentBytes;
@@ -300,6 +285,21 @@ XRT_API ptr xrtTempAlloc(xtemparena* pArena, size_t iSize)
 	__xrtMemStatsTemp(iSize);
 	__xrtMemDebugTempAlloc(iNeed, __FILE__, (uint32)__LINE__);
 	return pMemory;
+}
+
+
+
+/* 从显式 arena 分配临时内存。 */
+XRT_API ptr xrtTempAlloc(xtemparena* pArena, size_t iSize)
+{
+	size_t iNeed;
+	xtempblock* pBlock;
+
+	if ( !__xrtTempEnsureArena(pArena) ||
+		 !__xrtTempAlign(iSize, pArena->CurrentBytes, &iNeed) ) return NULL;
+	pBlock = __xrtTempReserve(pArena, pArena->Current,
+		pArena->Current ? pArena->Current->Used : 0, iNeed);
+	return pBlock ? __xrtTempCommit(pArena, pBlock, iSize, iNeed) : NULL;
 }
 
 
@@ -449,6 +449,20 @@ XRT_API xtempmark xrtTempBegin(xtemparena* pArena)
 
 
 
+/* 提升结果前也必须先验证当前标记，不能覆盖其他作用域的数据。 */
+static bool __xrtTempCheckMark(const xtempmark* pMark)
+{
+	if ( !pMark->Active || !pMark->Arena ||
+		 pMark->Arena->ScopeDepth != pMark->Depth ||
+		 pMark->Arena->ActiveScopeId != pMark->Id ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	return true;
+}
+
+
+
 /* 回退一个作用域内的常规块游标和 spill 链。 */
 XRT_API bool xrtTempEnd(xtempmark* pMark)
 {
@@ -462,13 +476,8 @@ XRT_API bool xrtTempEnd(xtempmark* pMark)
 	if ( !pMark->Active ) {
 		return true;
 	}
+	if ( !__xrtTempCheckMark(pMark) ) return false;
 	pArena = pMark->Arena;
-	if ( (pArena == NULL) ||
-		 (pArena->ScopeDepth != pMark->Depth) ||
-		 (pArena->ActiveScopeId != pMark->Id) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
 	while ( pArena->Spill != pMark->Spill ) {
 		xtempblock* pRelease = pArena->Spill;
 
@@ -500,33 +509,46 @@ XRT_API bool xrtTempEnd(xtempmark* pMark)
 
 
 
-/* 结束作用域并把二进制数据提升到父作用域。 */
-XRT_API ptr xrtTempEndDup(xtempmark* pMark, const void* pData, size_t iSize)
+/* 先在父层预留最终位置，失败时子层仍可用。回退只重置常规块游标，但会释放源数据所在的大块。 */
+static ptr __xrtTempPromote(xtempmark* pMark, const void* pData, size_t iSize, bool bString)
 {
 	xtemparena* pArena;
-	ptr pOwned;
-	ptr pResult;
+	xtempblock* pBlock;
+	unsigned char* pResult;
+	size_t iRequest;
+	size_t iNeed;
 
-	if ( (pMark == NULL) || ((pData == NULL) && (iSize != 0)) ) {
+	if ( !pMark || (!pData && iSize) ) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	if ( !pMark->Active || (pMark->Arena == NULL) ) {
-		__xrtErrorSetInvalidState();
+	if ( !__xrtTempCheckMark(pMark) ) return NULL;
+	if ( bString && iSize == SIZE_MAX ) {
+		__xrtErrorSetSizeOverflow();
 		return NULL;
 	}
 	pArena = pMark->Arena;
-	pOwned = xrtMemDup(pData, iSize);
-	if ( pOwned == NULL ) {
-		return NULL;
-	}
+	iRequest = iSize + (size_t)bString;
+	if ( !__xrtTempAlign(iRequest, pMark->CurrentBytes, &iNeed) ) return NULL;
+	pBlock = __xrtTempReserve(pArena, pMark->Current, pMark->Used, iNeed);
+	if ( !pBlock ) return NULL;
+	pResult = (unsigned char*)__xrtTempBlockData(pBlock);
+	if ( pBlock == pMark->Current ) pResult += pMark->Used;
+	if ( iSize ) memmove(pResult, pData, iSize);
+	if ( bString ) pResult[iSize] = 0;
 	if ( !xrtTempEnd(pMark) ) {
-		xrtFree(pOwned);
+		if ( iNeed > pArena->SpillLimit ) __xrtBackingFree(pBlock);
 		return NULL;
 	}
-	pResult = xrtTempDup(pArena, pOwned, iSize);
-	xrtFree(pOwned);
-	return pResult;
+	return __xrtTempCommit(pArena, pBlock, iRequest, iNeed);
+}
+
+
+
+/* 结束作用域并把二进制数据提升到父作用域。 */
+XRT_API ptr xrtTempEndDup(xtempmark* pMark, const void* pData, size_t iSize)
+{
+	return __xrtTempPromote(pMark, pData, iSize, false);
 }
 
 
@@ -534,38 +556,7 @@ XRT_API ptr xrtTempEndDup(xtempmark* pMark, const void* pData, size_t iSize)
 /* 结束作用域并把字符串提升到父作用域。 */
 XRT_API str xrtTempEndStr(xtempmark* pMark, xstrview Text)
 {
-	xtemparena* pArena;
-	str sOwned;
-	str sResult;
-
-	if ( (pMark == NULL) || ((Text.Data == NULL) && (Text.Size != 0)) ) {
-		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-	if ( !pMark->Active || (pMark->Arena == NULL) ) {
-		__xrtErrorSetInvalidState();
-		return NULL;
-	}
-	if ( Text.Size == SIZE_MAX ) {
-		__xrtErrorSetSizeOverflow();
-		return NULL;
-	}
-	pArena = pMark->Arena;
-	sOwned = (str)xrtMalloc(Text.Size + 1u);
-	if ( sOwned == NULL ) {
-		return NULL;
-	}
-	if ( Text.Size != 0 ) {
-		memcpy(sOwned, Text.Data, Text.Size);
-	}
-	sOwned[Text.Size] = 0;
-	if ( !xrtTempEnd(pMark) ) {
-		xrtFree(sOwned);
-		return NULL;
-	}
-	sResult = xrtTempStr(pArena, (xstrview){ sOwned, Text.Size });
-	xrtFree(sOwned);
-	return sResult;
+	return (str)__xrtTempPromote(pMark, Text.Data, Text.Size, true);
 }
 
 

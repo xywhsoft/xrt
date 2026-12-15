@@ -17710,12 +17710,12 @@ XRT_API bool xrtTempEnd(xtempmark* pMark);
 
 
 
-/* 结束作用域并把二进制结果复制到父作用域。 */
+/* 结束作用域并把二进制结果复制到父作用域。分配失败保留原作用域和源数据，可重试。 */
 XRT_API ptr xrtTempEndDup(xtempmark* pMark, const void* pData, size_t iSize);
 
 
 
-/* 结束作用域并把字符串结果复制到父作用域。 */
+/* 结束作用域并把字符串结果复制到父作用域。分配失败保留原作用域和源数据，可重试。 */
 XRT_API str xrtTempEndStr(xtempmark* pMark, xstrview Text);
 
 

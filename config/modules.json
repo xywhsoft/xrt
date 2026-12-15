@@ -1317,6 +1317,7 @@
 			],
 			"tests": [
 				"tests/memory/test_temp.c",
+				"tests/memory/test_temp_promote_oom.c",
 				"tests/memory/test_temp_threads.c",
 				"tests/memory/test_temp_context.c"
 			],
