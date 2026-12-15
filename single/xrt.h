@@ -50542,6 +50542,8 @@ ptr __xrtMapSetOrInit(
 
 
 #if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 仅供同布局的私有 Object 浅拷贝，失败时目标负责清理已提交前缀。 */
+bool __xrtMapCopyStoredPtrs(xmap* pTarget, const xmap* pSource, xrtmapreplaceproc pCopy);
 ptr __xrtMapTakeStoredPtr(xmap* pMap, xbytesview Key);
 #endif
 
@@ -111070,6 +111072,33 @@ XRT_API bool xrtMapTake(xmap* pMap, xbytesview Key, ptr pValue)
 
 
 #if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 来源键已经唯一且使用同一默认哈希。复制已预留的空表时直接复用键哈希和插入顺序。 */
+bool __xrtMapCopyStoredPtrs(xmap* pTarget, const xmap* pSource, xrtmapreplaceproc pCopy)
+{
+	const xmapentry* pEntry;
+
+	if ( !__xrtMapCanRead(pSource) || !__xrtMapCanMutate(pTarget) ) return false;
+	if ( !__xrtMapUsesDefaultKeyPolicy(pSource) || !__xrtMapUsesDefaultKeyPolicy(pTarget) ||
+		 pSource->ValueSize != sizeof(ptr) || pTarget->ValueSize != sizeof(ptr) ||
+		 pTarget->Count || pTarget->Threshold < pSource->Count || !pCopy ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	for ( pEntry = pSource->First; pEntry != NULL; pEntry = pEntry->OrderNext ) {
+		xmapentry* pNew = __xrtMapAllocEntry(pTarget, __xrtMapKey(pSource, pEntry), pEntry->Hash);
+
+		if ( !pNew ) return false;
+		if ( !pCopy(__xrtMapValue(pTarget, pNew), __xrtMapValue(pSource, pEntry), NULL) ) {
+			__xrtMapFreeEntry(pNew);
+			return false;
+		}
+		__xrtMapLink(pTarget, pNew);
+	}
+	return true;
+}
+
+
+
 /* 仅写本函数的局部变量，无需遍历条目排除输出别名。 */
 ptr __xrtMapTakeStoredPtr(xmap* pMap, xbytesview Key)
 {
@@ -113645,8 +113674,8 @@ static void __xrtValueIntMapDrop(
 
 
 
-/* Set 复制元素时增加动态值引用。 */
-static bool __xrtValueSetCopy(
+/* Set 和 Object 的值槽均持有一个动态值引用。 */
+static bool __xrtValueSlotCopy(
 	ptr pTarget,
 	const void* pSource,
 	ptr pUserData
@@ -113788,7 +113817,7 @@ static xvaluebacking* __xrtValueBackingCreate(xvaluetype Type)
 			) &&
 			xrtSetSetLifecycle(
 				&pSet->Items,
-				__xrtValueSetCopy,
+				__xrtValueSlotCopy,
 				__xrtValueSetDrop,
 				NULL
 			);
@@ -114366,35 +114395,13 @@ static bool __xrtValueObjectBackingCopy(
 	size_t iReserve
 )
 {
-	xmapiter tIterator;
-	xbytesview Key = {0};
-	ptr pSlot;
-
 	if ( !__xrtValueObjectBackingLifetimeCopy(pTarget, pSource) ||
 		 !__xrtMapSetDropReverse(
 			&pTarget->Items,
 			__xrtMapDropsReverse(&pSource->Items)
 		 ) ||
 		 !xrtMapReserve(&pTarget->Items, iReserve ? iReserve : xrtMapCount(&pSource->Items)) ) return false;
-	if ( bEmpty ) return true;
-	if ( !xrtMapIterBegin(&pSource->Items, &tIterator) ) {
-		return false;
-	}
-	while ( (pSlot = xrtMapIterNext(&tIterator, &Key)) != NULL ) {
-		xvalue* pItem = xrtValueRetain(*(xvalue**)pSlot);
-
-		if ( pItem == NULL ) {
-			xrtMapIterEnd(&tIterator);
-			return false;
-		}
-		if ( !xrtMapSetPtr(&pTarget->Items, Key, pItem) ) {
-			xrtValueRelease(pItem);
-			xrtMapIterEnd(&tIterator);
-			return false;
-		}
-	}
-	xrtMapIterEnd(&tIterator);
-	return true;
+	return bEmpty || __xrtMapCopyStoredPtrs(&pTarget->Items, &pSource->Items, __xrtValueSlotCopy);
 }
 
 

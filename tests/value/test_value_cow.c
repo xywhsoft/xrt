@@ -147,10 +147,39 @@ static void testValueIteratorLifetime(void)
 
 
 
+/* 分离时按完整二进制键拷贝，源销毁后仍保留值身份、键和插入顺序。 */
+static void testValueCowObjectKeys(void)
+{
+	static const xstrview Keys[] = { XRT_STR_INIT(""), XRT_STR_INIT("a\0b"), XRT_STR_INIT("a") };
+	xvalue* pObject = xrtValueObjectLifo();
+	xvalue* pCopy;
+	xvalue* pItems[3];
+
+	testRequire(pObject != NULL, "COW keys fixture");
+	for ( size_t i = 0; i < 3; ++i ) {
+		testRequire(xrtValueObjectSetNew(pObject, Keys[i], xrtValueInt((int64)i)), "COW key insert");
+		pItems[i] = xrtValueObjectGet(pObject, Keys[i]);
+	}
+	pCopy = xrtValueClone(pObject);
+	testRequire(pCopy && xrtValueReserve(pCopy, 1024) && xrtValueCount(pCopy) == 3, "COW reserve");
+	xrtValueRelease(pObject);
+	for ( size_t i = 0; i < 3; ++i ) {
+		xstrview Key;
+		testRequire(xrtValueObjectAt(pCopy, i, &Key) == pItems[i] && Key.Size == Keys[i].Size &&
+			(!Key.Size || !memcmp(Key.Data, Keys[i].Data, Key.Size)) &&
+			xrtValueObjectGet(pCopy, Keys[i]) == pItems[i] && testValueCowInt(pItems[i]) == (int64)i,
+			"COW key identity and order");
+	}
+	xrtValueRelease(pCopy);
+}
+
+
+
 /* 运行 Value COW 与快照回归。 */
 int main(void)
 {
 	testValueCowRoots();
+	testValueCowObjectKeys();
 	testValueCowNested();
 	testValueIteratorSnapshot();
 	testValueIteratorLifetime();

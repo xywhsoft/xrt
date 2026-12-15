@@ -302,8 +302,8 @@ static void __xrtValueIntMapDrop(
 
 
 
-/* Set 复制元素时增加动态值引用。 */
-static bool __xrtValueSetCopy(
+/* Set 和 Object 的值槽均持有一个动态值引用。 */
+static bool __xrtValueSlotCopy(
 	ptr pTarget,
 	const void* pSource,
 	ptr pUserData
@@ -445,7 +445,7 @@ static xvaluebacking* __xrtValueBackingCreate(xvaluetype Type)
 			) &&
 			xrtSetSetLifecycle(
 				&pSet->Items,
-				__xrtValueSetCopy,
+				__xrtValueSlotCopy,
 				__xrtValueSetDrop,
 				NULL
 			);
@@ -1023,35 +1023,13 @@ static bool __xrtValueObjectBackingCopy(
 	size_t iReserve
 )
 {
-	xmapiter tIterator;
-	xbytesview Key = {0};
-	ptr pSlot;
-
 	if ( !__xrtValueObjectBackingLifetimeCopy(pTarget, pSource) ||
 		 !__xrtMapSetDropReverse(
 			&pTarget->Items,
 			__xrtMapDropsReverse(&pSource->Items)
 		 ) ||
 		 !xrtMapReserve(&pTarget->Items, iReserve ? iReserve : xrtMapCount(&pSource->Items)) ) return false;
-	if ( bEmpty ) return true;
-	if ( !xrtMapIterBegin(&pSource->Items, &tIterator) ) {
-		return false;
-	}
-	while ( (pSlot = xrtMapIterNext(&tIterator, &Key)) != NULL ) {
-		xvalue* pItem = xrtValueRetain(*(xvalue**)pSlot);
-
-		if ( pItem == NULL ) {
-			xrtMapIterEnd(&tIterator);
-			return false;
-		}
-		if ( !xrtMapSetPtr(&pTarget->Items, Key, pItem) ) {
-			xrtValueRelease(pItem);
-			xrtMapIterEnd(&tIterator);
-			return false;
-		}
-	}
-	xrtMapIterEnd(&tIterator);
-	return true;
+	return bEmpty || __xrtMapCopyStoredPtrs(&pTarget->Items, &pSource->Items, __xrtValueSlotCopy);
 }
 
 

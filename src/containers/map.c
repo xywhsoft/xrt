@@ -1451,6 +1451,33 @@ XRT_API bool xrtMapTake(xmap* pMap, xbytesview Key, ptr pValue)
 
 
 #if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 来源键已经唯一且使用同一默认哈希。复制已预留的空表时直接复用键哈希和插入顺序。 */
+bool __xrtMapCopyStoredPtrs(xmap* pTarget, const xmap* pSource, xrtmapreplaceproc pCopy)
+{
+	const xmapentry* pEntry;
+
+	if ( !__xrtMapCanRead(pSource) || !__xrtMapCanMutate(pTarget) ) return false;
+	if ( !__xrtMapUsesDefaultKeyPolicy(pSource) || !__xrtMapUsesDefaultKeyPolicy(pTarget) ||
+		 pSource->ValueSize != sizeof(ptr) || pTarget->ValueSize != sizeof(ptr) ||
+		 pTarget->Count || pTarget->Threshold < pSource->Count || !pCopy ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	for ( pEntry = pSource->First; pEntry != NULL; pEntry = pEntry->OrderNext ) {
+		xmapentry* pNew = __xrtMapAllocEntry(pTarget, __xrtMapKey(pSource, pEntry), pEntry->Hash);
+
+		if ( !pNew ) return false;
+		if ( !pCopy(__xrtMapValue(pTarget, pNew), __xrtMapValue(pSource, pEntry), NULL) ) {
+			__xrtMapFreeEntry(pNew);
+			return false;
+		}
+		__xrtMapLink(pTarget, pNew);
+	}
+	return true;
+}
+
+
+
 /* 仅写本函数的局部变量，无需遍历条目排除输出别名。 */
 ptr __xrtMapTakeStoredPtr(xmap* pMap, xbytesview Key)
 {

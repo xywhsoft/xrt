@@ -88,6 +88,8 @@ ptr __xrtMapSetOrInit(
 
 
 #if defined(XRT_FEATURE_VALUE_CONTAINER)
+/* 仅供同布局的私有 Object 浅拷贝，失败时目标负责清理已提交前缀。 */
+bool __xrtMapCopyStoredPtrs(xmap* pTarget, const xmap* pSource, xrtmapreplaceproc pCopy);
 ptr __xrtMapTakeStoredPtr(xmap* pMap, xbytesview Key);
 #endif
 
