@@ -9,6 +9,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import release_bundle
 
 
+HEADER = ('#define XRT_VERSION_MAJOR 2\n#define XRT_VERSION_MINOR 1\n'
+          '#define XRT_VERSION_PATCH 0\n#define XRT_VERSION_TEXT "2.1.0"\n')
+
+
 class BundleTest(unittest.TestCase):
     def test_msvc_libraries_are_linker_inputs(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -45,15 +49,33 @@ class BundleTest(unittest.TestCase):
             paths = [root/name for name in ('include/xrt/core.h', 'single/xrt.h', 'single/xrt_decl.h')]
             for path in paths:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('#define XRT_VERSION_TEXT "2.1.0"\n', encoding='utf-8')
+                path.write_text(HEADER, encoding='utf-8')
             with patch.object(release_bundle, 'ROOT', root):
                 self.assertEqual(release_bundle.version_for('v2.1.0'), '2.1.0')
                 for tag in ['v2.01.0', 'v2.1.1', 'v2.1.0-dev']:
                     with self.assertRaisesRegex(ValueError, 'does not match'):
                         release_bundle.version_for(tag)
-                paths[0].write_text('#define XRT_VERSION_TEXT "2.1.0-dev"\n', encoding='utf-8')
+                for path in paths:
+                    for broken in (HEADER.replace('MAJOR 2', 'MAJOR 1'),
+                                   HEADER.replace('MINOR 1', 'MINOR 0'),
+                                   HEADER.replace('PATCH 0', 'PATCH 1'),
+                                   HEADER.replace('PATCH 0', 'PATCH 00'),
+                                   HEADER.replace('#define XRT_VERSION_MINOR 1\n', ''),
+                                   HEADER + '#define XRT_VERSION_MAJOR 2\n',
+                                   HEADER + '#define XRT_VERSION_TEXT "2.1.0"\n'):
+                        with self.subTest(path=path, header=broken):
+                            path.write_text(broken, encoding='utf-8')
+                            with self.assertRaises(ValueError):
+                                release_bundle.version_for(None)
+                    path.write_text(HEADER, encoding='utf-8')
+                paths[0].write_text(HEADER.replace('2.1.0', '2.1.0-dev'), encoding='utf-8')
                 with self.assertRaisesRegex(ValueError, 'disagree'):
                     release_bundle.version_for(None)
+                for path in paths:
+                    path.write_text(HEADER.replace('2.1.0', '2.1.0-dev'), encoding='utf-8')
+                self.assertEqual(release_bundle.version_for(None), '2.1.0-dev')
+                with self.assertRaisesRegex(ValueError, 'does not match'):
+                    release_bundle.version_for('v2.1.0')
 
 
 if __name__ == '__main__':

@@ -18,18 +18,14 @@ import tempfile
 
 import build
 import package
+from xrt_version import header_version
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def version_for(tag: str | None) -> str:
-    versions = set()
-    for name in ('include/xrt/core.h', 'single/xrt.h', 'single/xrt_decl.h'):
-        matches = re.findall(r'^#define XRT_VERSION_TEXT\s+"([^"\r\n]+)"',
-                             (ROOT / name).read_text(encoding='utf-8'), re.M)
-        if len(matches) != 1:
-            raise ValueError(f'expected exactly one version in {name}')
-        versions.add(matches[0])
+    headers = ('include/xrt/core.h', 'single/xrt.h', 'single/xrt_decl.h')
+    versions = {header_version(ROOT / name) for name in headers}
     if len(versions) != 1:
         raise ValueError('public headers disagree on the version')
     version = versions.pop()
