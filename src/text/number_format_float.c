@@ -590,15 +590,8 @@ static bool __xrtNumberFormatGeneral(
 
 
 
-/* 为最短往返文本补入可选小数点并统一指数大小写。 */
-static size_t __xrtNumberFormatShortestCore(
-	double fValue,
-	bool bAlternate,
-	bool bUpper,
-	char* sOutput,
-	bool* pNegative,
-	bool* pSpecial
-)
+/* 为有限值最短往返文本补入可选小数点。 */
+static size_t __xrtNumberFormatShortestCore(double fValue, bool bAlternate, char* sOutput)
 {
 	char sRaw[48];
 	size_t iRawSize = 0;
@@ -607,15 +600,8 @@ static size_t __xrtNumberFormatShortestCore(
 	bool bDot = false;
 
 	(void)xrtNumWrite(fValue, sRaw, sizeof(sRaw), &iRawSize, 0);
-	*pNegative = (__xrtNumberFormatBits(fValue) >> 63u) != 0;
 	if ( (iRawSize != 0) && (sRaw[0] == '-') ) {
 		iStart = 1;
-	}
-	*pSpecial = ((iRawSize - iStart) == 3u) &&
-		((memcmp(sRaw + iStart, "inf", 3) == 0) ||
-		 (memcmp(sRaw + iStart, "nan", 3) == 0));
-	if ( *pSpecial && (memcmp(sRaw + iStart, "nan", 3) == 0) ) {
-		*pNegative = false;
 	}
 	for ( size_t i = iStart; i < iRawSize; i++ ) {
 		if ( sRaw[i] == '.' ) {
@@ -625,17 +611,7 @@ static size_t __xrtNumberFormatShortestCore(
 			break;
 		}
 	}
-	if ( *pSpecial && bUpper ) {
-		for ( size_t i = iStart; i < iRawSize; i++ ) {
-			sOutput[i - iStart] =
-				(char)(sRaw[i] - ('a' - 'A'));
-		}
-		return iRawSize - iStart;
-	}
-	if ( bUpper && (iExponent != XRT_NPOS) ) {
-		sRaw[iExponent] = 'E';
-	}
-	if ( bAlternate && !*pSpecial && !bDot ) {
+	if ( bAlternate && !bDot ) {
 		size_t iInsert = iExponent == XRT_NPOS ? iRawSize : iExponent;
 		size_t iPrefix = iInsert - iStart;
 
@@ -692,8 +668,7 @@ bool __xrtNumberFormatFloatCore(
 	}
 	if ( (pOptions->Type == 0) && !pOptions->HasPrecision ) {
 		*pCoreSize = __xrtNumberFormatShortestCore(
-			fValue, pOptions->Alternate, false,
-			sCore, pNegative, pSpecial);
+			fValue, pOptions->Alternate, sCore);
 		return true;
 	}
 
