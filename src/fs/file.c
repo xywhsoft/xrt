@@ -1622,7 +1622,7 @@ bool __xrtFilePosixInfo(const struct stat* pNative, xfileinfo* pInfo)
 
 
 /* 查询 POSIX 打开句柄元数据，失败时不修改调用方输出。 */
-static bool __xrtFilePosixStat(int hFile, xfileinfo* pInfo, bool bReport)
+static bool __xrtFilePosixStat(int hFile, xfileinfo* pInfo)
 {
 	struct stat Native;
 	int iResult;
@@ -1631,12 +1631,9 @@ static bool __xrtFilePosixStat(int hFile, xfileinfo* pInfo, bool bReport)
 		iResult = fstat(hFile, &Native);
 	} while ( (iResult != 0) && (errno == EINTR) );
 	if ( iResult != 0 ) {
-		if ( bReport ) {
-			int iCode = errno;
-
-			__xrtFileSetError(XFILE_ERROR_STAT, "stat",
-				"failed to query file metadata", iCode);
-		}
+		int iCode = errno;
+		__xrtFileSetError(XFILE_ERROR_STAT, "stat",
+			"failed to query file metadata", iCode);
 		return false;
 	}
 	return __xrtFilePosixInfo(&Native, pInfo);
@@ -1653,7 +1650,7 @@ static bool __xrtNativeFileStat(ptr pState, xfileinfo* pInfo)
 	#if defined(_WIN32) || defined(_WIN64)
 		return __xrtFileWindowsStat(pNative->Handle, pInfo, true);
 	#else
-		return __xrtFilePosixStat(pNative->Handle, pInfo, true);
+		return __xrtFilePosixStat(pNative->Handle, pInfo);
 	#endif
 }
 
