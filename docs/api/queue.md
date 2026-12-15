@@ -267,7 +267,7 @@ size_t xrtQueueCapacity(size_t iMinimum)
 
 `xrtSPSCQueueDrain` 在消费者角色中弹出当前可见的全部元素。回调非空时按 FIFO 接收元素；回调为空时直接丢弃指针值，仍返回实际移除数量。
 
-`xrtSPSCQueueReset` 只允许在调用方独占队列且队列为空时执行。成功后游标归零并重新开放；队列非空时失败并报告 `XERR_AGAIN`。重置不是并发操作，也不承担元素析构。
+`xrtSPSCQueueReset` 只允许在调用方独占队列且队列为空时执行。成功后游标归零并重新开放；队列非空时失败并报告 `XERR_AGAIN`。内部环的槽位随弹出清空，重置只需常数时间。外部数组在重置时仍会完整清零，耗时与容量成正比。重置不承担元素析构。
 
 ### `xrtSPSCQueueInit`
 

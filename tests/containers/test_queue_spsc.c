@@ -449,6 +449,8 @@ static void testSPSCWrap(void)
 		testRequire((uintptr_t)pItem == i, "wrap SPSC FIFO mismatch");
 	}
 	testRequire(xrtSPSCQueueCount(&tQueue) == 0u, "wrap SPSC final count mismatch");
+	pStorage[2] = &tQueue;
+	testRequire(xrtSPSCQueueReset(&tQueue) && !pStorage[2], "external reset clear");
 	xrtSPSCQueueUnit(&tQueue);
 }
 
@@ -476,6 +478,9 @@ static void testSPSCBatchSpans(void)
 		testRequire(Result.Result == XQUEUE_OK && Result.Count == iCount &&
 			Output[iCount] == &Queue && !memcmp(Input, Output, iCount * sizeof(ptr)), "batch pop");
 		for ( size_t i = 0; i < 64; ++i ) testRequire(!Queue.Items[i], "uncleared slot");
+		xrtSPSCQueueClose(&Queue);
+		testRequire(xrtSPSCQueueReset(&Queue) && !xrtSPSCQueueIsClosed(&Queue) &&
+			!Queue.Head.Position.Value && !Queue.Tail.Position.Value, "owned reset");
 	}
 	xrtSPSCQueueUnit(&Queue);
 }

@@ -598,7 +598,10 @@ XRT_API bool xrtSPSCQueueReset(xspscqueue* pQueue)
 		return false;
 	}
 
-	memset(pQueue->Items, 0, pQueue->Capacity * sizeof(ptr));
+	/* 自有环的已弹出槽位在发布头游标前已清空。外部数组维持原清零行为。 */
+	if ( pQueue->Allocation == NULL ) {
+		memset(pQueue->Items, 0, pQueue->Capacity * sizeof(ptr));
+	}
 	__xrtAtomic32StoreValue(&pQueue->Head.Position.Value, 0u, XMEMORY_RELAXED);
 	__xrtAtomic32StoreValue(&pQueue->Tail.Position.Value, 0u, XMEMORY_RELAXED);
 	__xrtAtomic32StoreValue(&pQueue->Closed.Value, 0u, XMEMORY_RELAXED);
