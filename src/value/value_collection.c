@@ -173,7 +173,10 @@ static bool __xrtOwnershipBody_ValueArrayExtend(
 			: false;
 	}
 
-	/* 所有写入先落到 COW 准备外壳，完整成功后才替换目标。 */
+	int iResult = __xrtValueArrayTryExtendReserved(pTarget, pSource, iTargetCount, iSourceCount);
+	if ( iResult ) return iResult > 0;
+
+	/* 通用路径仍在准备外壳上构造，完整成功后才替换目标。 */
 	pPrepared = xrtValueClone(pTarget);
 	if ( pPrepared == NULL ) {
 		return false;

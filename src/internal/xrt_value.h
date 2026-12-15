@@ -160,6 +160,11 @@ bool __xrtValueObjectDropsReverse(const xvalue* pValue);
 
 #if defined(XRT_FEATURE_VALUE_COLLECTION)
 
+/* 仅供已校验类型、元素数及总数的批量追加使用。0 回退，1 完成，-1 失败。 */
+int __xrtValueArrayTryExtendReserved(xvalue* pTarget, const xvalue* pSource, size_t iCount, size_t iAdd);
+
+
+
 /* 把准备容器的完整 backing 原子提交给同类型目标。 */
 bool __xrtValueContainerCommit(xvalue* pTarget, xvalue* pPrepared);
 

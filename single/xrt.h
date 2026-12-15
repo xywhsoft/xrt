@@ -50189,6 +50189,11 @@ bool __xrtValueObjectDropsReverse(const xvalue* pValue);
 
 #if defined(XRT_FEATURE_VALUE_COLLECTION)
 
+/* 仅供已校验类型、元素数及总数的批量追加使用。0 回退，1 完成，-1 失败。 */
+int __xrtValueArrayTryExtendReserved(xvalue* pTarget, const xvalue* pSource, size_t iCount, size_t iAdd);
+
+
+
 /* 把准备容器的完整 backing 原子提交给同类型目标。 */
 bool __xrtValueContainerCommit(xvalue* pTarget, xvalue* pPrepared);
 
@@ -115024,6 +115029,55 @@ bool __xrtValueObjectDropsReverse(const xvalue* pValue)
 
 #if defined(XRT_FEATURE_VALUE_COLLECTION)
 
+/* 只允许不包含子图和析构回调的整数与布尔值，其余交给原有图检查。 */
+static bool __xrtValueArrayPlain(ptr const* pItems, size_t iCount)
+{
+	if ( !pItems ) return false;
+	for ( size_t i = 0; i < iCount; i++ ) {
+		const xvalue* p = (const xvalue*)pItems[i];
+		if ( !p || (p->Type != XVALUE_INT && p->Type != XVALUE_BOOL) ||
+			 (p->Flags & (XRT_VALUE_FLAG_BUSY | XRT_VALUE_FLAG_FINALIZING |
+				 XRT_VALUE_FLAG_OWNERSHIP_CLEARED)) ) return false;
+	}
+	return true;
+}
+
+
+
+/* 独占存储的未使用槽位不可见。所有引用准备成功后一次发布新数量。 */
+int __xrtValueArrayTryExtendReserved(xvalue* pTarget, const xvalue* pSource, size_t iCount, size_t iAdd)
+{
+	xvaluearraybacking* pDst = (xvaluearraybacking*)pTarget->Data.Backing;
+	const xvaluearraybacking* pSrc = (const xvaluearraybacking*)pSource->Data.Backing;
+	ptr* pOut;
+	ptr const* pIn;
+
+	if ( pDst == pSrc || ((pTarget->Flags | pSource->Flags) &
+		 (XRT_VALUE_FLAG_FINALIZING | XRT_VALUE_FLAG_OWNERSHIP_CLEARED)) ||
+		 pDst->Items.Capacity < iCount + iAdd || !__xrtValueBackingUnique(&pDst->Base) ) return 0;
+
+	pOut = xrtPtrArrayData(&pDst->Items);
+	pIn = xrtPtrArrayConstData(&pSrc->Items);
+	if ( !__xrtValueArrayPlain(pIn, iAdd) || !__xrtValueArrayPlain(pOut, iCount) ) return 0;
+	for ( size_t i = 0; i < iAdd; i++ ) {
+		xvalue* pItem = __xrtValueStoreRetain((const xvalue*)pIn[i]);
+		if ( !pItem ) {
+			/* 来源仍持有这些值，回滚不会触发终结。 */
+			while ( i ) {
+				--i;
+				xrtValueRelease((xvalue*)pOut[iCount + i]);
+				pOut[iCount + i] = NULL;
+			}
+			return -1;
+		}
+		pOut[iCount + i] = pItem;
+	}
+	pDst->Items.Count = iCount + iAdd;
+	return 1;
+}
+
+
+
 /* 把准备容器的完整 backing 原子提交给同类型目标。 */
 bool __xrtValueContainerCommit(xvalue* pTarget, xvalue* pPrepared)
 {
@@ -122700,7 +122754,10 @@ static bool __xrtOwnershipBody_ValueArrayExtend(
 			: false;
 	}
 
-	/* 所有写入先落到 COW 准备外壳，完整成功后才替换目标。 */
+	int iResult = __xrtValueArrayTryExtendReserved(pTarget, pSource, iTargetCount, iSourceCount);
+	if ( iResult ) return iResult > 0;
+
+	/* 通用路径仍在准备外壳上构造，完整成功后才替换目标。 */
 	pPrepared = xrtValueClone(pTarget);
 	if ( pPrepared == NULL ) {
 		return false;
