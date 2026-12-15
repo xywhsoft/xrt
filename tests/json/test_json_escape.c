@@ -2,6 +2,14 @@
 
 
 
+static void countReports(const xerror* pError, ptr pData)
+{
+	(void)pError;
+	++*(int*)pData;
+}
+
+
+
 /* 固定 quote Writer 保存分段输出并可在指定调用失败。 */
 typedef struct testjsonescapeoutput {
 	uint8 Data[256];
@@ -126,7 +134,9 @@ static void testJsonEscapeErrors(void)
 	memset(&Output, 0, sizeof(Output));
 	pPrevious = xrtErrorCreate(XERR_VALUE, "previous", 1, "old");
 	testRequire(pPrevious != NULL, "JSON quote previous error creation failed");
+	int iReports = 0;
 	xrtSetError(pPrevious);
+	xrtSetErrorHandler(countReports, &iReports);
 	testRequire(
 		xrtJsonQuoteWrite(
 			XRT_STR_LITERAL("ok"),
@@ -138,6 +148,8 @@ static void testJsonEscapeErrors(void)
 		(strcmp(xrtErrorDomain(xrtGetError()), "previous") == 0),
 		"successful JSON quote changed previous error"
 	);
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(iReports == 0, "successful JSON quote reported previous error again");
 	testRequire(
 		!xrtJsonQuoteWrite(
 			XRT_STR_LITERAL("bad flags"),

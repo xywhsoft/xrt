@@ -304637,8 +304637,7 @@ XRT_API bool xrtJsonQuoteWrite(
 	}
 	Bridge.Write = pWrite;
 	Bridge.UserData = pUserData;
-	pPrevious = xrtErrorRef(xrtGetError());
-	xrtClearError();
+	pPrevious = xrtTakeError();
 	Result = __xrtJsonEscapeWrite(
 		Text,
 		iFlags,
@@ -304648,7 +304647,7 @@ XRT_API bool xrtJsonQuoteWrite(
 		&iErrorOffset
 	);
 	if ( Result == XJSON_ESCAPE_OK ) {
-		__xrtErrorSetOwned(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 		return true;
 	}
 	xrtErrorFree(pPrevious);
