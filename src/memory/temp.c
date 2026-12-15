@@ -199,6 +199,8 @@ static void __xrtTempTrimIdle(xtemparena* pArena, size_t iRetainBytes)
 	xtempblock* pPrevious = NULL;
 	size_t iKept = 0;
 
+	if ( pArena->RetainedBytes <= iRetainBytes ) return;
+
 	while ( pBlock != NULL ) {
 		if ( (iKept + pBlock->Capacity) > iRetainBytes ) {
 			if ( pPrevious != NULL ) {

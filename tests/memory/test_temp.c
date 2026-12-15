@@ -56,6 +56,10 @@ static void testTempRewind(void)
 			testRequire(xrtTempAlloc(&arena, 256) == blocks[j], "reuse prefix");
 		testRequire(xrtTempReset(&arena) && arena.RetainedBytes == 4096, "retained bytes");
 	}
+	testRequire(xrtTempTrim(&arena, 4096) && xrtTempTrim(&arena, SIZE_MAX) &&
+		arena.RetainedBytes == 4096 && xrtTempTrim(&arena, 512) && arena.RetainedBytes == 512 &&
+		xrtTempAlloc(&arena, 256) == blocks[0] && xrtTempAlloc(&arena, 256) == blocks[1] &&
+		xrtTempReset(&arena), "idle trim retained prefix");
 	xrtTempUnit(&arena);
 }
 
