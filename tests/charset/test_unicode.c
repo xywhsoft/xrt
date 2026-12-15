@@ -101,6 +101,14 @@ static void testLengthsAndCounts(void)
 	uint16* pUtf16;
 	uint32* pUtf32;
 
+	xstrview prefix = XRT_STR_LITERAL("abc\0z\xff");
+	xrtClearError();
+	testRequire(xrtUtf8Offset(prefix, 5) == 5 && xrtUtf8Index(prefix, 5) == 5 &&
+		xrtUtf8Index(prefix, 2) == 2 && !xrtGetError(), "seek read beyond the requested prefix");
+	testRequire(xrtUtf8Offset(prefix, 6) == XRT_NPOS &&
+		xrtErrorCode(xrtGetError()) == XUTF_ERROR_INVALID &&
+		!strcmp(xrtErrorData(xrtGetError()), "offset=5"), "invalid byte after ASCII prefix");
+	xrtClearError();
 	testRequire(xrtUtf8Count((xstrview){ arrUtf8, sizeof(arrUtf8) }) == 3,
 		"UTF-8 embedded NUL count failed");
 	testRequire(xrtUtf16Count(xrtUtf16View(arrUtf16, 3)) == 3,

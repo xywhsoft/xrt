@@ -129170,12 +129170,14 @@ XRT_API size_t xrtUtf8Count(xstrview Text)
 static bool __xrtUtf8Seek(xstrview Text, size_t iIndex, size_t* pOffset,
 	cstr sOperation)
 {
-	size_t iPosition = 0;
-	size_t iCurrent = 0;
+	size_t iPosition;
+	size_t iCurrent;
 
 	if ( !__xrtUtfViewValid(Text.Data, Text.Size) ) {
 		return false;
 	}
+	iPosition = iCurrent = __xrtUtf8AsciiPrefix((cbytes)Text.Data,
+		iIndex < Text.Size ? iIndex : Text.Size);
 	while ( iCurrent < iIndex ) {
 		xrt_utf_decode Decode;
 
@@ -129214,8 +129216,8 @@ XRT_API size_t xrtUtf8Offset(xstrview Text, size_t iIndex)
 /* 把 UTF-8 标量边界上的字节偏移转换为标量索引。 */
 XRT_API size_t xrtUtf8Index(xstrview Text, size_t iOffset)
 {
-	size_t iPosition = 0;
-	size_t iIndex = 0;
+	size_t iPosition;
+	size_t iIndex;
 
 	if ( !__xrtUtfViewValid(Text.Data, Text.Size) ) {
 		return XRT_NPOS;
@@ -129224,6 +129226,7 @@ XRT_API size_t xrtUtf8Index(xstrview Text, size_t iOffset)
 		__xrtErrorSetRange();
 		return XRT_NPOS;
 	}
+	iPosition = iIndex = __xrtUtf8AsciiPrefix((cbytes)Text.Data, iOffset);
 	while ( iPosition < iOffset ) {
 		xrt_utf_decode Decode = __xrtUtf8Decode(
 			(const unsigned char*)Text.Data + iPosition, Text.Size - iPosition);
