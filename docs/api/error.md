@@ -27,6 +27,17 @@ if (!xrtTrySwapErrorTake(saved, &discarded)) {
 xrtErrorFree(discarded);
 ```
 
+## 回调中的当前错误
+
+Reader 和 Writer 的操作回调、JSON 和 XLON 的访问器、XLON 自定义编解码器，
+以及值图复制时的 `CopyObject`、`CopyHandle` 和句柄 `Clone` 回调，
+进入时通过 `xrtGetError()` 看不到调用前的历史错误。需要把历史错误传给回调时，
+请显式保留引用并通过回调上下文传递。
+
+回调成功且没有留下新错误时，库静默恢复原错误，不会再次通知错误处理器。
+回调失败时应设置本次失败的具体错误。即使连续报告相同的静态错误，
+调用方也会收到本次报告的错误。回调没有提供原因时，库才补充对应模块的错误。
+
 ## 精确诊断文本
 
 `xerrordescview` 与 `xerrorlocationview` 是 `xerrordesc` / `xerrorlocation`
