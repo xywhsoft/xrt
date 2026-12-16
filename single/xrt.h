@@ -104537,6 +104537,19 @@ static bool __xrtArraySetCapacity(xarray* pArray, size_t iCapacity)
 
 
 
+/* 调用方已验证容量和原始分配范围。过对齐时还要覆盖首尾填充。 */
+static inline bool __xrtArrayOverlaps(const xarray* pArray, const void* pData, size_t iSize)
+{
+	uintptr_t iFirst = (uintptr_t)pArray->Allocation;
+	size_t iBytes = pArray->Capacity * pArray->ItemSize;
+
+	if ( !iBytes ) return false;
+	if ( pArray->Alignment > XRT_ARRAY_ALIGNMENT_DEFAULT ) iBytes += pArray->Alignment - 1u;
+	return (uintptr_t)pData < iFirst + iBytes && (uintptr_t)pData + iSize > iFirst;
+}
+
+
+
 /* 验证复制来源，并返回别名偏移和可选的复制字节数。 */
 static bool __xrtArraySource(
 	const xarray* pArray,
@@ -104548,15 +104561,7 @@ static bool __xrtArraySource(
 )
 {
 	size_t iCopyBytes;
-	size_t iLiveBytes;
-	size_t iCapacityBytes;
-	size_t iAllocationBytes;
-	uintptr_t iAllocation;
-	uintptr_t iAllocationEnd;
-	uintptr_t iData;
-	uintptr_t iLiveEnd;
-	uintptr_t iSource;
-	uintptr_t iSourceEnd;
+	uintptr_t iSource, iData;
 
 	*pAlias = false;
 	*pOffset = 0;
@@ -104564,64 +104569,24 @@ static bool __xrtArraySource(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if (
-		!__xrtArrayBytes(pArray, iCount, &iCopyBytes) ||
-		!__xrtArrayBytes(pArray, pArray->Count, &iLiveBytes) ||
-		!__xrtArrayBytes(pArray, pArray->Capacity, &iCapacityBytes)
-	) {
-		return false;
-	}
-	if ( pBytes != NULL ) {
-		*pBytes = iCopyBytes;
-	}
-	if ( pArray->Data == NULL ) {
-		return true;
-	}
-
-	/* 计算完整原始块，连同过对齐产生的前后填充区一起检查。 */
-	iAllocationBytes = iCapacityBytes;
-	if ( pArray->Alignment > XRT_ARRAY_ALIGNMENT_DEFAULT ) {
-		if ( iAllocationBytes > (SIZE_MAX - (pArray->Alignment - 1u)) ) {
-			__xrtErrorSetInvalidState();
-			return false;
-		}
-		iAllocationBytes += pArray->Alignment - 1u;
-	}
-	iAllocation = (uintptr_t)pArray->Allocation;
-	if ( iAllocation > (UINTPTR_MAX - iAllocationBytes) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iAllocationEnd = iAllocation + iAllocationBytes;
-
-	/* 使用整数区间判断，避免比较无关 C 指针产生未定义行为。 */
-	iData = (uintptr_t)pArray->Data;
-	if ( iData > (UINTPTR_MAX - iLiveBytes) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iLiveEnd = iData + iLiveBytes;
-	iSource = (uintptr_t)pItems;
-	if ( iSource > (UINTPTR_MAX - iCopyBytes) ) {
+	if ( !__xrtArrayBytes(pArray, iCount, &iCopyBytes) ) return false;
+	if ( !__xrtRangeValid(pItems, iCopyBytes) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	iSourceEnd = iSource + iCopyBytes;
+	if ( pBytes != NULL ) *pBytes = iCopyBytes;
+	if ( !__xrtArrayOverlaps(pArray, pItems, iCopyBytes) ) return true;
 
-	/* 任何触及原始分配块的来源都必须完整位于当前活动元素区。 */
-	if ( (iSource < iAllocationEnd) && (iSourceEnd > iAllocation) ) {
-		if (
-			(iSource < iData) ||
-			(iSourceEnd > iLiveEnd) ||
-			(((size_t)(iSource - iData) % pArray->ItemSize) != 0)
-		) {
-			__xrtErrorSetInvalidArgument();
-			return false;
-		}
-		*pAlias = true;
-		*pOffset = (size_t)(iSource - iData);
+	/* 只有完整、按元素对齐的活动区间可以用作内部来源。 */
+	iSource = (uintptr_t)pItems;
+	iData = (uintptr_t)pArray->Data;
+	if ( iSource < iData || iSource + iCopyBytes > iData + pArray->Count * pArray->ItemSize ||
+		 (iSource - iData) % pArray->ItemSize != 0 ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
 	}
-
+	*pAlias = true;
+	*pOffset = (size_t)(iSource - iData);
 	return true;
 }
 
@@ -105068,7 +105033,6 @@ XRT_API bool xrtArraySet(xarray* pArray, size_t iIndex, const void* pItem)
 {
 	bool bAlias;
 	size_t iOffset;
-	const void* pSource;
 
 	if ( !__xrtArrayValid(pArray) ) {
 		return false;
@@ -105081,8 +105045,7 @@ XRT_API bool xrtArraySet(xarray* pArray, size_t iIndex, const void* pItem)
 		return false;
 	}
 
-	pSource = bAlias ? pArray->Data + iOffset : pItem;
-	memmove(pArray->Data + (iIndex * pArray->ItemSize), pSource, pArray->ItemSize);
+	memmove(pArray->Data + (iIndex * pArray->ItemSize), pItem, pArray->ItemSize);
 	return true;
 }
 
@@ -105146,9 +105109,6 @@ XRT_API bool xrtArrayRemoveSwap(xarray* pArray, size_t iIndex)
 /* 删除末尾元素，并可将元素内容复制到输出地址。 */
 XRT_API bool xrtArrayPop(xarray* pArray, ptr pItem)
 {
-	bool bAlias;
-	size_t iOffset;
-
 	if ( !__xrtArrayValid(pArray) ) {
 		return false;
 	}
@@ -105158,14 +105118,13 @@ XRT_API bool xrtArrayPop(xarray* pArray, ptr pItem)
 	}
 
 	if ( pItem != NULL ) {
-		if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset, NULL) ) {
-			return false;
-		}
-		if ( bAlias ) {
+		if ( !__xrtRangeValid(pItem, pArray->ItemSize) ||
+			 __xrtRangesOverlap(pItem, pArray->ItemSize, pArray, sizeof(*pArray)) ||
+			 __xrtArrayOverlaps(pArray, pItem, pArray->ItemSize) ) {
 			__xrtErrorSetInvalidArgument();
 			return false;
 		}
-		memmove(
+		memcpy(
 			pItem,
 			pArray->Data + ((pArray->Count - 1u) * pArray->ItemSize),
 			pArray->ItemSize

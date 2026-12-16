@@ -855,7 +855,7 @@ bool xrtArrayPop(xarray* pArray, ptr pItem);
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pArray` | 输入输出 | 非空且状态自洽 | `Count -= 1` |
-| `pItem` | 输出 | 允许空指针；非空时**不得指向数组自身存储** | 接收被删元素副本；`NULL` 表示只删除 |
+| `pItem` | 输出 | 允许空指针。非空时**不得与数组结构或底层分配区重叠** | 接收被删元素副本；`NULL` 表示只删除 |
 
 #### 返回值
 
@@ -867,7 +867,7 @@ bool xrtArrayPop(xarray* pArray, ptr pItem);
 #### 错误
 
 - `XERR_RANGE` — `Count == 0`
-- `XERR_ARGUMENT` — `pItem` 指向数组自身存储（输出与源重叠）
+- `XERR_ARGUMENT` — `pItem` 与数组结构或底层分配区重叠
 - `XERR_STATE` — 结构不变量被破坏
 
 #### 范例
@@ -1768,7 +1768,7 @@ bool xrtPtrArrayPop(xptrarray* pArray, ptr* pValue);
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pArray` | 输入输出 | 非空且 `ItemSize == sizeof(ptr)` | `Count -= 1` |
-| `pValue` | 输出 | 非空 | 接收被删指针值；不得指向数组自身槽区 |
+| `pValue` | 输出 | 非空 | 接收被删指针值；不得与数组结构或底层分配区重叠 |
 
 #### 返回值
 

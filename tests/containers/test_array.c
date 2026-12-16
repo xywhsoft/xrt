@@ -459,6 +459,27 @@ static void testArrayFindWidths(void)
 
 
 
+/* 输出不能覆盖数组本身，拒绝时保留元素和长度。 */
+static void testArrayPopOutput(void)
+{
+	xarray Array;
+	size_t Value = 7, Out = 0;
+
+	testRequire(xrtArrayInit(&Array, sizeof(Value)) &&
+		xrtArrayPush(&Array, &Value), "pop output setup");
+	xrtClearError();
+	testRequire(!xrtArrayPop(&Array, &Array.Count) && xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
+		Array.Count == 1, "array pop accepted header output");
+	xrtClearError();
+	testRequire(!xrtArrayPop(&Array, Array.Allocation) && xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
+		Array.Count == 1, "array pop accepted allocation output");
+	xrtClearError();
+	testRequire(xrtArrayPop(&Array, &Out) && Out == Value && !Array.Count, "pop after rejection");
+	xrtArrayUnit(&Array);
+}
+
+
+
 /* 运行动态数组完整合同测试。 */
 int main(void)
 {
@@ -471,6 +492,7 @@ int main(void)
 		"byte array first match or missing key");
 	xrtArrayUnit(&tBytes);
 
+	testArrayPopOutput();
 	testArrayFindWidths();
 	testArrayBasic();
 	testArrayOperations();
