@@ -957,35 +957,22 @@ static bool __xrtMapSetValue(
 	uint64 iHash;
 
 	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return false;
-	if ( pEntry != NULL ) {
-		pStored = __xrtMapValue(pMap, pEntry);
-		if ( pValue == pStored ) {
-			return true;
-		}
-		if ( bPointerValue && (*(ptr*)pStored == *(ptr const*)pValue) ) {
-			return true;
-		}
-		if (
-			__xrtMapOwnsCoreRange(pMap, pValue, pMap->ValueSize) ||
-			__xrtMapEntryOwnsRange(
-				pMap,
-				pEntry,
-				pValue,
-				pMap->ValueSize
-			)
-		) {
+	pStored = __xrtMapValue(pMap, pEntry);
+	if ( bPointerValue ) {
+		/* SetPtr 按值传参，只复制其局部指针，来源不可能与映射重叠。 */
+		if ( pStored && *(ptr*)pStored == *(ptr const*)pValue ) return true;
+	} else {
+		if ( pValue == pStored ) return true;
+		if ( __xrtMapOwnsCoreRange(pMap, pValue, pMap->ValueSize) ||
+			 (pEntry && __xrtMapEntryOwnsRange(pMap, pEntry, pValue, pMap->ValueSize)) ) {
 			__xrtErrorSetInvalidArgument();
 			return false;
 		}
-		__xrtMapDropValue(pMap, pEntry);
-		memcpy(pStored, pValue, pMap->ValueSize);
-		return true;
 	}
-	if ( __xrtMapOwnsCoreRange(pMap, pValue, pMap->ValueSize) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	return __xrtMapInsertEntry(pMap, Key, iHash, pValue, NULL, NULL) != NULL;
+	if ( !pEntry ) return __xrtMapInsertEntry(pMap, Key, iHash, pValue, NULL, NULL) != NULL;
+	__xrtMapDropValue(pMap, pEntry);
+	memcpy(pStored, pValue, pMap->ValueSize);
+	return true;
 }
 
 
