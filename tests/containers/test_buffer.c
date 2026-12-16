@@ -219,6 +219,15 @@ static void testBufferWrite(void)
 		xrtBufferWrite(&tBuffer, SIZE_MAX, testBufferBytes(NULL, 0)),
 		"empty buffer write should be a no-op"
 	);
+
+	/* 复用已有容量时，空洞可能残留上一轮有效数据。 */
+	testRequire(xrtBufferAssign(&tBuffer, XRT_BYTES_LITERAL("abcdefgh")) &&
+		xrtBufferResize(&tBuffer, 3) &&
+		xrtBufferWrite(&tBuffer, 5, testBufferBytes(tBuffer.Data, 3)), "reuse sparse write");
+	testBufferContent(&tBuffer, "abc\0\0abc", 8, "reuse must zero only the hole");
+	testRequire(xrtBufferTrim(&tBuffer) &&
+		xrtBufferWrite(&tBuffer, 6, testBufferBytes(tBuffer.Data + 5, 3)), "overlap extending write");
+	testBufferContent(&tBuffer, "abc\0\0aabc", 9, "overlap extending write mismatch");
 	xrtBufferUnit(&tBuffer);
 }
 
