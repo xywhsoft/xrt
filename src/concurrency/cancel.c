@@ -200,7 +200,7 @@ static void __xrtCancelWatchRelease(xcancelwatch* pWatch)
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (pPolicy != NULL && pData != NULL) {
 		xerror* pPrevious = xrtTakeError(); pPolicy->Drop(pData);
-		xrtClearError(); xrtSetErrorTake(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 	}
 	xrtCancelDestroy(pCancel);
 }
@@ -738,7 +738,7 @@ static bool __xrtCancelWatchAdapterFinish(const void* pData, const void* pToken)
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (pOwned != NULL) {
 		xerror* pPrevious = xrtTakeError(); pPolicy->Drop(pOwned);
-		xrtClearError(); xrtSetErrorTake(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 	}
 	xrtCancelDestroy(pCancel); return true;
 }

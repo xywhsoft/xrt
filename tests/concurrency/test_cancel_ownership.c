@@ -14,7 +14,7 @@
 #define XRT_IMPLEMENTATION
 #include "../../single/xrt.h"
 #endif
-#include "../test.h"
+#include "../fixtures/error_restore.h"
 
 typedef struct counts { unsigned calls, drops, traces, scopes; } counts;
 typedef struct owned {
@@ -93,7 +93,11 @@ static void ordinary(unsigned mode)
         testRequire(!xrtCancelRequest(parent), "one local request");
         testRequire(xrtCancelRequest(child), "independent child request");
     }
-    if (mode != 3) xrtCancelUnwatch(watch);
+    if (mode != 3) {
+        xerror* previous = testErrorRestoreBegin();
+        xrtCancelUnwatch(watch);
+        testErrorRestoreEnd(previous);
+    }
     if (mode == 4) end(&outer);
     testRequire(events.calls == (mode != 0) && events.drops == 1 && events.scopes == events.calls + 1,
         "exact Notify/Drop/scope counts");
@@ -169,10 +173,12 @@ static void retirement(bool watch_first, bool restore)
         testRequire(xrtOwnershipFreezeTryBegin(&freeze), "clear freeze");
         for (unsigned i = 0; i < 3; ++i) adapters[i]->Clear(refs[i].Data, &token);
         end(&freeze);
+        xerror* previous = testErrorRestoreBegin();
         for (unsigned j = 0; j < 3; ++j) {
             unsigned i = watch_first ? j : 2 - j;
             testRequire(adapters[i]->Finish(refs[i].Data, &token) && adapters[i]->Finish(refs[i].Data, &token), "both finish orders and idempotence");
         }
+        testErrorRestoreEnd(previous);
         for (unsigned i = 0; i < 3; ++i) adapters[i]->Drop(refs[i].Data);
         testRequire(events.calls == 0 && events.drops == 1, "retirement is not cancellation");
     }

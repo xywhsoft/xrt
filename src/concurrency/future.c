@@ -253,7 +253,7 @@ static void __xrtFutureProducerDrop(xrtownershipref Producer, const xfutureprodu
 	if (pPolicy == NULL) abort();
 	pPrevious = xrtTakeError();
 	pPolicy->Drop(Producer.Data);
-	xrtClearError(); xrtSetErrorTake(pPrevious);
+	__xrtErrorRestoreOwned(pPrevious);
 }
 
 static bool __xrtFutureProducerBindTake(xpromise* pPromise, xrtownershipref Producer,

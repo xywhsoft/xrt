@@ -98135,7 +98135,7 @@ static void __xrtCancelWatchRelease(xcancelwatch* pWatch)
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (pPolicy != NULL && pData != NULL) {
 		xerror* pPrevious = xrtTakeError(); pPolicy->Drop(pData);
-		xrtClearError(); xrtSetErrorTake(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 	}
 	xrtCancelDestroy(pCancel);
 }
@@ -98673,7 +98673,7 @@ static bool __xrtCancelWatchAdapterFinish(const void* pData, const void* pToken)
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (pOwned != NULL) {
 		xerror* pPrevious = xrtTakeError(); pPolicy->Drop(pOwned);
-		xrtClearError(); xrtSetErrorTake(pPrevious);
+		__xrtErrorRestoreOwned(pPrevious);
 	}
 	xrtCancelDestroy(pCancel); return true;
 }
@@ -99108,7 +99108,7 @@ static void __xrtFutureProducerDrop(xrtownershipref Producer, const xfutureprodu
 	if (pPolicy == NULL) abort();
 	pPrevious = xrtTakeError();
 	pPolicy->Drop(Producer.Data);
-	xrtClearError(); xrtSetErrorTake(pPrevious);
+	__xrtErrorRestoreOwned(pPrevious);
 }
 
 static bool __xrtFutureProducerBindTake(xpromise* pPromise, xrtownershipref Producer,

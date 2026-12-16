@@ -2,7 +2,7 @@
 #define XRT_IMPLEMENTATION
 #include "../../single/xrt.h"
 #endif
-#include "../test.h"
+#include "../fixtures/error_restore.h"
 #include <assert.h>
 
 typedef struct Producer {
@@ -118,15 +118,15 @@ static void terminal(unsigned mode)
     xrtownershipscope freeze={0}; assert(xrtOwnershipFreezeTryBegin(&freeze));
     assert(!xrtFutureOwnershipAdapterV2(xrtFutureOwnership(future),NULL,0,allowed,1));
     assert(!p.counts && !p.traces); assert(xrtOwnershipScopeEnd(&freeze));
-    xrtSetErrorKind(XERR_STATE); const xerror* previous=xrtGetError(); assert(previous);
+    xerror* previous=testErrorRestoreBegin();
     if(mode==0)assert(xrtPromiseResolve(promise,NULL));
     else if(mode==1)assert(xrtPromiseReject(promise,previous));
     else if(mode==2)assert(xrtPromiseCancel(promise));
     else if(mode==3)assert(xrtPromiseClose(promise));
     else {xrtPromiseDestroy(promise); promise=NULL;}
-    assert(xrtGetError()==previous && p.drops==1 && p.refs==1 && p.notifications==1 && p.releases==1);
+    testErrorRestoreEnd(previous);
+    assert(p.drops==1 && p.refs==1 && p.notifications==1 && p.releases==1);
     assert(xrtFutureState(future)==(mode==0?XFUTURE_RESOLVED:mode==1?XFUTURE_FAILED:mode==2?XFUTURE_CANCELLED:XFUTURE_CLOSED));
-    xrtClearError();
     if(promise){assert(!xrtPromiseResolve(promise,NULL) && p.drops==1);xrtClearError();}
     --p.refs; xrtPromiseDestroy(promise); xrtFutureDestroy(future); ++completions; balance(&before);
 }
