@@ -55,8 +55,8 @@ static void __xrtIntMapDropEntry(ptr pItem, ptr pUserData)
 
 
 
-/* 检查整数映射布局、回调和拥有式树状态是否一致。 */
-bool __xrtIntMapValid(const xintmap* pMap)
+/* 检查映射自身的布局与回调。树状态由读写入口分别校验。 */
+static bool __xrtIntMapLayoutValid(const xintmap* pMap)
 {
 	if ( pMap == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -74,8 +74,7 @@ bool __xrtIntMapValid(const xintmap* pMap)
 		(pMap->Tree.ItemSize != (pMap->ValueOffset + pMap->ValueSize)) ||
 		(pMap->Tree.Compare != __xrtIntMapCompare) ||
 		(pMap->Tree.Drop != __xrtIntMapDropEntry) ||
-		(pMap->Tree.UserData != pMap) ||
-		!__xrtAVLTreeValid(&pMap->Tree)
+		(pMap->Tree.UserData != pMap)
 	) {
 		__xrtErrorSetInvalidState();
 		return false;
@@ -86,13 +85,17 @@ bool __xrtIntMapValid(const xintmap* pMap)
 
 
 
-/* 检查整数映射当前是否允许修改结构和生命周期。 */
+/* 下层已经报告了树状态错误，不再重复通知。 */
+bool __xrtIntMapValid(const xintmap* pMap)
+{
+	return __xrtIntMapLayoutValid(pMap) && __xrtAVLTreeValid(&pMap->Tree);
+}
+
+
+
 bool __xrtIntMapCanMutate(const xintmap* pMap)
 {
-	if ( !__xrtIntMapValid(pMap) ) {
-		return false;
-	}
-	return __xrtAVLTreeCanMutate(&pMap->Tree);
+	return __xrtIntMapLayoutValid(pMap) && __xrtAVLTreeCanMutate(&pMap->Tree);
 }
 
 

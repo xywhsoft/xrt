@@ -75,6 +75,14 @@ static void testIntMapDrop(int64 iKey, ptr pValue, ptr pUserData)
 
 
 
+static void testIntMapNotification(const xerror* pError, ptr pUser)
+{
+	(void)pError;
+	++*(int*)pUser;
+}
+
+
+
 /* 释放指针值映射中保存的目标地址。 */
 static void testIntMapPtrDrop(int64 iKey, ptr pValue, ptr pUserData)
 {
@@ -82,9 +90,13 @@ static void testIntMapPtrDrop(int64 iKey, ptr pValue, ptr pUserData)
 	ptr pTarget = *(ptr*)pValue;
 
 	if ( pTarget != NULL ) {
+		int iNotifications = 0;
 		xrtClearError();
+		xrtSetErrorHandler(testIntMapNotification, &iNotifications);
 		testRequire(!xrtIntMapSetPtr(pState->Map, iKey, NULL) &&
 			xrtErrorKind(xrtGetError()) == XERR_STATE, "pointer drop allowed reentry");
+		xrtSetErrorHandler(NULL, NULL);
+		testRequire(iNotifications == 1, "int map reentry reported more than once");
 		xrtClearError();
 	}
 	xrtFree(pTarget);
