@@ -520,8 +520,7 @@ static xtaskpool* __xrtTaskPoolCreate(const xtaskpoolconfig* pConfig,
 				pError = xrtTakeError();
 			}
 			__xrtTaskPoolCreateCleanup(pPool);
-			xrtSetError(pError);
-			xrtErrorFree(pError);
+			__xrtErrorRestoreOwned(pError);
 			return NULL;
 		}
 	}
@@ -615,8 +614,7 @@ static xfuture* __xrtTaskPoolSubmitBody(
 			xrtCancelUnwatch(pTaskWatch);
 			__xrtTaskDestroy(pJob, false);
 			if ( pWaitError != NULL ) {
-				xrtSetError(pWaitError);
-				xrtErrorFree(pWaitError);
+				__xrtErrorRestoreOwned(pWaitError);
 			} else {
 				__xrtErrorSetInternal();
 			}
@@ -707,11 +705,10 @@ static xfuture* __xrtTaskPoolSubmitBody(
 		} else if ( Stop == XRT_TASK_SUBMIT_WORKER ) {
 			__xrtErrorSetInvalidState();
 		} else if ( pWaitError != NULL ) {
-			xrtSetError(pWaitError);
+			__xrtErrorRestoreOwned(pWaitError);
 		} else {
 			__xrtErrorSetInternal();
 		}
-		xrtErrorFree(pWaitError);
 		return NULL;
 	}
 	if ( !bCancelled ) {
@@ -1141,8 +1138,7 @@ static xwaitresult __xrtTaskPoolWaitUntilCancelBody(
 	(void)xrtMutexUnlock(&pPool->Lock);
 	xrtCancelUnwatch(pWatch);
 	if ( pWaitError != NULL ) {
-		xrtSetError(pWaitError);
-		xrtErrorFree(pWaitError);
+		__xrtErrorRestoreOwned(pWaitError);
 	} else if ( Result == XWAIT_ERROR ) {
 		__xrtErrorSetInternal();
 	}

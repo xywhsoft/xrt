@@ -273,7 +273,7 @@ static void __xrtTaskGroupCreateFailed(xtaskgroup* pGroup)
 	pGroup->Busy = 0;
 	xrtPromiseDestroy(pPromise);
 	__xrtTaskGroupRelease(pGroup);
-	xrtClearError(); xrtSetErrorTake(pError);
+	__xrtErrorRestoreOwned(pError);
 }
 
 
@@ -796,30 +796,18 @@ XRT_API xfuture* xrtTaskGroupStart(
 		return NULL;
 	}
 	pFuture = pProc(pData);
+	if ( pFuture && __xrtTaskGroupCommit(pItem, pFuture) ) return pFuture;
+
+	pError = xrtTakeError();
 	if ( pFuture == NULL ) {
-		pError = xrtTakeError();
 		__xrtTaskGroupAbort(pItem);
-		if ( pError != NULL ) {
-			xrtSetError(pError);
-			xrtErrorFree(pError);
-		} else {
-			__xrtErrorSetInternal();
-		}
-		return NULL;
-	}
-	if ( !__xrtTaskGroupCommit(pItem, pFuture) ) {
-		pError = xrtTakeError();
+	} else {
 		(void)xrtFutureCancel(pFuture);
 		xrtFutureDestroy(pFuture);
-		if ( pError != NULL ) {
-			xrtSetError(pError);
-			xrtErrorFree(pError);
-		} else {
-			__xrtErrorSetInternal();
-		}
-		return NULL;
 	}
-	return pFuture;
+	if ( pError ) __xrtErrorRestoreOwned(pError);
+	else __xrtErrorSetInternal();
+	return NULL;
 }
 
 

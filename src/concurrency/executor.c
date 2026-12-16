@@ -474,7 +474,7 @@ static xexecutor* __xrtExecutorCreate(const xexecutorconfig* pConfig,
 		if ( pWorker->Thread == NULL ) {
 			xerror* pFailure = xrtTakeError();
 			__xrtExecutorCreateCleanup(pExecutor);
-			xrtClearError(); xrtSetErrorTake(pFailure);
+			__xrtErrorRestoreOwned(pFailure);
 			return NULL;
 		}
 		pExecutor->StartedThreads++;

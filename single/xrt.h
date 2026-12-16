@@ -121262,8 +121262,7 @@ static xtaskpool* __xrtTaskPoolCreate(const xtaskpoolconfig* pConfig,
 				pError = xrtTakeError();
 			}
 			__xrtTaskPoolCreateCleanup(pPool);
-			xrtSetError(pError);
-			xrtErrorFree(pError);
+			__xrtErrorRestoreOwned(pError);
 			return NULL;
 		}
 	}
@@ -121357,8 +121356,7 @@ static xfuture* __xrtTaskPoolSubmitBody(
 			xrtCancelUnwatch(pTaskWatch);
 			__xrtTaskDestroy(pJob, false);
 			if ( pWaitError != NULL ) {
-				xrtSetError(pWaitError);
-				xrtErrorFree(pWaitError);
+				__xrtErrorRestoreOwned(pWaitError);
 			} else {
 				__xrtErrorSetInternal();
 			}
@@ -121449,11 +121447,10 @@ static xfuture* __xrtTaskPoolSubmitBody(
 		} else if ( Stop == XRT_TASK_SUBMIT_WORKER ) {
 			__xrtErrorSetInvalidState();
 		} else if ( pWaitError != NULL ) {
-			xrtSetError(pWaitError);
+			__xrtErrorRestoreOwned(pWaitError);
 		} else {
 			__xrtErrorSetInternal();
 		}
-		xrtErrorFree(pWaitError);
 		return NULL;
 	}
 	if ( !bCancelled ) {
@@ -121883,8 +121880,7 @@ static xwaitresult __xrtTaskPoolWaitUntilCancelBody(
 	(void)xrtMutexUnlock(&pPool->Lock);
 	xrtCancelUnwatch(pWatch);
 	if ( pWaitError != NULL ) {
-		xrtSetError(pWaitError);
-		xrtErrorFree(pWaitError);
+		__xrtErrorRestoreOwned(pWaitError);
 	} else if ( Result == XWAIT_ERROR ) {
 		__xrtErrorSetInternal();
 	}
@@ -124016,7 +124012,7 @@ static xexecutor* __xrtExecutorCreate(const xexecutorconfig* pConfig,
 		if ( pWorker->Thread == NULL ) {
 			xerror* pFailure = xrtTakeError();
 			__xrtExecutorCreateCleanup(pExecutor);
-			xrtClearError(); xrtSetErrorTake(pFailure);
+			__xrtErrorRestoreOwned(pFailure);
 			return NULL;
 		}
 		pExecutor->StartedThreads++;
@@ -250959,7 +250955,7 @@ static void __xrtTaskGroupCreateFailed(xtaskgroup* pGroup)
 	pGroup->Busy = 0;
 	xrtPromiseDestroy(pPromise);
 	__xrtTaskGroupRelease(pGroup);
-	xrtClearError(); xrtSetErrorTake(pError);
+	__xrtErrorRestoreOwned(pError);
 }
 
 
@@ -251482,30 +251478,18 @@ XRT_API xfuture* xrtTaskGroupStart(
 		return NULL;
 	}
 	pFuture = pProc(pData);
+	if ( pFuture && __xrtTaskGroupCommit(pItem, pFuture) ) return pFuture;
+
+	pError = xrtTakeError();
 	if ( pFuture == NULL ) {
-		pError = xrtTakeError();
 		__xrtTaskGroupAbort(pItem);
-		if ( pError != NULL ) {
-			xrtSetError(pError);
-			xrtErrorFree(pError);
-		} else {
-			__xrtErrorSetInternal();
-		}
-		return NULL;
-	}
-	if ( !__xrtTaskGroupCommit(pItem, pFuture) ) {
-		pError = xrtTakeError();
+	} else {
 		(void)xrtFutureCancel(pFuture);
 		xrtFutureDestroy(pFuture);
-		if ( pError != NULL ) {
-			xrtSetError(pError);
-			xrtErrorFree(pError);
-		} else {
-			__xrtErrorSetInternal();
-		}
-		return NULL;
 	}
-	return pFuture;
+	if ( pError ) __xrtErrorRestoreOwned(pError);
+	else __xrtErrorSetInternal();
+	return NULL;
 }
 
 
@@ -252050,8 +252034,7 @@ static xfuture* __xrtTaskGroupPoolFinish(
 	xrtCancelDestroy(pGroupCancel);
 	if ( pFuture == NULL ) {
 		if ( pError != NULL ) {
-			xrtSetError(pError);
-			xrtErrorFree(pError);
+			__xrtErrorRestoreOwned(pError);
 		} else {
 			__xrtErrorSetInternal();
 		}
@@ -252078,7 +252061,6 @@ static xfuture* __xrtTaskGroupPoolSubmit(
 	xcancel* pCombined = NULL;
 	xcancelwatch* pWatch = NULL;
 	xfuture* pFuture;
-	xerror* pError;
 
 	if ( (pGroup == NULL) || (pPool == NULL) || (pProc == NULL) ) {
 		__xrtErrorSetInvalidArgument();
@@ -252115,16 +252097,7 @@ static xfuture* __xrtTaskGroupPoolSubmit(
 		pCombined
 	);
 	if ( pWatch == NULL ) {
-		pError = xrtTakeError();
-		xrtCancelDestroy(pCombined);
-		xrtCancelDestroy(pGroupCancel);
-		if ( pError != NULL ) {
-			xrtSetError(pError);
-			xrtErrorFree(pError);
-		} else {
-			__xrtErrorSetInternal();
-		}
-		return NULL;
+		return __xrtTaskGroupPoolFinish(NULL, NULL, pCombined, pGroupCancel);
 	}
 	tStart.Cancel = pCombined;
 	pFuture = xrtTaskGroupStart(

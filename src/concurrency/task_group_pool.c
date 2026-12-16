@@ -67,8 +67,7 @@ static xfuture* __xrtTaskGroupPoolFinish(
 	xrtCancelDestroy(pGroupCancel);
 	if ( pFuture == NULL ) {
 		if ( pError != NULL ) {
-			xrtSetError(pError);
-			xrtErrorFree(pError);
+			__xrtErrorRestoreOwned(pError);
 		} else {
 			__xrtErrorSetInternal();
 		}
@@ -95,7 +94,6 @@ static xfuture* __xrtTaskGroupPoolSubmit(
 	xcancel* pCombined = NULL;
 	xcancelwatch* pWatch = NULL;
 	xfuture* pFuture;
-	xerror* pError;
 
 	if ( (pGroup == NULL) || (pPool == NULL) || (pProc == NULL) ) {
 		__xrtErrorSetInvalidArgument();
@@ -132,16 +130,7 @@ static xfuture* __xrtTaskGroupPoolSubmit(
 		pCombined
 	);
 	if ( pWatch == NULL ) {
-		pError = xrtTakeError();
-		xrtCancelDestroy(pCombined);
-		xrtCancelDestroy(pGroupCancel);
-		if ( pError != NULL ) {
-			xrtSetError(pError);
-			xrtErrorFree(pError);
-		} else {
-			__xrtErrorSetInternal();
-		}
-		return NULL;
+		return __xrtTaskGroupPoolFinish(NULL, NULL, pCombined, pGroupCancel);
 	}
 	tStart.Cancel = pCombined;
 	pFuture = xrtTaskGroupStart(

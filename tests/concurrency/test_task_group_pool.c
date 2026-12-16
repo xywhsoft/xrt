@@ -9,6 +9,14 @@
 
 
 
+static void testGroupPoolNotice(const xerror* pError, ptr pData)
+{
+	(void)pError;
+	++*(unsigned*)pData;
+}
+
+
+
 /* 满队列场景协调运行任务、提交线程和任务数据所有权。 */
 typedef struct testtaskgrouppool {
 	xtaskpool* Pool;
@@ -309,6 +317,9 @@ static void testTaskGroupPoolBackpressure(void)
 	);
 	testRequire(pQueued != NULL, "task group pool queue fill failed");
 
+	unsigned iNotices = 0;
+	xrtClearError();
+	xrtSetErrorHandler(testGroupPoolNotice, &iNotices);
 	testRequire(xrtTaskGroupSubmit(
 		tContext.Group,
 		tContext.Pool,
@@ -318,6 +329,9 @@ static void testTaskGroupPoolBackpressure(void)
 	) == NULL, "group immediate submit exceeded pool limit");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_AGAIN,
 		"group immediate submit error mismatch");
+	testRequire(iNotices == 1, "queue-full rollback notified more than once");
+	iNotices = 0;
+	xrtClearError();
 	testRequire(xrtTaskGroupSubmitFor(
 		tContext.Group,
 		tContext.Pool,
@@ -328,6 +342,8 @@ static void testTaskGroupPoolBackpressure(void)
 	) == NULL, "group capacity timeout accepted task");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_TIMEOUT,
 		"group capacity timeout error mismatch");
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(iNotices == 1, "timeout rollback notified more than once");
 
 	tContext.CallerCancel = xrtCancelCreate();
 	tContext.UseCallerCancel = true;
