@@ -338505,10 +338505,11 @@ XRT_API const void* xrtBlockStackConstTop(const xblockstack* pStack)
 
 #if defined(XRT_FEATURE_PTR_STACK)
 
-/* 检查指针栈完整状态和固定指针元素宽度。 */
-static bool __xrtPtrStackValid(const xptrstack* pStack)
+/* 通用栈入口负责完整布局校验。 */
+static bool __xrtPtrStackTypeValid(const xptrstack* pStack)
 {
-	if ( !__xrtArrayValid(pStack) ) {
+	if ( !pStack ) {
+		__xrtErrorSetInvalidArgument();
 		return false;
 	}
 	if ( pStack->ItemSize != sizeof(ptr) ) {
@@ -338517,6 +338518,13 @@ static bool __xrtPtrStackValid(const xptrstack* pStack)
 	}
 
 	return true;
+}
+
+
+
+static bool __xrtPtrStackValid(const xptrstack* pStack)
+{
+	return __xrtPtrStackTypeValid(pStack) && __xrtArrayValid(pStack);
 }
 
 
@@ -338580,11 +338588,7 @@ XRT_API bool xrtPtrStackReserve(xptrstack* pStack, size_t iCapacity)
 /* 将指针栈容量裁剪到当前深度。 */
 XRT_API bool xrtPtrStackTrim(xptrstack* pStack)
 {
-	if ( !__xrtPtrStackValid(pStack) ) {
-		return false;
-	}
-
-	return xrtStackTrim(pStack);
+	return __xrtPtrStackTypeValid(pStack) && xrtStackTrim(pStack);
 }
 
 
@@ -338627,11 +338631,7 @@ XRT_API bool xrtPtrStackPush(xptrstack* pStack, ptr pValue)
 /* 弹出指针值；输出为空表示只删除栈顶。 */
 XRT_API bool xrtPtrStackPop(xptrstack* pStack, ptr* pValue)
 {
-	if ( !__xrtPtrStackValid(pStack) ) {
-		return false;
-	}
-
-	return xrtStackPop(pStack, pValue);
+	return __xrtPtrStackTypeValid(pStack) && xrtStackPop(pStack, pValue);
 }
 
 
