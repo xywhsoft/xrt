@@ -50,6 +50,15 @@ static void testBlockStackBasic(void)
 	testRequire(xrtBlockStackPush(&tStack, pFirst), "block stack self push failed");
 	testRequire(*(int*)xrtBlockStackTop(&tStack) == 0, "block stack self push mismatch");
 
+	xrtClearError();
+	testRequire(!xrtBlockStackPop(&tStack, &tStack.Count) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && tStack.Count == 41,
+		"block stack pop accepted header output");
+	xrtClearError();
+	testRequire(!xrtBlockStackPop(&tStack, tStack.Blocks.Data) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && tStack.Count == 41,
+		"block stack pop accepted index output");
+	xrtClearError();
 	testRequire(xrtBlockStackPop(&tStack, &iPopped), "block stack pop failed");
 	testRequire((iPopped == 0) && (tStack.Count == 40), "block stack pop result mismatch");
 

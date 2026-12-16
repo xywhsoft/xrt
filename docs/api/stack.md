@@ -115,7 +115,7 @@ BlockStack 与连续 Stack 可分别裁剪；两者都只复用 Array 的块索�
 - `Push` 浅复制一个完整元素；`Add` 返回未初始化新槽，调用方必须立即写满。
 - `Get(index)` 使用统一的 0 基栈底索引；`Peek(depth)` 从栈顶计数，`depth == 0` 等价于 `Top`。
 - `Top`、`Get` 和 `Peek` 返回栈内借用地址。FixedStack 地址在生命周期内稳定；连续 Stack 扩容可能移动全部元素；BlockStack 的活动元素在 Push、Pop 和 Reserve 后仍保持地址稳定。
-- `Pop` 把值复制到外部缓冲后再删除，不返回失活槽地址。输出可以为 `NULL`，表示只删除栈顶；输出不得与同一栈的存储区重叠。FixedStack 和连续 Stack 会主动检查这一条件；BlockStack 的低成本前置条件见其专节。
+- `Pop` 把值复制到外部缓冲后再删除，不返回失活槽地址。输出可以为 `NULL`，表示只删除栈顶；输出不得与栈结构或存储区重叠。FixedStack 和连续 Stack 会主动检查这一条件。BlockStack 的检查范围见其专节。
 - 容器只管理元素字节。结构体中的指针、句柄和其他资源仍由调用方管理。
 - 空栈 `Top` 或 `Pop` 返回失败并设置 `XERR_RANGE`。固定栈已满时 `Add` 或 `Push` 设置 `XERR_AGAIN`，且原栈不变。
 - 容器不隐式加锁。一个栈同时只能由一个执行流修改；跨线程共享时使用外部同步。
@@ -1898,7 +1898,7 @@ const void* xrtBlockStackConstTop(const xblockstack* pStack);
 
 BlockStack 的常用 LIFO 和随机检查路径均为 O(1)；新块分配是摊销成本。`Push` 可以直接复制任一仍活动的 BlockStack 元素，因为既有块不会移动。
 
-为保持 O(1) 热路径，BlockStack 不线性扫描全部块来判断任意输入或输出指针是否属于自身。调用方必须保证 `Push` 来源可读完整 `ItemSize` 字节，并保证 `Pop` 输出不与该栈任何块重叠。
+BlockStack 的 `Pop` 会在 O(1) 时间内拒绝与栈结构或块索引重叠的输出，并报告 `XERR_ARGUMENT`。它不扫描各个数据块。调用方必须保证 `Push` 来源可读完整 `ItemSize` 字节，并保证 `Pop` 输出不与该栈任何块重叠。
 
 这是 C 指针前置条件；违反时行为未定义。连续 Stack 和 FixedStack 可以常数时间判断完整存储区，因此会主动拒绝内部输出别名。
 

@@ -87,7 +87,7 @@ static bool __xrtBlockStackLayoutValid(
 		(iItemSize == 0) ||
 		(iAlignment == 0) ||
 		((iAlignment & (iAlignment - 1u)) != 0) ||
-		((iItemSize % iAlignment) != 0) ||
+		((iItemSize & (iAlignment - 1u)) != 0) ||
 		(iBlockItems == 0)
 	) {
 		__xrtErrorSetInvalidArgument();
@@ -123,7 +123,7 @@ static bool __xrtBlockStackValid(const xblockstack* pStack)
 		(pStack->ItemSize == 0) ||
 		(pStack->Alignment == 0) ||
 		((pStack->Alignment & (pStack->Alignment - 1u)) != 0) ||
-		((pStack->ItemSize % pStack->Alignment) != 0) ||
+		((pStack->ItemSize & (pStack->Alignment - 1u)) != 0) ||
 		(pStack->BlockItems == 0) ||
 		(pStack->Blocks.ItemSize != sizeof(xblockstackblock*))
 	) {
@@ -668,6 +668,17 @@ XRT_API bool xrtBlockStackPop(xblockstack* pStack, ptr pItem)
 		return false;
 	}
 	if ( pItem != NULL ) {
+		/* 常数时间排除栈结构和块索引，数据块仍由调用方保证不重叠。 */
+		uintptr_t iStart = (uintptr_t)pItem;
+		uintptr_t iEnd = iStart + pStack->ItemSize;
+		uintptr_t iIndex = (uintptr_t)pStack->Blocks.Data;
+
+		if ( !__xrtRangeValid(pItem, pStack->ItemSize) ||
+			 (iStart < (uintptr_t)(pStack + 1) && iEnd > (uintptr_t)pStack) ||
+			 (iStart < iIndex + pStack->Blocks.Capacity * sizeof(xblockstackblock*) && iEnd > iIndex) ) {
+			__xrtErrorSetInvalidArgument();
+			return false;
+		}
 		memmove(pItem, pTop, pStack->ItemSize);
 	}
 	pStack->Count--;

@@ -337129,58 +337129,21 @@ static bool __xrtFixedStackValid(const xfixedstack* pStack)
 
 
 
-/* 判断一个元素范围是否触及固定栈缓冲。 */
-static bool __xrtFixedStackRange(
-	const xfixedstack* pStack,
-	const void* pMemory,
-	bool* pOverlaps
-)
+/* 外部来源和完整活动元素都可压栈，输出还必须避开栈结构。 */
+static inline bool __xrtFixedStackItemValid(const xfixedstack* pStack, const void* pItem, bool bOutput)
 {
 	uintptr_t iData = (uintptr_t)pStack->Data;
-	uintptr_t iMemory = (uintptr_t)pMemory;
-	size_t iBytes;
+	uintptr_t iItem = (uintptr_t)pItem;
+	size_t iSize = pStack->ItemSize;
 
-	*pOverlaps = false;
-	if ( pMemory == NULL ) {
+	if ( !__xrtRangeValid(pItem, iSize) ||
+		 (bOutput && iItem < (uintptr_t)(pStack + 1) && iItem + iSize > (uintptr_t)pStack) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	iBytes = pStack->Capacity * pStack->ItemSize;
-	if ( iMemory > (UINTPTR_MAX - pStack->ItemSize) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	*pOverlaps =
-		(iMemory < (iData + iBytes)) &&
-		((iMemory + pStack->ItemSize) > iData);
-	return true;
-}
-
-
-
-/* 验证压栈来源位于外部或当前完整活动元素内。 */
-static bool __xrtFixedStackSource(const xfixedstack* pStack, const void* pItem)
-{
-	bool bOverlaps;
-	uintptr_t iData;
-	uintptr_t iItem;
-	size_t iLiveBytes;
-
-	if ( !__xrtFixedStackRange(pStack, pItem, &bOverlaps) ) {
-		return false;
-	}
-	if ( !bOverlaps ) {
-		return true;
-	}
-
-	iData = (uintptr_t)pStack->Data;
-	iItem = (uintptr_t)pItem;
-	iLiveBytes = pStack->Count * pStack->ItemSize;
-	if (
-		(iItem < iData) ||
-		((iItem + pStack->ItemSize) > (iData + iLiveBytes)) ||
-		(((size_t)(iItem - iData) % pStack->ItemSize) != 0)
-	) {
+	if ( iItem >= iData + pStack->Capacity * iSize || iItem + iSize <= iData ) return true;
+	if ( bOutput || iItem < iData || iItem + iSize > iData + pStack->Count * iSize ||
+		 (iItem - iData) % iSize != 0 ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -337379,7 +337342,7 @@ XRT_API bool xrtFixedStackPush(xfixedstack* pStack, const void* pItem)
 {
 	ptr pTarget;
 
-	if ( !__xrtFixedStackValid(pStack) || !__xrtFixedStackSource(pStack, pItem) ) {
+	if ( !__xrtFixedStackValid(pStack) || !__xrtFixedStackItemValid(pStack, pItem, false) ) {
 		return false;
 	}
 	if ( pStack->Count == pStack->Capacity ) {
@@ -337397,8 +337360,6 @@ XRT_API bool xrtFixedStackPush(xfixedstack* pStack, const void* pItem)
 /* 弹出栈顶元素，并可把内容复制到外部输出缓冲。 */
 XRT_API bool xrtFixedStackPop(xfixedstack* pStack, ptr pItem)
 {
-	bool bOverlaps;
-
 	if ( !__xrtFixedStackValid(pStack) ) {
 		return false;
 	}
@@ -337407,13 +337368,7 @@ XRT_API bool xrtFixedStackPop(xfixedstack* pStack, ptr pItem)
 		return false;
 	}
 	if ( pItem != NULL ) {
-		if ( !__xrtFixedStackRange(pStack, pItem, &bOverlaps) ) {
-			return false;
-		}
-		if ( bOverlaps ) {
-			__xrtErrorSetInvalidArgument();
-			return false;
-		}
+		if ( !__xrtFixedStackItemValid(pStack, pItem, true) ) return false;
 		memmove(
 			pItem,
 			pStack->Data + ((pStack->Count - 1u) * pStack->ItemSize),
@@ -337906,7 +337861,7 @@ static bool __xrtBlockStackLayoutValid(
 		(iItemSize == 0) ||
 		(iAlignment == 0) ||
 		((iAlignment & (iAlignment - 1u)) != 0) ||
-		((iItemSize % iAlignment) != 0) ||
+		((iItemSize & (iAlignment - 1u)) != 0) ||
 		(iBlockItems == 0)
 	) {
 		__xrtErrorSetInvalidArgument();
@@ -337942,7 +337897,7 @@ static bool __xrtBlockStackValid(const xblockstack* pStack)
 		(pStack->ItemSize == 0) ||
 		(pStack->Alignment == 0) ||
 		((pStack->Alignment & (pStack->Alignment - 1u)) != 0) ||
-		((pStack->ItemSize % pStack->Alignment) != 0) ||
+		((pStack->ItemSize & (pStack->Alignment - 1u)) != 0) ||
 		(pStack->BlockItems == 0) ||
 		(pStack->Blocks.ItemSize != sizeof(xblockstackblock*))
 	) {
@@ -338487,6 +338442,17 @@ XRT_API bool xrtBlockStackPop(xblockstack* pStack, ptr pItem)
 		return false;
 	}
 	if ( pItem != NULL ) {
+		/* 常数时间排除栈结构和块索引，数据块仍由调用方保证不重叠。 */
+		uintptr_t iStart = (uintptr_t)pItem;
+		uintptr_t iEnd = iStart + pStack->ItemSize;
+		uintptr_t iIndex = (uintptr_t)pStack->Blocks.Data;
+
+		if ( !__xrtRangeValid(pItem, pStack->ItemSize) ||
+			 (iStart < (uintptr_t)(pStack + 1) && iEnd > (uintptr_t)pStack) ||
+			 (iStart < iIndex + pStack->Blocks.Capacity * sizeof(xblockstackblock*) && iEnd > iIndex) ) {
+			__xrtErrorSetInvalidArgument();
+			return false;
+		}
 		memmove(pItem, pTop, pStack->ItemSize);
 	}
 	pStack->Count--;

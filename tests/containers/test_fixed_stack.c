@@ -41,6 +41,10 @@ static void testFixedStackExternal(void)
 	testRequire(!xrtFixedStackPop(&tStack, &pStorage[0]), "fixed stack alias pop should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "fixed stack alias pop error mismatch");
 	testRequire(tStack.Count == 4, "fixed stack alias pop changed count");
+	xrtClearError();
+	testRequire(!xrtFixedStackPop(&tStack, &tStack.Count) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && tStack.Count == 4,
+		"fixed stack pop accepted header output");
 	testRequire(xrtFixedStackPop(&tStack, &iPopped), "fixed stack pop failed");
 	testRequire((iPopped == 40) && (tStack.Count == 3), "fixed stack pop result mismatch");
 	testRequire(xrtFixedStackPop(&tStack, NULL), "fixed stack discard pop failed");
