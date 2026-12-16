@@ -52,6 +52,15 @@ static size_t __xrtMapThreshold(size_t iBucketCount)
 
 
 
+/* 指针宽度的值即使缺键也可能写出，首组桶就维护条目范围。 */
+static bool __xrtMapTrackBounds(const xmap* pMap, size_t iBucketCount)
+{
+	return iBucketCount >= XRT_BUCKET_BOUNDS_MIN ||
+		(iBucketCount != 0 && pMap->ValueSize == sizeof(ptr));
+}
+
+
+
 /* 检查映射布局、桶数组和回调合同是否一致。 */
 bool __xrtMapValid(const xmap* pMap)
 {
@@ -62,7 +71,7 @@ bool __xrtMapValid(const xmap* pMap)
 	if (
 		((pMap->Flags & XRT_MAP_FLAG_READY) == 0) ||
 		((pMap->Flags & ~XRT_MAP_FLAGS) != 0) ||
-		((pMap->Flags & XRT_BUCKET_BOUNDS_FLAG) && pMap->BucketCount < XRT_BUCKET_BOUNDS_MIN) ||
+		((pMap->Flags & XRT_BUCKET_BOUNDS_FLAG) && !__xrtMapTrackBounds(pMap, pMap->BucketCount)) ||
 		(pMap->ValueSize == 0) ||
 		(pMap->ValueOffset < sizeof(xmapentry)) ||
 		(pMap->Alignment == 0) ||
@@ -409,7 +418,7 @@ static void __xrtMapRehash(
 	size_t iMask = iBucketCount - 1u;
 
 	xrtallocationbounds Bounds = { UINTPTR_MAX, 0 };
-	bool bTrack = iBucketCount >= XRT_BUCKET_BOUNDS_MIN;
+	bool bTrack = __xrtMapTrackBounds(pMap, iBucketCount);
 
 	while ( pEntry != NULL ) {
 		size_t iBucket = (size_t)pEntry->Hash & iMask;
@@ -452,9 +461,9 @@ static bool __xrtMapBucketCount(size_t iCapacity, size_t* pBucketCount)
 
 
 /* 分配并清零一个桶数组。 */
-static xmapentry** __xrtMapAllocBuckets(size_t iBucketCount)
+static xmapentry** __xrtMapAllocBuckets(const xmap* pMap, size_t iBucketCount)
 {
-	size_t iExtra = iBucketCount >= XRT_BUCKET_BOUNDS_MIN ? XRT_BUCKET_TAIL_SIZE : 0;
+	size_t iExtra = __xrtMapTrackBounds(pMap, iBucketCount) ? XRT_BUCKET_TAIL_SIZE : 0;
 
 	if ( iBucketCount == 0 ) return NULL;
 	if ( iBucketCount > (SIZE_MAX - iExtra) / sizeof(xmapentry*) ) {
@@ -489,7 +498,7 @@ static bool __xrtMapPrepareInsert(
 	if ( !__xrtMapBucketCount(iNeeded, &iBuckets) ) {
 		return false;
 	}
-	*ppBuckets = __xrtMapAllocBuckets(iBuckets);
+	*ppBuckets = __xrtMapAllocBuckets(pMap, iBuckets);
 	if ( *ppBuckets == NULL ) {
 		return false;
 	}
@@ -1219,7 +1228,7 @@ XRT_API bool xrtMapReserve(xmap* pMap, size_t iCapacity)
 	if ( !__xrtMapBucketCount(iCapacity, &iBucketCount) ) {
 		return false;
 	}
-	pBuckets = __xrtMapAllocBuckets(iBucketCount);
+	pBuckets = __xrtMapAllocBuckets(pMap, iBucketCount);
 	if ( pBuckets == NULL ) {
 		return false;
 	}
@@ -1256,7 +1265,7 @@ XRT_API bool xrtMapTrim(xmap* pMap)
 		pMap->Threshold = 0;
 		return true;
 	}
-	pBuckets = __xrtMapAllocBuckets(iBucketCount);
+	pBuckets = __xrtMapAllocBuckets(pMap, iBucketCount);
 	if ( pBuckets == NULL ) {
 		return false;
 	}

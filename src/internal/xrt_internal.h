@@ -359,7 +359,7 @@ static inline bool __xrtBoundsOutside(const void* pTail, const void* pData, size
 #endif
 
 #if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET)
-/* 小桶组不增加内存，也不改变原有的堆尺寸类。 */
+/* 一般桶组从此规模开始记录范围，指针宽度的 Map 提前记录。 */
 #define XRT_BUCKET_BOUNDS_MIN 512u
 /* 两种布局使用不同的内部标志，禁止把短记录当成长记录读取。 */
 #ifndef XRT_BUCKET_TAKE_CACHE

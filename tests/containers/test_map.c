@@ -918,6 +918,21 @@ static void testMapAliases(void)
 	}
 	iCapacity = xrtMapCapacity(&tMap);
 	testRequire(iCapacity == 12, "map bucket alias threshold mismatch");
+	for ( unsigned pass = 0; pass < 2; ++pass ) {
+		ptr* pTail = (ptr*)(tMap.Buckets + tMap.BucketCount);
+		ptr* pSlot = xrtMapGet(&tMap, XRT_BYTES_LITERAL("key-0"));
+
+		xrtClearError();
+		testRequire(!xrtMapTakePtr(&tMap, XRT_BYTES_LITERAL("missing"), pTail) &&
+			xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "small map bounds output");
+		xrtClearError();
+		testRequire(pSlot && !xrtMapTakePtr(&tMap, XRT_BYTES_LITERAL("missing"), pSlot) &&
+			xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && *pSlot == (ptr)(uintptr_t)1,
+			"small map entry output");
+		xrtClearError();
+		if ( pass == 0 ) testRequire(xrtMapReserve(&tMap, 512) && xrtMapTrim(&tMap) &&
+			xrtMapCapacity(&tMap) == iCapacity, "restore small map bounds");
+	}
 	xrtClearError();
 	testRequire(
 		!xrtMapSet(
