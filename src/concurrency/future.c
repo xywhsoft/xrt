@@ -132,7 +132,7 @@ XRT_API bool xrtFutureDebugSnapshot(xfuture* pFuture, xfuturedebugsnapshot* pOut
 
 XRT_API bool xrtFutureDebugNameCopy(xfuture* pFuture, xstrview* pOutput)
 {
-	xrtownershipscope Mutation = {0}; char* Name; size_t Size; bool Success;
+	xrtownershipscope Mutation = {0}; char* Name; size_t Size = 0; bool Success;
 	if (pFuture == NULL || pOutput == NULL) { __xrtErrorSetInvalidArgument(); return false; }
 	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
 	Success = __xrtFutureDebugLock(pFuture, &Name);
