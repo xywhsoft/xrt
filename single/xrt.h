@@ -50103,7 +50103,6 @@ bool __xrtValueTruncateFloatMagnitude(double Value, xuint128* pMagnitude,
  * replacement for the caller's normal same-container synchronization. */
 #define XRT_VALUE_MUTATION_RETURN(Type, Call) \
 	XRT_OWNERSHIP_MUTATION_RETURN(Type, (Type)0, Call)
-#define XRT_VALUE_MUTATION_RETURN_VOID(Call) XRT_OWNERSHIP_MUTATION_RETURN_VOID(Call)
 
 #define XRT_VALUE_FLAG_STATIC		0x0001u
 #define XRT_VALUE_FLAG_OWNED_DATA	0x0002u
@@ -54073,12 +54072,6 @@ static inline bool __xrtCryptoRangesOverlap(
 #define XRT_INTERNAL_AES_BACKEND_PCLMUL UINT32_C(0x00000002)
 #define XRT_INTERNAL_AES_BACKEND_ARM_AES UINT32_C(0x00000004)
 #define XRT_INTERNAL_AES_BACKEND_ARM_PMULL UINT32_C(0x00000008)
-#define XRT_INTERNAL_AES_BACKEND_MASK ( \
-	XRT_INTERNAL_AES_BACKEND_AESNI | \
-	XRT_INTERNAL_AES_BACKEND_PCLMUL | \
-	XRT_INTERNAL_AES_BACKEND_ARM_AES | \
-	XRT_INTERNAL_AES_BACKEND_ARM_PMULL \
-)
 
 /* 验证 AES 状态，并把标准轮密钥转换为四路 64 位位切片轮密钥。 */
 bool __xrtAesExpand(
@@ -67043,8 +67036,6 @@ struct xpatternedit {
 
 #define __xrtPatternSetInvalidArgument() \
 	xrtSetErrorInfo(XERR_ARGUMENT, "xrt.pattern", 0, "invalid argument")
-#define __xrtPatternSetOutOfMemory() \
-	xrtSetErrorInfo(XERR_MEMORY, "xrt.pattern", 0, "out of memory")
 #define __xrtPatternSetSizeOverflow() \
 	xrtSetErrorInfo(XERR_RANGE, "xrt.pattern", 0, "size overflow")
 #define __xrtPatternSetRange() \
@@ -78558,11 +78549,6 @@ XRT_API void xrtAtomicPause(void)
 
 
 #if defined(XRT_FEATURE_TIME)
-
-/* Unix Epoch 与 Windows FILETIME Epoch 之间相差的 100 纳秒计数。 */
-#define XRT_FILETIME_EPOCH_TICKS UINT64_C(116444736000000000)
-
-
 
 /* 设置带操作名和系统代码的时间模块错误。 */
 void __xrtTimeSetError(xerrkind Kind, xtimeerror Code,
@@ -93771,7 +93757,6 @@ XRT_API bool xrtThreadKeysClear(void)
 /* 边界值混入地址和大小，降低固定字节被误判为有效的概率。 */
 #define XRT_MEMDEBUG_FRONT_CANARY	0xC35A91E7u
 #define XRT_MEMDEBUG_TAIL_CANARY		0x7E19A53Cu
-#define XRT_MEMDEBUG_ALLOC_FILL		0xCD
 #define XRT_MEMDEBUG_FREE_FILL		0xDD
 
 

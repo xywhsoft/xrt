@@ -27,7 +27,6 @@
 /* 边界值混入地址和大小，降低固定字节被误判为有效的概率。 */
 #define XRT_MEMDEBUG_FRONT_CANARY	0xC35A91E7u
 #define XRT_MEMDEBUG_TAIL_CANARY		0x7E19A53Cu
-#define XRT_MEMDEBUG_ALLOC_FILL		0xCD
 #define XRT_MEMDEBUG_FREE_FILL		0xDD
 
 

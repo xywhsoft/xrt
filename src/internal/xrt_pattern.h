@@ -247,8 +247,6 @@ struct xpatternedit {
 
 #define __xrtPatternSetInvalidArgument() \
 	xrtSetErrorInfo(XERR_ARGUMENT, "xrt.pattern", 0, "invalid argument")
-#define __xrtPatternSetOutOfMemory() \
-	xrtSetErrorInfo(XERR_MEMORY, "xrt.pattern", 0, "out of memory")
 #define __xrtPatternSetSizeOverflow() \
 	xrtSetErrorInfo(XERR_RANGE, "xrt.pattern", 0, "size overflow")
 #define __xrtPatternSetRange() \

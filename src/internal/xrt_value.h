@@ -18,7 +18,6 @@ bool __xrtValueTruncateFloatMagnitude(double Value, xuint128* pMagnitude,
  * replacement for the caller's normal same-container synchronization. */
 #define XRT_VALUE_MUTATION_RETURN(Type, Call) \
 	XRT_OWNERSHIP_MUTATION_RETURN(Type, (Type)0, Call)
-#define XRT_VALUE_MUTATION_RETURN_VOID(Call) XRT_OWNERSHIP_MUTATION_RETURN_VOID(Call)
 
 #define XRT_VALUE_FLAG_STATIC		0x0001u
 #define XRT_VALUE_FLAG_OWNED_DATA	0x0002u

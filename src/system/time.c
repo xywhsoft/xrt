@@ -9,11 +9,6 @@
 
 #if defined(XRT_FEATURE_TIME)
 
-/* Unix Epoch 与 Windows FILETIME Epoch 之间相差的 100 纳秒计数。 */
-#define XRT_FILETIME_EPOCH_TICKS UINT64_C(116444736000000000)
-
-
-
 /* 设置带操作名和系统代码的时间模块错误。 */
 void __xrtTimeSetError(xerrkind Kind, xtimeerror Code,
 	cstr sOperation, cstr sMessage, int iSystemCode)
