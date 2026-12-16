@@ -541,6 +541,23 @@ static void testIntMapPointers(void)
 		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
 		xrtIntMapGetPtr(&tMap, 1) == pSecond, "map take accepted an internal destination");
 	xrtClearError();
+	ptr* pSlot = xrtIntMapGet(&tMap, 1);
+	testRequire(pSlot != NULL, "pointer slot");
+	xrtClearError();
+	testRequire(!xrtIntMapTakePtr(&tMap, 0, pSlot) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && *pSlot == pSecond &&
+		xrtIntMapHas(&tMap, 0), "cross-entry pointer output");
+	xrtClearError();
+	testRequire(!xrtIntMapTakePtr(&tMap, 1, pSlot) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && *pSlot == pSecond, "same slot output");
+	xrtClearError();
+	testRequire(!xrtIntMapTakePtr(&tMap, 99, pSlot) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && *pSlot == pSecond, "missing key alias");
+	xrtClearError();
+	testRequire(!xrtIntMapTakePtr(&tMap, 1, &tMap.UserData) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && tMap.UserData == &tState,
+		"pointer output inside map header");
+	xrtClearError();
 	testRequire(xrtIntMapTakePtr(&tMap, 1, &pTaken), "pointer int map take failed");
 	testRequire((pTaken == pSecond) && (tState.DropCount == 1), "pointer int map take mismatch");
 	xrtFree(pTaken);

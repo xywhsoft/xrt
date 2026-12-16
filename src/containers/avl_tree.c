@@ -314,14 +314,13 @@ ptr __xrtAVLTreeAddMissing(
 
 
 
-/* 删除对象并移交指定字节区间，不触发对象释放器。 */
-static bool __xrtAVLTreeTakePartImpl(
+/* 调用方已排除输出与容器重叠。删除对象并移交指定区间，不触发释放器。 */
+bool __xrtAVLTreeTakePart(
 	xavltree* pTree,
 	const void* pKey,
 	size_t iOffset,
 	size_t iSize,
-	ptr pOutput,
-	bool bExternal
+	ptr pOutput
 )
 {
 	xavlnode* pNode;
@@ -339,10 +338,6 @@ static bool __xrtAVLTreeTakePartImpl(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( bExternal && __xrtAVLTreeOwnsRange(pTree, pOutput, iSize) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
 
 	pNode = xrtAVLRemove(&pTree->Base, pKey, __xrtAVLTreeCompare, pTree);
 	if ( pNode == NULL ) {
@@ -351,19 +346,6 @@ static bool __xrtAVLTreeTakePartImpl(
 	pItem = __xrtAVLTreeItem(pTree, pNode);
 	memcpy(pOutput, (bytes)pItem + iOffset, iSize);
 	return xrtPoolFree(&pTree->Pool, pNode);
-}
-
-
-
-bool __xrtAVLTreeTakePart(
-	xavltree* pTree,
-	const void* pKey,
-	size_t iOffset,
-	size_t iSize,
-	ptr pOutput
-)
-{
-	return __xrtAVLTreeTakePartImpl(pTree, pKey, iOffset, iSize, pOutput, true);
 }
 
 
@@ -415,7 +397,7 @@ bool __xrtAVLTreeCopyShape(xavltree* pTarget, const xavltree* pSource,
 ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset)
 {
 	ptr pValue;
-	if ( !__xrtAVLTreeTakePartImpl(pTree, pKey, iOffset, sizeof(ptr), &pValue, false) ) {
+	if ( !__xrtAVLTreeTakePart(pTree, pKey, iOffset, sizeof(ptr), &pValue) ) {
 		return NULL;
 	}
 	return pValue;
@@ -707,6 +689,10 @@ XRT_API bool xrtAVLTreeRemove(xavltree* pTree, const void* pKey)
 XRT_API bool xrtAVLTreeTake(xavltree* pTree, const void* pKey, ptr pItem)
 {
 	if ( !__xrtAVLTreeCanMutate(pTree) ) {
+		return false;
+	}
+	if ( __xrtAVLTreeOwnsRange(pTree, pItem, pTree->ItemSize) ) {
+		__xrtErrorSetInvalidArgument();
 		return false;
 	}
 	return __xrtAVLTreeTakePart(pTree, pKey, 0, pTree->ItemSize, pItem);

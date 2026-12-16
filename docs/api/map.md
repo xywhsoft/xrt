@@ -204,6 +204,7 @@ bool xrtMapTakePtr(xmap* map, xbytesview key, ptr* value);
 ```
 
 同一指针替换为无操作，不调用释放器。空指针值与缺失键使用 `xrtMapHas` 区分。值大小不匹配时报告 `XERR_STATE`。
+`TakePtr` 的输出必须独立于映射。即使键不存在也会检查输出区间，重叠时报告 `XERR_ARGUMENT` 并保持映射不变。缺键时独立输出被清空。
 
 ### 遍历
 
@@ -521,7 +522,7 @@ typedef bool (*xmapvisitor)(xbytesview Key, ptr pValue, ptr pUserData);
 | `xrtIntMapTake` | 否 | 是 |
 | `xrtIntMapTakePtr` | 否 | 是 |
 
-`Take` 的输出缓冲必须至少有初始化时指定的值大小。键不存在时返回 `false`，不修改通用值输出。`TakePtr` 在失败时会将指针输出清空。
+`Take` 的输出缓冲必须至少有初始化时指定的值大小。键不存在时返回 `false`，不修改通用值输出。`TakePtr` 在缺键时清空独立的指针输出。输出触及映射结构或节点池时报告 `XERR_ARGUMENT`，映射保持不变。
 
 ## 指针值便利接口
 
@@ -1544,11 +1545,12 @@ bool xrtMapTakePtr(xmap* pMap, xbytesview Key, ptr* pValue);
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `true` | 指针已移交且条目已删除 | — |
-| `false` | 未找到 | 不设错 |
+| `false` | 未找到 | 独立输出清空，不设错 |
 
 #### 错误
 
-- `XERR_ARGUMENT` — 指针为空或大小/对齐非法
+- `XERR_ARGUMENT` — 输出为空或与映射存储重叠，映射不变
+- `XERR_STATE` — 值大小不是 `sizeof(ptr)`
 - 未找到不是错误
 
 #### 范例
@@ -2510,11 +2512,12 @@ bool xrtIntMapTakePtr(xintmap* pMap, int64 iKey, ptr* pValue);
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `true` | 指针已移交且条目已删除 | — |
-| `false` | 未找到 | 不设错 |
+| `false` | 未找到 | 独立输出清空，不设错 |
 
 #### 错误
 
-- `XERR_ARGUMENT` — 指针为空或大小/对齐非法
+- `XERR_ARGUMENT` — 输出为空或与映射存储重叠，映射不变
+- `XERR_STATE` — 值大小不是 `sizeof(ptr)`
 - 未找到不是错误
 
 #### 范例

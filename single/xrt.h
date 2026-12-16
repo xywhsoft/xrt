@@ -50461,7 +50461,7 @@ void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting);
 
 
 
-	/* 删除对象并移交指定字节区间，不调用对象释放器。 */
+	/* 调用方须先排除输出与容器存储重叠。移交时不调用对象释放器。 */
 	bool __xrtAVLTreeTakePart(
 		xavltree* pTree,
 		const void* pKey,
@@ -108222,14 +108222,13 @@ ptr __xrtAVLTreeAddMissing(
 
 
 
-/* 删除对象并移交指定字节区间，不触发对象释放器。 */
-static bool __xrtAVLTreeTakePartImpl(
+/* 调用方已排除输出与容器重叠。删除对象并移交指定区间，不触发释放器。 */
+bool __xrtAVLTreeTakePart(
 	xavltree* pTree,
 	const void* pKey,
 	size_t iOffset,
 	size_t iSize,
-	ptr pOutput,
-	bool bExternal
+	ptr pOutput
 )
 {
 	xavlnode* pNode;
@@ -108247,10 +108246,6 @@ static bool __xrtAVLTreeTakePartImpl(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( bExternal && __xrtAVLTreeOwnsRange(pTree, pOutput, iSize) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
 
 	pNode = xrtAVLRemove(&pTree->Base, pKey, __xrtAVLTreeCompare, pTree);
 	if ( pNode == NULL ) {
@@ -108259,19 +108254,6 @@ static bool __xrtAVLTreeTakePartImpl(
 	pItem = __xrtAVLTreeItem(pTree, pNode);
 	memcpy(pOutput, (bytes)pItem + iOffset, iSize);
 	return xrtPoolFree(&pTree->Pool, pNode);
-}
-
-
-
-bool __xrtAVLTreeTakePart(
-	xavltree* pTree,
-	const void* pKey,
-	size_t iOffset,
-	size_t iSize,
-	ptr pOutput
-)
-{
-	return __xrtAVLTreeTakePartImpl(pTree, pKey, iOffset, iSize, pOutput, true);
 }
 
 
@@ -108323,7 +108305,7 @@ bool __xrtAVLTreeCopyShape(xavltree* pTarget, const xavltree* pSource,
 ptr __xrtAVLTreeTakeStoredPtr(xavltree* pTree, const void* pKey, size_t iOffset)
 {
 	ptr pValue;
-	if ( !__xrtAVLTreeTakePartImpl(pTree, pKey, iOffset, sizeof(ptr), &pValue, false) ) {
+	if ( !__xrtAVLTreeTakePart(pTree, pKey, iOffset, sizeof(ptr), &pValue) ) {
 		return NULL;
 	}
 	return pValue;
@@ -108615,6 +108597,10 @@ XRT_API bool xrtAVLTreeRemove(xavltree* pTree, const void* pKey)
 XRT_API bool xrtAVLTreeTake(xavltree* pTree, const void* pKey, ptr pItem)
 {
 	if ( !__xrtAVLTreeCanMutate(pTree) ) {
+		return false;
+	}
+	if ( __xrtAVLTreeOwnsRange(pTree, pItem, pTree->ItemSize) ) {
+		__xrtErrorSetInvalidArgument();
 		return false;
 	}
 	return __xrtAVLTreeTakePart(pTree, pKey, 0, pTree->ItemSize, pItem);
@@ -108950,18 +108936,18 @@ bool __xrtIntMapCanMutate(const xintmap* pMap)
 
 
 
-/* 判断调用方字节区间是否触及映射自身或节点池存储。 */
-bool __xrtIntMapOwnsRange(
-	const xintmap* pMap,
-	const void* pMemory,
-	size_t iSize
-)
+/* 树是映射的首个成员，输出还需要避开树以外的映射字段。 */
+static bool __xrtIntMapOverlaps(const xintmap* pMap, const void* pMemory, size_t iSize)
 {
-	if ( !__xrtIntMapValid(pMap) ) {
-		return false;
-	}
 	return __xrtRangesOverlap(pMemory, iSize, pMap, sizeof(*pMap)) ||
 		__xrtAVLTreeOwnsRange(&pMap->Tree, pMemory, iSize);
+}
+
+
+
+bool __xrtIntMapOwnsRange(const xintmap* pMap, const void* pMemory, size_t iSize)
+{
+	return __xrtIntMapValid(pMap) && __xrtIntMapOverlaps(pMap, pMemory, iSize);
 }
 
 
@@ -109395,19 +109381,36 @@ XRT_API bool xrtIntMapRemove(xintmap* pMap, int64 iKey)
 
 
 
-/* 将指定键的值字节移交给调用方后删除，不调用值释放器。 */
-XRT_API bool xrtIntMapTake(xintmap* pMap, int64 iKey, ptr pValue)
+/* 指针输出失败时清空，通用输出失败时不写。两者只检查一次节点池。 */
+static bool __xrtIntMapTakeTo(xintmap* pMap, int64 iKey, ptr pValue, bool bPointer)
 {
-	if ( !__xrtIntMapCanMutate(pMap) ) {
+	if ( pValue == NULL ) {
+		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	return __xrtAVLTreeTakePart(
-		&pMap->Tree,
-		&iKey,
-		pMap->ValueOffset,
-		pMap->ValueSize,
-		pValue
-	);
+	if ( !__xrtIntMapValid(pMap) ) {
+		if ( !pMap && bPointer ) *(ptr*)pValue = NULL;
+		return false;
+	}
+	if ( __xrtIntMapOverlaps(pMap, pValue, bPointer ? sizeof(ptr) : pMap->ValueSize) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( bPointer ) {
+		*(ptr*)pValue = NULL;
+		if ( pMap->ValueSize != sizeof(ptr) ) {
+			__xrtErrorSetInvalidState();
+			return false;
+		}
+	}
+	return __xrtAVLTreeTakePart(&pMap->Tree, &iKey, pMap->ValueOffset, pMap->ValueSize, pValue);
+}
+
+
+
+XRT_API bool xrtIntMapTake(xintmap* pMap, int64 iKey, ptr pValue)
+{
+	return __xrtIntMapTakeTo(pMap, iKey, pValue, false);
 }
 
 
@@ -109476,16 +109479,7 @@ XRT_API ptr xrtIntMapGetPtr(xintmap* pMap, int64 iKey)
 /* 从 sizeof(ptr) 值映射中移交指针，不调用值释放器。 */
 XRT_API bool xrtIntMapTakePtr(xintmap* pMap, int64 iKey, ptr* pValue)
 {
-	if ( pValue != NULL ) {
-		*pValue = NULL;
-	}
-	if ( (pValue == NULL) || !__xrtIntMapPtrValid(pMap) ) {
-		if ( pValue == NULL ) {
-			__xrtErrorSetInvalidArgument();
-		}
-		return false;
-	}
-	return xrtIntMapTake(pMap, iKey, pValue);
+	return __xrtIntMapTakeTo(pMap, iKey, pValue, true);
 }
 
 
@@ -111199,22 +111193,26 @@ static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, xrt_map_take_
 	xmapentry** pLink;
 	xmapentry* pEntry;
 
-	if (
-		(pValue == NULL) ||
-		!__xrtMapCanMutate(pMap) ||
-		(Kind != XRT_MAP_TAKE_VALUE && !__xrtMapPtrSizeValid(pMap)) ||
-		!__xrtMapKeyValid(Key)
-	) {
-		if ( pValue == NULL ) {
-			__xrtErrorSetInvalidArgument();
-		}
+	if ( pValue == NULL ) {
+		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	pEntry = __xrtMapFind(pMap, Key, &pLink);
-	if ( pEntry == NULL ) {
+	if ( !__xrtMapCanMutate(pMap) ) {
+		if ( !pMap && Kind == XRT_MAP_TAKE_PTR ) *(ptr*)pValue = NULL;
 		return false;
 	}
-	if ( Kind != XRT_MAP_TAKE_LOCAL_PTR && __xrtMapCheckRange(pMap, pValue, pMap->ValueSize, true) ) {
+	/* 指针输出在缺键时也会写入。大小不匹配时不能复用固定长度的地址缓存。 */
+	if ( Kind == XRT_MAP_TAKE_PTR &&
+		__xrtMapCheckRange(pMap, pValue, sizeof(ptr), pMap->ValueSize == sizeof(ptr)) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( (Kind != XRT_MAP_TAKE_VALUE && !__xrtMapPtrSizeValid(pMap)) ||
+		!__xrtMapKeyValid(Key) || (pEntry = __xrtMapFind(pMap, Key, &pLink)) == NULL ) {
+		if ( Kind == XRT_MAP_TAKE_PTR ) *(ptr*)pValue = NULL;
+		return false;
+	}
+	if ( Kind == XRT_MAP_TAKE_VALUE && __xrtMapCheckRange(pMap, pValue, pMap->ValueSize, true) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -111361,7 +111359,6 @@ XRT_API ptr xrtMapGetPtr(xmap* pMap, xbytesview Key)
 /* 从 sizeof(ptr) 值映射中移交指针。 */
 XRT_API bool xrtMapTakePtr(xmap* pMap, xbytesview Key, ptr* pValue)
 {
-	if ( pValue != NULL ) *pValue = NULL;
 	return __xrtMapTakeTo(pMap, Key, pValue, XRT_MAP_TAKE_PTR);
 }
 

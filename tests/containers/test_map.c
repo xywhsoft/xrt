@@ -684,6 +684,23 @@ static void testMapPointers(void)
 	testRequire(tState.DropCount == 0, "pointer map equal set dropped target");
 	testRequire(xrtMapSetPtr(&tMap, XRT_BYTES_LITERAL("ptr"), pSecond), "pointer map replacement failed");
 	testRequire(tState.DropCount == 1, "pointer map replacement did not drop old target");
+	ptr* pSlot = xrtMapGet(&tMap, XRT_BYTES_LITERAL("ptr"));
+	testRequire(pSlot != NULL, "pointer slot");
+	xrtClearError();
+	testRequire(!xrtMapTakePtr(&tMap, XRT_BYTES_LITERAL("null"), pSlot) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && *pSlot == pSecond &&
+		xrtMapHas(&tMap, XRT_BYTES_LITERAL("null")), "cross-entry pointer output");
+	xrtClearError();
+	testRequire(!xrtMapTakePtr(&tMap, XRT_BYTES_LITERAL("ptr"), pSlot) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && *pSlot == pSecond, "same slot output");
+	xrtClearError();
+	testRequire(!xrtMapTakePtr(&tMap, XRT_BYTES_LITERAL("missing"), pSlot) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && *pSlot == pSecond, "missing key alias");
+	xrtClearError();
+	testRequire(!xrtMapTakePtr(&tMap, XRT_BYTES_LITERAL("ptr"), &tMap.DropUserData) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && tMap.DropUserData == &tState,
+		"pointer output inside map header");
+	xrtClearError();
 	testRequire(xrtMapTakePtr(&tMap, XRT_BYTES_LITERAL("ptr"), &pTaken), "pointer map take failed");
 	testRequire((pTaken == pSecond) && (tState.DropCount == 1), "pointer map take mismatch");
 	xrtFree(pTaken);

@@ -1470,22 +1470,26 @@ static bool __xrtMapTakeTo(xmap* pMap, xbytesview Key, ptr pValue, xrt_map_take_
 	xmapentry** pLink;
 	xmapentry* pEntry;
 
-	if (
-		(pValue == NULL) ||
-		!__xrtMapCanMutate(pMap) ||
-		(Kind != XRT_MAP_TAKE_VALUE && !__xrtMapPtrSizeValid(pMap)) ||
-		!__xrtMapKeyValid(Key)
-	) {
-		if ( pValue == NULL ) {
-			__xrtErrorSetInvalidArgument();
-		}
+	if ( pValue == NULL ) {
+		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	pEntry = __xrtMapFind(pMap, Key, &pLink);
-	if ( pEntry == NULL ) {
+	if ( !__xrtMapCanMutate(pMap) ) {
+		if ( !pMap && Kind == XRT_MAP_TAKE_PTR ) *(ptr*)pValue = NULL;
 		return false;
 	}
-	if ( Kind != XRT_MAP_TAKE_LOCAL_PTR && __xrtMapCheckRange(pMap, pValue, pMap->ValueSize, true) ) {
+	/* 指针输出在缺键时也会写入。大小不匹配时不能复用固定长度的地址缓存。 */
+	if ( Kind == XRT_MAP_TAKE_PTR &&
+		__xrtMapCheckRange(pMap, pValue, sizeof(ptr), pMap->ValueSize == sizeof(ptr)) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( (Kind != XRT_MAP_TAKE_VALUE && !__xrtMapPtrSizeValid(pMap)) ||
+		!__xrtMapKeyValid(Key) || (pEntry = __xrtMapFind(pMap, Key, &pLink)) == NULL ) {
+		if ( Kind == XRT_MAP_TAKE_PTR ) *(ptr*)pValue = NULL;
+		return false;
+	}
+	if ( Kind == XRT_MAP_TAKE_VALUE && __xrtMapCheckRange(pMap, pValue, pMap->ValueSize, true) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -1632,7 +1636,6 @@ XRT_API ptr xrtMapGetPtr(xmap* pMap, xbytesview Key)
 /* 从 sizeof(ptr) 值映射中移交指针。 */
 XRT_API bool xrtMapTakePtr(xmap* pMap, xbytesview Key, ptr* pValue)
 {
-	if ( pValue != NULL ) *pValue = NULL;
 	return __xrtMapTakeTo(pMap, Key, pValue, XRT_MAP_TAKE_PTR);
 }
 

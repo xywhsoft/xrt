@@ -65,7 +65,7 @@
 
 
 
-	/* 删除对象并移交指定字节区间，不调用对象释放器。 */
+	/* 调用方须先排除输出与容器存储重叠。移交时不调用对象释放器。 */
 	bool __xrtAVLTreeTakePart(
 		xavltree* pTree,
 		const void* pKey,

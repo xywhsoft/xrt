@@ -97,18 +97,18 @@ bool __xrtIntMapCanMutate(const xintmap* pMap)
 
 
 
-/* 判断调用方字节区间是否触及映射自身或节点池存储。 */
-bool __xrtIntMapOwnsRange(
-	const xintmap* pMap,
-	const void* pMemory,
-	size_t iSize
-)
+/* 树是映射的首个成员，输出还需要避开树以外的映射字段。 */
+static bool __xrtIntMapOverlaps(const xintmap* pMap, const void* pMemory, size_t iSize)
 {
-	if ( !__xrtIntMapValid(pMap) ) {
-		return false;
-	}
 	return __xrtRangesOverlap(pMemory, iSize, pMap, sizeof(*pMap)) ||
 		__xrtAVLTreeOwnsRange(&pMap->Tree, pMemory, iSize);
+}
+
+
+
+bool __xrtIntMapOwnsRange(const xintmap* pMap, const void* pMemory, size_t iSize)
+{
+	return __xrtIntMapValid(pMap) && __xrtIntMapOverlaps(pMap, pMemory, iSize);
 }
 
 
@@ -542,19 +542,36 @@ XRT_API bool xrtIntMapRemove(xintmap* pMap, int64 iKey)
 
 
 
-/* 将指定键的值字节移交给调用方后删除，不调用值释放器。 */
-XRT_API bool xrtIntMapTake(xintmap* pMap, int64 iKey, ptr pValue)
+/* 指针输出失败时清空，通用输出失败时不写。两者只检查一次节点池。 */
+static bool __xrtIntMapTakeTo(xintmap* pMap, int64 iKey, ptr pValue, bool bPointer)
 {
-	if ( !__xrtIntMapCanMutate(pMap) ) {
+	if ( pValue == NULL ) {
+		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	return __xrtAVLTreeTakePart(
-		&pMap->Tree,
-		&iKey,
-		pMap->ValueOffset,
-		pMap->ValueSize,
-		pValue
-	);
+	if ( !__xrtIntMapValid(pMap) ) {
+		if ( !pMap && bPointer ) *(ptr*)pValue = NULL;
+		return false;
+	}
+	if ( __xrtIntMapOverlaps(pMap, pValue, bPointer ? sizeof(ptr) : pMap->ValueSize) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( bPointer ) {
+		*(ptr*)pValue = NULL;
+		if ( pMap->ValueSize != sizeof(ptr) ) {
+			__xrtErrorSetInvalidState();
+			return false;
+		}
+	}
+	return __xrtAVLTreeTakePart(&pMap->Tree, &iKey, pMap->ValueOffset, pMap->ValueSize, pValue);
+}
+
+
+
+XRT_API bool xrtIntMapTake(xintmap* pMap, int64 iKey, ptr pValue)
+{
+	return __xrtIntMapTakeTo(pMap, iKey, pValue, false);
 }
 
 
@@ -623,16 +640,7 @@ XRT_API ptr xrtIntMapGetPtr(xintmap* pMap, int64 iKey)
 /* 从 sizeof(ptr) 值映射中移交指针，不调用值释放器。 */
 XRT_API bool xrtIntMapTakePtr(xintmap* pMap, int64 iKey, ptr* pValue)
 {
-	if ( pValue != NULL ) {
-		*pValue = NULL;
-	}
-	if ( (pValue == NULL) || !__xrtIntMapPtrValid(pMap) ) {
-		if ( pValue == NULL ) {
-			__xrtErrorSetInvalidArgument();
-		}
-		return false;
-	}
-	return xrtIntMapTake(pMap, iKey, pValue);
+	return __xrtIntMapTakeTo(pMap, iKey, pValue, true);
 }
 
 
