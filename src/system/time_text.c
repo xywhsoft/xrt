@@ -629,6 +629,27 @@ static int __xrtTimeNumericWidth(xstrview Format, size_t* pPos)
 
 
 
+/* 两位拆分可能把后面的分隔符当成 %e 的空格或年份符号。
+ * 仅在有歧义时核对该字段及其后一个分隔符，不回溯整段格式。 */
+static bool __xrtTimePrefixFits(xstrview Text, size_t pos, xstrview Format, size_t next, char token)
+{
+	if ( token == 'e' ) {
+		int day;
+		++pos;
+		if ( !__xrtTimeParseDigits(Text, &pos, 1, &day) ) return false;
+	} else {
+		int64 year;
+		size_t look = next;
+		bool fixed = token == 'Y' && __xrtTimeNumericWidth(Format, &look) != 0;
+		if ( !__xrtTimeParseYear(Text, &pos, fixed, &year) ) return false;
+		if ( token == 'F' ) return pos < Text.Size && Text.Data[pos] == '-';
+	}
+	if ( next == Format.Size ) return pos == Text.Size;
+	return pos < Text.Size && (Format.Data[next] == '%' || Text.Data[pos] == Format.Data[next]);
+}
+
+
+
 /* 每段连续数字只扫描一次。扣除固定宽度后，不猜测混合宽度的拆分。 */
 static int __xrtTimeNoPadWidth(xstrview Text, size_t iText,
 	xstrview Format, size_t iFormat, size_t* pEnd)
@@ -647,9 +668,11 @@ static int __xrtTimeNoPadWidth(xstrview Text, size_t iText,
 			++iFields;
 			continue;
 		}
-		if ( iEnd < Text.Size && iDigits <= iFields * 2 &&
+		if ( iEnd < Text.Size && (iDigits == iFields || iDigits == iFields * 2) &&
 			((c == 'e' && Text.Data[iEnd] == ' ') ||
-			 (iWidth == 4 && (Text.Data[iEnd] == '-' || Text.Data[iEnd] == '+'))) ) break;
+			 (iWidth == 4 && (Text.Data[iEnd] == '-' || Text.Data[iEnd] == '+'))) &&
+			(iDigits < iFields + (size_t)iWidth ||
+			 __xrtTimePrefixFits(Text, iEnd, Format, iFormat, c)) ) break;
 		if ( (size_t)iWidth > iDigits ) return 0;
 		iDigits -= (size_t)iWidth;
 		if ( c == 'F' || c == 'R' || c == 'T' ) break;

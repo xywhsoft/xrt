@@ -332,6 +332,18 @@ static void testTimeHourAgreement(void)
 
 
 
+/* 空格、年份符号和字面分隔符都可能紧接同一段数字。 */
+static void testTimeNumericBoundary(xtime t, xstrview format)
+{
+	char text[64];
+	xtime parsed;
+	size_t n = xrtTimeWrite(text, sizeof(text), t, 0, format);
+	testRequire(n < sizeof(text) && xrtTimeParse((xstrview){text, n}, format, &parsed) &&
+		parsed == t, "separator mistaken for padding or year sign");
+}
+
+
+
 /* 无填充数字必须保留固定后缀，无法确定宽度时保持输出不变。 */
 static void testTimeAdjacentDigits(void)
 {
@@ -358,6 +370,17 @@ static void testTimeAdjacentDigits(void)
 		&& xrtMonth(t) == 1 && xrtDay(t) == 2, "two one-digit fields");
 	testRequire(xrtTimeParse(XRT_STR_LITERAL("2024-1112"), XRT_STR_LITERAL("%Y-%-m%-d"), &t)
 		&& xrtMonth(t) == 11 && xrtDay(t) == 12, "two two-digit fields");
+	testRequire(xrtDateTime(2024, 1, 12, 2, 0, 0, 0, &t), "make two-digit day");
+	testTimeNumericBoundary(t, XRT_STR_LITERAL("%-m%-H%e %Y"));
+	testRequire(xrtDateTime(2024, 11, 2, 12, 0, 0, 0, &t), "make padded day");
+	testTimeNumericBoundary(t, XRT_STR_LITERAL("%-m%-H%e %Y"));
+	for ( int sign = -1; sign <= 1; sign += 2 ) {
+		int base = sign < 0 ? 10 : 0;
+		testRequire(xrtDateTime(sign * 2024, base + 1, base + 2, base + 3, base + 4, 5, 0, &t),
+			"make signed year");
+		testTimeNumericBoundary(t, XRT_STR_LITERAL("%-m%-d%-H%-M%Y-%S"));
+		testTimeNumericBoundary(t, XRT_STR_LITERAL("%-m%-d%-H%-M%F %S"));
+	}
 	t = 77;
 	testRequire(!xrtTimeParse(XRT_STR_LITERAL("2024-112"), XRT_STR_LITERAL("%Y-%-m%-d"), &t)
 		&& t == 77 && xrtErrorCode(xrtGetError()) == XTIME_ERROR_PARSE, "ambiguous date");
