@@ -330384,8 +330384,7 @@ fail_running:
 	(void)xrtCondUnit(&pProcess->Changed);
 	(void)xrtMutexUnit(&pProcess->Lock);
 	xrtFree(pProcess);
-	xrtClearError();
-	xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 	return NULL;
 	}
 }
@@ -331386,8 +331385,7 @@ static bool __xrtProcessTextPrepare(
 			goto fail;
 		}
 	}
-	xrtClearError();
-	xrtSetErrorTake(pPrevious);
+	__xrtErrorRestoreOwned(pPrevious);
 	return true;
 fail:
 	xrtErrorFree(pPrevious);
@@ -333474,23 +333472,16 @@ static bool __xrtProcessPlanPrepare(
 )
 {
 	xerror* pPrevious = xrtTakeError();
-	xerror* pFailure;
 	int iError;
 
 	errno = 0;
 	if ( __xrtProcessPlanBuild(pConfig, pPlan) ) {
-		pFailure = xrtTakeError();
-		xrtErrorFree(pFailure);
-		if ( pPrevious != NULL ) {
-			__xrtErrorSetOwned(pPrevious);
-		}
+		__xrtErrorRestoreOwned(pPrevious);
 		return true;
 	}
 	iError = errno;
-	pFailure = xrtTakeError();
 	xrtErrorFree(pPrevious);
-	if ( pFailure != NULL ) {
-		__xrtErrorSetOwned(pFailure);
+	if ( xrtGetError() != NULL ) {
 		return false;
 	}
 	__xrtProcessErrorSet(

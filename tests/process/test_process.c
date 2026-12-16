@@ -1,4 +1,4 @@
-#include "../test.h"
+#include "../fixtures/error_restore.h"
 
 #include <errno.h>
 
@@ -258,7 +258,9 @@ int main(int argc, char** argv)
 		};
 
 		testProcessSelf(&Config, argv[0], pArgs, 3u);
+		xerror* pPrevious = testErrorRestoreBegin();
 		pProcess = xrtProcessSpawn(&Config);
+		testErrorRestoreEnd(pPrevious);
 		testRequire(pProcess != NULL, "direct process spawn failed");
 		testRequire(xrtProcessId(pProcess) != 0u, "process id is zero");
 		testRequire(xrtProcessNative(pProcess) != -1, "process native handle missing");

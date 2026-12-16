@@ -499,8 +499,7 @@ static bool __xrtProcessTextPrepare(
 			goto fail;
 		}
 	}
-	xrtClearError();
-	xrtSetErrorTake(pPrevious);
+	__xrtErrorRestoreOwned(pPrevious);
 	return true;
 fail:
 	xrtErrorFree(pPrevious);

@@ -434,8 +434,7 @@ fail_running:
 	(void)xrtCondUnit(&pProcess->Changed);
 	(void)xrtMutexUnit(&pProcess->Lock);
 	xrtFree(pProcess);
-	xrtClearError();
-	xrtSetErrorTake(pFailure);
+	__xrtErrorRestoreOwned(pFailure);
 	return NULL;
 	}
 }
