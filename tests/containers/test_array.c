@@ -434,6 +434,31 @@ static void testArrayAlignmentAndLargeSwap(void)
 
 
 
+/* 不同元素宽度均按完整字节比较，查找键可以未对齐。 */
+static void testArrayFindWidths(void)
+{
+	const size_t Widths[] = { 2, 3, 4, 8, 16, 17 };
+	uint64 Storage[3] = { 0 };
+	bytes Key = (bytes)Storage + 1;
+
+	for ( size_t i = 0; i < sizeof(Widths) / sizeof(Widths[0]); ++i ) {
+		xarray Array;
+		size_t n = Widths[i];
+
+		memset(Key, 0, n);
+		testRequire(xrtArrayInit(&Array, n) && xrtArrayFind(&Array, Key) == XRT_NPOS &&
+			xrtArrayResize(&Array, 5), "find width setup");
+		Key[n - 1] = 0x80;
+		testRequire(xrtArraySet(&Array, 4, Key) && xrtArrayFind(&Array, Key) == 4 &&
+			xrtArraySet(&Array, 1, Key) && xrtArrayFind(&Array, Key) == 1, "find first exact match");
+		Key[0] = 1;
+		testRequire(xrtArrayFind(&Array, Key) == XRT_NPOS, "find must compare both ends");
+		xrtArrayUnit(&Array);
+	}
+}
+
+
+
 /* 运行动态数组完整合同测试。 */
 int main(void)
 {
@@ -446,6 +471,7 @@ int main(void)
 		"byte array first match or missing key");
 	xrtArrayUnit(&tBytes);
 
+	testArrayFindWidths();
 	testArrayBasic();
 	testArrayOperations();
 	testArraySpaces();

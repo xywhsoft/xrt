@@ -926,6 +926,17 @@ XRT_API bool xrtArraySort(xarray* pArray, xarraycompare pCompare)
 
 
 
+/* 常用定长比较可由编译器展开，保留字节语义并允许未对齐的查找键。 */
+static inline size_t __xrtArrayFindBytes(const xarray* pArray, const void* pItem, size_t iWidth)
+{
+	for ( size_t i = 0; i < pArray->Count; i++ ) {
+		if ( memcmp(pArray->Data + i * iWidth, pItem, iWidth) == 0 ) return i;
+	}
+	return XRT_NPOS;
+}
+
+
+
 /* 按元素字节查找第一个完全相同的元素。 */
 XRT_API size_t xrtArrayFind(const xarray* pArray, const void* pItem)
 {
@@ -941,12 +952,13 @@ XRT_API size_t xrtArrayFind(const xarray* pArray, const void* pItem)
 		cbytes pFound = (cbytes)memchr(pArray->Data, *(cbytes)pItem, pArray->Count);
 		return pFound ? (size_t)(pFound - pArray->Data) : XRT_NPOS;
 	}
-	for ( size_t i = 0; i < pArray->Count; i++ ) {
-		if ( memcmp(pArray->Data + (i * pArray->ItemSize), pItem, pArray->ItemSize) == 0 ) {
-			return i;
-		}
+	switch ( pArray->ItemSize ) {
+	case 2: return __xrtArrayFindBytes(pArray, pItem, 2);
+	case 4: return __xrtArrayFindBytes(pArray, pItem, 4);
+	case 8: return __xrtArrayFindBytes(pArray, pItem, 8);
+	case 16: return __xrtArrayFindBytes(pArray, pItem, 16);
+	default: return __xrtArrayFindBytes(pArray, pItem, pArray->ItemSize);
 	}
-	return XRT_NPOS;
 }
 
 
