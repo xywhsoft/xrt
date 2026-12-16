@@ -131,6 +131,10 @@ static bool xwork__subagent_entry_from_config(xwork_subagent_entry *pEntry,
     pEntry->sModel = pConfig->sModel ? xwork__strdup(pConfig->sModel) : NULL;
     pEntry->sReasoningEffort =
         pConfig->sReasoningEffort ? xwork__strdup(pConfig->sReasoningEffort) : NULL;
+    /* Array copy publishes its pointer only after all strings are owned.
+     * Cleanup needs the tool count even if the skill copy fails. */
+    pEntry->iToolCount = pConfig->iToolCount;
+    pEntry->iSkillCount = pConfig->iSkillCount;
     if (!pEntry->sName || !pEntry->sDescription || !pEntry->sSystemPrompt ||
         (pConfig->sModel && !pEntry->sModel) ||
         (pConfig->sReasoningEffort && !pEntry->sReasoningEffort) ||
@@ -140,8 +144,6 @@ static bool xwork__subagent_entry_from_config(xwork_subagent_entry *pEntry,
         xwork__subagent_entry_unit(pEntry);
         return false;
     }
-    pEntry->iToolCount = pConfig->iToolCount;
-    pEntry->iSkillCount = pConfig->iSkillCount;
     pEntry->uContextWindowTokens = pConfig->uContextWindowTokens;
     pEntry->uMaxInputTokens = pConfig->uMaxInputTokens;
     pEntry->uMaxTurns = pConfig->uMaxTurns;

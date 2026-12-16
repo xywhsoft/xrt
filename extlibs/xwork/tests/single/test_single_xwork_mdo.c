@@ -26,19 +26,43 @@ static bool test_process_kill_tree(xprocess *);
 #include "../../../../single/extlibs/xllm-session.h"
 #define xrtRootLinkHard test_artifact_publish
 #define xrtProcessKillTree test_process_kill_tree
-/* Restrict fault injection to XWORK's two-entry plan allocation. */
+/* The single-header fixture can exercise private failure paths without
+ * exporting allocator hooks. Roster copies only use malloc, calloc and free. */
 static xatomic32 test_fail_batch_entries = XRT_ATOMIC32_INIT(0u);
-static void *test_work_calloc(size_t count, size_t width);
-#define calloc test_work_calloc
+static xatomic64 test_roster_thread = XRT_ATOMIC64_INIT(0u);
+static size_t test_roster_ordinal, test_roster_fail_at, test_roster_live;
+static bool test_work_tracking(void)
+{
+    uint64 owner = xrtAtomic64Load(&test_roster_thread, XMEMORY_RELAXED);
+    return owner && owner == xrtThreadCurrentId();
+}
+static void *test_work_alloc(size_t count, size_t width, bool clear);
+static void test_work_free(void *ptr)
+{
+    if (ptr && test_work_tracking())
+        --test_roster_live;
+    free(ptr);
+}
+#define malloc(bytes) test_work_alloc(1u, (bytes), false)
+#define calloc(count, width) test_work_alloc((count), (width), true)
+#define free test_work_free
 #define XWORK_IMPLEMENTATION
 #include "../../../../single/extlibs/xwork.h"
+#undef free
 #undef calloc
-static void *test_work_calloc(size_t count, size_t width)
+#undef malloc
+static void *test_work_alloc(size_t count, size_t width, bool clear)
 {
-    if (count == 2u && width == sizeof(xwork_tool_batch_plan_entry) &&
+    bool track = test_work_tracking();
+    if (track && ++test_roster_ordinal == test_roster_fail_at)
+        return NULL;
+    if (clear && count == 2u && width == sizeof(xwork_tool_batch_plan_entry) &&
         xrtAtomic32Exchange(&test_fail_batch_entries, 0u, XMEMORY_RELAXED))
         return NULL;
-    return calloc(count, width);
+    void *data = clear ? calloc(count, width) : malloc(width);
+    if (track && data)
+        ++test_roster_live;
+    return data;
 }
 #undef xrtRootLinkHard
 #undef xrtProcessKillTree

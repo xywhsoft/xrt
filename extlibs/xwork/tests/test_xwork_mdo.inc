@@ -3986,6 +3986,33 @@ static void test_subagent_definition_catalog(void)
     arrDefinitions[1].sSystemPrompt = "Implement only the assigned change.";
     arrDefinitions[1].bReadOnly = false;
     arrDefinitions[1].uAllowedEffects = XWORK_TOOL_EFFECT_READ | XWORK_TOOL_EFFECT_WORKSPACE_WRITE;
+    /* A failure while copying skills must also release every copied tool
+     * name. Exercise all allocation points, followed by a successful copy. */
+    {
+        bool balanced = true;
+        bool copied = false;
+        size_t fail;
+        for (fail = 1u; fail <= 32u; ++fail)
+        {
+            xwork_subagent_entry entry;
+            test_roster_ordinal = test_roster_live = 0u;
+            test_roster_fail_at = fail;
+            xrtAtomic64Store(&test_roster_thread, xrtThreadCurrentId(), XMEMORY_RELAXED);
+            copied = xwork__subagent_entry_from_config(&entry, &arrDefinitions[0]);
+            if (copied)
+                xwork__subagent_entry_unit(&entry);
+            xrtAtomic64Store(&test_roster_thread, 0u, XMEMORY_RELAXED);
+            if (test_roster_live || copied != (test_roster_ordinal < fail))
+            {
+                fprintf(stderr, "roster copy allocation %zu left %zu blocks\n",
+                        fail, test_roster_live);
+                balanced = false;
+            }
+            if (copied)
+                break;
+        }
+        CHECK(balanced && copied && fail > 7u, "subagent tools and skills unwind on allocation failure");
+    }
     CHECK(pAgent && xworkAgentReplaceSubagentDefinitions(pAgent, arrDefinitions, 2u, &tError),
           "complete subagent roster publishes atomically");
     pOld = pAgent ? xworkAgentSubagentCatalogSnapshot(pAgent) : NULL;
@@ -7162,6 +7189,11 @@ static void test_request_tokens(void)
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc == 2 && strcmp(argv[1], "--subagent-catalog") == 0)
+    {
+        test_subagent_definition_catalog();
+        return g_iFailures ? 1 : 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--tool-schedule") == 0)
     {
         test_parallel_tool_schedule();
