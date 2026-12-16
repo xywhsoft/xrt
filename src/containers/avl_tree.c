@@ -26,7 +26,7 @@ bool __xrtAVLTreeValid(const xavltree* pTree)
 		(pTree->ItemOffset < sizeof(xavlnode)) ||
 		(pTree->Alignment == 0) ||
 		((pTree->Alignment & (pTree->Alignment - 1u)) != 0) ||
-		((pTree->ItemOffset % pTree->Alignment) != 0) ||
+		((pTree->ItemOffset & (pTree->Alignment - 1u)) != 0) ||
 		(pTree->ItemOffset > (SIZE_MAX - pTree->ItemSize)) ||
 		((pTree->Pool.Flags & XRT_POOL_FLAG_READY) == 0) ||
 		((pTree->Pool.Flags & XRT_POOL_FLAG_VISITING) != 0) ||

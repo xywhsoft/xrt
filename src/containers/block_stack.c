@@ -11,7 +11,7 @@ static size_t __xrtBlockStackDefaultAlignment(size_t iItemSize)
 
 	while (
 		(iAlignment < XRT_ARRAY_ALIGNMENT_DEFAULT) &&
-		((iItemSize % (iAlignment * 2u)) == 0)
+		((iItemSize & (iAlignment * 2u - 1u)) == 0)
 	) {
 		iAlignment *= 2u;
 	}

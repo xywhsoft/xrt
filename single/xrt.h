@@ -107896,7 +107896,7 @@ bool __xrtAVLTreeValid(const xavltree* pTree)
 		(pTree->ItemOffset < sizeof(xavlnode)) ||
 		(pTree->Alignment == 0) ||
 		((pTree->Alignment & (pTree->Alignment - 1u)) != 0) ||
-		((pTree->ItemOffset % pTree->Alignment) != 0) ||
+		((pTree->ItemOffset & (pTree->Alignment - 1u)) != 0) ||
 		(pTree->ItemOffset > (SIZE_MAX - pTree->ItemSize)) ||
 		((pTree->Pool.Flags & XRT_POOL_FLAG_READY) == 0) ||
 		((pTree->Pool.Flags & XRT_POOL_FLAG_VISITING) != 0) ||
@@ -337789,7 +337789,7 @@ static size_t __xrtBlockStackDefaultAlignment(size_t iItemSize)
 
 	while (
 		(iAlignment < XRT_ARRAY_ALIGNMENT_DEFAULT) &&
-		((iItemSize % (iAlignment * 2u)) == 0)
+		((iItemSize & (iAlignment * 2u - 1u)) == 0)
 	) {
 		iAlignment *= 2u;
 	}
