@@ -6,6 +6,8 @@ typedef struct keystate {
 	int FailKey;
 	bool DropError;
 	xerror* Failure;
+	xset *Left, *Right;
+	int Blocked;
 } keystate;
 
 static void emitFailure(keystate* state)
@@ -33,6 +35,14 @@ static bool itemCopy(ptr target, const void* source, ptr data)
 	copy->Resource = xrtMalloc(sizeof(int));
 	if (!copy->Resource) return false;
 	copy->Key = ((const keyitem*)source)->Key; *copy->Resource = copy->Key;
+	if (state->Left) {
+		xset* other = copy->Key == 1 ? state->Right : state->Left;
+		keyitem key = {copy->Key == 1 ? 2 : 1, NULL};
+		testRequire(!xrtSetRemove(other,&key) && xrtGetError() &&
+			xrtErrorKind(xrtGetError()) == XERR_STATE, "union allowed a write to the other input");
+		xrtClearError();
+		++state->Blocked;
+	}
 	++state->Copies; return true;
 }
 static void itemDrop(ptr item, ptr data)
@@ -111,6 +121,21 @@ int main(void)
 	testRequire(!xrtSetMerge(&left,&right), "late merge failure committed prefix");
 	failed(original); unchanged(&left,&before); state.FailKey = 0;
 	state.DropError = false;
+
+	/* Clone and merge must both keep the other input read-only. */
+	state.Left = &left; state.Right = &right;
+	xset* combined = xrtSetUnion(&left,&right);
+	state.Left = state.Right = NULL;
+	testRequire(combined && xrtSetCount(combined) == 3 && state.Blocked == 3,
+		"union must protect both inputs for all three copies");
+	xrtSetDestroy(combined);
+	combined = xrtSetUnion(&left,&left);
+	testRequire(combined && xrtSetCount(combined) == 1, "self union");
+	xrtSetDestroy(combined);
+	original = arm(&state); state.FailKey = 3;
+	testRequire(!xrtSetUnion(&left,&right), "union returned partial merge");
+	failed(original); state.FailKey = 0;
+	testRequire(xrtSetRemove(&right,&three) && xrtSetAdd(&right,&three), "right still protected");
 
 	/* Query failures must not become ordinary false branches in algebra. */
 	for (int operation = 0; operation < 8; ++operation) {

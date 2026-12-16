@@ -675,6 +675,18 @@ static void __xrtSetUnprotectRead(const xset* pSet, bool bAcquired)
 
 
 
+/* 同时保护两个输入，嵌套调用只撤销自己取得的保护。 */
+static bool __xrtSetProtectPair(const xset* pLeft, const xset* pRight,
+	bool* pLeftProtected, bool* pRightProtected)
+{
+	if ( !__xrtSetProtectRead(pLeft, pLeftProtected) ) return false;
+	if ( __xrtSetProtectRead(pRight, pRightProtected) ) return true;
+	__xrtSetUnprotectRead(pLeft, *pLeftProtected);
+	return false;
+}
+
+
+
 /* 在用户回调期间拒绝当前集合的全部 API 重入。 */
 bool __xrtSetCallbackBegin(const xset* pSet)
 {
@@ -1703,31 +1715,25 @@ XRT_API bool xrtSetMerge(xset* pTarget, const xset* pSource)
 /* 创建两个兼容集合的并集。 */
 XRT_API xset* xrtSetUnion(const xset* pLeft, const xset* pRight)
 {
-	xset* pResult;
+	xset* pResult = NULL;
+	bool bLeftProtected, bRightProtected;
 
-	if (
-		!__xrtSetCanRead(pLeft) ||
-		!__xrtSetCanRead(pRight)
-	) {
+	if ( !__xrtSetProtectPair(pLeft, pRight, &bLeftProtected, &bRightProtected) ) {
 		return NULL;
 	}
 	if ( !__xrtSetCompatible(pLeft, pRight) ) {
 		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-	if ( pRight->Count > (SIZE_MAX - pLeft->Count) ) {
+	} else if ( pRight->Count > (SIZE_MAX - pLeft->Count) ) {
 		__xrtErrorSetSizeOverflow();
-		return NULL;
+	} else {
+		pResult = xrtSetClone(pLeft);
+		if ( pResult != NULL && !xrtSetMerge(pResult, pRight) ) {
+			__xrtSetDestroyPreserveError(pResult);
+			pResult = NULL;
+		}
 	}
-	pResult = xrtSetClone(pLeft);
-	if ( pResult == NULL ) {
-		return NULL;
-	}
-	if ( !xrtSetMerge(pResult, pRight) ) {
-		__xrtSetDestroyPreserveError(pResult);
-		return NULL;
-	}
-
+	__xrtSetUnprotectRead(pRight, bRightProtected);
+	__xrtSetUnprotectRead(pLeft, bLeftProtected);
 	return pResult;
 }
 
@@ -1755,11 +1761,7 @@ static xset* __xrtSetFilter(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	if ( !__xrtSetProtectRead(pLeft, &bLeftProtected) ) {
-		return NULL;
-	}
-	if ( !__xrtSetProtectRead(pRight, &bRightProtected) ) {
-		__xrtSetUnprotectRead(pLeft, bLeftProtected);
+	if ( !__xrtSetProtectPair(pLeft, pRight, &bLeftProtected, &bRightProtected) ) {
 		return NULL;
 	}
 	pResult = __xrtSetCreateLike(pLeft);
@@ -1838,12 +1840,7 @@ XRT_API xset* xrtSetSymmetricDifference(
 	if ( pResult == NULL ) {
 		return NULL;
 	}
-	if ( !__xrtSetProtectRead(pLeft, &bLeftProtected) ) {
-		__xrtSetDestroyPreserveError(pResult);
-		return NULL;
-	}
-	if ( !__xrtSetProtectRead(pRight, &bRightProtected) ) {
-		__xrtSetUnprotectRead(pLeft, bLeftProtected);
+	if ( !__xrtSetProtectPair(pLeft, pRight, &bLeftProtected, &bRightProtected) ) {
 		__xrtSetDestroyPreserveError(pResult);
 		return NULL;
 	}
@@ -1903,11 +1900,7 @@ bool __xrtSetIsSubsetChecked(
 		*pSubset = !bProper;
 		return true;
 	}
-	if ( !__xrtSetProtectRead(pLeft, &bLeftProtected) ) {
-		return false;
-	}
-	if ( !__xrtSetProtectRead(pRight, &bRightProtected) ) {
-		__xrtSetUnprotectRead(pLeft, bLeftProtected);
+	if ( !__xrtSetProtectPair(pLeft, pRight, &bLeftProtected, &bRightProtected) ) {
 		return false;
 	}
 	pEntry = pLeft->First;
@@ -1984,11 +1977,7 @@ XRT_API bool xrtSetIsDisjoint(
 	}
 	pScan = pLeft->Count <= pRight->Count ? pLeft : pRight;
 	pLookup = pScan == pLeft ? pRight : pLeft;
-	if ( !__xrtSetProtectRead(pLeft, &bLeftProtected) ) {
-		return false;
-	}
-	if ( !__xrtSetProtectRead(pRight, &bRightProtected) ) {
-		__xrtSetUnprotectRead(pLeft, bLeftProtected);
+	if ( !__xrtSetProtectPair(pLeft, pRight, &bLeftProtected, &bRightProtected) ) {
 		return false;
 	}
 	pEntry = pScan->First;
