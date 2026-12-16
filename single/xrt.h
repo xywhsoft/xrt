@@ -100104,7 +100104,7 @@ static xfuturewatchresult __xrtOwnershipBody_FutureWatchAdd(
 		return XFUTURE_WATCH_PENDING;
 	}
 	if ( pCurrent != NULL ) {
-		xrtSetErrorTake(pCurrent);
+		__xrtErrorRestoreOwned(pCurrent);
 		return XFUTURE_WATCH_ERROR;
 	}
 	return XFUTURE_WATCH_READY;
@@ -101524,7 +101524,7 @@ static void __xrtFutureCombineDropContext(xrt_future_combine* group, ptr data, p
     if (!live) return;
     if (group->MapPolicy) {
         xerror* previous = xrtTakeError(); group->MapPolicy->Drop(data);
-        xrtClearError(); xrtSetErrorTake(previous);
+        __xrtErrorRestoreOwned(previous);
     } else {
         xrtownershipscope scope = {0};
         if (!xrtOwnershipMutationBegin(&scope)) abort();

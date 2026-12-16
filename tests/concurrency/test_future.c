@@ -148,6 +148,16 @@ static void testFutureWatchRelease(ptr pData)
 
 
 
+/* 通知中设置次生错误，检查发布完成后主错误的身份与寿命。 */
+static void testFutureErrorHandler(const xerror* pError, ptr pData)
+{
+	testRequire(xrtGetError() == pError, "future error handler saw different error");
+	(*(int*)pData)++;
+	xrtSetErrorKind(XERR_AGAIN);
+}
+
+
+
 /* 验证 Watch 的完成、已就绪和主动摘除契约。 */
 static void testFutureWatch(void)
 {
@@ -196,7 +206,9 @@ static void testFutureWatch(void)
 	xrtPromiseDestroy(pPromise);
 	xrtFutureDestroy(pFuture);
 
+	int iNotifications = 0;
 	pPromise = xrtPromiseCreate(&pFuture, NULL);
+	xrtSetErrorHandler(testFutureErrorHandler, &iNotifications);
 	testRequire(
 		(pPromise != NULL) &&
 		xrtFutureWatchInit(
@@ -216,19 +228,13 @@ static void testFutureWatch(void)
 		(State.Notified == 0),
 		"detached Future Watch was notified"
 	);
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(iNotifications == 1, "duplicate Watch notified error handler twice");
 	xrtPromiseDestroy(pPromise);
 	xrtFutureDestroy(pFuture);
 }
 
 
-
-/* 通知中设置次生错误，检查发布完成后主错误的身份与寿命。 */
-static void testFutureErrorHandler(const xerror* pError, ptr pData)
-{
-	testRequire(xrtGetError() == pError, "future error handler saw different error");
-	(*(int*)pData)++;
-	xrtSetErrorKind(XERR_AGAIN);
-}
 
 /* 验证创建、结果、所有权、错误、取消、关闭和生产端引用。 */
 int main(void)

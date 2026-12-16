@@ -166,8 +166,28 @@ static void completion_race(unsigned mode, bool cancel)
     for (unsigned i = 0; i < (cancel ? 3u : 2u); ++i) testRequire(threads[i].Result == 0, "actual competing threads joined");
     finish(value, &before);
 }
+static void count_error(const xerror* error, ptr data)
+{
+    (void)error;
+    ++*(unsigned*)data;
+}
+static void drop_preserves_error(void)
+{
+    xmemdebugsnapshot before; unsigned notices = 0;
+    xrtMemDebugSnapshot(&before);
+    work* value = create(1);
+    xrtSetErrorKind(XERR_AGAIN);
+    const xerror* prior = xrtGetError();
+    xrtSetErrorHandler(count_error, &notices);
+    testRequire(xrtPromiseResolve(value->pa, NULL), "synchronous aggregate completion");
+    xrtSetErrorHandler(NULL, NULL);
+    testRequire(!notices && xrtGetError() == prior, "aggregate Drop republished an existing error");
+    xrtClearError();
+    finish(value, &before);
+}
 int main(void)
 {
+    drop_preserves_error();
     for (unsigned i = 0; i < 32; ++i) for (unsigned mode = 0; mode < 3; ++mode) { blocked_mapper(mode); blocked_drop(mode); }
     for (unsigned i = 0; i < 64; ++i) for (unsigned mode = 0; mode < 3; ++mode) { completion_race(mode, false); completion_race(mode, true); }
     puts("Combine phases: 96 blocked mappers, 96 actual Drop tails, 384 two/three-thread source and cancellation races");

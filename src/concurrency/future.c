@@ -1258,7 +1258,7 @@ static xfuturewatchresult __xrtOwnershipBody_FutureWatchAdd(
 		return XFUTURE_WATCH_PENDING;
 	}
 	if ( pCurrent != NULL ) {
-		xrtSetErrorTake(pCurrent);
+		__xrtErrorRestoreOwned(pCurrent);
 		return XFUTURE_WATCH_ERROR;
 	}
 	return XFUTURE_WATCH_READY;

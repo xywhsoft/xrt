@@ -78,7 +78,7 @@ static void __xrtFutureCombineDropContext(xrt_future_combine* group, ptr data, p
     if (!live) return;
     if (group->MapPolicy) {
         xerror* previous = xrtTakeError(); group->MapPolicy->Drop(data);
-        xrtClearError(); xrtSetErrorTake(previous);
+        __xrtErrorRestoreOwned(previous);
     } else {
         xrtownershipscope scope = {0};
         if (!xrtOwnershipMutationBegin(&scope)) abort();
