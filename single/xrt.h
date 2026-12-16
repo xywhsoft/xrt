@@ -109228,27 +109228,43 @@ XRT_API size_t xrtIntMapCount(const xintmap* pMap)
 
 
 
+/* 调用方已校验树和比较器。条目首部为 int64，查找无需逐层回调。 */
+static ptr __xrtIntMapFindItem(const xintmap* pMap, int64 iKey)
+{
+	xavlnode* pNode = pMap->Tree.Base.Root;
+
+	while ( pNode != NULL ) {
+		ptr pItem = (bytes)pNode + pMap->Tree.ItemOffset;
+		int64 iStored = *(const int64*)pItem;
+
+		if ( iKey == iStored ) return pItem;
+		pNode = iKey < iStored ? pNode->Left : pNode->Right;
+	}
+	return NULL;
+}
+
+
+
+/* 命中不分配，缺键仍由拥有式树完成分配和插入。 */
+static ptr __xrtIntMapGetOrAdd(xintmap* pMap, int64 iKey, bool* pNew)
+{
+	ptr pItem = __xrtIntMapFindItem(pMap, iKey);
+
+	if ( !pItem ) {
+		pItem = __xrtAVLTreeAddMissing(&pMap->Tree, &iKey, __xrtIntMapInitEntry,
+			NULL, NULL, NULL, pNew);
+	}
+	return __xrtIntMapValue(pMap, pItem);
+}
+
+
+
 /* 返回已有值槽，或原地创建并清零一个新值槽。 */
 XRT_API ptr xrtIntMapGetOrAdd(xintmap* pMap, int64 iKey, bool* pNew)
 {
-	ptr pItem;
-
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
-	if ( !__xrtIntMapCanMutate(pMap) ) {
-		return NULL;
-	}
-	pItem = __xrtAVLTreeGetOrAdd(
-		&pMap->Tree,
-		&iKey,
-		__xrtIntMapInitEntry,
-		NULL,
-		NULL,
-		NULL,
-		pNew
-	);
-	return __xrtIntMapValue(pMap, pItem);
+	if ( pNew != NULL ) *pNew = false;
+	if ( !__xrtIntMapCanMutate(pMap) ) return NULL;
+	return __xrtIntMapGetOrAdd(pMap, iKey, pNew);
 }
 
 
@@ -109274,10 +109290,12 @@ XRT_API ptr xrtIntMapGetOrInit(
 		}
 		return NULL;
 	}
+	pItem = __xrtIntMapFindItem(pMap, iKey);
+	if ( pItem ) return __xrtIntMapValue(pMap, pItem);
 	Context.Map = pMap;
 	Context.Init = pInit;
 	Context.UserData = pUserData;
-	pItem = __xrtAVLTreeGetOrAdd(
+	pItem = __xrtAVLTreeAddMissing(
 		&pMap->Tree,
 		&iKey,
 		__xrtIntMapInitValueEntry,
@@ -109303,7 +109321,7 @@ XRT_API bool xrtIntMapSet(xintmap* pMap, int64 iKey, const void* pValue)
 		}
 		return false;
 	}
-	pItem = xrtAVLTreeFind(&pMap->Tree, &iKey);
+	pItem = __xrtIntMapFindItem(pMap, iKey);
 	pStored = __xrtIntMapValue(pMap, pItem);
 	if ( pValue == pStored ) {
 		return true;
@@ -109334,10 +109352,7 @@ XRT_API bool xrtIntMapSet(xintmap* pMap, int64 iKey, const void* pValue)
 /* 返回指定键的可写值槽，未找到是正常结果。 */
 XRT_API ptr xrtIntMapGet(xintmap* pMap, int64 iKey)
 {
-	if ( !__xrtIntMapValid(pMap) ) {
-		return NULL;
-	}
-	return __xrtIntMapValue(pMap, xrtAVLTreeFind(&pMap->Tree, &iKey));
+	return (ptr)xrtIntMapConstGet(pMap, iKey);
 }
 
 
@@ -109348,7 +109363,7 @@ XRT_API const void* xrtIntMapConstGet(const xintmap* pMap, int64 iKey)
 	if ( !__xrtIntMapValid(pMap) ) {
 		return NULL;
 	}
-	return __xrtIntMapValue(pMap, xrtAVLTreeConstFind(&pMap->Tree, &iKey));
+	return __xrtIntMapValue(pMap, __xrtIntMapFindItem(pMap, iKey));
 }
 
 
@@ -109356,10 +109371,7 @@ XRT_API const void* xrtIntMapConstGet(const xintmap* pMap, int64 iKey)
 /* 判断指定整数键是否存在。 */
 XRT_API bool xrtIntMapHas(const xintmap* pMap, int64 iKey)
 {
-	if ( !__xrtIntMapValid(pMap) ) {
-		return false;
-	}
-	return xrtAVLTreeHas(&pMap->Tree, &iKey);
+	return __xrtIntMapValid(pMap) && __xrtIntMapFindItem(pMap, iKey) != NULL;
 }
 
 
@@ -109409,26 +109421,11 @@ XRT_API bool xrtIntMapTake(xintmap* pMap, int64 iKey, ptr pValue)
 
 
 
-/* 检查映射是否使用指针大小值槽。 */
-static bool __xrtIntMapPtrValid(const xintmap* pMap)
-{
-	if ( !__xrtIntMapValid(pMap) ) {
-		return false;
-	}
-	if ( pMap->ValueSize != sizeof(ptr) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	return true;
-}
-
-
-
 /* 对 sizeof(ptr) 值映射执行指针类型友好的插入或替换。 */
 XRT_API bool xrtIntMapSetPtr(xintmap* pMap, int64 iKey, ptr pValue)
 {
 	ptr* pStored;
-	bool bNew;
+	bool bNew = false;
 
 	if ( !__xrtIntMapCanMutate(pMap) ) {
 		return false;
@@ -109438,7 +109435,7 @@ XRT_API bool xrtIntMapSetPtr(xintmap* pMap, int64 iKey, ptr pValue)
 		return false;
 	}
 	/* 按值传入的指针已有独立副本，无需检查来源是否与树内存重叠。 */
-	pStored = (ptr*)xrtIntMapGetOrAdd(pMap, iKey, &bNew);
+	pStored = (ptr*)__xrtIntMapGetOrAdd(pMap, iKey, &bNew);
 	if ( pStored == NULL ) {
 		return false;
 	}
@@ -109461,10 +109458,12 @@ XRT_API ptr xrtIntMapGetPtr(xintmap* pMap, int64 iKey)
 {
 	ptr* pValue;
 
-	if ( !__xrtIntMapPtrValid(pMap) ) {
+	if ( !__xrtIntMapValid(pMap) ) return NULL;
+	if ( pMap->ValueSize != sizeof(ptr) ) {
+		__xrtErrorSetInvalidState();
 		return NULL;
 	}
-	pValue = (ptr*)xrtIntMapGet(pMap, iKey);
+	pValue = (ptr*)__xrtIntMapValue(pMap, __xrtIntMapFindItem(pMap, iKey));
 	return pValue != NULL ? *pValue : NULL;
 }
 
