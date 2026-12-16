@@ -26,8 +26,20 @@ static bool test_process_kill_tree(xprocess *);
 #include "../../../../single/extlibs/xllm-session.h"
 #define xrtRootLinkHard test_artifact_publish
 #define xrtProcessKillTree test_process_kill_tree
+/* Restrict fault injection to XWORK's two-entry plan allocation. */
+static xatomic32 test_fail_batch_entries = XRT_ATOMIC32_INIT(0u);
+static void *test_work_calloc(size_t count, size_t width);
+#define calloc test_work_calloc
 #define XWORK_IMPLEMENTATION
 #include "../../../../single/extlibs/xwork.h"
+#undef calloc
+static void *test_work_calloc(size_t count, size_t width)
+{
+    if (count == 2u && width == sizeof(xwork_tool_batch_plan_entry) &&
+        xrtAtomic32Exchange(&test_fail_batch_entries, 0u, XMEMORY_RELAXED))
+        return NULL;
+    return calloc(count, width);
+}
 #undef xrtRootLinkHard
 #undef xrtProcessKillTree
 static inline xnetstream *mdo_test_xrtNetListenerAcceptWait(xnetlistener *l, uint64_t end,

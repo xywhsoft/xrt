@@ -3301,6 +3301,13 @@ static void test_parallel_tool_schedule(void)
     arrCalls[4].sName = (char *)"fixture.read";
     arrCalls[4].sArgumentsJson = (char *)"{\"path\":\"a.txt\"}";
     tContext.uTurn = 7u;
+    xrtAtomic32Store(&test_fail_batch_entries, 1u, XMEMORY_RELAXED);
+    pPlan = xworkAgentPlanToolBatch(pAgent, arrCalls, 2u, &tContext, &tError);
+    CHECK(!pPlan && tError.eCode == XWORK_ERROR_OUT_OF_MEMORY &&
+              !xrtAtomic32Load(&test_fail_batch_entries, XMEMORY_RELAXED) &&
+              tFixture.uDescribeCalls == 0u,
+          "missing batch entries roll back before permission discovery");
+    xworkToolBatchPlanRelease(pPlan);
     pPlan = xworkAgentPlanToolBatch(pAgent, arrCalls, 5u, &tContext, &tError);
     for (i = 0u; pPlan && i < 5u; ++i)
     {
@@ -7155,6 +7162,11 @@ static void test_request_tokens(void)
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc == 2 && strcmp(argv[1], "--tool-schedule") == 0)
+    {
+        test_parallel_tool_schedule();
+        return g_iFailures ? 1 : 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--request-tokens") == 0)
     {
         test_request_tokens();
