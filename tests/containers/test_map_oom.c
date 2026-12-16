@@ -88,6 +88,11 @@ int main(void)
 		"map bucket OOM changed visible state"
 	);
 
+	/* 先于首次成功分配，避免小桶组和 xmap 共用已预热的堆尺寸类。 */
+	xrtClearError();
+	testRequire(xrtMapCreate(sizeof(int)) == NULL, "map create should fail under OOM");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_MEMORY, "map create OOM error mismatch");
+
 	/* 预留桶后使用大键强制条目走独立底层分配。 */
 	tState.Fail = false;
 	testRequire(xrtMapReserve(&tMap, 12), "map OOM reserve setup failed");
@@ -150,7 +155,6 @@ int main(void)
 		!xrtMapHas(&tMap, XRT_BYTES_LITERAL("overflow")),
 		"map failed growth changed keys or capacity"
 	);
-	testRequire(xrtMapCreate(sizeof(int)) == NULL, "map create should fail under OOM");
 
 	/* 放行新桶的底层分配，再让大键条目失败，验证待提交桶被回滚。 */
 	tState.Fail = false;
