@@ -627,7 +627,7 @@ static xtlsdial* __xrtTlsDialStart(
 		__xrtNetEngineObjectRelease(pEngine);
 		return NULL;
 	}
-	if ( !__xrtTlsStreamLimits(&Config.Transport.Stream, pSession) ) {
+	if ( !__xrtTlsStreamLimits(Config.Transport.Stream.WriteLimit, pSession) ) {
 		xrtTlsSessionDestroy(pSession);
 		__xrtNetEngineObjectRelease(pEngine);
 		return NULL;
@@ -1327,7 +1327,7 @@ static xtlsdial* __xrtTlsDialOwnedStart(xnetengine* engine, xnetresolver* resolv
 	xtlsclientconfig client; xrtTlsClientConfigInit(&client); if (tls) client = *tls;
 	if (cfg.ServerNameFromHost && !client.ServerName.Size) { client.ServerName.Data = host; client.ServerName.Size = strlen(host); }
 	d->OwnedSession = xrtTlsClientCreate(&client, NULL);
-	bool ready = d->OwnedSession && __xrtTlsStreamLimits(&cfg.Transport.Stream, d->OwnedSession);
+	bool ready = d->OwnedSession && __xrtTlsStreamLimits(cfg.Transport.Stream.WriteLimit, d->OwnedSession);
 	if (ready && cfg.Timeout) {
 		bool held = xrtTlsDialRef(d) != NULL;
 		/* The pinned wait ABI declares an absolute xdeadline; native Schedule

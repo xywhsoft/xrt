@@ -57928,7 +57928,7 @@ const xnetstreamevents* __xrtTlsStreamTransportEventTable(void);
 
 /* 验证 TCP 队列硬上限能够容纳 TLS 会话的最大发送队列。 */
 bool __xrtTlsStreamLimits(
-	const xnetstreamconfig* pTransport,
+	size_t writeLimit,
 	const xtlssession* pSession
 );
 
@@ -204838,7 +204838,7 @@ void __xrtTlsStreamTransportFailed(
 
 /* 验证 TCP 硬上限可以原子容纳 TLS 整条密文队列。 */
 bool __xrtTlsStreamLimits(
-	const xnetstreamconfig* pTransport,
+	size_t writeLimit,
 	const xtlssession* pSession
 )
 {
@@ -204847,7 +204847,7 @@ bool __xrtTlsStreamLimits(
 	);
 
 	if ( (pLimits == NULL) ||
-		(pTransport->WriteLimit < pLimits->SendLimit) ) {
+		(writeLimit < pLimits->SendLimit) ) {
 		__xrtTlsStreamSetError(
 			XERR_RANGE,
 			XTLS_ERROR_LIMIT,
@@ -205025,7 +205025,7 @@ static xtlsstream* __xrtTlsStreamConnect(
 	if ( pSession == NULL ) {
 		return NULL;
 	}
-	if ( !__xrtTlsStreamLimits(&Transport, pSession) ) {
+	if ( !__xrtTlsStreamLimits(Transport.WriteLimit, pSession) ) {
 		xrtTlsSessionDestroy(pSession);
 		return NULL;
 	}
@@ -205156,7 +205156,7 @@ static bool __xrtTlsStreamAttach(
 		);
 		return false;
 	}
-	if ( !__xrtTlsStreamLimits(&pTransport->Config, pSession) ) {
+	if ( !__xrtTlsStreamLimits(pTransport->Config.WriteLimit, pSession) ) {
 		return false;
 	}
 	pPool = xrtNetWorkerBufPool(pTransport->Worker);
@@ -205315,7 +205315,7 @@ static bool __xrtTlsStreamAccept(
 	if ( pSession == NULL ) {
 		return false;
 	}
-	if ( !__xrtTlsStreamLimits(&pTransport->Config, pSession) ) {
+	if ( !__xrtTlsStreamLimits(pTransport->Config.WriteLimit, pSession) ) {
 		xrtTlsSessionDestroy(pSession);
 		return false;
 	}
@@ -274047,7 +274047,7 @@ static xtlsdial* __xrtTlsDialStart(
 		__xrtNetEngineObjectRelease(pEngine);
 		return NULL;
 	}
-	if ( !__xrtTlsStreamLimits(&Config.Transport.Stream, pSession) ) {
+	if ( !__xrtTlsStreamLimits(Config.Transport.Stream.WriteLimit, pSession) ) {
 		xrtTlsSessionDestroy(pSession);
 		__xrtNetEngineObjectRelease(pEngine);
 		return NULL;
@@ -274747,7 +274747,7 @@ static xtlsdial* __xrtTlsDialOwnedStart(xnetengine* engine, xnetresolver* resolv
 	xtlsclientconfig client; xrtTlsClientConfigInit(&client); if (tls) client = *tls;
 	if (cfg.ServerNameFromHost && !client.ServerName.Size) { client.ServerName.Data = host; client.ServerName.Size = strlen(host); }
 	d->OwnedSession = xrtTlsClientCreate(&client, NULL);
-	bool ready = d->OwnedSession && __xrtTlsStreamLimits(&cfg.Transport.Stream, d->OwnedSession);
+	bool ready = d->OwnedSession && __xrtTlsStreamLimits(cfg.Transport.Stream.WriteLimit, d->OwnedSession);
 	if (ready && cfg.Timeout) {
 		bool held = xrtTlsDialRef(d) != NULL;
 		/* The pinned wait ABI declares an absolute xdeadline; native Schedule

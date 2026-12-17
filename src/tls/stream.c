@@ -1696,7 +1696,7 @@ void __xrtTlsStreamTransportFailed(
 
 /* 验证 TCP 硬上限可以原子容纳 TLS 整条密文队列。 */
 bool __xrtTlsStreamLimits(
-	const xnetstreamconfig* pTransport,
+	size_t writeLimit,
 	const xtlssession* pSession
 )
 {
@@ -1705,7 +1705,7 @@ bool __xrtTlsStreamLimits(
 	);
 
 	if ( (pLimits == NULL) ||
-		(pTransport->WriteLimit < pLimits->SendLimit) ) {
+		(writeLimit < pLimits->SendLimit) ) {
 		__xrtTlsStreamSetError(
 			XERR_RANGE,
 			XTLS_ERROR_LIMIT,
@@ -1883,7 +1883,7 @@ static xtlsstream* __xrtTlsStreamConnect(
 	if ( pSession == NULL ) {
 		return NULL;
 	}
-	if ( !__xrtTlsStreamLimits(&Transport, pSession) ) {
+	if ( !__xrtTlsStreamLimits(Transport.WriteLimit, pSession) ) {
 		xrtTlsSessionDestroy(pSession);
 		return NULL;
 	}
@@ -2014,7 +2014,7 @@ static bool __xrtTlsStreamAttach(
 		);
 		return false;
 	}
-	if ( !__xrtTlsStreamLimits(&pTransport->Config, pSession) ) {
+	if ( !__xrtTlsStreamLimits(pTransport->Config.WriteLimit, pSession) ) {
 		return false;
 	}
 	pPool = xrtNetWorkerBufPool(pTransport->Worker);
@@ -2173,7 +2173,7 @@ static bool __xrtTlsStreamAccept(
 	if ( pSession == NULL ) {
 		return false;
 	}
-	if ( !__xrtTlsStreamLimits(&pTransport->Config, pSession) ) {
+	if ( !__xrtTlsStreamLimits(pTransport->Config.WriteLimit, pSession) ) {
 		xrtTlsSessionDestroy(pSession);
 		return false;
 	}

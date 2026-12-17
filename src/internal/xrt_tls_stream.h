@@ -268,7 +268,7 @@ const xnetstreamevents* __xrtTlsStreamTransportEventTable(void);
 
 /* 验证 TCP 队列硬上限能够容纳 TLS 会话的最大发送队列。 */
 bool __xrtTlsStreamLimits(
-	const xnetstreamconfig* pTransport,
+	size_t writeLimit,
 	const xtlssession* pSession
 );
 
