@@ -213,7 +213,8 @@ static void __xrtNetStreamEventError(
 bool __xrtNetStreamConfigValid(const xnetstreamconfig* pConfig)
 {
 	if ( (pConfig->ConnectTimeout < XRT_WAIT_FOREVER) ||
-        (pConfig->ReadSize == 0) ||
+		 (pConfig->SendBuffer < 0) || (pConfig->ReceiveBuffer < 0) ||
+		 (pConfig->ReadSize == 0) ||
 		 (pConfig->ReadLimit < pConfig->ReadSize) ||
 		 (pConfig->ReadMode > XNET_STREAM_READ_PROBE) ||
 		 (pConfig->WriteLimit == 0) ||
@@ -2629,7 +2630,13 @@ static xnetstream* __xrtNetStreamCreate(
 	pStream->Engine = pEngine;
 	pStream->Worker = pWorker;
 	pStream->Socket = Socket;
-	pStream->Config = *pConfig;
+	pStream->Config.ReadSize = pConfig->ReadSize;
+	pStream->Config.ReadLimit = pConfig->ReadLimit;
+	pStream->Config.WriteHighWater = pConfig->WriteHighWater;
+	pStream->Config.WriteLowWater = pConfig->WriteLowWater;
+	pStream->Config.WriteLimit = pConfig->WriteLimit;
+	pStream->Config.ConnectTimeout = pConfig->ConnectTimeout;
+	pStream->Config.ReadMode = pConfig->ReadMode;
 	if ( pEvents != NULL ) {
 		pStream->Events = *pEvents;
 	}
@@ -2735,6 +2742,15 @@ static void __xrtNetStreamStartConnect(
 
 
 /* 应用 TCP Stream 常用 Socket 选项。 */
+static uint64 __xrtNetStreamTcpBuffers(xnetengine* pEngine, const xnetstreamconfig* pConfig)
+{
+	/* Take one coherent snapshot even when just one direction is overridden. */
+	uint64 defaults = xrtAtomic64Load(&pEngine->TcpSocketBuffers, XMEMORY_ACQUIRE);
+	uint32 send = pConfig->SendBuffer ? (uint32)pConfig->SendBuffer : (uint32)(defaults >> 32);
+	uint32 receive = pConfig->ReceiveBuffer ? (uint32)pConfig->ReceiveBuffer : (uint32)defaults;
+	return ((uint64)send << 32) | receive;
+}
+
 static bool __xrtNetStreamSocketOptions(
 	xnetsocket Socket,
 	const xnetstreamconfig* pConfig
@@ -2820,8 +2836,7 @@ static xnetstream* __xrtNetStreamConnectCreate(
 	if ( Socket == NULL ) {
 		return NULL;
 	}
-	if ( !__xrtNetSocketApplyTcpBuffers(Socket,
-		xrtAtomic64Load(&pEngine->TcpSocketBuffers, XMEMORY_ACQUIRE)) ||
+	if ( !__xrtNetSocketApplyTcpBuffers(Socket, __xrtNetStreamTcpBuffers(pEngine, &Config)) ||
 		!__xrtNetStreamSocketOptions(Socket, &Config) ) {
 		pError = xrtTakeError();
 		(void)xrtNetSocketClose(Socket);
@@ -5537,8 +5552,7 @@ static xnetlistener* __xrtNetListen(
 	if ( Socket == NULL ) {
 		return NULL;
 	}
-	Socket->TcpListenerBuffers = xrtAtomic64Load(
-		&pEngine->TcpSocketBuffers, XMEMORY_ACQUIRE);
+	Socket->TcpListenerBuffers = __xrtNetStreamTcpBuffers(pEngine, &Config.Stream);
 	if ( !__xrtNetSocketApplyTcpBuffers(Socket, Socket->TcpListenerBuffers) ||
 		(Config.ReuseAddress && !xrtNetSocketSet(
 		Socket,

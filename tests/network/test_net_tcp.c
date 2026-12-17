@@ -612,7 +612,16 @@ static int testTcpLifecycle(int64 ConnectTimeout)
 		xrtErrorCode(xrtGetError()) == XNET_ERROR_STREAM_CONFIG,
 		"TCP kernel buffer configuration error mismatch");
 	xrtSetError(NULL);
-	testRequire(xrtNetEngineSetTcpSocketBuffersV1(pEngine, 16384, 32768),
+	/* Cover default settings, one-sided overrides and both overrides.
+	 * The checks in the open callbacks read back the kernel options. */
+	ListenConfig.Stream.SendBuffer = -1;
+	testRequire(!xrtNetStreamConfigValid(&ListenConfig.Stream), "negative send buffer accepted");
+	xrtClearError();
+	ListenConfig.Stream.SendBuffer = ConnectTimeout == 30000 ? 0 : 16384;
+	ListenConfig.Stream.ReceiveBuffer = ConnectTimeout == XRT_WAIT_FOREVER ? 32768 : 0;
+	testRequire(xrtNetEngineSetTcpSocketBuffersV1(pEngine,
+		ListenConfig.Stream.SendBuffer ? 8192 : 16384,
+		ListenConfig.Stream.ReceiveBuffer ? 16384 : 32768),
 		"set kernel buffers before listening");
 	pListener = xrtNetListen(
 		pEngine,
@@ -632,7 +641,14 @@ static int testTcpLifecycle(int64 ConnectTimeout)
 	StreamConfig.WriteHighWater = 1;
 	StreamConfig.WriteLowWater = 0;
 	StreamConfig.WriteLimit = 3;
-	testRequire(xrtNetEngineSetTcpSocketBuffersV1(pEngine, 24576, 49152),
+	StreamConfig.ReceiveBuffer = -1;
+	testRequire(!xrtNetStreamConfigValid(&StreamConfig), "negative receive buffer accepted");
+	xrtClearError();
+	StreamConfig.SendBuffer = ConnectTimeout == XRT_WAIT_FOREVER ? 24576 : 0;
+	StreamConfig.ReceiveBuffer = ConnectTimeout == 30000 ? 0 : 49152;
+	testRequire(xrtNetEngineSetTcpSocketBuffersV1(pEngine,
+		StreamConfig.SendBuffer ? 8192 : 24576,
+		StreamConfig.ReceiveBuffer ? 16384 : 49152),
 		"set new kernel buffers before connecting");
 	Context.Client.Stream = xrtNetStreamConnect(
 		pEngine,

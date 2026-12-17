@@ -188,7 +188,13 @@ struct xnetstream {
 	xnetengine* Engine;
 	xnetworker* Worker;
 	xnetsocket Socket;
-	xnetstreamconfig Config;
+	/* Socket options have already been applied. Keep only live stream state. */
+	struct {
+		size_t ReadSize, ReadLimit;
+		size_t WriteHighWater, WriteLowWater, WriteLimit;
+		int64 ConnectTimeout;
+		xnetstreamreadmode ReadMode;
+	} Config;
 	xnetstreamevents Events;
 	xatomicptr Data;
 	#if defined(XRT_FEATURE_NET_TCP_WRITE_PROGRESS)
