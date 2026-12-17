@@ -46548,6 +46548,7 @@ void __xrtErrorSetType(void);
 
 /* 无分配地设置非法值错误。 */
 void __xrtErrorSetValue(void);
+void __xrtErrorSetValueCycle(void);
 
 
 
@@ -70230,6 +70231,7 @@ static xerror __xrtPermissionErrorStatic = XRT_STATIC_ERROR(XERR_PERMISSION, 1, 
 static xerror __xrtProtocolErrorStatic = XRT_STATIC_ERROR(XERR_PROTOCOL, 1, "xrt.core", "protocol", "protocol contract was violated");
 static xerror __xrtInvalidArgumentError = XRT_STATIC_ERROR(XERR_ARGUMENT, 1, "xrt.core", "validate", "invalid argument");
 static xerror __xrtTypeError = XRT_STATIC_ERROR(XERR_TYPE, 1, "xrt.core", "type", "value has an incompatible type");
+static xerror __xrtValueCycleError = XRT_STATIC_ERROR(XERR_VALUE, 1, "xrt.core", "value", "storing this value would create a reference cycle");
 static xerror __xrtValueError = XRT_STATIC_ERROR(XERR_VALUE, 1, "xrt.core", "value", "value is not valid for this operation");
 static xerror __xrtInvalidStateError = XRT_STATIC_ERROR(XERR_STATE, 1, "xrt.core", "state", "operation is not valid in the current state");
 static xerror __xrtSizeOverflowError = XRT_STATIC_ERROR(XERR_RANGE, 1, "xrt.memory", "size", "memory size overflow");
@@ -70811,6 +70813,11 @@ void __xrtErrorSetType(void)
 void __xrtErrorSetValue(void)
 {
 	__xrtErrorSetOwned(&__xrtValueError);
+}
+
+void __xrtErrorSetValueCycle(void)
+{
+	__xrtErrorSetOwned(&__xrtValueCycleError);
 }
 
 
@@ -114888,7 +114895,7 @@ static bool __xrtValuePrepareStore(xvalue* pTarget, const xvalue* pItem)
 		0
 	);
 	if ( Result == XVALUE_CONTAINS_YES ) {
-		__xrtErrorSetValue();
+		__xrtErrorSetValueCycle();
 	}
 	return Result == XVALUE_CONTAINS_NO;
 }
@@ -115223,7 +115230,7 @@ bool __xrtValueContainerCommit(xvalue* pTarget, xvalue* pPrepared)
 	/* 提交会改变目标外壳指向，必须额外拒绝准备图对该外壳的引用。 */
 	Result = __xrtValueContainsGraph(pPrepared, NULL, pTarget, NULL, 0);
 	if ( Result == XVALUE_CONTAINS_YES ) {
-		__xrtErrorSetValue();
+		__xrtErrorSetValueCycle();
 		return false;
 	}
 	if ( Result == XVALUE_CONTAINS_ERROR ) {
@@ -117344,7 +117351,7 @@ XRT_API xvalueobjectfieldsresultv1 xrtValueObjectFieldsCommitV2(
 			ppFields[i]->Receiver, ppFields, iCount
 		);
 		if (Cycle != XVALUE_CONTAINS_NO) {
-			if (Cycle == XVALUE_CONTAINS_YES) __xrtErrorSetValue();
+			if (Cycle == XVALUE_CONTAINS_YES) __xrtErrorSetValueCycle();
 			goto done;
 		}
 	}

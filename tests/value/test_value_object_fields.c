@@ -243,6 +243,8 @@ static void cycles(void)
 	testRequire(pItem && xrtValueObjectFieldsSetTakeV1(Fields[1], XRT_STR_LITERAL("a"), &pItem), "second individually acyclic edit");
 	xrtownershipref Slots[2] = {xrtValueOwnership(pA), xrtValueOwnership(pB)};
 	testRequire(xrtValueObjectFieldsCommitV1(Fields, 2, Slots, 2, admit, NULL) == XVALUE_OBJECT_FIELDS_ERROR_V1 &&
+		xrtErrorKind(xrtGetError()) == XERR_VALUE &&
+		strstr(xrtErrorMessage(xrtGetError()), "reference cycle") != NULL &&
 		!xrtValueObjectHas(pA, XRT_STR_LITERAL("b")) && !xrtValueObjectHas(pB, XRT_STR_LITERAL("a")), "combined cycle refuses ALL writes");
 	xrtClearError(); xrtValueObjectFieldsFreeV1(Fields[1]); xrtValueObjectFieldsFreeV1(Fields[0]);
 	xrtValueRelease(pB); xrtValueRelease(pA);

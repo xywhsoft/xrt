@@ -574,6 +574,7 @@ void __xrtErrorSetType(void);
 
 /* 无分配地设置非法值错误。 */
 void __xrtErrorSetValue(void);
+void __xrtErrorSetValueCycle(void);
 
 
 

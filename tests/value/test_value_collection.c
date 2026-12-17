@@ -127,7 +127,8 @@ static void testValueArrayCollection(void)
 	);
 	xrtClearError();
 	testRequire(
-		!xrtValueArrayExtend(pChild, pParent),
+		!xrtValueArrayExtend(pChild, pParent) &&
+		strstr(xrtErrorMessage(xrtGetError()), "reference cycle") != NULL,
 		"array commit accepted target shell cycle"
 	);
 	testRequire(
@@ -619,6 +620,13 @@ static void testValueCollectionErrors(void)
 /* 运行动态值高级集合回归。 */
 int main(void)
 {
+	xvalue* pSelf = xrtValueArray();
+	testRequire(pSelf && !xrtValueArrayAppend(pSelf, pSelf) &&
+		xrtErrorKind(xrtGetError()) == XERR_VALUE &&
+		strstr(xrtErrorMessage(xrtGetError()), "reference cycle") != NULL &&
+		xrtValueCount(pSelf) == 0, "direct cycle diagnostic");
+	xrtClearError();
+	xrtValueRelease(pSelf);
 	testValueArrayCollection();
 	testValueStrictSkew();
 	testValueIntMapCollection();

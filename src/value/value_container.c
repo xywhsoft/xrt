@@ -1387,7 +1387,7 @@ static bool __xrtValuePrepareStore(xvalue* pTarget, const xvalue* pItem)
 		0
 	);
 	if ( Result == XVALUE_CONTAINS_YES ) {
-		__xrtErrorSetValue();
+		__xrtErrorSetValueCycle();
 	}
 	return Result == XVALUE_CONTAINS_NO;
 }
@@ -1722,7 +1722,7 @@ bool __xrtValueContainerCommit(xvalue* pTarget, xvalue* pPrepared)
 	/* 提交会改变目标外壳指向，必须额外拒绝准备图对该外壳的引用。 */
 	Result = __xrtValueContainsGraph(pPrepared, NULL, pTarget, NULL, 0);
 	if ( Result == XVALUE_CONTAINS_YES ) {
-		__xrtErrorSetValue();
+		__xrtErrorSetValueCycle();
 		return false;
 	}
 	if ( Result == XVALUE_CONTAINS_ERROR ) {
@@ -3843,7 +3843,7 @@ XRT_API xvalueobjectfieldsresultv1 xrtValueObjectFieldsCommitV2(
 			ppFields[i]->Receiver, ppFields, iCount
 		);
 		if (Cycle != XVALUE_CONTAINS_NO) {
-			if (Cycle == XVALUE_CONTAINS_YES) __xrtErrorSetValue();
+			if (Cycle == XVALUE_CONTAINS_YES) __xrtErrorSetValueCycle();
 			goto done;
 		}
 	}
