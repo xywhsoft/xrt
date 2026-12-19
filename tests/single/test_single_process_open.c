@@ -16,6 +16,13 @@ int main(void)
 		#error "XRT_MODULE_PROCESS_OPEN dependency closure is incorrect"
 	#endif
 
+	#if defined(__ANDROID__)
+		if ( xrtProcessOpen("https://example.invalid/") ||
+			(xrtErrorKind(xrtGetError()) != XERR_UNSUPPORTED) ||
+			(xrtErrorCode(xrtGetError()) != XPROCESS_ERROR_OPEN) ) {
+			return 1;
+		}
+	#endif
 	return !xrtProcessOpen(NULL) &&
 		(xrtErrorCode(xrtGetError()) == XPROCESS_ERROR_OPEN) ? 0 : 1;
 }
