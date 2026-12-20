@@ -8,6 +8,7 @@ Current entrypoint:
 
 - `bench_queue_pointer.c`
 - `bench_queue_latency.c`
+- `bench_queue.h` (shared worker startup, timing, and cleanup)
 - `../QUEUE_BENCH_20260728_XRT2.md`
 - `../QUEUE_BENCH_20260324.md`
 - `../QUEUE_BATCH_BENCH_20260325.md`
@@ -32,6 +33,25 @@ Current scope:
 - `MPSC` batch-size latency sweep under the default matrix
 - `MPMC` batch-size latency/fairness sweep under the default matrix
 - Windows diagnostic pinned latency sweep for scheduler-noise readback
+
+## Interpreting measurements
+
+The timer starts just before releasing all ready workers and stops after
+joining them. It includes queue closure and draining. Thread creation and
+batch buffer allocation happen before timing. Each consumer reports its
+own count on exit. The runner checks the total after all workers finish.
+
+Latency starts immediately before the successful push attempt and ends
+after the matching pop. Batch operations share a timestamp per attempt.
+On a partial push only the unpublished suffix receives a new timestamp.
+Each message has its own sample slot. Missing timestamps, reversed times,
+or a nonpositive run duration invalidate the run.
+
+Compare revisions by rebuilding both with the same benchmark sources,
+compiler options, and workload. Alternate their order and retain each
+run. Smoke runs check execution and output only.
+
+## Running locally
 
 This lane is intentionally narrow for now:
 
@@ -88,7 +108,9 @@ These reports were produced by the legacy tree and remain comparison evidence.
 Do not treat them as XRT 2 results. A new dated report must come from a
 controlled serial run on a documented host and compiler.
 
-Current XRT 2 baseline report:
+The following XRT 2 report predates the ready barrier and per-message
+sample slots. Remeasure its revision with the current harness before
+using its results for a performance comparison.
 
 - `dev/bench/QUEUE_BENCH_20260728_XRT2.md`
 

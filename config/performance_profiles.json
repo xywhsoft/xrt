@@ -257,6 +257,9 @@
 				{
 					"name": "queue_pointer",
 					"source": "dev/bench/queue/bench_queue_pointer.c",
+					"inputs": [
+						"dev/bench/queue/bench_queue.h"
+					],
 					"suite": "queue_spsc,queue_mpsc,queue_mpmc",
 					"args": [
 						"5000000",

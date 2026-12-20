@@ -912,6 +912,7 @@
 			],
 			"benchmarks": [
 				"dev/bench/bench_common.h",
+				"dev/bench/queue/bench_queue.h",
 				"dev/bench/queue/bench_queue_pointer.c",
 				"dev/bench/queue/bench_queue_latency.c",
 				"dev/bench/queue/README.md",
