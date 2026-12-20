@@ -19,21 +19,29 @@ void __xrtExecutorOwnershipEnd(xexecutor* pExecutor, xrtownershipscope* pScope)
 
 /* OwnershipLock never encloses a queue lock, wait, or user callback. API
  * entries keep a real reference until their LAST access, including notify. */
-bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal)
+bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal, size_t iJobs)
 {
-	xrtownershipscope Mutation = {0}; bool bEntered = false;
+	xrtownershipscope Mutation = {0}; bool bEntered = false, bOverflow = false;
 	if (!pExecutor) { __xrtErrorSetInvalidArgument(); return false; }
 	__xrtExecutorOwnershipBegin(pExecutor, &Mutation);
 	if (pExecutor->Initialized && pExecutor->References && pExecutor->References < SIZE_MAX &&
 		pExecutor->Entries < SIZE_MAX && !pExecutor->Retiring && !pExecutor->Joining &&
 		(!pExecutor->Retired || bTerminal) && (!pExecutor->OwnershipCleared || bTerminal)) {
-		++pExecutor->References; ++pExecutor->Entries; bEntered = true;
+		/* 一次加锁同时保留 API 引用和待发布的作业引用，拒绝时由 Leave 归还。 */
+		bOverflow = iJobs >= SIZE_MAX - pExecutor->References || iJobs > SIZE_MAX - pExecutor->LiveJobs;
+		if (!bOverflow) {
+			pExecutor->References += iJobs + 1u;
+			pExecutor->LiveJobs += iJobs;
+			++pExecutor->Entries;
+			bEntered = true;
+		}
 	}
 	__xrtExecutorOwnershipEnd(pExecutor, &Mutation);
-	if (!bEntered) __xrtErrorSetInvalidState();
+	if (bOverflow) __xrtErrorSetSizeOverflow();
+	else if (!bEntered) __xrtErrorSetInvalidState();
 	return bEntered;
 }
-static void __xrtExecutorDropLocked(xexecutor* pExecutor, xrtownershipscope* pScope)
+static void __xrtExecutorDropLocked(xexecutor* pExecutor)
 {
 	if (!pExecutor->References) abort();
 	bool bLast = --pExecutor->References == 0;
@@ -48,44 +56,27 @@ static void __xrtExecutorDropLocked(xexecutor* pExecutor, xrtownershipscope* pSc
 			!xrtMutexUnit(&pExecutor->SleepLock) || !xrtMutexUnit(&pExecutor->OwnershipLock)) abort();
 		xrtFree(pExecutor);
 	}
-	__xrtExecutorMutationEnd(pScope);
 }
 void __xrtExecutorRelease(const void* pData)
 {
 	xexecutor* pExecutor = (xexecutor*)pData; xrtownershipscope Mutation = {0};
 	__xrtExecutorOwnershipBegin(pExecutor, &Mutation);
-	__xrtExecutorDropLocked(pExecutor, &Mutation);
+	__xrtExecutorDropLocked(pExecutor);
+	__xrtExecutorMutationEnd(&Mutation);
 }
-void __xrtExecutorLeave(xexecutor* pExecutor)
+void __xrtExecutorLeave(xexecutor* pExecutor, size_t iRollback)
 {
 	xrtownershipscope Mutation = {0}; __xrtExecutorOwnershipBegin(pExecutor, &Mutation);
-	if (!pExecutor->Entries) abort();
-	--pExecutor->Entries; __xrtExecutorDropLocked(pExecutor, &Mutation);
-}
-bool __xrtExecutorReserveJobs(xexecutor* pExecutor, size_t iCount)
-{
-	xrtownershipscope Mutation = {0}; bool bHeld = false;
-	__xrtExecutorOwnershipBegin(pExecutor, &Mutation);
-	if (iCount <= SIZE_MAX - pExecutor->References && iCount <= SIZE_MAX - pExecutor->LiveJobs) {
-		pExecutor->References += iCount; pExecutor->LiveJobs += iCount; bHeld = true;
-	}
-	__xrtExecutorOwnershipEnd(pExecutor, &Mutation);
-	if (!bHeld) __xrtErrorSetSizeOverflow();
-	return bHeld;
-}
-void __xrtExecutorUnreserveJobs(xexecutor* pExecutor, size_t iCount)
-{
-	xrtownershipscope Mutation = {0}; __xrtExecutorOwnershipBegin(pExecutor, &Mutation);
-	/* The active submit entry still holds the shell; no final disposal here. */
-	if (pExecutor->LiveJobs < iCount || pExecutor->References <= iCount) abort();
-	pExecutor->LiveJobs -= iCount; pExecutor->References -= iCount;
-	__xrtExecutorOwnershipEnd(pExecutor, &Mutation);
+	if (!pExecutor->Entries || pExecutor->LiveJobs < iRollback || pExecutor->References <= iRollback) abort();
+	pExecutor->LiveJobs -= iRollback;
+	pExecutor->References -= iRollback;
+	--pExecutor->Entries; __xrtExecutorDropLocked(pExecutor);
+	__xrtExecutorMutationEnd(&Mutation);
 }
 
-void __xrtExecutorJobRelease(const void* pData)
+/* 工作完成和外部引用释放都已进入 mutation，复用该范围直到槽位回收结束。 */
+void __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob)
 {
-	xrt_executor_job* pJob = (xrt_executor_job*)pData; xrtownershipscope Mutation = {0};
-	__xrtExecutorMutationBegin(&Mutation);
 	int32 iRefs = xrtRefRelease(&pJob->RefCount);
 	if (iRefs < 0) abort();
 	if (iRefs == 0) {
@@ -98,10 +89,18 @@ void __xrtExecutorJobRelease(const void* pData)
 		__xrtSpinLock(&pOwner->Lock);
 		pJob->Next = pOwner->Free; pOwner->Free = pJob; ++pOwner->FreeCount;
 		__xrtSpinUnlock(&pOwner->Lock);
-		xrtownershipscope Ownership = {0}; __xrtExecutorOwnershipBegin(pExecutor, &Ownership);
+		if (!xrtMutexLock(&pExecutor->OwnershipLock)) abort();
 		if (!pExecutor->LiveJobs) abort();
-		--pExecutor->LiveJobs; __xrtExecutorDropLocked(pExecutor, &Ownership);
+		--pExecutor->LiveJobs; __xrtExecutorDropLocked(pExecutor);
 	}
+}
+
+/* 收集器可在执行器退出之后归还引用，需要独立进入 mutation。 */
+static void __xrtExecutorJobRelease(const void* pData)
+{
+	xrtownershipscope Mutation = {0};
+	__xrtExecutorMutationBegin(&Mutation);
+	__xrtExecutorJobReleaseInMutation((xrt_executor_job*)pData);
 	__xrtExecutorMutationEnd(&Mutation);
 }
 
@@ -235,7 +234,8 @@ static xrtownershipprepareresult __xrtExecutorPrepare(const void* pData, const v
 	bool bJoin = !pExecutor->Entries && !pExecutor->Callbacks && !pExecutor->Destroying &&
 		!pExecutor->Joining && !pExecutor->Retiring;
 	if (!bReady && bJoin) {
-		xrtAtomic32Store(&pExecutor->Closed, 1, XMEMORY_SEQ_CST);
+		/* 独占冻结且没有在途 API 调用，可以直接完成关闭。 */
+		xrtAtomic32Store(&pExecutor->Closed, XRT_EXECUTOR_CLOSED, XMEMORY_SEQ_CST);
 		bJoin = __xrtExecutorIdle(pExecutor);
 		if (bJoin) xrtAtomic32Store(&pExecutor->Shutdown, 1, XMEMORY_RELEASE);
 		__xrtExecutorWake(pExecutor, true);

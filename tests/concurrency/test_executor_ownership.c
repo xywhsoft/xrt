@@ -252,6 +252,9 @@ static void rejected(void)
     xexecutordataownershipv1 invalid=policy;invalid.size=0;assert(!xrtExecutorSubmitOwnedV1(test.pool,a,&invalid));
     items[1].Policy=NULL;assert(!xrtExecutorSubmitOwnedBatchV1(test.pool,items,2));
     assert(xrtExecutorClose(test.pool));assert(!xrtExecutorSubmitOwnedV1(test.pool,a,&policy));xrtClearError();
+    xrtownershipscope freeze={0};idle_freeze(test.pool,&freeze);
+    assert(test.pool->References==1&&!test.pool->LiveJobs&&!test.pool->Entries);
+    assert(xrtOwnershipScopeEnd(&freeze));
     assert(xrtAtomic32Load(&test.runs,XMEMORY_ACQUIRE)==0&&xrtAtomic32Load(&test.drops,XMEMORY_ACQUIRE)==0);
     drop_data(a,NULL);drop_data(b,NULL);assert(xrtExecutorDestroy(test.pool));balance(&before);
 }
@@ -284,6 +287,8 @@ int main(void)
     assert(xrtMemDebugEnable(true));xrtClearError();assert(xrtTemp(8));assert(xrtTempClear());
     for(unsigned i=0;i<16;++i){idle(1,(i&1)!=0);idle(3,(i&1)==0);queued();reuse();opaque();cleanup_tail();rejected();parallel();}
     idle(8,false);create_prefixes();
+    close_during_submit(false);
+    close_during_submit(true);
     for(unsigned i=0;i<16;++i)owned_exit_round(i%2+1,(i&2)!=0);
     owned_exit_prefixes();
     assert(snapshot_budgets==32&&snapshot_failures&&snapshot_failures<snapshot_budgets);

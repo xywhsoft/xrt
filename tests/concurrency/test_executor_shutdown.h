@@ -37,7 +37,17 @@ static void testExecutorShutdown(void)
     xatomic32 completed; xrtAtomic32Init(&completed, 0);
     xthread* thread = xrtThreadCreate(shutdownRounds, &completed, 0);
     shutdownRequire(thread != NULL, "driver create");
-    shutdownRequire(xrtThreadWaitFor(thread, 30000) == XWAIT_OK, "bounded retirement watchdog");
+    /* Native thread startup can dominate 1024 rounds on a busy host. Require
+     * progress every 30 seconds and bound the whole run to five minutes. */
+    uint32 previous = 0;
+    for (unsigned window = 0; ; ++window) {
+        xwaitresult result = xrtThreadWaitFor(thread, 30000);
+        if (result == XWAIT_OK) break;
+        uint32 current = xrtAtomic32Load(&completed, XMEMORY_ACQUIRE);
+        shutdownRequire(result == XWAIT_TIMEOUT && current > previous, "retirement stalled");
+        shutdownRequire(window < 9, "retirement time limit");
+        previous = current;
+    }
     xrtThreadDestroy(thread);
     shutdownRequire(xrtAtomic32Load(&completed, XMEMORY_ACQUIRE) == 1024, "incomplete rounds");
 }

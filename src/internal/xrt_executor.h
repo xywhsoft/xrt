@@ -7,6 +7,9 @@
 
 typedef struct xrt_executor_worker xrt_executor_worker;
 
+/* CLOSING 拒绝新提交，CLOSED 表示已进入的提交也都完成了发布或回滚。 */
+enum { XRT_EXECUTOR_OPEN, XRT_EXECUTOR_CLOSING, XRT_EXECUTOR_CLOSED };
+
 /* Slots stay inside the containing allocation. The queue/worker transfers ONE
  * reference; collector pins delay reuse. Each live slot owns one real shell
  * reference, so that its identity and spinlock survive thread retirement. */
@@ -98,12 +101,10 @@ void __xrtExecutorMutationBegin(xrtownershipscope* pScope);
 void __xrtExecutorMutationEnd(xrtownershipscope* pScope);
 void __xrtExecutorOwnershipBegin(xexecutor* pExecutor, xrtownershipscope* pScope);
 void __xrtExecutorOwnershipEnd(xexecutor* pExecutor, xrtownershipscope* pScope);
-bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal);
-void __xrtExecutorLeave(xexecutor* pExecutor);
+bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal, size_t iJobs);
+void __xrtExecutorLeave(xexecutor* pExecutor, size_t iRollback);
 void __xrtExecutorRelease(const void* pData);
-bool __xrtExecutorReserveJobs(xexecutor* pExecutor, size_t iCount);
-void __xrtExecutorUnreserveJobs(xexecutor* pExecutor, size_t iCount);
-void __xrtExecutorJobRelease(const void* pData);
+void __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob);
 xrtownershipref __xrtExecutorJobOwnership(const xrt_executor_job* pJob);
 bool __xrtExecutorIdle(const xexecutor* pExecutor);
 void __xrtExecutorWake(xexecutor* pExecutor, bool bBatch);

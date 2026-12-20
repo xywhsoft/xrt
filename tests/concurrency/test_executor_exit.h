@@ -32,6 +32,55 @@ static void exit_job(ptr raw)
 {ExecutorExitCase* c=raw;(void)xrtAtomic32FetchAdd(&c->jobs,1,XMEMORY_RELEASE);}
 static const xexecutorworkerexitownershipv1 exit_policy={sizeof(exit_policy),exit_worker,exit_drop,&exit_ops};
 static const xexecutorworkerexitownershipv1 exit_copy={sizeof(exit_copy),exit_worker,exit_drop,&exit_ops};
+
+static int32 close_thread(ptr data)
+{
+    assert(xrtExecutorClose(data));
+    return 0;
+}
+
+/* Hold one admitted submitter until the last running job finishes. A worker
+ * must park rather than exit, and Wait must include the pending rollback. */
+static void close_during_submit(bool owned)
+{
+    xmemdebugsnapshot before;
+    xrtMemDebugSnapshot(&before);
+    ExecutorExitCase c={.refs=2};
+    ExecutorCase job={0};
+    xexecutorconfig config={1,2,0};
+    xrtAtomic32Store(&c.gate,1,XMEMORY_RELEASE);
+    xexecutor* pool=owned?xrtExecutorCreateOwnedExitV1(&config,&c,&exit_policy):xrtExecutorCreate(&config);
+    assert(pool&&xrtExecutorSubmit(pool,block,&job,NULL,NULL));
+    signal_wait(&job.started);
+
+    assert(xrtAtomic32FetchAdd(&pool->Submitters,1,XMEMORY_SEQ_CST)==0);
+    xthread* closer=xrtThreadCreate(close_thread,pool,0);
+    assert(closer);
+    signal_wait(&pool->Closed);
+    assert(!xrtExecutorSubmit(pool,exit_job,&c,NULL,NULL));
+    xrtClearError();
+    xrtAtomic32Store(&job.gate,1,XMEMORY_RELEASE);
+    double end=__xrtWaitAfter(5000);
+    for(;;){
+        assert(xrtMutexLock(&pool->SleepLock));
+        bool parked=xrtAtomic32Load(&pool->Sleepers,XMEMORY_ACQUIRE)!=0;
+        assert(xrtMutexUnlock(&pool->SleepLock));
+        assert(!xrtAtomic32Load(&c.exits,XMEMORY_ACQUIRE));
+        if(parked)break;
+        assert(!__xrtWaitExpired(end));
+        xrtThreadYield();
+    }
+    assert(xrtExecutorWaitFor(pool,0)==XWAIT_TIMEOUT);
+    assert(xrtAtomic32FetchSub(&pool->Submitters,1,XMEMORY_SEQ_CST)==1);
+    assert(xrtThreadWaitFor(closer,5000)==XWAIT_OK);
+    xrtThreadDestroy(closer);
+    assert(xrtExecutorWaitFor(pool,5000)==XWAIT_OK);
+    assert(xrtAtomic32Load(&c.exits,XMEMORY_ACQUIRE)==(unsigned)owned);
+    assert(xrtExecutorDestroy(pool));
+    assert(xrtAtomic32Load(&c.drops,XMEMORY_ACQUIRE)==(unsigned)owned);
+    balance(&before);
+}
+
 static const xrtownershipadapterv1* exit_adapter(xrtownershipref ref,const xrtownershippreparationv1** prepare)
 {const xexecutorworkerexitownershipv1* known[]={&exit_policy};return xrtExecutorOwnershipAdapterV2(ref,known,1,prepare);}
 static void owned_exit_round(unsigned threads,bool restore)
