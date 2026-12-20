@@ -4,10 +4,10 @@
  * 演示 API：
  *   xrtStrGlob          通配匹配（? 单标量、* 任意串、[组]）
  *   XSTR_GLOB_CASE_ASCII  仅 ASCII 字母忽略大小写
- * 模块宏：XRT_MODULE_STRING
+ * 模块宏：XRT_MODULE_STRING_GLOB
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c \
- *       examples/string/glob/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_STRING_GLOB -I single impl.c \
+ *       examples/string/glob/main.c
  * 预期输出：
  *   matched
  *

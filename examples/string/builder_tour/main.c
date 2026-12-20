@@ -10,10 +10,10 @@
  *   xrtStrBufValid             句柄健康检查
  *   xrtStrBufView              取当前内容视图（零拷贝）
  *   xrtStrBufAlias             判断视图是否别名构建器内部缓冲
- * 模块宏：XRT_MODULE_STRING
+ * 模块宏：XRT_MODULE_STRING_FORMAT
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c \
- *       examples/string/builder_tour/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_STRING_FORMAT -I single impl.c \
+ *       examples/string/builder_tour/main.c
  * 预期输出：
  *   valid=1 size=19 alias=1
  *   content=prefix: FF=255 42=4

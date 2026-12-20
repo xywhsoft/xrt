@@ -403,18 +403,18 @@
 
 - [string/basic](../examples/string/basic/main.c) - `string`
 - [string/builder](../examples/string/builder/main.c) - `string`
-- [string/builder_tour](../examples/string/builder_tour/main.c) - `string`
+- [string/builder_tour](../examples/string/builder_tour/main.c) - `string_format`
 - [string/case](../examples/string/case/main.c) - `string`
 - [string/compare](../examples/string/compare/main.c) - `string`
 - [string/distance](../examples/string/distance/main.c) - `unicode_distance`
-- [string/dup_join](../examples/string/dup_join/main.c) - `string`
+- [string/dup_join](../examples/string/dup_join/main.c) - `string_split`
 - [string/edit](../examples/string/edit/main.c) - `string`
 - [string/find](../examples/string/find/main.c) - `string`
 - [string/format](../examples/string/format/main.c) - `string_format`
-- [string/format_tour](../examples/string/format_tour/main.c) - `string`
+- [string/format_tour](../examples/string/format_tour/main.c) - `string_format`
 - [string/glob](../examples/string/glob/main.c) - `string_glob`
-- [string/iterators](../examples/string/iterators/main.c) - `string`
-- [string/list](../examples/string/list/main.c) - `string`
+- [string/iterators](../examples/string/iterators/main.c) - `string_split`
+- [string/list](../examples/string/list/main.c) - `string_split`
 - [string/pad_trim](../examples/string/pad_trim/main.c) - `string`
 - [string/split](../examples/string/split/main.c) - `string_split`
 

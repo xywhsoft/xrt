@@ -5,10 +5,10 @@
  *   xrtUtf8Distance    编辑距离（按 Unicode 标量，非字节）
  *   xrtUtf8Similarity  归一化相似度 0..1（1 = 完全相同）
  *   XRT_NPOS           距离上限参数（不限制 / 失败哨兵）
- * 模块宏：XRT_MODULE_STRING
+ * 模块宏：XRT_MODULE_UNICODE_DISTANCE
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c \
- *       examples/string/distance/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_UNICODE_DISTANCE -I single impl.c \
+ *       examples/string/distance/main.c
  * 预期输出：
  *   distance=2 similarity=0.600
  *

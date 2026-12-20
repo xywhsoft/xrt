@@ -4,10 +4,10 @@
  * 演示 API：
  *   xrtFormat      printf 风格格式化 → 拥有式字符串
  *   xrtFormatV     va_list 版（包装可变参数转发的基础入口）
- * 模块宏：XRT_MODULE_STRING（FORMAT 特性）
+ * 模块宏：XRT_MODULE_STRING_FORMAT
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c \
- *       examples/string/format_tour/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_STRING_FORMAT -I single impl.c \
+ *       examples/string/format_tour/main.c
  * 预期输出：
  *   direct=id=7 ok=true
  *   wrapped=x=core

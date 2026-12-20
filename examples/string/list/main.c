@@ -5,10 +5,10 @@
  *   xrtStrListAlloc   一次分配"片段数组 + 数据区"单块
  *   xrtStrListWrite   把片段复制进数据区并记录视图
  *   xrtStrListFree    释放整块
- * 模块宏：XRT_MODULE_STRING
+ * 模块宏：XRT_MODULE_STRING_SPLIT
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c \
- *       examples/string/list/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_STRING_SPLIT -I single impl.c \
+ *       examples/string/list/main.c
  * 预期输出：
  *   [0]=alpha [1]=beta [2]=gamma used=17
  */

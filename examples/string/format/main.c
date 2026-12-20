@@ -3,10 +3,10 @@
  * ----------------------------------------------------------------
  * 演示 API：
  *   xrtStrBufAppendFormat  printf 风格格式化直接追加进构建器
- * 模块宏：XRT_MODULE_STRING（FORMAT 特性）
+ * 模块宏：XRT_MODULE_STRING_FORMAT
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c \
- *       examples/string/format/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_STRING_FORMAT -I single impl.c \
+ *       examples/string/format/main.c
  * 预期输出：
  *   result: 000000FF / 3.50
  *

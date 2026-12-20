@@ -1593,12 +1593,7 @@
 				"examples/string/find/main.c",
 				"examples/string/case/main.c",
 				"examples/string/edit/main.c",
-				"examples/string/pad_trim/main.c",
-				"examples/string/dup_join/main.c",
-				"examples/string/iterators/main.c",
-				"examples/string/list/main.c",
-				"examples/string/builder_tour/main.c",
-				"examples/string/format_tour/main.c"
+				"examples/string/pad_trim/main.c"
 			],
 			"docs": [
 				"docs/api/string.md"
@@ -1624,7 +1619,10 @@
 				"tests/single/test_single_string_split.c"
 			],
 			"examples": [
-				"examples/string/split/main.c"
+				"examples/string/split/main.c",
+				"examples/string/dup_join/main.c",
+				"examples/string/iterators/main.c",
+				"examples/string/list/main.c"
 			],
 			"docs": [
 				"docs/api/string.md"
@@ -1653,7 +1651,9 @@
 				"tests/single/test_single_string_format.c"
 			],
 			"examples": [
-				"examples/string/format/main.c"
+				"examples/string/format/main.c",
+				"examples/string/builder_tour/main.c",
+				"examples/string/format_tour/main.c"
 			],
 			"docs": [
 				"docs/api/string.md"

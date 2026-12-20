@@ -5,10 +5,10 @@
  *   xrtStrLinesInit / LinesNext   行迭代器（\n 分段，保留 \r 处理见输出）
  *   xrtStrFieldsInit / FieldsNext 字段迭代器（连续 ASCII 空白拆分）
  *   xrtStrSplitLines              按行一次性切分（列表形态）
- * 模块宏：XRT_MODULE_STRING
+ * 模块宏：XRT_MODULE_STRING_SPLIT
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c \
- *       examples/string/iterators/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_STRING_SPLIT -I single impl.c \
+ *       examples/string/iterators/main.c
  * 预期输出：
  *   line=first
  *   line=second

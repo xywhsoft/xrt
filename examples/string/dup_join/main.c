@@ -6,10 +6,10 @@
  *   xrtStrJoin        分隔符连接视图数组
  *   xrtStrFilter      剔除集合内字节（拥有式结果）
  *   xrtStrSplit       一次性切分为列表（xstrlist，拥有式）
- * 模块宏：XRT_MODULE_STRING
+ * 模块宏：XRT_MODULE_STRING_SPLIT
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c \
- *       examples/string/dup_join/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_STRING_SPLIT -I single impl.c \
+ *       examples/string/dup_join/main.c
  * 预期输出：
  *   repeat=ab-ab-ab-
  *   join=xrt, http, tls

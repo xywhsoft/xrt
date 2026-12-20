@@ -4,10 +4,10 @@
  * 演示 API：
  *   xrtStrSplitInit  初始化迭代器（借用原串 + 分隔符视图）
  *   xrtStrSplitNext  逐段取值（视图直接指向原串内部）
- * 模块宏：XRT_MODULE_STRING
+ * 模块宏：XRT_MODULE_STRING_SPLIT
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c \
- *       examples/string/split/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_STRING_SPLIT -I single impl.c \
+ *       examples/string/split/main.c
  * 预期输出（注意第三行是空段）：
  *   alpha
  *   beta
