@@ -282,8 +282,8 @@ static bool __xrtHttpAcceptParamValueEqual(
 {
 	size_t iLeft = 0;
 	size_t iRight = 0;
-	uint8 iLeftByte;
-	uint8 iRightByte;
+	uint8 iLeftByte = 0;
+	uint8 iRightByte = 0;
 	bool bLeft;
 	bool bRight;
 	bool bFold;
