@@ -7,7 +7,7 @@
 PVOID WINAPI FlsGetValue(DWORD);
 BOOL WINAPI FlsSetValue(DWORD, PVOID);
 #endif
-static volatile LONG ReadCount;
+static volatile LONG ReadCount, WriteCount;
 static BOOL RejectWrite;
 static PVOID WINAPI testReadSlot(DWORD iKey)
 {
@@ -16,6 +16,7 @@ static PVOID WINAPI testReadSlot(DWORD iKey)
 }
 static BOOL WINAPI testWriteSlot(DWORD iKey, PVOID pValue)
 {
+    (void)InterlockedIncrement(&WriteCount);
     return RejectWrite ? FALSE : FlsSetValue(iKey, pValue);
 }
 #define FlsGetValue testReadSlot
@@ -81,9 +82,11 @@ static DWORD WINAPI testThread(void* pData)
 
 static void testNoDefaultLookup(void)
 {
-    LONG iBefore = ReadCount;
+    LONG iBefore = ReadCount, iWrites = WriteCount;
 
     testRequire(!xrtGetError(), "current default slot is empty");
+    xrtClearError();
+    testRequire(WriteCount == iWrites, "clearing an empty slot skips the OS write");
     #if defined(XRT_ERROR_TRACK_DEFAULT_SLOTS)
         testRequire(ReadCount == iBefore, "empty process skips the default fiber lookup");
     #else

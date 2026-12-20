@@ -70789,8 +70789,9 @@ xerror* __xrtErrorSwapOwned(xerror* pError)
 		pPrevious = pContext->Error;
 		pContext->Error = pError;
 	} else {
-		ptr pSlot = XRT_THREAD_ERROR_SLOT();
-		/* 原生写入失败时，旧引用仍归槽所有。 */
+		ptr pSlot = pError ? XRT_THREAD_ERROR_SLOT() : XRT_THREAD_ERROR_GET();
+		/* 空槽无需回写。原生写入失败时，旧引用仍归槽所有。 */
+		if ( !pSlot && !pError ) return NULL;
 		if ( !__xrtThreadErrorSet(pSlot, pError) ) return NULL;
 		pPrevious = XRT_THREAD_ERROR_VALUE(pSlot);
 	}
@@ -71512,10 +71513,10 @@ XRT_API void xrtSetErrorKind(xerrkind Kind)
 
 
 
-/* 清除当前执行上下文的错误。 */
+/* 清除只取走并释放当前错误，无需读取进程级通知处理器。 */
 XRT_API void xrtClearError(void)
 {
-	__xrtErrorSetOwned(NULL);
+	xrtErrorFree(xrtTakeError());
 }
 
 
