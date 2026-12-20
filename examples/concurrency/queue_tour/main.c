@@ -13,10 +13,9 @@
  *   【MPMC】    xrtMPMCQueueInit / Unit / Create / Destroy /
  *                TryPush / TryPop / Count / Close / IsClosed /
  *                IsDrained / Drain / Reset
- * 模块宏：XRT_MODULE_QUEUE_SPSC / _MPSC / _MPMC
+ * 模块宏：XRT_MODULE_QUEUE_SPSC、XRT_MODULE_QUEUE_MPSC、XRT_MODULE_QUEUE_MPMC、XRT_MODULE_THREAD
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/concurrency/queue_tour/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_IMPLEMENTATION -DXRT_MODULE_QUEUE_SPSC -DXRT_MODULE_QUEUE_MPSC -DXRT_MODULE_QUEUE_MPMC -DXRT_MODULE_THREAD -I single examples/concurrency/queue_tour/main.c
  * 预期输出：
  *   queue: capacity(3)=4 capacity(16)=16
  *   spsc: push/pop=ok batch=6+3 count=0 closed+drained reset=ok
@@ -29,12 +28,20 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include <xrt.h>
 
 #define EXAMPLE_ITEMS	500
 #define EXAMPLE_THREADS	2
+
+/* 线程使用主函数栈上的参数，确认退出后才能回收。 */
+static void exampleJoin(xthread* pThread)
+{
+	if ( xrtThreadWait(pThread) != XWAIT_OK ) exit(EXIT_FAILURE);
+	xrtThreadDestroy(pThread);
+}
 
 /* 求和上下文：Drain 回调累计值。 */
 typedef struct examplesum {
@@ -51,7 +58,7 @@ static void exampleDrainAdd(ptr pItem, ptr pContext)
 		XMEMORY_RELAXED);
 }
 
-/* MPSC 生产者：向队列压入 [1, iCount] 的数值。 */
+/* MPSC 生产者：压入从 iOffset 开始的 iCount 个数值。 */
 typedef struct exampleproducer {
 	xmpscqueue* pQueue;
 	int iOffset;
@@ -102,30 +109,27 @@ static int32 exampleMpmcProducer(ptr pArg)
 /* MPMC 消费者：累计弹出数量。 */
 typedef struct exampleconsumer {
 	xmpmcqueue* pQueue;
-	xatomic64 Got;
+	size_t Got;
 } exampleconsumer;
 
 static int32 exampleMpmcConsumer(ptr pArg)
 {
 	exampleconsumer* pJob = (exampleconsumer*)pArg;
+	size_t iGot = 0;
 
 	for ( ;; ) {
 		ptr Value;
+		xqueueresult Result = xrtMPMCQueueTryPop(pJob->pQueue, &Value);
 
-		if ( xrtMPMCQueueTryPop(pJob->pQueue, &Value) ==
-			XQUEUE_OK ) {
-			(void)xrtAtomic64FetchAdd(&pJob->Got, 1,
-				XMEMORY_RELAXED);
-		}
-		else if ( xrtMPMCQueueIsClosed(pJob->pQueue) &&
-			(xrtMPMCQueueCount(pJob->pQueue) == 0u) ) {
-			break;
-		}
-		else {
+		if ( Result == XQUEUE_OK ) {
+			++iGot;
+		} else if ( Result == XQUEUE_EMPTY ) {
 			xrtThreadYield();
+		} else {
+			pJob->Got = iGot;
+			return Result == XQUEUE_CLOSED ? 0 : 1;
 		}
 	}
-	return 0;
 }
 
 int main(void)
@@ -237,6 +241,7 @@ int main(void)
 		exampleproducer Jobs[EXAMPLE_THREADS];
 		xthread* Threads[EXAMPLE_THREADS];
 		xatomic32 iFinished;
+		uint32 iStarted = 0;
 		int64 iTotal = 0;
 		size_t iGot = 0;
 
@@ -251,13 +256,12 @@ int main(void)
 			Jobs[i].pFinished = &iFinished;
 			Threads[i] = xrtThreadCreate(exampleMpscProducer,
 				&Jobs[i], 0u);
-			if ( Threads[i] == NULL ) {
-				return 10;
-			}
+			if ( Threads[i] == NULL ) break;
+			++iStarted;
 		}
-		/* 容量有限：主线程边生产边消费，直到两个生产者完成且队列清空。 */
+		/* 即使只启动了部分生产者，也要继续消费，让它们能写完并退出。 */
 		while ( (xrtAtomic32Load(&iFinished, XMEMORY_ACQUIRE) <
-			EXAMPLE_THREADS) ||
+			iStarted) ||
 			(xrtMPSCQueueCount(pQueue) != 0u) ) {
 			ptr Value;
 
@@ -268,11 +272,14 @@ int main(void)
 			}
 			xrtThreadYield();
 		}
-		for ( i = 0; i < EXAMPLE_THREADS; ++i ) {
-			(void)xrtThreadWait(Threads[i]);
-			xrtThreadDestroy(Threads[i]);
+		for ( uint32 j = 0; j < iStarted; ++j ) {
+			exampleJoin(Threads[j]);
 		}
 		xrtMPSCQueueClose(pQueue);
+		if ( iStarted != EXAMPLE_THREADS ) {
+			xrtMPSCQueueDestroy(pQueue);
+			return 10;
+		}
 		memset(&Sum, 0, sizeof(Sum));
 		(void)xrtMPSCQueueDrain(pQueue, exampleDrainAdd, &Sum);
 		if ( !xrtMPSCQueueIsClosed(pQueue) ||
@@ -290,7 +297,6 @@ int main(void)
 		printf("mpsc: %d producers x %d -> %zu received"
 			" (drained)\n", EXAMPLE_THREADS, EXAMPLE_ITEMS,
 			iGot);
-		xrtMPMCQueueDestroy(NULL);  /* 空指针是空操作 */
 		xrtMPSCQueueDestroy(pQueue);
 	}
 
@@ -301,49 +307,55 @@ int main(void)
 		exampleconsumer Consumers[EXAMPLE_THREADS];
 		xthread* ProducerThreads[EXAMPLE_THREADS];
 		xthread* ConsumerThreads[EXAMPLE_THREADS];
-		int64 iTotal = 0;
+		size_t iTotal = 0;
+		size_t iConsumers = 0;
+		size_t iProducers = 0;
 		size_t i;
 		size_t iSent;
 
 		if ( pQueue == NULL ) {
 			return 13;
 		}
+		/* 先启动消费者，确保任何已启动的生产者都有人接收。 */
 		for ( i = 0; i < EXAMPLE_THREADS; ++i ) {
+			Consumers[i].pQueue = pQueue;
+			Consumers[i].Got = 0;
+			ConsumerThreads[i] = xrtThreadCreate(
+				exampleMpmcConsumer, &Consumers[i], 0u);
+			if ( !ConsumerThreads[i] ) break;
+			++iConsumers;
+		}
+		for ( i = 0; (iConsumers == EXAMPLE_THREADS) &&
+			(i < EXAMPLE_THREADS); ++i ) {
 			Producers[i].pQueue = pQueue;
 			Producers[i].iOffset = (int)i * EXAMPLE_ITEMS;
 			Producers[i].iCount = EXAMPLE_ITEMS;
-			Consumers[i].pQueue = pQueue;
-			(void)xrtAtomic64Store(&Consumers[i].Got, 0,
-				XMEMORY_RELAXED);
 			ProducerThreads[i] = xrtThreadCreate(
 				exampleMpmcProducer, &Producers[i], 0u);
-			ConsumerThreads[i] = xrtThreadCreate(
-				exampleMpmcConsumer, &Consumers[i], 0u);
-			if ( (ProducerThreads[i] == NULL) ||
-				(ConsumerThreads[i] == NULL) ) {
-				return 14;
-			}
+			if ( !ProducerThreads[i] ) break;
+			++iProducers;
 		}
-		for ( i = 0; i < EXAMPLE_THREADS; ++i ) {
-			(void)xrtThreadWait(ProducerThreads[i]);
-			xrtThreadDestroy(ProducerThreads[i]);
+		for ( i = 0; i < iProducers; ++i ) {
+			exampleJoin(ProducerThreads[i]);
 		}
 		/* 生产完毕后关闭，消费者把余量取完即退出。 */
 		xrtMPMCQueueClose(pQueue);
-		for ( i = 0; i < EXAMPLE_THREADS; ++i ) {
-			(void)xrtThreadWait(ConsumerThreads[i]);
-			xrtThreadDestroy(ConsumerThreads[i]);
-			iTotal = iTotal + xrtAtomic64Load(
-				&Consumers[i].Got, XMEMORY_RELAXED);
+		for ( i = 0; i < iConsumers; ++i ) {
+			exampleJoin(ConsumerThreads[i]);
+			iTotal += Consumers[i].Got;
+		}
+		if ( iProducers != EXAMPLE_THREADS ) {
+			xrtMPMCQueueDestroy(pQueue);
+			return 14;
 		}
 		iSent = (size_t)EXAMPLE_THREADS * EXAMPLE_ITEMS;
-		if ( (iTotal != (int64)iSent) ||
+		if ( (iTotal != iSent) || !xrtMPMCQueueIsClosed(pQueue) ||
 			(xrtMPMCQueueCount(pQueue) != 0u) ||
 			!xrtMPMCQueueIsDrained(pQueue) ) {
 			return 15;
 		}
-		printf("mpmc: 2x2 threads %zu -> %lld received"
-			" (drained)\n", iSent, (long long)iTotal);
+		printf("mpmc: 2x2 threads %zu -> %zu received"
+			" (drained)\n", iSent, iTotal);
 		xrtMPMCQueueDestroy(pQueue);
 	}
 

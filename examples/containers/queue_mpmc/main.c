@@ -6,10 +6,9 @@
  *   xrtMPMCQueuePushBatch   批量发布（任意线程可并发调用）
  *   xrtMPMCQueueClose       关闭队列（全部生产者返回后调用）
  *   xrtMPMCQueuePopBatch    批量领取（任意线程可并发调用同一接口）
- * 模块宏：XRT_MODULE_QUEUE
+ * 模块宏：XRT_MODULE_QUEUE_MPMC
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c \
- *       examples/containers/queue_mpmc/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_IMPLEMENTATION -DXRT_MODULE_QUEUE_MPMC -I single examples/containers/queue_mpmc/main.c
  * 预期输出（FIFO）：
  *   10
  *   20

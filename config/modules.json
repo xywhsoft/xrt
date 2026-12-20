@@ -907,9 +907,7 @@
 			"single_tests": [
 				"tests/single/test_single_queue.c"
 			],
-			"examples": [
-				"examples/concurrency/queue_tour/main.c"
-			],
+			"examples": [],
 			"benchmarks": [
 				"dev/bench/bench_common.h",
 				"dev/bench/queue/bench_queue.h",
@@ -1022,6 +1020,30 @@
 			],
 			"examples": [
 				"examples/containers/queue_mpmc/main.c"
+			],
+			"docs": [
+				"docs/api/queue.md"
+			]
+		},
+		{
+			"name": "concurrency_queue_example",
+			"state": "implemented",
+			"feature": null,
+			"depends": [
+				"queue_spsc",
+				"queue_mpsc",
+				"queue_mpmc",
+				"thread"
+			],
+			"public_headers": [],
+			"internal_headers": [],
+			"sources": [],
+			"tests": [],
+			"single_tests": [
+				"tests/single/test_single_concurrency_queue_example.c"
+			],
+			"examples": [
+				"examples/concurrency/queue_tour/main.c"
 			],
 			"docs": [
 				"docs/api/queue.md"

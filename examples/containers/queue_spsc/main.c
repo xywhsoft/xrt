@@ -7,10 +7,9 @@
  *   xrtSPSCQueueClose       关闭队列：消费者排空后自然结束
  *   xrtSPSCQueueTryPop      尝试出队；关闭且空返回 XQUEUE_CLOSED
  *   xrtSPSCQueueUnit        归还句柄
- * 模块宏：XRT_MODULE_QUEUE
+ * 模块宏：XRT_MODULE_QUEUE_SPSC
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c \
- *       examples/containers/queue_spsc/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_IMPLEMENTATION -DXRT_MODULE_QUEUE_SPSC -I single examples/containers/queue_spsc/main.c
  * 预期输出（FIFO）：
  *   10
  *   20

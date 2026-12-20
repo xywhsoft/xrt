@@ -6,10 +6,9 @@
  *   xrtMPSCQueuePushBatch   一次发布多个指针，返回 xqueuebatchresult
  *   xrtMPSCQueueClose       关闭队列（等全部生产者返回后调用）
  *   xrtMPSCQueuePopBatch    一次取出最多 N 个指针到调用方数组
- * 模块宏：XRT_MODULE_QUEUE
+ * 模块宏：XRT_MODULE_QUEUE_MPSC
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single impl.c \
- *       examples/containers/queue_mpsc/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_IMPLEMENTATION -DXRT_MODULE_QUEUE_MPSC -I single examples/containers/queue_mpsc/main.c
  * 预期输出（FIFO）：
  *   10
  *   20
