@@ -232,6 +232,7 @@ struct xnetstream {
 	bool WatchPending;
 	bool WriteDrained;
 	bool OpenEmitted;
+	bool PublishingOpen;
 	bool EndEmitted;
 	bool ShutdownRequested;
 	bool CloseRequested;

@@ -54962,6 +54962,7 @@ struct xnetstream {
 	bool WatchPending;
 	bool WriteDrained;
 	bool OpenEmitted;
+	bool PublishingOpen;
 	bool EndEmitted;
 	bool ShutdownRequested;
 	bool CloseRequested;
@@ -166199,7 +166200,7 @@ static void __xrtNetStreamTryFinish(xnetstream* pStream)
 		return;
 	}
 	__xrtNetStreamCancelConnectTimer(pStream);
-	if ( pStream->StartPending ||
+	if ( pStream->StartPending || pStream->PublishingOpen ||
 		 pStream->ConnectPending ||
 		 pStream->ReadPending || pStream->WritePending ) {
 		return;
@@ -166977,6 +166978,9 @@ static void __xrtNetStreamOpened(xnetstream* pStream)
 		XNET_STREAM_OPEN,
 		XMEMORY_RELEASE
 	);
+	/* Open 内的同步写失败可以请求关闭。等 Open 和 Dial 的获胜引用
+	 * 发布完毕，再执行 Close，避免提前销毁 Control 和回调上下文。 */
+	pStream->PublishingOpen = true;
 	if ( !pStream->OpenEmitted ) {
 		pStream->OpenEmitted = true;
 		if ( pStream->Events.Open != NULL ) {
@@ -166997,6 +167001,11 @@ static void __xrtNetStreamOpened(xnetstream* pStream)
 			__xrtNetStreamControlRelease(pStream);
 		}
 	#endif
+	pStream->PublishingOpen = false;
+	if ( xrtNetStreamState(pStream) == XNET_STREAM_CLOSING ) {
+		__xrtNetStreamTryFinish(pStream);
+		return;
+	}
 	__xrtNetStreamNotifyFutures(pStream, true);
 	if ( xrtNetStreamState(pStream) == XNET_STREAM_OPEN ) {
 		/* 写失败可以同步进入终态，短暂引用保护后续状态判断。 */

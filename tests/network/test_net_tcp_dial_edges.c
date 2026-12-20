@@ -1,5 +1,6 @@
 #include <xrt/detail/wait.h>
 #include "../test.h"
+#include "../../src/internal/xrt_tcp.h"
 
 
 
@@ -192,6 +193,103 @@ static xnetresolver* testDialEdgeResolver(testdialedge* pContext)
 
 
 
+typedef struct testdialopenfailure {
+	xatomic32 Done;
+	xatomic32 Closed;
+	xnetstream* Winner;
+	bool OpenReturned;
+} testdialopenfailure;
+
+
+
+/* 确定性模拟协议层在 Open 中首次写入就同步失败。 */
+static void testDialEdgeFailOpen(xnetstream* pStream, ptr pData)
+{
+	testdialopenfailure* pContext = (testdialopenfailure*)pData;
+
+	__xrtNetStreamFailCurrent(pStream, XNET_RESULT_ERROR);
+	pContext->OpenReturned = true;
+}
+
+
+
+/* Close 不得嵌套在尚未退出的 Open 回调内。 */
+static void testDialEdgeFailedClose(
+	xnetstream* pStream,
+	xnetresult Result,
+	const xerror* pError,
+	ptr pData
+)
+{
+	testdialopenfailure* pContext = (testdialopenfailure*)pData;
+
+	(void)pStream;
+	(void)pError;
+	testRequire(pContext->OpenReturned && Result == XNET_RESULT_ERROR,
+		"dial Close overtook Open after synchronous failure");
+	(void)xrtAtomic32FetchAdd(&pContext->Closed, 1, XMEMORY_RELEASE);
+}
+
+
+
+/* 已经建立 TCP 连接，协议层失败不能吞掉获胜连接的唯一引用。 */
+static void testDialEdgeFailedDone(
+	xnetdial* pDial,
+	xnetresult Result,
+	xnetstream* pStream,
+	const xerror* pError,
+	ptr pData
+)
+{
+	testdialopenfailure* pContext = (testdialopenfailure*)pData;
+
+	testRequire(pContext->OpenReturned && Result == XNET_RESULT_OK &&
+		pError == NULL && pStream != NULL &&
+		xrtNetDialState(pDial) == XNET_DIAL_CONNECTED,
+		"dial lost the winner on synchronous failure in Open");
+	pContext->Winner = pStream;
+	(void)xrtAtomic32FetchAdd(&pContext->Done, 1, XMEMORY_RELEASE);
+}
+
+
+
+/* 只需要监听套接字，应用层不接受、不收发数据。 */
+static void testDialEdgeOpenFailure(xnetengine* pEngine, xnetresolver* pResolver)
+{
+	testdialopenfailure Context = {0};
+	xnetstreamevents Events = {0};
+	xnetaddr Address;
+	xnetdial* pDial;
+	xnetsocket Socket = xrtNetSocketOpen(
+		XNET_FAMILY_IPV4,
+		XNET_SOCKET_STREAM,
+		XNET_SOCKET_NONBLOCK
+	);
+
+	testRequire(Socket != NULL &&
+		xrtNetAddrLoopback(&Address, XNET_FAMILY_IPV4, 0) &&
+		xrtNetSocketBind(Socket, &Address) &&
+		xrtNetSocketListen(Socket, 1) &&
+		xrtNetSocketLocal(Socket, &Address),
+		"dial synchronous failure listener setup failed");
+	Events.Open = testDialEdgeFailOpen;
+	Events.Close = testDialEdgeFailedClose;
+	pDial = xrtNetDial(pEngine, pResolver, "open.test", Address.Port,
+		NULL, &Events, &Context, testDialEdgeFailedDone, &Context);
+	testRequire(pDial != NULL, "dial synchronous failure submission failed");
+	testDialEdgeWait(&Context.Done, 1, "dial never published after Open failure");
+	testDialEdgeWait(&Context.Closed, 1, "dial never closed after Open failure");
+	testRequire(xrtAtomic32Load(&Context.Done, XMEMORY_ACQUIRE) == 1 &&
+		xrtAtomic32Load(&Context.Closed, XMEMORY_ACQUIRE) == 1 &&
+		xrtNetStreamState(Context.Winner) == XNET_STREAM_CLOSED,
+		"dial repeated terminal callbacks after Open failure");
+	xrtNetStreamDestroy(Context.Winner);
+	xrtNetDialDestroy(pDial);
+	testRequire(xrtNetSocketClose(Socket), "dial synchronous failure listener close failed");
+}
+
+
+
 /* 取得一个已经释放、因此当前没有 Listener 的本地端口。 */
 static uint16 testDialEdgeUnusedPort(void)
 {
@@ -273,6 +371,7 @@ int main(void)
 	testRequire((pFailureResolver != NULL) &&
 		(pCancelResolver != NULL) && (pTimeoutResolver != NULL),
 		"dial edge resolver create failed");
+	testDialEdgeOpenFailure(pEngine, pFailureResolver);
 	iPort = testDialEdgeUnusedPort();
 	xrtNetDialConfigInit(&DialConfig);
 	testRequire(
