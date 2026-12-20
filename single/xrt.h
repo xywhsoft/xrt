@@ -70790,8 +70790,9 @@ xerror* __xrtErrorSwapOwned(xerror* pError)
 		pContext->Error = pError;
 	} else {
 		ptr pSlot = XRT_THREAD_ERROR_SLOT();
+		/* 原生写入失败时，旧引用仍归槽所有。 */
+		if ( !__xrtThreadErrorSet(pSlot, pError) ) return NULL;
 		pPrevious = XRT_THREAD_ERROR_VALUE(pSlot);
-		(void)__xrtThreadErrorSet(pSlot, pError);
 	}
 	return pPrevious;
 }

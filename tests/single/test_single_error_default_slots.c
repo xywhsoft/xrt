@@ -118,8 +118,12 @@ int main(void)
     RejectWrite = TRUE;
     testRequire(!xrtTrySwapErrorTake(NULL, &pOld) && pOld == NULL &&
         xrtGetError() == pError, "failed clear keeps the slot visible");
+    xrtClearError();
+    testRequire(xrtGetError() == pError && pError->RefCount == 2,
+        "failed clear preserves the reference owned by the slot");
     RejectWrite = FALSE;
     xrtClearError();
+    testRequire(pError->RefCount == 1, "successful clear releases the slot reference once");
     testNoDefaultLookup();
 
     tFiber.Main = ConvertThreadToFiber(NULL);

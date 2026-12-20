@@ -52,5 +52,9 @@ int main(void)
     testRequire(xrtTrySwapErrorTake(A,&Old)&&!Old,"native failure baseline slot");Old=(xerror*)(uintptr_t)1;FailNativeSet=true;bool OK=xrtTrySwapErrorTake(B,&Old);FailNativeSet=false;
     testRequire(!OK&&Old==(xerror*)(uintptr_t)1&&xrtGetError()==A&&xrtErrorCode(B)==2,"native TLS write failure preserves slot, output and incoming owner");
     FailNativeSet=true;OK=xrtTrySwapErrorTake(NULL,&Old);FailNativeSet=false;testRequire(!OK&&Old==(xerror*)(uintptr_t)1&&xrtGetError()==A,"failed take does not lose the existing slot reference");
+    FailNativeSet = true;
+    testRequire(xrtTakeError() == NULL && xrtGetError() == A,
+        "failed native take must not transfer the slot's reference");
+    FailNativeSet = false;
     testRequire(xrtTrySwapErrorTake(B,&Old)&&Old==A,"retry after native failure");xrtErrorFree(Old);testRequire(xrtTrySwapErrorTake(NULL,&Old)&&Old==B,"final owning take");xrtErrorFree(Old);puts("[PASS] native TLS setter failure retains every error owner and output");return 0;
 }
