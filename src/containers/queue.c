@@ -27,143 +27,38 @@ XRT_API size_t xrtQueueCapacity(size_t iMinimum)
 
 
 
-/* 无副作用判断实际容量是否为队列支持的 2 次幂。 */
-bool __xrtQueueCapacityValid(size_t iCapacity, size_t iMinimum)
-{
-	return
-		(iCapacity >= iMinimum) &&
-		(iCapacity <= XRT_QUEUE_MAX_CAPACITY) &&
-		((iCapacity & (iCapacity - 1u)) == 0);
-}
-
-
-
-/* 判断两段非空内存范围是否重叠，并拒绝地址计算回绕。 */
-bool __xrtQueueMemoryRange(
-	const void* pFirst,
-	size_t iFirstSize,
-	const void* pSecond,
-	size_t iSecondSize,
-	bool* pOverlaps
-)
-{
-	uintptr_t iFirst;
-	uintptr_t iSecond;
-
-	if ( pOverlaps == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	*pOverlaps = false;
-	if ( (iFirstSize == 0) || (iSecondSize == 0) ) {
-		return true;
-	}
-	if ( (pFirst == NULL) || (pSecond == NULL) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-
-	iFirst = (uintptr_t)pFirst;
-	iSecond = (uintptr_t)pSecond;
-	if (
-		(iFirst > (UINTPTR_MAX - iFirstSize)) ||
-		(iSecond > (UINTPTR_MAX - iSecondSize))
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	*pOverlaps =
-		(iFirst < (iSecond + iSecondSize)) &&
-		(iSecond < (iFirst + iFirstSize));
-	return true;
-}
-
-
-
-/* 检查指针数组可安全访问且不覆盖队列对象或内部存储。 */
-static bool __xrtQueueBatchMemoryValid(
-	const void* pQueue,
+/* 清空队列对象并验证调用方提供的环形存储。 */
+bool __xrtQueuePrepareBuffer(
+	void* pQueue,
 	size_t iQueueSize,
 	const void* pStorage,
-	size_t iStorageSize,
-	const void* pItems,
-	size_t iItemCount
+	size_t iCapacity,
+	size_t iMinimum,
+	size_t iItemSize
 )
 {
-	size_t iItemBytes;
-	bool bOverlaps;
-
+	if ( pQueue == NULL ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	memset(pQueue, 0, iQueueSize);
 	if (
-		(iItemCount == 0) ||
-		(pItems == NULL) ||
-		(((uintptr_t)pItems & (sizeof(ptr) - 1u)) != 0)
+		(pStorage == NULL) ||
+		!__xrtQueueCapacityValid(iCapacity, iMinimum) ||
+		(((uintptr_t)pStorage & (sizeof(ptr) - 1u)) != 0)
 	) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( iItemCount > (SIZE_MAX / sizeof(ptr)) ) {
+	if ( iCapacity > (SIZE_MAX / iItemSize) ) {
 		__xrtErrorSetSizeOverflow();
 		return false;
 	}
-	iItemBytes = iItemCount * sizeof(ptr);
-	if (
-		!__xrtQueueMemoryRange(
-			pQueue,
-			iQueueSize,
-			pItems,
-			iItemBytes,
-			&bOverlaps
-		) ||
-		bOverlaps
-	) {
-		if ( bOverlaps ) {
-			__xrtErrorSetInvalidArgument();
-		}
+	if ( !__xrtQueueStorageDisjoint(pQueue, iQueueSize, pStorage, iCapacity * iItemSize) ) {
+		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if (
-		!__xrtQueueMemoryRange(
-			pStorage,
-			iStorageSize,
-			pItems,
-			iItemBytes,
-			&bOverlaps
-		) ||
-		bOverlaps
-	) {
-		if ( bOverlaps ) {
-			__xrtErrorSetInvalidArgument();
-		}
-		return false;
-	}
-
 	return true;
-}
-
-
-
-/* 检查实际访问的指针数组没有与队列对象或指针环重叠。 */
-bool __xrtQueuePointerBatchValid(
-	const void* pQueue,
-	size_t iQueueSize,
-	const void* pStorage,
-	size_t iStorageCount,
-	const void* pItems,
-	size_t iCount
-)
-{
-	if ( iStorageCount > (SIZE_MAX / sizeof(ptr)) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	return __xrtQueueBatchMemoryValid(
-		pQueue,
-		iQueueSize,
-		pStorage,
-		iStorageCount * sizeof(ptr),
-		pItems,
-		iCount
-	);
 }
 
 
@@ -214,10 +109,6 @@ bool __xrtQueueSlotsValid(
 	size_t iMask
 )
 {
-	uintptr_t iQueue;
-	uintptr_t iSlots;
-	size_t iBytes;
-
 	if (
 		(pQueue == NULL) ||
 		(iQueueSize == 0) ||
@@ -231,61 +122,8 @@ bool __xrtQueueSlotsValid(
 		return false;
 	}
 
-	iQueue = (uintptr_t)pQueue;
-	iSlots = (uintptr_t)pSlots;
-	iBytes = iCapacity * sizeof(xqueueslot);
-	if (
-		(iQueue > (UINTPTR_MAX - iQueueSize)) ||
-		(iSlots > (UINTPTR_MAX - iBytes))
-	) {
-		return false;
-	}
-	return
-		(iQueue >= (iSlots + iBytes)) ||
-		(iSlots >= (iQueue + iQueueSize));
-}
-
-
-
-/* 检查实际访问的指针数组没有与队列对象或序列槽环重叠。 */
-bool __xrtQueueSlotBatchValid(
-	const void* pQueue,
-	size_t iQueueSize,
-	const xqueueslot* pSlots,
-	size_t iCapacity,
-	const void* pItems,
-	size_t iCount
-)
-{
-	if ( iCapacity > (SIZE_MAX / sizeof(xqueueslot)) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	return __xrtQueueBatchMemoryValid(
-		pQueue,
-		iQueueSize,
-		pSlots,
-		iCapacity * sizeof(xqueueslot),
-		pItems,
-		iCount
-	);
-}
-
-
-
-/* 读取槽位序列号并计算它相对指定逻辑位置的有符号代次差。 */
-int32 __xrtQueueSlotDiff(
-	const xqueueslot* pSlot,
-	uint32 iPosition,
-	uint32 iOffset
-)
-{
-	uint32 iSequence = __xrtAtomic32LoadValue(
-		&pSlot->Sequence.Value,
-		XMEMORY_ACQUIRE
-	);
-
-	return (int32)(iSequence - (iPosition + iOffset));
+	return __xrtQueueStorageDisjoint(pQueue, iQueueSize, pSlots,
+		iCapacity * sizeof(xqueueslot));
 }
 
 
@@ -355,23 +193,14 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 {
 	for ( ;; ) {
 		uint32 iTail;
-		size_t iReady = 0;
+		size_t iReady;
 		int32 iDiff = 0;
 
 		if ( __xrtAtomic32LoadValue(pClosed, XMEMORY_ACQUIRE) != 0u ) {
 			return __xrtQueueBatchResult(XQUEUE_CLOSED, 0);
 		}
 		iTail = __xrtAtomic32LoadValue(pTail, XMEMORY_RELAXED);
-		while ( (iReady < iCount) && (iReady < iCapacity) ) {
-			uint32 iPosition = iTail + (uint32)iReady;
-			xqueueslot* pSlot = &pSlots[iPosition & iMask];
-
-			iDiff = __xrtQueueSlotDiff(pSlot, iPosition, 0u);
-			if ( iDiff != 0 ) {
-				break;
-			}
-			iReady++;
-		}
+		iReady = __xrtQueueSequenceReady(pSlots, iMask, iTail, 0u, iCount, &iDiff);
 		if ( iReady == 0 ) {
 			if ( iDiff < 0 ) {
 				return __xrtQueueBatchResult(XQUEUE_FULL, 0);
@@ -380,11 +209,11 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 			continue;
 		}
 		if (
-			!__xrtQueueSlotBatchValid(
+			!__xrtQueueItemsValid(
 				pQueue,
 				iQueueSize,
 				pSlots,
-				iCapacity,
+				iCapacity * sizeof(xqueueslot),
 				pItems,
 				iReady
 			)

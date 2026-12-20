@@ -8,29 +8,43 @@
 #if defined(XRT_FEATURE_QUEUE)
 
 /* 无副作用判断实际容量是否为队列支持的 2 次幂。 */
-bool __xrtQueueCapacityValid(size_t iCapacity, size_t iMinimum);
+static inline bool __xrtQueueCapacityValid(size_t iCapacity, size_t iMinimum)
+{
+	return
+		(iCapacity >= iMinimum) &&
+		(iCapacity <= XRT_QUEUE_MAX_CAPACITY) &&
+		((iCapacity & (iCapacity - 1u)) == 0);
+}
 
 
 
-/* 判断两段非空内存范围是否重叠，并拒绝地址计算回绕。 */
-bool __xrtQueueMemoryRange(
-	const void* pFirst,
-	size_t iFirstSize,
-	const void* pSecond,
-	size_t iSecondSize,
-	bool* pOverlaps
-);
-
-
-
-/* 检查指针批量数组的对齐、地址范围以及与队列和指针环的重叠。 */
-bool __xrtQueuePointerBatchValid(
+/* 检查队列和环形存储的地址范围均不回绕且互不重叠。 */
+static inline bool __xrtQueueStorageDisjoint(
 	const void* pQueue,
 	size_t iQueueSize,
 	const void* pStorage,
-	size_t iStorageCount,
-	const void* pItems,
-	size_t iCount
+	size_t iBytes
+)
+{
+	uintptr_t iQueue = (uintptr_t)pQueue;
+	uintptr_t iStorage = (uintptr_t)pStorage;
+
+	return
+		(iQueue <= (UINTPTR_MAX - iQueueSize)) &&
+		(iStorage <= (UINTPTR_MAX - iBytes)) &&
+		((iQueue >= (iStorage + iBytes)) || (iStorage >= (iQueue + iQueueSize)));
+}
+
+
+
+/* 清空队列对象并验证调用方提供的环形存储。 */
+bool __xrtQueuePrepareBuffer(
+	void* pQueue,
+	size_t iQueueSize,
+	const void* pStorage,
+	size_t iCapacity,
+	size_t iMinimum,
+	size_t iItemSize
 );
 
 
@@ -50,39 +64,38 @@ static inline xqueuebatchresult __xrtQueueBatchResult(
 
 
 
-/* 快速检查单个 Pop 输出不会覆盖队列对象或内部存储。 */
-static inline bool __xrtQueueOutputValid(
+/* 队列与环形存储均已验证，实际读写的指针数不超过环容量。 */
+static inline bool __xrtQueueItemsValid(
 	const void* pQueue,
 	size_t iQueueSize,
 	const void* pStorage,
 	size_t iStorageSize,
-	const void* pOutput
+	const void* pItems,
+	size_t iCount
 )
 {
-	uintptr_t iOutput = (uintptr_t)pOutput;
-	uintptr_t iOutputEnd;
+	uintptr_t iItems = (uintptr_t)pItems;
+	uintptr_t iEnd;
 	uintptr_t iQueue = (uintptr_t)pQueue;
 	uintptr_t iStorage = (uintptr_t)pStorage;
+	size_t iBytes = iCount * sizeof(ptr);
 
 	if (
-		(pOutput == NULL) ||
-		((iOutput & (sizeof(ptr) - 1u)) != 0) ||
-		(iOutput > (UINTPTR_MAX - sizeof(ptr)))
+		(pItems == NULL) ||
+		((iItems & (sizeof(ptr) - 1u)) != 0) ||
+		(iItems > (UINTPTR_MAX - iBytes))
 	) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	iOutputEnd = iOutput + sizeof(ptr);
+	iEnd = iItems + iBytes;
 	if (
-		((iOutput < (iQueue + iQueueSize)) &&
-		 (iQueue < iOutputEnd)) ||
-		((iOutput < (iStorage + iStorageSize)) &&
-		 (iStorage < iOutputEnd))
+		((iItems < (iQueue + iQueueSize)) && (iQueue < iEnd)) ||
+		((iItems < (iStorage + iStorageSize)) && (iStorage < iEnd))
 	) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-
 	return true;
 }
 
@@ -117,24 +130,46 @@ bool __xrtQueueSlotsValid(
 
 
 
-/* 检查指针批量数组的对齐、地址范围以及与队列和序列槽环的重叠。 */
-bool __xrtQueueSlotBatchValid(
-	const void* pQueue,
-	size_t iQueueSize,
-	const xqueueslot* pSlots,
-	size_t iCapacity,
-	const void* pItems,
-	size_t iCount
-);
-
-
-
 /* 读取槽位序列号并计算它相对指定逻辑位置的有符号代次差。 */
-int32 __xrtQueueSlotDiff(
+static inline int32 __xrtQueueSlotDiff(
 	const xqueueslot* pSlot,
 	uint32 iPosition,
 	uint32 iOffset
-);
+)
+{
+	uint32 iSequence = __xrtAtomic32LoadValue(
+		&pSlot->Sequence.Value,
+		XMEMORY_ACQUIRE
+	);
+
+	return (int32)(iSequence - (iPosition + iOffset));
+}
+
+
+
+/* 从当前游标向前检查至多一圈。首槽不可用时，代次差决定流控或重试。 */
+static inline size_t __xrtQueueSequenceReady(
+	const xqueueslot* pSlots,
+	size_t iMask,
+	uint32 iStart,
+	uint32 iOffset,
+	size_t iCount,
+	int32* pDiff
+)
+{
+	size_t iLimit = iCount < (iMask + 1u) ? iCount : (iMask + 1u);
+
+	for ( size_t i = 0; i < iLimit; i++ ) {
+		uint32 iPosition = iStart + (uint32)i;
+		int32 iDiff = __xrtQueueSlotDiff(&pSlots[iPosition & iMask], iPosition, iOffset);
+
+		if ( iDiff != 0 ) {
+			*pDiff = iDiff;
+			return i;
+		}
+	}
+	return iLimit;
+}
 
 
 

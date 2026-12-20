@@ -94,43 +94,10 @@ XRT_API bool xrtMPMCQueueInitBuffer(
 	size_t iCapacity
 )
 {
-	bool bOverlaps;
-	size_t iBytes;
-
-	if ( pQueue == NULL ) {
-		__xrtErrorSetInvalidArgument();
+	if ( !__xrtQueuePrepareBuffer(pQueue, sizeof(*pQueue), pSlots,
+		 iCapacity, 2u, sizeof(xqueueslot)) ) {
 		return false;
 	}
-	memset(pQueue, 0, sizeof(xmpmcqueue));
-	if (
-		(pSlots == NULL) ||
-		!__xrtQueueCapacityValid(iCapacity, 2u) ||
-		(((uintptr_t)pSlots & (sizeof(ptr) - 1u)) != 0)
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( iCapacity > (SIZE_MAX / sizeof(xqueueslot)) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	iBytes = iCapacity * sizeof(xqueueslot);
-	if (
-		!__xrtQueueMemoryRange(
-			pQueue,
-			sizeof(xmpmcqueue),
-			pSlots,
-			iBytes,
-			&bOverlaps
-		) ||
-		bOverlaps
-	) {
-		if ( bOverlaps ) {
-			__xrtErrorSetInvalidArgument();
-		}
-		return false;
-	}
-
 	__xrtMPMCQueueSetup(pQueue, pSlots, iCapacity, NULL);
 	return true;
 }
@@ -243,12 +210,13 @@ XRT_API xqueueresult xrtMPMCQueueTryPop(xmpmcqueue* pQueue, ptr* pItem)
 		return XQUEUE_ERROR;
 	}
 	if (
-		!__xrtQueueOutputValid(
+		!__xrtQueueItemsValid(
 			pQueue,
 			sizeof(xmpmcqueue),
 			pQueue->Slots,
 			pQueue->Capacity * sizeof(xqueueslot),
-			pItem
+			pItem,
+			1u
 		)
 	) {
 		return XQUEUE_ERROR;
@@ -346,19 +314,10 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 			&pQueue->Head.Position.Value,
 			XMEMORY_RELAXED
 		);
-		size_t iReady = 0;
+		size_t iReady;
 		int32 iDiff = 0;
 
-		while ( (iReady < iCapacity) && (iReady < pQueue->Capacity) ) {
-			uint32 iPosition = iHead + (uint32)iReady;
-			xqueueslot* pSlot = &pQueue->Slots[iPosition & pQueue->Mask];
-
-			iDiff = __xrtQueueSlotDiff(pSlot, iPosition, 1u);
-			if ( iDiff != 0 ) {
-				break;
-			}
-			iReady++;
-		}
+		iReady = __xrtQueueSequenceReady(pQueue->Slots, pQueue->Mask, iHead, 1u, iCapacity, &iDiff);
 		if ( iReady == 0 ) {
 			if ( iDiff > 0 ) {
 				__xrtAtomicPause();
@@ -401,11 +360,11 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 			);
 		}
 		if (
-			!__xrtQueueSlotBatchValid(
+			!__xrtQueueItemsValid(
 				pQueue,
 				sizeof(xmpmcqueue),
 				pQueue->Slots,
-				pQueue->Capacity,
+				pQueue->Capacity * sizeof(xqueueslot),
 				pItems,
 				iReady
 			)

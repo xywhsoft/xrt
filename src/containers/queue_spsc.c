@@ -9,10 +9,6 @@
 /* 检查 SPSC 队列公开静态状态是否自洽。 */
 static bool __xrtSPSCQueueValid(const xspscqueue* pQueue)
 {
-	uintptr_t iItems;
-	uintptr_t iQueue;
-	size_t iBytes;
-
 	if ( pQueue == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
@@ -26,26 +22,15 @@ static bool __xrtSPSCQueueValid(const xspscqueue* pQueue)
 		__xrtErrorSetInvalidState();
 		return false;
 	}
-	if ( pQueue->Capacity > (SIZE_MAX / sizeof(ptr)) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iBytes = pQueue->Capacity * sizeof(ptr);
-	iItems = (uintptr_t)pQueue->Items;
-	iQueue = (uintptr_t)pQueue;
 	if (
-		((iItems & (sizeof(ptr) - 1u)) != 0) ||
-		(iItems > (UINTPTR_MAX - iBytes)) ||
-		(iQueue > (UINTPTR_MAX - sizeof(xspscqueue))) ||
-		!(
-			(iQueue >= (iItems + iBytes)) ||
-			(iItems >= (iQueue + sizeof(xspscqueue)))
-		)
+		(pQueue->Capacity > (SIZE_MAX / sizeof(ptr))) ||
+		(((uintptr_t)pQueue->Items & (sizeof(ptr) - 1u)) != 0) ||
+		!__xrtQueueStorageDisjoint(pQueue, sizeof(*pQueue), pQueue->Items,
+			pQueue->Capacity * sizeof(ptr))
 	) {
 		__xrtErrorSetInvalidState();
 		return false;
 	}
-
 	return true;
 }
 
@@ -139,43 +124,10 @@ XRT_API bool xrtSPSCQueueInitBuffer(
 	size_t iCapacity
 )
 {
-	bool bOverlaps;
-	size_t iBytes;
-
-	if ( pQueue == NULL ) {
-		__xrtErrorSetInvalidArgument();
+	if ( !__xrtQueuePrepareBuffer(pQueue, sizeof(*pQueue), pItems,
+		 iCapacity, 1u, sizeof(ptr)) ) {
 		return false;
 	}
-	memset(pQueue, 0, sizeof(xspscqueue));
-	if (
-		(pItems == NULL) ||
-		!__xrtQueueCapacityValid(iCapacity, 1u) ||
-		(((uintptr_t)pItems & (sizeof(ptr) - 1u)) != 0)
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( iCapacity > (SIZE_MAX / sizeof(ptr)) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	iBytes = iCapacity * sizeof(ptr);
-	if (
-		!__xrtQueueMemoryRange(
-			pQueue,
-			sizeof(xspscqueue),
-			pItems,
-			iBytes,
-			&bOverlaps
-		) ||
-		bOverlaps
-	) {
-		if ( bOverlaps ) {
-			__xrtErrorSetInvalidArgument();
-		}
-		return false;
-	}
-
 	__xrtSPSCQueueSetup(pQueue, pItems, iCapacity, NULL);
 	return true;
 }
@@ -311,11 +263,11 @@ XRT_API xqueuebatchresult xrtSPSCQueuePushBatch(
 	}
 	iPushed = iCount < iAvailable ? iCount : iAvailable;
 	if (
-		!__xrtQueuePointerBatchValid(
+		!__xrtQueueItemsValid(
 			pQueue,
 			sizeof(xspscqueue),
 			pQueue->Items,
-			pQueue->Capacity,
+			pQueue->Capacity * sizeof(ptr),
 			pItems,
 			iPushed
 		)
@@ -361,12 +313,13 @@ XRT_API xqueueresult xrtSPSCQueueTryPop(xspscqueue* pQueue, ptr* pItem)
 		return XQUEUE_ERROR;
 	}
 	if (
-		!__xrtQueueOutputValid(
+		!__xrtQueueItemsValid(
 			pQueue,
 			sizeof(xspscqueue),
 			pQueue->Items,
 			pQueue->Capacity * sizeof(ptr),
-			pItem
+			pItem,
+			1u
 		)
 	) {
 		return XQUEUE_ERROR;
@@ -467,11 +420,11 @@ XRT_API xqueuebatchresult xrtSPSCQueuePopBatch(
 	}
 	iPopped = iCapacity < iAvailable ? iCapacity : iAvailable;
 	if (
-		!__xrtQueuePointerBatchValid(
+		!__xrtQueueItemsValid(
 			pQueue,
 			sizeof(xspscqueue),
 			pQueue->Items,
-			pQueue->Capacity,
+			pQueue->Capacity * sizeof(ptr),
 			pItems,
 			iPopped
 		)

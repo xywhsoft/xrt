@@ -487,6 +487,38 @@ static void testSPSCBatchSpans(void)
 
 
 
+/* 数组末端可以紧邻外部环，但最后一个指针跨进环时不能提交任何元素。 */
+static void testSPSCBatchBoundary(void)
+{
+	xspscqueue Queue;
+	ptr Cells[6] = { &Queue, NULL };
+	xqueuebatchresult Batch;
+
+	testRequire(xrtSPSCQueueInitBuffer(&Queue, Cells + 2, 4), "adjacent ring init");
+	xrtClearError();
+	Batch = xrtSPSCQueuePushBatch(&Queue, Cells + 1, 2);
+	testRequire(Batch.Result == XQUEUE_ERROR && !Batch.Count &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && !xrtSPSCQueueCount(&Queue),
+		"push crossing ring boundary");
+	xrtClearError();
+	Batch = xrtSPSCQueuePushBatch(&Queue, Cells, 2);
+	testRequire(Batch.Result == XQUEUE_OK && Batch.Count == 2, "adjacent batch push");
+
+	Batch = xrtSPSCQueuePopBatch(&Queue, Cells + 1, 2);
+	testRequire(Batch.Result == XQUEUE_ERROR && !Batch.Count &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && xrtSPSCQueueCount(&Queue) == 2 &&
+		!Cells[1] && Cells[2] == &Queue, "pop crossing ring boundary");
+	xrtClearError();
+	Cells[0] = NULL;
+	/* 请求的第三项与环重叠，但只有实际可弹出的两项会被访问。 */
+	Batch = xrtSPSCQueuePopBatch(&Queue, Cells, 3);
+	testRequire(Batch.Result == XQUEUE_OK && Batch.Count == 2 &&
+		Cells[0] == &Queue && !Cells[1], "adjacent batch pop");
+	xrtSPSCQueueUnit(&Queue);
+}
+
+
+
 /* 运行 SPSC 单线程、外部缓冲和游标回绕测试。 */
 int main(void)
 {
@@ -496,6 +528,7 @@ int main(void)
 	testSPSCInvalid();
 	testSPSCWrap();
 	testSPSCBatchSpans();
+	testSPSCBatchBoundary();
 	printf("[PASS] queue_spsc\n");
 	return 0;
 }
