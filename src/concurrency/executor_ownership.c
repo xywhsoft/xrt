@@ -108,7 +108,11 @@ static void __xrtExecutorJobRelease(const void* pData)
 }
 
 bool __xrtExecutorIdle(const xexecutor* pExecutor)
-{ return xrtAtomic32Load(&pExecutor->Outstanding, XMEMORY_ACQUIRE) == 0; }
+{
+	uint64 iSubmitted = xrtAtomic64Load(&pExecutor->Submitted, XMEMORY_ACQUIRE);
+	uint64 iLoad = xrtAtomic64Load(&pExecutor->Load, XMEMORY_ACQUIRE);
+	return !(uint32)iLoad && !__xrtExecutorQueued(iSubmitted, iLoad);
+}
 
 bool __xrtExecutorRetire(xexecutor* pExecutor, size_t iEntries)
 {
@@ -142,11 +146,10 @@ static bool __xrtExecutorOwnershipCount(const void* pData, size_t* pCount)
 	if (!pExecutor || !pCount || !pExecutor->Initialized || !pExecutor->References ||
 		pExecutor->Entries || pExecutor->Callbacks || pExecutor->Destroying || pExecutor->Joining ||
 		pExecutor->Retiring || pExecutor->OwnershipCleared ||
-		xrtAtomic32Load(&pExecutor->Running, XMEMORY_ACQUIRE) ||
 		(xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) & XRT_EXECUTOR_SUBMIT_COUNT)) return false;
-	size_t iQueued = xrtAtomic32Load(&pExecutor->Queued, XMEMORY_ACQUIRE);
-	if (iQueued > pExecutor->SlotCount || iQueued > SIZE_MAX - pExecutor->References ||
-		iQueued != xrtAtomic32Load(&pExecutor->Outstanding, XMEMORY_ACQUIRE)) return false;
+	uint64 iLoad = xrtAtomic64Load(&pExecutor->Load, XMEMORY_ACQUIRE);
+	size_t iQueued = __xrtExecutorQueued(xrtAtomic64Load(&pExecutor->Submitted, XMEMORY_ACQUIRE), iLoad);
+	if ((uint32)iLoad || iQueued > pExecutor->SlotCount || iQueued > SIZE_MAX - pExecutor->References) return false;
 	if (pExecutor->Retired) {
 		if (!pExecutor->Joined || pExecutor->StartedThreads || iQueued ||
 			xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) != XRT_EXECUTOR_CLOSED) return false;
@@ -163,7 +166,7 @@ static bool __xrtExecutorOwnershipCount(const void* pData, size_t* pCount)
 			if (iJobs++ == pWorker->Queued || pJob->Owner != pWorker || pJob->Active ||
 				pJob->Finished || pJob->OwnershipCleared || pJob->Previous != pTail ||
 				__xrtAtomicRefLoad(&pJob->RefCount) <= 0) return false;
-			/* 未固定的排队槽位由 Outstanding 保活，每个槽位计入一个实际引用。 */
+			/* 未固定的排队槽位由未完成任务数保活，每个槽位计入一个实际引用。 */
 			if (!pJob->ShellPin) ++iRefs;
 			pTail = pJob;
 		}
@@ -195,7 +198,7 @@ static bool __xrtExecutorOwnershipBusy(const void* pData)
 	return pExecutor && pExecutor->Initialized && pExecutor->References &&
 		!pExecutor->OwnershipCleared && !pExecutor->Retired &&
 		(pExecutor->Entries || pExecutor->Callbacks || pExecutor->Destroying || pExecutor->Joining ||
-		 pExecutor->Retiring || xrtAtomic32Load(&pExecutor->Running, XMEMORY_ACQUIRE));
+		 pExecutor->Retiring || (uint32)xrtAtomic64Load(&pExecutor->Load, XMEMORY_ACQUIRE));
 }
 XRT_API const xrtownershipquiescencev1* xrtExecutorOwnershipQuiescenceV1Get(void)
 {

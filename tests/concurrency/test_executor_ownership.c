@@ -236,6 +236,33 @@ static void block(ptr data)
 {ExecutorCase* test=data;xrtAtomic32Store(&test->started,1,XMEMORY_RELEASE);signal_wait(&test->gate);}
 static int32 cancel_thread(ptr data)
 {ExecutorCase* test=data;assert(xrtExecutorCancel(test->pool));return 0;}
+static void check_progress(const xexecutorstats* stats)
+{
+    assert(stats->Submitted==stats->Queued+stats->Running+stats->Completed);
+    assert(stats->Completed==stats->Executed+stats->Cancelled);
+    assert(stats->Stolen<=stats->Submitted-stats->Queued);
+}
+static void noop(ptr data){(void)data;}
+static void live_stats(uint64 prior)
+{
+    xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);ExecutorCase test;create(&test,4,1024);
+    xrtownershipscope freeze={0};idle_freeze(test.pool,&freeze);
+    /* Seed an idle pool under exclusive freeze to cross the 32-bit dequeue boundary. */
+    xrtAtomic64Store(&test.pool->Submitted,prior,XMEMORY_RELEASE);
+    xrtAtomic64Store(&test.pool->Load,prior<<32,XMEMORY_RELEASE);
+    xexecutoritem items[32]={0};
+    for(size_t i=0;i<32;++i)items[i].Proc=noop;
+    for(size_t i=0;i<4096;i+=32)assert(xrtExecutorSubmitBatch(test.pool,items,32));
+    assert(xrtExecutorClose(test.pool)&&xrtOwnershipScopeEnd(&freeze));
+    double end=__xrtWaitAfter(10000);xexecutorstats stats;uint64 previous=prior;
+    do{
+        assert(!__xrtWaitExpired(end)&&xrtExecutorGet(test.pool,&stats));
+        check_progress(&stats);
+        assert(stats.Submitted==prior+4096&&stats.Running<=4&&stats.Completed>=previous&&!stats.Cancelled);
+        previous=stats.Completed;
+    }while(stats.Completed!=stats.Submitted);
+    assert(xrtExecutorWaitFor(test.pool,5000)==XWAIT_OK&&xrtExecutorDestroy(test.pool));balance(&before);
+}
 static void cleanup_tail(void)
 {
     xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);ExecutorCase test;create(&test,1,1);test.probe=true;test.block_drop=true;
@@ -243,11 +270,11 @@ static void cleanup_tail(void)
     ExecutorData* item=new_data(&test);assert(xrtExecutorSubmitOwnedV1(test.pool,item,&policy));
     xthread* thread=xrtThreadCreate(cancel_thread,&test,0);assert(thread);signal_wait(&test.drop_started);
     xrtAtomic32Store(&test.gate,1,XMEMORY_RELEASE);double end=__xrtWaitAfter(5000);xexecutorstats stats;
-    /* Stats fields are independent atomic observations, not a transaction.
-     * Observe the worker's real completion tail before checking the one still
-     * blocked cancellation cleanup; do not infer idle from one early field. */
-    do{assert(!__xrtWaitExpired(end));assert(xrtExecutorGet(test.pool,&stats));xrtThreadYield();}
-    while(stats.Completed!=1||stats.Running!=1);
+    /* A cancelled item stays in Running until its Drop callback returns. */
+    do{
+        assert(!__xrtWaitExpired(end)&&xrtExecutorGet(test.pool,&stats));
+        check_progress(&stats);xrtThreadYield();
+    }while(stats.Completed!=1);
     assert(stats.Queued==0&&stats.Running==1&&stats.Cancelled==0);
     assert(xrtExecutorWaitFor(test.pool,0)==XWAIT_TIMEOUT);assert(!xrtExecutorDestroy(test.pool));xrtClearError();
     active_probe(&test);xrtAtomic32Store(&test.drop_gate,1,XMEMORY_RELEASE);
@@ -323,7 +350,7 @@ int main(void)
     /* Warm the calling thread's lazy contexts before exact allocation ledgers. */
     assert(xrtMemDebugEnable(true));xrtClearError();assert(xrtTemp(8));assert(xrtTempClear());
     for(unsigned i=0;i<16;++i){idle(1,(i&1)!=0);idle(3,(i&1)==0);queued();reuse();opaque();cleanup_tail();rejected();parallel();}
-    idle(8,false);create_prefixes();
+    idle(8,false);live_stats(0);live_stats(UINT32_MAX-2047u);create_prefixes();
     close_during_submit(false);
     close_during_submit(true);
     for(unsigned i=0;i<16;++i)owned_exit_round(i%2+1,(i&2)!=0);

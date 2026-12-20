@@ -109,15 +109,27 @@ static xrt_executor_job* __xrtExecutorSteal(
 		}
 		__xrtSpinUnlock(&pVictim->Lock);
 		if ( pJob != NULL ) {
-			(void)xrtAtomic64FetchAdd(
-				&pExecutor->Stolen,
-				1,
-				XMEMORY_RELAXED
-			);
 			return pJob;
 		}
 	}
 	return NULL;
+}
+
+
+
+/* 入睡前与发布、Sleepers 共用同一全序。并发出队时多探测一次无害。 */
+static inline bool __xrtExecutorHasWork(const xexecutor* pExecutor)
+{
+	uint64 iSubmitted = xrtAtomic64Load(&pExecutor->Submitted, XMEMORY_SEQ_CST);
+	return __xrtExecutorQueued(iSubmitted, xrtAtomic64Load(&pExecutor->Load, XMEMORY_ACQUIRE)) != 0;
+}
+
+
+
+/* 从队列转入运行，取消项直到清理完成才离开运行状态。 */
+static inline void __xrtExecutorStartJobs(xexecutor* pExecutor, uint32 iCount)
+{
+	(void)xrtAtomic64FetchAdd(&pExecutor->Load, ((uint64)iCount << 32) + iCount, XMEMORY_ACQ_REL);
 }
 
 
@@ -135,16 +147,6 @@ static xrt_executor_job* __xrtExecutorTake(
 	if ( pJob != NULL ) {
 		if (pJob->Active || pJob->Finished || __xrtAtomicRefLoad(&pJob->RefCount) <= 0) abort();
 		pJob->Active = true;
-		(void)xrtAtomic32FetchSub(
-			&pWorker->Executor->Queued,
-			1,
-			XMEMORY_ACQ_REL
-		);
-		(void)xrtAtomic32FetchAdd(
-			&pWorker->Executor->Running,
-			1,
-			XMEMORY_ACQ_REL
-		);
 	}
 	return pJob;
 }
@@ -173,7 +175,7 @@ void __xrtExecutorWake(xexecutor* pExecutor, bool bBatch)
 	(void)xrtMutexLock(&pExecutor->SleepLock);
 	if ( bBatch ) {
 		(void)xrtCondBroadcast(&pExecutor->Work);
-	} else if ( xrtAtomic32Load(&pExecutor->Queued, XMEMORY_ACQUIRE) ) {
+	} else if ( __xrtExecutorHasWork(pExecutor) ) {
 		/* 等锁期间任务可能已被取走，队列为空时无需再唤醒一个线程。 */
 		(void)xrtCondSignal(&pExecutor->Work);
 	}
@@ -182,33 +184,44 @@ void __xrtExecutorWake(xexecutor* pExecutor, bool bBatch)
 
 
 
-/* Completion credit survives queue/worker/cancel-list transfers AND the user
- * cleanup tail. Only the last pin may recycle the physical slot. The return
- * value hints whether more work was outstanding at this transition. */
-static bool __xrtExecutorComplete(xexecutor* pExecutor, xrt_executor_job* pJob, bool bCancelled)
+/* 用户清理完成后归还槽位。工作线程可直接接手下一项，取消路径只结算当前项。 */
+static xrt_executor_job* __xrtExecutorComplete(
+	xexecutor* pExecutor, xrt_executor_job* pJob, xrt_executor_worker* pWorker
+)
 {
 	xrtownershipscope Mutation = {0}; __xrtExecutorMutationBegin(&Mutation);
 	if (!pJob->Active || pJob->Finished) abort();
 	pJob->Data = NULL; pJob->Destroy = NULL; pJob->DestroyContext = NULL;
 	pJob->Active = false; pJob->Finished = true;
-	(void)xrtAtomic64FetchAdd(bCancelled ? &pExecutor->Cancelled : &pExecutor->Executed, 1, XMEMORY_RELAXED);
-	(void)xrtAtomic64FetchAdd(&pExecutor->Completed, 1, XMEMORY_RELAXED);
-	(void)xrtAtomic32FetchSub(&pExecutor->Running, 1, XMEMORY_ACQ_REL);
 	__xrtExecutorJobReleaseInMutation(pJob);
-	uint32 iPrevious = xrtAtomic32FetchSub(&pExecutor->Outstanding, 1, XMEMORY_RELEASE);
+	xrt_executor_job* pNext = NULL;
+	if ( pWorker && __xrtExecutorHasWork(pExecutor) ) {
+		pNext = __xrtExecutorTake(pWorker);
+	}
+	if ( !pWorker ) {
+		(void)xrtMutexLock(&pExecutor->SleepLock);
+		++pExecutor->Cancelled;
+	}
+	/* 接手下一项只增加出队数，否则只减少运行数。 */
+	uint64 iPrevious = xrtAtomic64FetchAdd(&pExecutor->Load,
+		pNext ? (UINT64_C(1) << 32) : UINT64_MAX, XMEMORY_RELEASE);
+	if ( !pWorker ) (void)xrtMutexUnlock(&pExecutor->SleepLock);
 	__xrtExecutorMutationEnd(&Mutation);
-	if ( iPrevious == 1 ) __xrtExecutorNotifyDrain(pExecutor, false);
-	return iPrevious > 1;
+	if ( !pNext && (uint32)iPrevious == 1 ) __xrtExecutorNotifyDrain(pExecutor, false);
+	return pNext;
 }
 
 /* No mutation scope or native lock encloses Proc, Drop or thread-local cleanup. */
-static bool __xrtExecutorRun(xrt_executor_worker* pWorker, xrt_executor_job* pJob)
+static xrt_executor_job* __xrtExecutorRun(xrt_executor_worker* pWorker, xrt_executor_job* pJob)
 {
+	if ( pJob->Owner != pWorker ) {
+		(void)xrtAtomic64FetchAdd(&pWorker->Executor->Stolen, 1, XMEMORY_RELEASE);
+	}
 	pJob->Proc(pJob->Data);
 	if (pJob->Destroy) pJob->Destroy(pJob->Data, pJob->DestroyContext);
 	xrtClearError();
 	(void)xrtTempClear();
-	return __xrtExecutorComplete(pWorker->Executor, pJob, false);
+	return __xrtExecutorComplete(pWorker->Executor, pJob, pWorker);
 }
 
 
@@ -218,7 +231,6 @@ static int32 __xrtExecutorWorker(ptr pData)
 {
 	xrt_executor_worker* pWorker = (xrt_executor_worker*)pData;
 	xexecutor* pExecutor = pWorker->Executor;
-	bool bPoll = false;
 
 	#if defined(XRT_THREAD_LOCAL)
 		__xrtExecutorCurrentWorker = pWorker;
@@ -226,33 +238,31 @@ static int32 __xrtExecutorWorker(ptr pData)
 	for ( ;; ) {
 		xrtownershipscope Mutation = {0};
 		__xrtExecutorMutationBegin(&Mutation);
-		/* 启动或刚完成最后一项时省去首次探测。 */
-		xrt_executor_job* pJob = bPoll ? __xrtExecutorTake(pWorker) : NULL;
-		if ( pJob == NULL ) {
-			(void)xrtMutexLock(&pExecutor->SleepLock);
-			/* 先登记 Sleepers 再查 Queued，提交方先增加 Queued 再查 Sleepers。
-			 * 四步使用同一全序，避免入睡和发布双方都读到零而丢失通知。 */
-			(void)xrtAtomic32FetchAdd(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
-			while ( !__xrtExecutorStopping(pExecutor) ) {
-				if ( xrtAtomic32Load(&pExecutor->Queued, XMEMORY_SEQ_CST) ) {
-					pJob = __xrtExecutorTake(pWorker);
-					if ( pJob != NULL ) break;
-				}
-				pWorker->Parked = true;
-				/* 先释放休眠锁再重新进入 mutation，避免与独占冻结形成锁反转。 */
-				__xrtExecutorMutationEnd(&Mutation);
-				(void)xrtCondWait(&pExecutor->Work, &pExecutor->SleepLock);
-				(void)xrtMutexUnlock(&pExecutor->SleepLock);
-				__xrtExecutorMutationBegin(&Mutation);
-				(void)xrtMutexLock(&pExecutor->SleepLock);
-				pWorker->Parked = false;
+		xrt_executor_job* pJob = NULL;
+		(void)xrtMutexLock(&pExecutor->SleepLock);
+		/* 先登记 Sleepers 再查排队数，提交方先增加排队数再查 Sleepers。
+		 * 四步使用同一全序，避免入睡和发布双方都读到零而丢失通知。 */
+		(void)xrtAtomic32FetchAdd(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
+		while ( !__xrtExecutorStopping(pExecutor) ) {
+			if ( __xrtExecutorHasWork(pExecutor) ) {
+				pJob = __xrtExecutorTake(pWorker);
+				if ( pJob != NULL ) break;
 			}
-			(void)xrtAtomic32FetchSub(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
+			pWorker->Parked = true;
+			/* 先释放休眠锁再重新进入 mutation，避免与独占冻结形成锁反转。 */
+			__xrtExecutorMutationEnd(&Mutation);
+			(void)xrtCondWait(&pExecutor->Work, &pExecutor->SleepLock);
 			(void)xrtMutexUnlock(&pExecutor->SleepLock);
+			__xrtExecutorMutationBegin(&Mutation);
+			(void)xrtMutexLock(&pExecutor->SleepLock);
+			pWorker->Parked = false;
 		}
+		(void)xrtAtomic32FetchSub(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
+		(void)xrtMutexUnlock(&pExecutor->SleepLock);
+		if ( pJob != NULL ) __xrtExecutorStartJobs(pExecutor, 1);
 		__xrtExecutorMutationEnd(&Mutation);
 		if ( pJob == NULL ) break;
-		bPoll = __xrtExecutorRun(pWorker, pJob);
+		do { pJob = __xrtExecutorRun(pWorker, pJob); } while ( pJob != NULL );
 	}
 	xrtownershipscope ExitMutation = {0};
 	__xrtExecutorOwnershipBegin(pExecutor, &ExitMutation);
@@ -375,15 +385,10 @@ static xexecutor* __xrtExecutorCreate(const xexecutorconfig* pConfig,
 	xrtAtomic32Init(&pExecutor->Shutdown, 0);
 	xrtAtomic32Init(&pExecutor->Submitters, 0);
 	xrtAtomic32Init(&pExecutor->Sleepers, 0);
-	xrtAtomic32Init(&pExecutor->Queued, 0);
-	xrtAtomic32Init(&pExecutor->Running, 0);
-	xrtAtomic32Init(&pExecutor->Outstanding, 0);
+	xrtAtomic64Init(&pExecutor->Load, 0);
 	xrtAtomic64Init(&pExecutor->NextWorker, 0);
 	xrtAtomic64Init(&pExecutor->Submitted, 0);
-	xrtAtomic64Init(&pExecutor->Completed, 0);
-	xrtAtomic64Init(&pExecutor->Executed, 0);
 	xrtAtomic64Init(&pExecutor->Stolen, 0);
-	xrtAtomic64Init(&pExecutor->Cancelled, 0);
 	xrtAtomic64Init(&pExecutor->Rejected, 0);
 	if ( !xrtMutexInit(&pExecutor->OwnershipLock) ) {
 		xrtFree(pExecutor);
@@ -510,17 +515,7 @@ static bool __xrtExecutorSubmitTo(
 	pWorker->Tail = pLast;
 	pWorker->FreeCount -= iCount;
 	pWorker->Queued += iCount;
-	(void)xrtAtomic32FetchAdd(&pExecutor->Outstanding, (uint32)iCount, XMEMORY_RELEASE);
-	(void)xrtAtomic32FetchAdd(
-		&pExecutor->Queued,
-		(uint32)iCount,
-		XMEMORY_SEQ_CST
-	);
-	(void)xrtAtomic64FetchAdd(
-		&pExecutor->Submitted,
-		(uint64)iCount,
-		XMEMORY_RELAXED
-	);
+	(void)xrtAtomic64FetchAdd(&pExecutor->Submitted, iCount, XMEMORY_SEQ_CST);
 	__xrtSpinUnlock(&pWorker->Lock);
 	return true;
 }
@@ -754,12 +749,7 @@ static bool __xrtExecutorCancelBody(xexecutor* pExecutor)
 		__xrtSpinUnlock(&pWorker->Lock);
 	}
 	if ( iCancelled != 0 ) {
-		(void)xrtAtomic32FetchAdd(&pExecutor->Running, iCancelled, XMEMORY_ACQ_REL);
-		(void)xrtAtomic32FetchSub(
-			&pExecutor->Queued,
-			iCancelled,
-			XMEMORY_ACQ_REL
-		);
+		__xrtExecutorStartJobs(pExecutor, iCancelled);
 	}
 	__xrtExecutorMutationEnd(&Mutation);
 	xrt_executor_callback Callback = {0}; __xrtExecutorCallbackBegin(pExecutor, &Callback);
@@ -770,7 +760,7 @@ static bool __xrtExecutorCancelBody(xexecutor* pExecutor)
 		if ( pJob->Destroy != NULL ) {
 			pJob->Destroy(pJob->Data, pJob->DestroyContext);
 		}
-		(void)__xrtExecutorComplete(pExecutor, pJob, true);
+		(void)__xrtExecutorComplete(pExecutor, pJob, NULL);
 	}
 	__xrtExecutorCallbackEnd(pExecutor, &Callback);
 	__xrtExecutorNotifyDrain(pExecutor, true);
@@ -867,7 +857,7 @@ XRT_API xwaitresult xrtExecutorWaitFor(
 
 /* 复制当前负载和累计统计快照。 */
 static bool __xrtExecutorGetBody(
-	const xexecutor* pExecutor,
+	xexecutor* pExecutor,
 	xexecutorstats* pStats
 )
 {
@@ -878,50 +868,44 @@ static bool __xrtExecutorGetBody(
 	}
 	pStats->Threads = pExecutor->ThreadCount;
 	pStats->QueueLimit = pExecutor->QueueLimit;
-	pStats->Queued = xrtAtomic32Load(
-		&pExecutor->Queued,
-		XMEMORY_ACQUIRE
-	);
-	pStats->Running = xrtAtomic32Load(
-		&pExecutor->Running,
-		XMEMORY_ACQUIRE
-	);
-	pStats->Submitted = xrtAtomic64Load(
-		&pExecutor->Submitted,
-		XMEMORY_RELAXED
-	);
-	pStats->Completed = xrtAtomic64Load(
-		&pExecutor->Completed,
-		XMEMORY_RELAXED
-	);
-	pStats->Executed = xrtAtomic64Load(
-		&pExecutor->Executed,
-		XMEMORY_RELAXED
-	);
-	pStats->Stolen = xrtAtomic64Load(
-		&pExecutor->Stolen,
-		XMEMORY_RELAXED
-	);
-	pStats->Cancelled = xrtAtomic64Load(
-		&pExecutor->Cancelled,
-		XMEMORY_RELAXED
-	);
-	pStats->Rejected = xrtAtomic64Load(
-		&pExecutor->Rejected,
-		XMEMORY_RELAXED
-	);
+	/* 先读窃取数，使本次快照的出队数涵盖已观察到的窃取。 */
+	pStats->Stolen = xrtAtomic64Load(&pExecutor->Stolen, XMEMORY_ACQUIRE);
+	uint64 iLoad;
+	/* 两次读取之间没有发布时，出队和运行数来自同一时刻。持续发布时按序锁住队列兜底。 */
+	for ( unsigned retry = 0; ; ++retry ) {
+		pStats->Submitted = xrtAtomic64Load(&pExecutor->Submitted, XMEMORY_ACQUIRE);
+		iLoad = xrtAtomic64Load(&pExecutor->Load, XMEMORY_ACQUIRE);
+		if ( pStats->Submitted == xrtAtomic64Load(&pExecutor->Submitted, XMEMORY_ACQUIRE) ) break;
+		if ( retry < 8 ) continue;
+		for ( uint32 i = 0; i < pExecutor->ThreadCount; ++i ) __xrtSpinLock(&pExecutor->Workers[i].Lock);
+		pStats->Submitted = xrtAtomic64Load(&pExecutor->Submitted, XMEMORY_ACQUIRE);
+		iLoad = xrtAtomic64Load(&pExecutor->Load, XMEMORY_ACQUIRE);
+		for ( uint32 i = pExecutor->ThreadCount; i; --i ) __xrtSpinUnlock(&pExecutor->Workers[i - 1].Lock);
+		break;
+	}
+	pStats->Cancelling = xrtAtomic32Load(&pExecutor->Cancelling, XMEMORY_ACQUIRE) != 0;
+	pStats->Cancelled = 0;
+	if ( pStats->Cancelling ) {
+		/* 取消前所有提交已经收口，剩余工作和取消数须在同一次清理的同一侧取样。 */
+		(void)xrtMutexLock(&pExecutor->SleepLock);
+		pStats->Submitted = xrtAtomic64Load(&pExecutor->Submitted, XMEMORY_ACQUIRE);
+		iLoad = xrtAtomic64Load(&pExecutor->Load, XMEMORY_ACQUIRE);
+		pStats->Cancelled = pExecutor->Cancelled;
+		(void)xrtMutexUnlock(&pExecutor->SleepLock);
+	}
+	pStats->Queued = __xrtExecutorQueued(pStats->Submitted, iLoad);
+	pStats->Running = (uint32)iLoad;
+	pStats->Completed = pStats->Submitted - pStats->Queued - pStats->Running;
+	pStats->Executed = pStats->Completed - pStats->Cancelled;
+	pStats->Rejected = xrtAtomic64Load(&pExecutor->Rejected, XMEMORY_RELAXED);
 	pStats->Closed = (xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) & XRT_EXECUTOR_CLOSED) != 0;
-	pStats->Cancelling = xrtAtomic32Load(
-		&pExecutor->Cancelling,
-		XMEMORY_ACQUIRE
-	) != 0;
 	return true;
 }
 
 XRT_API bool xrtExecutorGet(const xexecutor* pExecutor, xexecutorstats* pStats)
 {
 	if (!__xrtExecutorEnter((xexecutor*)pExecutor, false)) return false;
-	bool bGot = __xrtExecutorGetBody(pExecutor, pStats);
+	bool bGot = __xrtExecutorGetBody((xexecutor*)pExecutor, pStats);
 	__xrtExecutorLeave((xexecutor*)pExecutor); return bGot;
 }
 

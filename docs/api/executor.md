@@ -513,6 +513,15 @@ if (xrtExecutorIsCurrent(pool)) {
 
 复制当前负载和累计统计快照。
 
+即使其他线程正在提交、执行或取消任务，同一次成功查询也满足以下关系。
+
+- `Submitted = Queued + Running + Completed`
+- `Completed = Executed + Cancelled`
+
+取消项从队列摘除后计入 `Running`，直到清理结束才计入 `Cancelled` 和 `Completed`。
+因此取消期间 `Running` 可以大于 `Threads`。`Stolen`、`Rejected` 和关闭状态分别读取。
+关闭后需要确认任务已排空时，请调用 `xrtExecutorWaitFor` 或 `xrtExecutorWait`。
+
 ```c
 bool xrtExecutorGet(
 	const xexecutor* pExecutor,
@@ -531,7 +540,7 @@ bool xrtExecutorGet(
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
-| `true` | 并发一致快照已写入 | — |
+| `true` | 任务负载和完成计数一致的快照已写入 | — |
 | `false` | 指针为空 | `XERR_ARGUMENT` |
 
 #### 错误

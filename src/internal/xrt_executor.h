@@ -12,8 +12,8 @@ typedef struct xrt_executor_worker xrt_executor_worker;
 #define XRT_EXECUTOR_SUBMIT_COUNT (XRT_EXECUTOR_CLOSED - 1u)
 
 /* Slots stay inside the containing allocation. The queue/worker transfers ONE
- * reference. Outstanding keeps the shell alive until completion. A collector
- * pin moves that one shell reference to References until the slot is recycled. */
+ * reference. Pending work keeps the shell alive through Proc and Drop. A collector
+ * pin transfers that reference to References until the slot is recycled. */
 typedef struct xrt_executor_job {
 	struct xrt_executor_job* Previous;
 	struct xrt_executor_job* Next;
@@ -68,19 +68,14 @@ struct xexecutor {
 	xatomic32 Shutdown;
 	xatomic32 Submitters;
 	xatomic32 Sleepers;
-	xatomic32 Queued;
-	xatomic32 Running;
-	/* One accepted-work credit, unchanged by queue/worker/cancel-list transfer.
-	 * Released only AFTER Proc, Drop and completion statistics are finished. */
-	xatomic32 Outstanding;
+	/* 高 32 位为累计出队数的低 32 位，低 32 位为运行数（含取消清理）。 */
+	xatomic64 Load;
 	xatomic64 NextWorker;
 	xatomic64 Submitted;
-	xatomic64 Completed;
-	xatomic64 Executed;
 	xatomic64 Stolen;
-	xatomic64 Cancelled;
+	uint64 Cancelled; /* 与清理完成时的 Load 一同由 SleepLock 保护。 */
 	xatomic64 Rejected;
-	/* 未被固定的槽位由 Outstanding 保活，首次固定时转为显式引用。 */
+	/* 未被固定的槽位由未完成任务数保活，首次固定时转为显式引用。 */
 	size_t References;
 	size_t Entries;
 	xrt_executor_callback* Callbacks;
@@ -97,6 +92,12 @@ struct xexecutor {
 	bool Retired;
 	bool OwnershipCleared;
 };
+
+/* 总排队容量加线程数不超过 UINT32_MAX。即使出队数回绕，差值仍是实际排队数。 */
+static inline uint32 __xrtExecutorQueued(uint64 iSubmitted, uint64 iLoad)
+{
+	return (uint32)iSubmitted - (uint32)(iLoad >> 32);
+}
 
 void __xrtExecutorMutationBegin(xrtownershipscope* pScope);
 void __xrtExecutorMutationEnd(xrtownershipscope* pScope);
