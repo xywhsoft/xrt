@@ -7,8 +7,9 @@
 
 typedef struct xrt_executor_worker xrt_executor_worker;
 
-/* CLOSING 拒绝新提交，CLOSED 表示已进入的提交也都完成了发布或回滚。 */
-enum { XRT_EXECUTOR_OPEN, XRT_EXECUTOR_CLOSING, XRT_EXECUTOR_CLOSED };
+/* 最高位关闭受理，低位记录仍会访问执行器的提交。只有单独的关闭位表示提交已收口。 */
+#define XRT_EXECUTOR_CLOSED UINT32_C(0x80000000)
+#define XRT_EXECUTOR_SUBMIT_COUNT (XRT_EXECUTOR_CLOSED - 1u)
 
 /* Slots stay inside the containing allocation. The queue/worker transfers ONE
  * reference. Outstanding keeps the shell alive until completion. A collector
@@ -63,7 +64,6 @@ struct xexecutor {
 	size_t QueueLimit;
 	size_t StackSize;
 	size_t SlotCount;
-	xatomic32 Closed;
 	xatomic32 Cancelling;
 	xatomic32 Shutdown;
 	xatomic32 Submitters;
@@ -102,6 +102,7 @@ void __xrtExecutorMutationBegin(xrtownershipscope* pScope);
 void __xrtExecutorMutationEnd(xrtownershipscope* pScope);
 void __xrtExecutorOwnershipBegin(xexecutor* pExecutor, xrtownershipscope* pScope);
 void __xrtExecutorOwnershipEnd(xexecutor* pExecutor, xrtownershipscope* pScope);
+bool __xrtExecutorTryEnterInMutation(xexecutor* pExecutor, bool bTerminal);
 bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal);
 void __xrtExecutorLeave(xexecutor* pExecutor);
 void __xrtExecutorRelease(const void* pData);

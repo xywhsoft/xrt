@@ -257,15 +257,36 @@ static void cleanup_tail(void)
     assert(xrtAtomic32Load(&test.runs,XMEMORY_ACQUIRE)==0&&xrtAtomic32Load(&test.drops,XMEMORY_ACQUIRE)==1);
     assert(xrtExecutorDestroy(test.pool));balance(&before);++tail_cases;
 }
+/* A failed publish must leave admission before notifying user code. A normal
+ * API reference still protects the executor throughout this callback. */
+static void close_on_rejection(const xerror* error,ptr data)
+{
+    xexecutor* pool=data;
+    assert(xrtErrorKind(error)==XERR_AGAIN);
+    assert(!xrtAtomic32Load(&pool->Submitters,XMEMORY_ACQUIRE));
+    assert(xrtExecutorClose(pool)&&!xrtExecutorDestroy(pool));
+}
 static void rejected(void)
 {
     xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);ExecutorCase test;create(&test,1,1);
     ExecutorData* a=new_data(&test);ExecutorData* b=new_data(&test);xexecutorowneditemv1 items[]={{a,&policy},{b,&policy}};
+    /* The highest count must not carry into the close flag. */
+    xrtAtomic32Store(&test.pool->Submitters,XRT_EXECUTOR_SUBMIT_COUNT,XMEMORY_RELEASE);
+    assert(!xrtExecutorSubmitOwnedV1(test.pool,a,&policy)&&xrtErrorKind(xrtGetError())==XERR_RANGE);
+    assert(xrtAtomic32Load(&test.pool->Submitters,XMEMORY_ACQUIRE)==XRT_EXECUTOR_SUBMIT_COUNT);
+    xrtAtomic32Store(&test.pool->Submitters,0,XMEMORY_RELEASE);xrtClearError();
     assert(!xrtExecutorSubmitOwnedBatchV1(test.pool,items,2)&&a->refs==1&&b->refs==1);xrtClearError();
     assert(!xrtExecutorSubmitOwnedBatchV1(test.pool,NULL,1));assert(!xrtExecutorSubmitOwnedBatchV1(test.pool,items,0));
     xexecutordataownershipv1 invalid=policy;invalid.size=0;assert(!xrtExecutorSubmitOwnedV1(test.pool,a,&invalid));
     items[1].Policy=NULL;assert(!xrtExecutorSubmitOwnedBatchV1(test.pool,items,2));
-    assert(xrtExecutorClose(test.pool));assert(!xrtExecutorSubmitOwnedV1(test.pool,a,&policy));xrtClearError();
+    items[1].Policy=&policy;
+    xrtSetErrorHandler(close_on_rejection,test.pool);
+    assert(!xrtExecutorSubmitOwnedBatchV1(test.pool,items,2)&&xrtErrorKind(xrtGetError())==XERR_AGAIN);
+    xrtSetErrorHandler(NULL,NULL);
+    assert(!xrtExecutorSubmitOwnedV1(test.pool,a,&policy)&&xrtErrorKind(xrtGetError())==XERR_CLOSED);
+    xexecutorstats stats;
+    assert(xrtExecutorGet(test.pool,&stats)&&stats.Closed&&stats.Rejected==5&&!stats.Submitted);
+    xrtClearError();
     xrtownershipscope freeze={0};idle_freeze(test.pool,&freeze);
     size_t refs;xrtownershipref ref=xrtExecutorOwnership(test.pool);
     assert(ref.Ops->Count(ref.Data,&refs)&&refs==1);

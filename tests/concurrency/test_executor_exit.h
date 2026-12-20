@@ -35,6 +35,7 @@ static const xexecutorworkerexitownershipv1 exit_copy={sizeof(exit_copy),exit_wo
 
 static int32 close_thread(ptr data)
 {
+    assert(!xrtExecutorDestroy(data));xrtClearError();
     assert(xrtExecutorClose(data));
     return 0;
 }
@@ -54,9 +55,17 @@ static void close_during_submit(bool owned)
     signal_wait(&job.started);
 
     assert(xrtAtomic32FetchAdd(&pool->Submitters,1,XMEMORY_SEQ_CST)==0);
+    xexecutorstats stats;
+    assert(xrtExecutorGet(pool,&stats)&&!stats.Closed);
+    assert(xrtExecutorWaitFor(pool,0)==XWAIT_ERROR);
+    xrtClearError();
     xthread* closer=xrtThreadCreate(close_thread,pool,0);
     assert(closer);
-    signal_wait(&pool->Closed);
+    double closing=__xrtWaitAfter(5000);
+    while(!(xrtAtomic32Load(&pool->Submitters,XMEMORY_ACQUIRE)&XRT_EXECUTOR_CLOSED)){
+        assert(!__xrtWaitExpired(closing));xrtThreadYield();
+    }
+    assert(xrtExecutorGet(pool,&stats)&&stats.Closed);
     assert(!xrtExecutorSubmit(pool,exit_job,&c,NULL,NULL));
     xrtClearError();
     xrtAtomic32Store(&job.gate,1,XMEMORY_RELEASE);
@@ -71,7 +80,7 @@ static void close_during_submit(bool owned)
         xrtThreadYield();
     }
     assert(xrtExecutorWaitFor(pool,0)==XWAIT_TIMEOUT);
-    assert(xrtAtomic32FetchSub(&pool->Submitters,1,XMEMORY_SEQ_CST)==1);
+    assert(xrtAtomic32FetchSub(&pool->Submitters,1,XMEMORY_SEQ_CST)==(XRT_EXECUTOR_CLOSED|1u));
     assert(xrtThreadWaitFor(closer,5000)==XWAIT_OK);
     xrtThreadDestroy(closer);
     assert(xrtExecutorWaitFor(pool,5000)==XWAIT_OK);

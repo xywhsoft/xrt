@@ -23,19 +23,25 @@ static inline bool __xrtExecutorCanRetain(const xexecutor* pExecutor)
 	return pExecutor->References && pExecutor->References < SIZE_MAX - pExecutor->SlotCount;
 }
 
-/* OwnershipLock never encloses a queue lock, wait, or user callback. API
- * entries keep a real reference until their LAST access, including notify. */
+/* 调用者已进入 mutation。这里只登记引用，不在提交尚未退出时触发错误回调。 */
+bool __xrtExecutorTryEnterInMutation(xexecutor* pExecutor, bool bTerminal)
+{
+	if (!xrtMutexLock(&pExecutor->OwnershipLock)) abort();
+	bool bEntered = pExecutor->Initialized && __xrtExecutorCanRetain(pExecutor) &&
+		pExecutor->Entries < SIZE_MAX && !pExecutor->Retiring && !pExecutor->Joining &&
+		(!pExecutor->Retired || bTerminal) && (!pExecutor->OwnershipCleared || bTerminal);
+	if (bEntered) { ++pExecutor->References; ++pExecutor->Entries; }
+	if (!xrtMutexUnlock(&pExecutor->OwnershipLock)) abort();
+	return bEntered;
+}
+
 bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal)
 {
-	xrtownershipscope Mutation = {0}; bool bEntered = false;
+	xrtownershipscope Mutation = {0};
 	if (!pExecutor) { __xrtErrorSetInvalidArgument(); return false; }
-	__xrtExecutorOwnershipBegin(pExecutor, &Mutation);
-	if (pExecutor->Initialized && __xrtExecutorCanRetain(pExecutor) &&
-		pExecutor->Entries < SIZE_MAX && !pExecutor->Retiring && !pExecutor->Joining &&
-		(!pExecutor->Retired || bTerminal) && (!pExecutor->OwnershipCleared || bTerminal)) {
-		++pExecutor->References; ++pExecutor->Entries; bEntered = true;
-	}
-	__xrtExecutorOwnershipEnd(pExecutor, &Mutation);
+	__xrtExecutorMutationBegin(&Mutation);
+	bool bEntered = __xrtExecutorTryEnterInMutation(pExecutor, bTerminal);
+	__xrtExecutorMutationEnd(&Mutation);
 	if (!bEntered) __xrtErrorSetInvalidState();
 	return bEntered;
 }
@@ -137,13 +143,13 @@ static bool __xrtExecutorOwnershipCount(const void* pData, size_t* pCount)
 		pExecutor->Entries || pExecutor->Callbacks || pExecutor->Destroying || pExecutor->Joining ||
 		pExecutor->Retiring || pExecutor->OwnershipCleared ||
 		xrtAtomic32Load(&pExecutor->Running, XMEMORY_ACQUIRE) ||
-		xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE)) return false;
+		(xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) & XRT_EXECUTOR_SUBMIT_COUNT)) return false;
 	size_t iQueued = xrtAtomic32Load(&pExecutor->Queued, XMEMORY_ACQUIRE);
 	if (iQueued > pExecutor->SlotCount || iQueued > SIZE_MAX - pExecutor->References ||
 		iQueued != xrtAtomic32Load(&pExecutor->Outstanding, XMEMORY_ACQUIRE)) return false;
 	if (pExecutor->Retired) {
 		if (!pExecutor->Joined || pExecutor->StartedThreads || iQueued ||
-			!xrtAtomic32Load(&pExecutor->Closed, XMEMORY_ACQUIRE)) return false;
+			xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) != XRT_EXECUTOR_CLOSED) return false;
 	} else if (pExecutor->StartedThreads != pExecutor->ThreadCount) return false;
 	size_t iRefs = pExecutor->References;
 	size_t iSeen = 0; uint32 iExited = 0;
@@ -223,7 +229,7 @@ static bool __xrtExecutorPreparationReady(const void* pData)
 	const xexecutor* pExecutor = pData;
 	return pExecutor->Joined && !pExecutor->Joining && !pExecutor->Destroying && !pExecutor->Retiring &&
 		!pExecutor->Entries && !pExecutor->Callbacks && __xrtExecutorIdle(pExecutor) &&
-		xrtAtomic32Load(&pExecutor->Closed, XMEMORY_ACQUIRE);
+		xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) == XRT_EXECUTOR_CLOSED;
 }
 static xrtownershipprepareresult __xrtExecutorPrepare(const void* pData, const void* pToken)
 {
@@ -235,7 +241,7 @@ static xrtownershipprepareresult __xrtExecutorPrepare(const void* pData, const v
 		!pExecutor->Joining && !pExecutor->Retiring;
 	if (!bReady && bJoin) {
 		/* 独占冻结且没有在途 API 调用，可以直接完成关闭。 */
-		xrtAtomic32Store(&pExecutor->Closed, XRT_EXECUTOR_CLOSED, XMEMORY_SEQ_CST);
+		xrtAtomic32Store(&pExecutor->Submitters, XRT_EXECUTOR_CLOSED, XMEMORY_SEQ_CST);
 		bJoin = __xrtExecutorIdle(pExecutor);
 		if (bJoin) xrtAtomic32Store(&pExecutor->Shutdown, 1, XMEMORY_RELEASE);
 		__xrtExecutorWake(pExecutor, true);

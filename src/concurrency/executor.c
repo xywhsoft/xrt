@@ -17,7 +17,7 @@ static void __xrtExecutorCallbackEnd(xexecutor*, xrt_executor_callback*);
 /* 先确认提交已收口，再读剩余工作数，避免把发布前的短暂无任务当成排空。 */
 static bool __xrtExecutorDrained(const xexecutor* pExecutor)
 {
-	return xrtAtomic32Load(&pExecutor->Closed, XMEMORY_ACQUIRE) == XRT_EXECUTOR_CLOSED &&
+	return xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) == XRT_EXECUTOR_CLOSED &&
 		__xrtExecutorIdle(pExecutor);
 }
 static bool __xrtExecutorStopping(const xexecutor* pExecutor)
@@ -371,7 +371,6 @@ static xexecutor* __xrtExecutorCreate(const xexecutorconfig* pConfig,
 	pExecutor->ExitData = pExitData;
 	pExecutor->ExitPolicy = pExitPolicy;
 	xrtAtomic32Init(&pExecutor->ExitedWorkers, 0);
-	xrtAtomic32Init(&pExecutor->Closed, XRT_EXECUTOR_OPEN);
 	xrtAtomic32Init(&pExecutor->Cancelling, 0);
 	xrtAtomic32Init(&pExecutor->Shutdown, 0);
 	xrtAtomic32Init(&pExecutor->Submitters, 0);
@@ -528,48 +527,13 @@ static bool __xrtExecutorSubmitTo(
 
 
 
-/* 进入提交线性化区；Close 会等待已经进入的提交发布或回滚。 */
-static bool __xrtExecutorSubmitEnter(xexecutor* pExecutor)
-{
-	(void)xrtAtomic32FetchAdd(
-		&pExecutor->Submitters,
-		1,
-		XMEMORY_SEQ_CST
-	);
-	if ( xrtAtomic32Load(
-		&pExecutor->Closed,
-		XMEMORY_SEQ_CST
-	) ) {
-		(void)xrtAtomic32FetchSub(
-			&pExecutor->Submitters,
-			1,
-			XMEMORY_SEQ_CST
-		);
-		return false;
-	}
-	return true;
-}
-
-
-
-/* 离开提交线性化区。 */
-static void __xrtExecutorSubmitLeave(xexecutor* pExecutor)
-{
-	(void)xrtAtomic32FetchSub(
-		&pExecutor->Submitters,
-		1,
-		XMEMORY_SEQ_CST
-	);
-}
-
-
-
 /* 验证批量描述符并选择本地或轮转起始 Worker。 */
-static bool __xrtExecutorSubmitItemsBody(
+static xerrkind __xrtExecutorSubmitItemsBody(
 	xexecutor* pExecutor,
 	const xexecutoritem* pItems,
 	const xexecutorowneditemv1* pOwned,
-	size_t iCount
+	size_t iCount,
+	bool bOpen
 )
 {
 	uint32 iIndex = 0;
@@ -579,28 +543,12 @@ static bool __xrtExecutorSubmitItemsBody(
 		if ( pOwned ? (!pOwned[i].Data || !pPolicy || pPolicy->size != sizeof(*pPolicy) ||
 			!pPolicy->Proc || !pPolicy->Drop || !pPolicy->Ops || !pPolicy->Ops->Count || !pPolicy->Ops->Trace) :
 			pItems[i].Proc == NULL ) {
-			__xrtErrorSetInvalidArgument();
-			return false;
+			return XERR_ARGUMENT;
 		}
 	}
-	if ( iCount > pExecutor->QueueLimit ) {
-		(void)xrtAtomic64FetchAdd(
-			&pExecutor->Rejected,
-			(uint64)iCount,
-			XMEMORY_RELAXED
-		);
-		__xrtErrorSetAgain();
-		return false;
-	}
-	if ( !__xrtExecutorSubmitEnter(pExecutor) ) {
-		(void)xrtAtomic64FetchAdd(
-			&pExecutor->Rejected,
-			(uint64)iCount,
-			XMEMORY_RELAXED
-		);
-		__xrtErrorSetClosed();
-		return false;
-	}
+	if ( iCount > pExecutor->QueueLimit ) return XERR_AGAIN;
+	if ( !bOpen ) return XERR_CLOSED;
+
 	/* 单线程执行器只有一个队列，无须查询当前线程或递增轮转计数。 */
 	if ( pExecutor->ThreadCount > 1 ) {
 		xrt_executor_worker* pCurrent = __xrtExecutorCurrent(pExecutor);
@@ -609,50 +557,69 @@ static bool __xrtExecutorSubmitItemsBody(
 	}
 	for ( uint32 i = 0; i < pExecutor->ThreadCount; i++ ) {
 		xrt_executor_worker* pWorker = &pExecutor->Workers[iIndex];
-		xrtownershipscope Mutation = {0}; __xrtExecutorMutationBegin(&Mutation);
-		bool bAccepted = __xrtExecutorSubmitTo(
-			pExecutor,
-			pWorker,
-			pItems,
-			pOwned,
-			iCount
-		);
-		__xrtExecutorMutationEnd(&Mutation);
-		if ( bAccepted ) {
-			__xrtExecutorSubmitLeave(pExecutor);
+		if ( __xrtExecutorSubmitTo(pExecutor, pWorker, pItems, pOwned, iCount) ) {
 			/* 只在发布工作时检查休眠数，关闭和销毁仍无条件广播。 */
 			if ( xrtAtomic32Load(&pExecutor->Sleepers, XMEMORY_SEQ_CST) ) {
 				__xrtExecutorWake(pExecutor, iCount > 1);
 			}
-			return true;
+			return XERR_NONE;
 		}
 		if ( ++iIndex == pExecutor->ThreadCount ) iIndex = 0;
 	}
-	(void)xrtAtomic64FetchAdd(
-		&pExecutor->Rejected,
-		(uint64)iCount,
-		XMEMORY_RELAXED
-	);
-	__xrtExecutorSubmitLeave(pExecutor);
-	__xrtErrorSetAgain();
-	return false;
+	return XERR_AGAIN;
 }
+
+
 
 static bool __xrtExecutorSubmitItems(xexecutor* pExecutor, const xexecutoritem* pItems,
 	const xexecutorowneditemv1* pOwned, size_t iCount)
 {
 	size_t iItemSize = pOwned ? sizeof(*pOwned) : sizeof(*pItems);
-	if ( ((pItems == NULL) == (pOwned == NULL)) ||
+	if ( !pExecutor || ((pItems == NULL) == (pOwned == NULL)) ||
 		(iCount == 0) || (iCount > UINT32_MAX) ||
 		(iCount > (SIZE_MAX / iItemSize)) ||
 		!__xrtRangeValid(pOwned ? (const void*)pOwned : (const void*)pItems, iCount * iItemSize) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if (!__xrtExecutorEnter(pExecutor, false)) return false;
-	bool bAccepted = __xrtExecutorSubmitItemsBody(pExecutor, pItems, pOwned, iCount);
+
+	/* 受理和关闭在同一原子量上排序。计数覆盖最后一次访问（包括唤醒），
+	 * 归零前关闭无法完成。整个提交都在 mutation 中，冻结不会漏掉在途提交。 */
+	xrtownershipscope Mutation = {0};
+	__xrtExecutorMutationBegin(&Mutation);
+	uint32 iState = xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE);
+	while ( iState < XRT_EXECUTOR_SUBMIT_COUNT ) {
+		if ( xrtAtomic32CompareExchange(&pExecutor->Submitters, &iState, iState + 1u,
+			XMEMORY_ACQ_REL, XMEMORY_ACQUIRE) ) break;
+	}
+	if ( iState == XRT_EXECUTOR_SUBMIT_COUNT ) {
+		__xrtExecutorMutationEnd(&Mutation);
+		__xrtErrorSetSizeOverflow();
+		return false;
+	}
+
+	/* 已关闭时先检查生命周期。开放时只在失败路径转为普通 API 引用，
+	 * 使错误处理器能重入 Close，又不能在通知期间销毁执行器。 */
+	bool bOpen = !(iState & XRT_EXECUTOR_CLOSED);
+	bool bHeld = !bOpen && __xrtExecutorTryEnterInMutation(pExecutor, false);
+	xerrkind Error = (bOpen || bHeld) ?
+		__xrtExecutorSubmitItemsBody(pExecutor, pItems, pOwned, iCount, bOpen) : XERR_STATE;
+	if ( bOpen ) {
+		if ( Error != XERR_NONE ) bHeld = __xrtExecutorTryEnterInMutation(pExecutor, false);
+		(void)xrtAtomic32FetchSub(&pExecutor->Submitters, 1, XMEMORY_RELEASE);
+	}
+	__xrtExecutorMutationEnd(&Mutation);
+	if ( Error == XERR_NONE ) return true;
+	if ( !bHeld ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	if ( Error != XERR_ARGUMENT ) {
+		(void)xrtAtomic64FetchAdd(&pExecutor->Rejected, (uint64)iCount, XMEMORY_RELAXED);
+	}
+	xrtSetErrorKind(Error);
 	__xrtExecutorLeave(pExecutor);
-	return bAccepted;
+	return false;
 }
 
 
@@ -701,18 +668,11 @@ XRT_API bool xrtExecutorSubmitOwnedBatchV1(xexecutor* pExecutor,
 
 
 /* 停止受理新工作，并让已经受理的工作自然排空。 */
-/* 并发或重复关闭不能把已收口的状态退回到 CLOSING。 */
 static void __xrtExecutorCloseBody(xexecutor* pExecutor)
 {
-	uint32 iState = XRT_EXECUTOR_OPEN;
-
-	(void)xrtAtomic32CompareExchange(&pExecutor->Closed, &iState, XRT_EXECUTOR_CLOSING,
-		XMEMORY_SEQ_CST, XMEMORY_SEQ_CST);
-	if ( iState != XRT_EXECUTOR_CLOSED ) {
-		while ( xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_SEQ_CST) != 0 ) {
-			xrtThreadYield();
-		}
-		xrtAtomic32Store(&pExecutor->Closed, XRT_EXECUTOR_CLOSED, XMEMORY_SEQ_CST);
+	(void)xrtAtomic32FetchOr(&pExecutor->Submitters, XRT_EXECUTOR_CLOSED, XMEMORY_ACQ_REL);
+	while ( xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) != XRT_EXECUTOR_CLOSED ) {
+		xrtThreadYield();
 	}
 	__xrtExecutorNotifyDrain(pExecutor, true);
 }
@@ -844,7 +804,7 @@ static xwaitresult __xrtExecutorWaitUntilBody(
 		__xrtErrorSetInvalidState();
 		return XWAIT_ERROR;
 	}
-	if ( !xrtAtomic32Load(&pExecutor->Closed, XMEMORY_ACQUIRE) ) {
+	if ( !(xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) & XRT_EXECUTOR_CLOSED) ) {
 		__xrtErrorSetInvalidState();
 		return XWAIT_ERROR;
 	}
@@ -950,10 +910,7 @@ static bool __xrtExecutorGetBody(
 		&pExecutor->Rejected,
 		XMEMORY_RELAXED
 	);
-	pStats->Closed = xrtAtomic32Load(
-		&pExecutor->Closed,
-		XMEMORY_ACQUIRE
-	) != 0;
+	pStats->Closed = (xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) & XRT_EXECUTOR_CLOSED) != 0;
 	pStats->Cancelling = xrtAtomic32Load(
 		&pExecutor->Cancelling,
 		XMEMORY_ACQUIRE
@@ -978,7 +935,9 @@ XRT_API bool xrtExecutorDestroy(xexecutor* pExecutor)
 	}
 	if (!__xrtExecutorEnter(pExecutor, true)) return false;
 	xrtownershipscope Mutation = {0}; __xrtExecutorOwnershipBegin(pExecutor, &Mutation);
-	bool bReady = pExecutor->Entries == 1 && !pExecutor->Destroying && !pExecutor->Joining && !pExecutor->Retiring &&
+	bool bReady = pExecutor->Entries == 1 &&
+		!(xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE) & XRT_EXECUTOR_SUBMIT_COUNT) &&
+		!pExecutor->Destroying && !pExecutor->Joining && !pExecutor->Retiring &&
 		(!pExecutor->OwnershipClaim || pExecutor->OwnershipCleared) && !__xrtExecutorCurrent(pExecutor);
 	bool bRetired = pExecutor->Retired;
 	if (bReady) pExecutor->Destroying = true;
