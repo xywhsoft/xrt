@@ -274,6 +274,45 @@ int main(void)
 		testRequire(sResult && iOutputSize == 5 && !memcmp(sResult, "x\0x\0a", 6),
 			"equal-size replacement lost binary data or matched overlapping parts");
 		xrtFree(sResult);
+		/* 跳过只有前缀相同的候选，连续命中后保留不足一次匹配的尾部。 */
+		xstrview Short = XRT_STR_LITERAL("abXab\0ab\0ab");
+		sResult = xrtStrReplaceSized(Short, (xstrview){Short.Data + 3, 3},
+			XRT_STR_LITERAL("!\0?"), &iOutputSize);
+		testRequire(sResult && iOutputSize == 11 && !memcmp(sResult, "abX!\0?!\0?ab", 12),
+			"short replacement with borrowed pattern lost prefix, NUL or tail");
+		xrtFree(sResult);
+		testRequire(xrtStrFind(XRT_STR_LITERAL("012345X0123456"),
+			XRT_STR_LITERAL("0123456"), 0) == 7, "seven-byte match must check the last byte");
+		sResult = xrtStrReplaceSized(XRT_STR_LITERAL("ab\0defghab\0defgh--ab\0defgh!"),
+			XRT_STR_LITERAL("ab\0defgh"), XRT_STR_LITERAL("X\0"), &iOutputSize);
+		testRequire(sResult && iOutputSize == 9 && !memcmp(sResult, "X\0X\0--X\0!", 10),
+			"long replacement lost adjacent matches or trailing bytes");
+		xrtFree(sResult);
+		sResult = xrtStrReplaceSized(XRT_STR_LITERAL("ababababababababab"),
+			XRT_STR_LITERAL("abababab"), XRT_STR_LITERAL("12345678"), &iOutputSize);
+		testRequire(sResult && iOutputSize == 18 && !memcmp(sResult, "1234567812345678ab", 19),
+			"equal-size long replacement must skip overlapping matches");
+		xrtFree(sResult);
+		sResult = xrtStrReplaceSized(XRT_STR_LITERAL("ab\0deFgh!"),
+			XRT_STR_LITERAL("ab\0defgh"), XRT_STR_LITERAL(""), &iOutputSize);
+		testRequire(sResult && iOutputSize == 9 && !memcmp(sResult, "ab\0deFgh!", 10),
+			"missing replacement must preserve the entire binary input");
+		xrtFree(sResult);
+		sResult = xrtStrReplaceSized(XRT_STR_LITERAL("a\0a\0a\0"),
+			XRT_STR_LITERAL("a\0"), XRT_STR_LITERAL(""), &iOutputSize);
+		testRequire(sResult && iOutputSize == 0 && sResult[0] == 0,
+			"removing every match must return an owned empty string");
+		xrtFree(sResult);
+		sResult = xrtStrReplaceSized(XRT_STR_LITERAL("a\0b------"),
+			XRT_STR_LITERAL("--"), XRT_STR_LITERAL(""), &iOutputSize);
+		testRequire(sResult && iOutputSize == 3 && !memcmp(sResult, "a\0b", 4),
+			"trailing deletions must preserve the binary prefix and terminator");
+		xrtFree(sResult);
+		sResult = xrtStrReplaceSized(XRT_STR_LITERAL("-------"),
+			XRT_STR_LITERAL("--"), XRT_STR_LITERAL(""), &iOutputSize);
+		testRequire(sResult && iOutputSize == 1 && !memcmp(sResult, "-", 2),
+			"deletions must retain a trailing partial match");
+		xrtFree(sResult);
 		sResult = xrtStrReplaceSized(XRT_STR_LITERAL("a\0b\0a"),
 			XRT_STR_LITERAL("a"), XRT_STR_LITERAL("你\0"), &iOutputSize);
 		testRequire((sResult != NULL) && (iOutputSize == 11) &&

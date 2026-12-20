@@ -7,6 +7,36 @@
 
 #if defined(XRT_FEATURE_STRING)
 
+enum { XRT_STR_LONG_MIN = 8 };
+
+
+
+/* 在已经检查过的非空剩余区间内查找字节。 */
+static inline size_t __xrtStrFindByte(xstrview Text, unsigned char iByte, size_t iStart)
+{
+	cstr sFound = (cstr)memchr(Text.Data + iStart, iByte, Text.Size - iStart);
+
+	return sFound ? (size_t)(sFound - Text.Data) : XRT_NPOS;
+}
+
+
+
+size_t __xrtStrNextLong(xstrview Text, xstrview Part, size_t iStart,
+	uint32 arrShift[256]);
+
+
+
+/* 替换和一次性拆分从零开始，后续查找使用同一张表。 */
+static inline size_t __xrtStrNextMatch(xstrview Text, xstrview Part,
+	size_t iStart, uint32 arrShift[256])
+{
+	if ( Part.Size == 1 ) return __xrtStrFindByte(Text, (unsigned char)Part.Data[0], iStart);
+	return Part.Size < XRT_STR_LONG_MIN ? xrtStrFind(Text, Part, iStart) :
+		__xrtStrNextLong(Text, Part, iStart, arrShift);
+}
+
+
+
 /* 向新分配的结果循环写入指定字节数，非空输出要求非空填充串。 */
 void __xrtStrWriteFill(str sOutput, size_t iSize, xstrview Fill);
 

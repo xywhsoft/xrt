@@ -117,6 +117,26 @@ int main(void)
 		xrtStrRFind(XRT_STR_LITERAL("aaaaa"), XRT_STR_LITERAL("aaa")) == 2 &&
 		xrtStrRFind(XRT_STR_LITERAL("\xff\0x\xff\0z"), XRT_STR_LITERAL("\xff\0")) == 3,
 		"reverse search must check interiors, overlaps and binary suffixes");
+	testRequire(xrtStrCount(XRT_STR_LITERAL("ababababababababab"),
+		XRT_STR_LITERAL("abababab")) == 2 &&
+		xrtStrCaseCount(XRT_STR_LITERAL("a\0BcDeFGA\0bCdEfG"),
+			XRT_STR_LITERAL("A\0bcdefg")) == 2,
+		"long count must skip overlaps and keep adjacent binary matches");
+	/* 检查大小写位不同的每对字节，特别是标点、NUL 和非 ASCII 字节。 */
+	for ( unsigned i = 0; i < 256u; i++ ) {
+		char Bytes[] = { (char)(i ^ 0x20u), (char)i, (char)i };
+		xstrview Text = { Bytes, sizeof(Bytes) };
+		xstrview Part = { Bytes + 1, 1 };
+
+		testRequire(xrtStrCount(Text, Part) == 2 &&
+			xrtStrCaseFind(Text, Part, 0) == testFind(Text, Part, 0, true) &&
+			xrtStrCaseCount(Text, Part) == testCount(Text, Part, true),
+			"single-byte search folded distinct bytes or missed adjacent matches");
+	}
+	testRequire(xrtStrCaseCount(XRT_STR_LITERAL("aaAaA"), XRT_STR_LITERAL("Aa")) == 2 &&
+		xrtStrCaseCount(XRT_STR_LITERAL("@a\0Ba@A\0bA"), XRT_STR_LITERAL("@A\0BA")) == 2 &&
+		xrtStrCount(XRT_STR_LITERAL("abaXabaYabaY"), XRT_STR_LITERAL("abaY")) == 2,
+		"short count must skip overlaps and check the full suffix");
 
 	for ( size_t iRound = 0; iRound < 200000u; iRound++ ) {
 		size_t iTextSize = testNext(&iState) % sizeof(arrText);
@@ -136,6 +156,14 @@ int main(void)
 		}
 		for ( size_t i = 0; i < iSetSize; i++ ) {
 			arrSet[i] = (char)testNext(&iState);
+		}
+		/* 随机长模式很少自然命中，交替覆盖连续、有间隔及无预置匹配的输入。 */
+		if ( (iRound & 1u) && (iPartSize != 0) ) {
+			size_t iStep = iPartSize + (iRound % 5u);
+
+			for ( size_t i = iRound % 3u; i + iPartSize <= iTextSize; i += iStep ) {
+				memcpy(arrText + i, arrPart, iPartSize);
+			}
 		}
 		Text = xrtStrViewN(arrText, iTextSize);
 		Part = xrtStrViewN(arrPart, iPartSize);

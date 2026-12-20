@@ -51037,6 +51037,36 @@ bool __xrtExecutorRetire(xexecutor* pExecutor, size_t iEntries);
 
 #if defined(XRT_FEATURE_STRING)
 
+enum { XRT_STR_LONG_MIN = 8 };
+
+
+
+/* 在已经检查过的非空剩余区间内查找字节。 */
+static inline size_t __xrtStrFindByte(xstrview Text, unsigned char iByte, size_t iStart)
+{
+	cstr sFound = (cstr)memchr(Text.Data + iStart, iByte, Text.Size - iStart);
+
+	return sFound ? (size_t)(sFound - Text.Data) : XRT_NPOS;
+}
+
+
+
+size_t __xrtStrNextLong(xstrview Text, xstrview Part, size_t iStart,
+	uint32 arrShift[256]);
+
+
+
+/* 替换和一次性拆分从零开始，后续查找使用同一张表。 */
+static inline size_t __xrtStrNextMatch(xstrview Text, xstrview Part,
+	size_t iStart, uint32 arrShift[256])
+{
+	if ( Part.Size == 1 ) return __xrtStrFindByte(Text, (unsigned char)Part.Data[0], iStart);
+	return Part.Size < XRT_STR_LONG_MIN ? xrtStrFind(Text, Part, iStart) :
+		__xrtStrNextLong(Text, Part, iStart, arrShift);
+}
+
+
+
 /* 向新分配的结果循环写入指定字节数，非空输出要求非空填充串。 */
 void __xrtStrWriteFill(str sOutput, size_t iSize, xstrview Fill);
 
@@ -125151,6 +125181,92 @@ XRT_API bool xrtStrCaseEqual(xstrview Left, xstrview Right)
 
 
 
+/* 为后续长模式查找构造 Horspool 跳转表。 */
+static inline unsigned char __xrtStrPrepareLong(xstrview Part, bool bFold, uint32 arrShift[256])
+{
+	unsigned char iLastPart = (unsigned char)Part.Data[Part.Size - 1u];
+
+	/* 超长模式只为末尾窗口建表。限制最大跳距只会多检查候选位置。 */
+	uint32 iSpan = Part.Size < UINT32_MAX ? (uint32)Part.Size : UINT32_MAX;
+	cstr sPart = Part.Data + (Part.Size - iSpan);
+
+	for ( size_t i = 0; i < 256u; i++ ) {
+		arrShift[i] = iSpan;
+	}
+	if ( bFold ) {
+		iLastPart = __xrtStrAsciiLower(iLastPart);
+		for ( uint32 i = iSpan - 1u; i != 0; i-- ) {
+			unsigned char iByte = __xrtStrAsciiLower((unsigned char)*sPart++);
+
+			arrShift[iByte] = i;
+		}
+	} else {
+		for ( uint32 i = iSpan - 1u; i != 0; i-- ) {
+			arrShift[(unsigned char)*sPart++] = i;
+		}
+	}
+	return iLastPart;
+}
+
+
+
+/* 长模式一次构造 Horspool 跳转表，查找首项或统计全部不重叠匹配。 */
+static size_t __xrtStrSearchLong(xstrview Text, xstrview Part,
+	size_t iPosition, bool bFold, bool bCount)
+{
+	uint32 arrShift[256];
+	size_t iLast = Part.Size - 1u;
+	size_t iCount = 0;
+	unsigned char iLastPart = __xrtStrPrepareLong(Part, bFold, arrShift);
+
+	/* 以尾字节为游标，剩余长度不足一次跳转时停止。 */
+	iPosition += iLast;
+	for ( ;; ) {
+		unsigned char iLastText = (unsigned char)Text.Data[iPosition];
+		size_t iShift;
+
+		if ( bFold ) iLastText = __xrtStrAsciiLower(iLastText);
+		if ( (iLastText == iLastPart) && (bFold ?
+			 __xrtStrCaseBytesEqual(Text.Data + (iPosition - iLast), Part.Data, iLast) :
+			 memcmp(Text.Data + (iPosition - iLast), Part.Data, iLast) == 0) ) {
+			if ( !bCount ) return iPosition - iLast;
+			iCount++;
+			iShift = Part.Size;
+		} else {
+			iShift = arrShift[iLastText];
+		}
+		if ( iShift >= Text.Size - iPosition ) break;
+		iPosition += iShift;
+	}
+	return bCount ? iCount : XRT_NPOS;
+}
+
+
+
+/* 批量处理时从零开始查找，仅在首次调用时为长模式建表。 */
+size_t __xrtStrNextLong(xstrview Text, xstrview Part, size_t iStart,
+	uint32 arrShift[256])
+{
+	size_t iLast = Part.Size - 1u;
+	size_t iEnd;
+
+	if ( Part.Size > Text.Size - iStart ) return XRT_NPOS;
+	if ( iStart == 0 ) __xrtStrPrepareLong(Part, false, arrShift);
+	iEnd = iStart + iLast;
+
+	for ( ;; ) {
+		unsigned char iByte = (unsigned char)Text.Data[iEnd];
+		size_t iShift = arrShift[iByte];
+
+		if ( (iByte == (unsigned char)Part.Data[iLast]) &&
+			 !memcmp(Text.Data + (iEnd - iLast), Part.Data, iLast) ) return iEnd - iLast;
+		if ( iShift >= Text.Size - iEnd ) return XRT_NPOS;
+		iEnd += iShift;
+	}
+}
+
+
+
 /* 从指定字节位置查找子串，未找到返回 XRT_NPOS。 */
 XRT_API size_t xrtStrFind(xstrview Text, xstrview Part, size_t iStart)
 {
@@ -125166,61 +125282,58 @@ XRT_API size_t xrtStrFind(xstrview Text, xstrview Part, size_t iStart)
 		return XRT_NPOS;
 	}
 	if ( Part.Size == 1 ) {
-		cstr sFound = (cstr)memchr(Text.Data + iStart, (unsigned char)Part.Data[0], Text.Size - iStart);
-
-		return sFound != NULL ? (size_t)(sFound - Text.Data) : XRT_NPOS;
+		return __xrtStrFindByte(Text, (unsigned char)Part.Data[0], iStart);
 	}
 
-	/* 短模式使用首字节过滤，避免每次查询初始化跳转表。 */
+	/* 先用首字节定位，再检查第二字节。两三字节的模式无需调用 memcmp。 */
 	iLimit = Text.Size - Part.Size;
-	if ( Part.Size < 8u ) {
+	if ( Part.Size < XRT_STR_LONG_MIN ) {
 		size_t iPosition = iStart;
 
 		while ( iPosition <= iLimit ) {
 			cstr sFound = (cstr)memchr(Text.Data + iPosition,
-				(unsigned char)Part.Data[0], (iLimit - iPosition) + 1u);
+				(unsigned char)Part.Data[0], iLimit - iPosition + 1u);
 
-			if ( sFound == NULL ) {
-				return XRT_NPOS;
-			}
+			if ( sFound == NULL ) break;
 			iPosition = (size_t)(sFound - Text.Data);
-			if ( memcmp(Text.Data + iPosition, Part.Data, Part.Size) == 0 ) {
+			if ( sFound[1] == Part.Data[1] && (Part.Size <= 3 ?
+				 sFound[Part.Size - 1u] == Part.Data[Part.Size - 1u] :
+				 !memcmp(sFound + 2, Part.Data + 2, Part.Size - 2u)) ) {
 				return iPosition;
-			}
-			if ( iPosition == iLimit ) {
-				return XRT_NPOS;
 			}
 			iPosition++;
 		}
 		return XRT_NPOS;
 	}
 
-	/* 长模式复用旧版已经验证的 Boyer-Moore-Horspool 跳转策略。 */
-	{
-		size_t arrShift[256];
-		size_t iPosition = iStart;
-		unsigned char iLastPart = (unsigned char)Part.Data[Part.Size - 1u];
+	return __xrtStrSearchLong(Text, Part, iStart, false, false);
+}
 
-		for ( size_t i = 0; i < 256u; i++ ) {
-			arrShift[i] = Part.Size;
-		}
-		for ( size_t i = 0; (i + 1u) < Part.Size; i++ ) {
-			arrShift[(unsigned char)Part.Data[i]] = Part.Size - i - 1u;
-		}
-		while ( iPosition <= iLimit ) {
-			unsigned char iLastText = (unsigned char)Text.Data[iPosition + Part.Size - 1u];
 
-			if ( (iLastText == iLastPart) &&
-				 (memcmp(Text.Data + iPosition, Part.Data, Part.Size - 1u) == 0) ) {
-				return iPosition;
-			}
-			if ( arrShift[iLastText] > (iLimit - iPosition) ) {
-				break;
-			}
-			iPosition += arrShift[iLastText];
+
+/* 短模式共用 ASCII 首字节筛选，按需返回首个位置或不重叠匹配数。 */
+static inline size_t __xrtStrCaseShort(xstrview Text, xstrview Part, size_t iPosition, bool bCount)
+{
+	size_t iLimit = Text.Size - Part.Size;
+	size_t iCount = 0;
+	unsigned char iFirst = (unsigned char)Part.Data[0];
+	unsigned char iFolded = iFirst | 0x20u;
+	unsigned char iMask = (iFolded >= 'a') && (iFolded <= 'z') ? 0x20u : 0;
+
+	/* 只对 ASCII 字母合并大小写，标点和高位字节保持原值。 */
+	iFirst |= iMask;
+	while ( iPosition <= iLimit ) {
+		if ( (((unsigned char)Text.Data[iPosition] | iMask) == iFirst) &&
+			 ((Part.Size == 1) || __xrtStrCaseBytesEqual(Text.Data + iPosition + 1u,
+				 Part.Data + 1u, Part.Size - 1u)) ) {
+			if ( !bCount ) return iPosition;
+			iCount++;
+			iPosition += Part.Size;
+		} else {
+			iPosition++;
 		}
 	}
-	return XRT_NPOS;
+	return bCount ? iCount : XRT_NPOS;
 }
 
 
@@ -125228,8 +125341,6 @@ XRT_API size_t xrtStrFind(xstrview Text, xstrview Part, size_t iStart)
 /* 按 ASCII 大小写不敏感规则查找子串。 */
 XRT_API size_t xrtStrCaseFind(xstrview Text, xstrview Part, size_t iStart)
 {
-	size_t iLimit;
-
 	if ( !__xrtStrViewValid(Text) || !__xrtStrViewValid(Part) || (iStart > Text.Size) ) {
 		return XRT_NPOS;
 	}
@@ -125239,58 +125350,8 @@ XRT_API size_t xrtStrCaseFind(xstrview Text, xstrview Part, size_t iStart)
 	if ( Part.Size > (Text.Size - iStart) ) {
 		return XRT_NPOS;
 	}
-	iLimit = Text.Size - Part.Size;
-
-	/* 短模式避免初始化跳转表，长模式按折叠后的尾字节跳过无效位置。 */
-	if ( Part.Size < 8u ) {
-		size_t iPosition = iStart;
-
-		for ( ;; ) {
-			size_t j = 0;
-
-			while ( (j < Part.Size) &&
-				(__xrtStrAsciiLower((unsigned char)Text.Data[iPosition + j]) ==
-				 __xrtStrAsciiLower((unsigned char)Part.Data[j])) ) {
-				j++;
-			}
-			if ( j == Part.Size ) {
-				return iPosition;
-			}
-			if ( iPosition == iLimit ) {
-				return XRT_NPOS;
-			}
-			iPosition++;
-		}
-	}
-
-	{
-		size_t arrShift[256];
-		size_t iPosition = iStart;
-		unsigned char iLastPart = __xrtStrAsciiLower(
-			(unsigned char)Part.Data[Part.Size - 1u]);
-
-		for ( size_t i = 0; i < 256u; i++ ) {
-			arrShift[i] = Part.Size;
-		}
-		for ( size_t i = 0; (i + 1u) < Part.Size; i++ ) {
-			arrShift[__xrtStrAsciiLower(
-				(unsigned char)Part.Data[i])] = Part.Size - i - 1u;
-		}
-		while ( iPosition <= iLimit ) {
-			unsigned char iLastText = __xrtStrAsciiLower(
-				(unsigned char)Text.Data[iPosition + Part.Size - 1u]);
-
-			if ( (iLastText == iLastPart) && __xrtStrCaseBytesEqual(
-				Text.Data + iPosition, Part.Data, Part.Size - 1u) ) {
-				return iPosition;
-			}
-			if ( arrShift[iLastText] > (iLimit - iPosition) ) {
-				break;
-			}
-			iPosition += arrShift[iLastText];
-		}
-	}
-	return XRT_NPOS;
+	return Part.Size < XRT_STR_LONG_MIN ? __xrtStrCaseShort(Text, Part, iStart, false) :
+		__xrtStrSearchLong(Text, Part, iStart, true, false);
 }
 
 
@@ -125298,16 +125359,8 @@ XRT_API size_t xrtStrCaseFind(xstrview Text, xstrview Part, size_t iStart)
 /* 从指定字节位置查找单个字节。 */
 XRT_API size_t xrtStrFindByte(xstrview Text, unsigned char iByte, size_t iStart)
 {
-	cstr sFound;
-
-	if ( !__xrtStrViewValid(Text) || (iStart > Text.Size) ) {
-		return XRT_NPOS;
-	}
-	if ( iStart == Text.Size ) {
-		return XRT_NPOS;
-	}
-	sFound = (cstr)memchr(Text.Data + iStart, iByte, Text.Size - iStart);
-	return sFound != NULL ? (size_t)(sFound - Text.Data) : XRT_NPOS;
+	if ( !__xrtStrViewValid(Text) || (iStart >= Text.Size) ) return XRT_NPOS;
+	return __xrtStrFindByte(Text, iByte, iStart);
 }
 
 
@@ -125391,24 +125444,49 @@ XRT_API size_t xrtStrCaseRFind(xstrview Text, xstrview Part)
 
 
 
-/* 统计不重叠子串数量，空子串返回零。 */
-XRT_API size_t xrtStrCount(xstrview Text, xstrview Part)
+/* 统计不重叠匹配，长模式只需建表一次。 */
+static size_t __xrtStrCount(xstrview Text, xstrview Part, bool bFold)
 {
 	size_t iCount = 0;
 	size_t iPosition = 0;
+	size_t iLimit;
 
-	if ( !__xrtStrViewValid(Text) || !__xrtStrViewValid(Part) || (Part.Size == 0) ) {
+	if ( !__xrtStrViewValid(Text) || !__xrtStrViewValid(Part) ||
+		 (Part.Size == 0) || (Part.Size > Text.Size) ) {
 		return 0;
 	}
-	while ( iPosition <= Text.Size ) {
-		iPosition = xrtStrFind(Text, Part, iPosition);
-		if ( iPosition == XRT_NPOS ) {
-			break;
+	if ( Part.Size >= XRT_STR_LONG_MIN ) {
+		return __xrtStrSearchLong(Text, Part, 0, bFold, true);
+	}
+	if ( bFold ) return __xrtStrCaseShort(Text, Part, 0, true);
+	iLimit = Text.Size - Part.Size;
+
+	/* 连续命中时直接核对当前位置，有间隔时用 memchr 跳过不匹配的首字节。 */
+	while ( iPosition <= iLimit ) {
+		cstr sFound = Text.Data + iPosition;
+
+		if ( *sFound != Part.Data[0] ) {
+			sFound = (cstr)memchr(sFound + 1u, (unsigned char)Part.Data[0], iLimit - iPosition);
+			if ( !sFound ) break;
+			iPosition = (size_t)(sFound - Text.Data);
 		}
-		iCount++;
-		iPosition += Part.Size;
+		if ( Part.Size == 1 || (sFound[1] == Part.Data[1] && (Part.Size == 2 ||
+			 !memcmp(sFound + 2, Part.Data + 2, Part.Size - 2u))) ) {
+			iCount++;
+			iPosition += Part.Size;
+		} else {
+			iPosition++;
+		}
 	}
 	return iCount;
+}
+
+
+
+/* 统计不重叠子串数量，空子串返回零。 */
+XRT_API size_t xrtStrCount(xstrview Text, xstrview Part)
+{
+	return __xrtStrCount(Text, Part, false);
 }
 
 
@@ -125416,21 +125494,7 @@ XRT_API size_t xrtStrCount(xstrview Text, xstrview Part)
 /* 按 ASCII 大小写不敏感规则统计不重叠子串数量。 */
 XRT_API size_t xrtStrCaseCount(xstrview Text, xstrview Part)
 {
-	size_t iCount = 0;
-	size_t iPosition = 0;
-
-	if ( !__xrtStrViewValid(Text) || !__xrtStrViewValid(Part) || (Part.Size == 0) ) {
-		return 0;
-	}
-	while ( iPosition <= Text.Size ) {
-		iPosition = xrtStrCaseFind(Text, Part, iPosition);
-		if ( iPosition == XRT_NPOS ) {
-			break;
-		}
-		iCount++;
-		iPosition += Part.Size;
-	}
-	return iCount;
+	return __xrtStrCount(Text, Part, true);
 }
 
 
@@ -125924,6 +125988,39 @@ XRT_API str xrtStrReplace(xstrview Text, xstrview Part, xstrview Replacement)
 
 
 
+/* 计数完成后，按匹配顺序写入前缀、替换片段和尾部。 */
+static void __xrtStrWriteReplacement(str sResult, xstrview Text, xstrview Part,
+	xstrview Replacement, size_t iMatchCount, size_t iResultSize)
+{
+	uint32 arrShift[256];
+	size_t iRead = 0;
+	size_t iWrite = 0;
+
+	/* 结果已写满时，剩余输入只可能是待删除的连续匹配。 */
+	while ( iMatchCount && (iWrite < iResultSize) ) {
+		size_t iFound = __xrtStrNextMatch(Text, Part, iRead, arrShift);
+
+		if ( iFound == XRT_NPOS ) break;
+		if ( iFound != iRead ) {
+			size_t iPrefix = iFound - iRead;
+
+			memcpy(sResult + iWrite, Text.Data + iRead, iPrefix);
+			iWrite += iPrefix;
+		}
+		if ( Replacement.Size != 0 ) {
+			memcpy(sResult + iWrite, Replacement.Data, Replacement.Size);
+			iWrite += Replacement.Size;
+		}
+		iRead = iFound + Part.Size;
+		iMatchCount--;
+	}
+	if ( iWrite < iResultSize ) {
+		memcpy(sResult + iWrite, Text.Data + iRead, iResultSize - iWrite);
+	}
+}
+
+
+
 /* 替换并保留已计算的精确结果长度，不重新扫描含 NUL 的结果。 */
 XRT_API str xrtStrReplaceSized(xstrview Text, xstrview Part,
 	xstrview Replacement, size_t* pOutputSize)
@@ -125931,7 +126028,6 @@ XRT_API str xrtStrReplaceSized(xstrview Text, xstrview Part,
 	size_t iMatchCount;
 	size_t iResultSize;
 	size_t iRead = 0;
-	size_t iWrite = 0;
 	str sResult;
 
 	if ( (pOutputSize != NULL) &&
@@ -125946,19 +126042,33 @@ XRT_API str xrtStrReplaceSized(xstrview Text, xstrview Part,
 		 !__xrtStrViewValid(Replacement) ) {
 		return NULL;
 	}
-	if ( Part.Size == 0 ) {
+	if ( (Part.Size == 0) || (Part.Size > Text.Size) ||
+		 ((Part.Size == Replacement.Size) && (Part.Size < XRT_STR_LONG_MIN)) ) {
 		sResult = __xrtStrCopyView(Text);
-		if ( (sResult == NULL) && (Text.Size != SIZE_MAX) ) __xrtErrorSetOutOfMemory();
-		if ( (sResult != NULL) && (pOutputSize != NULL) ) *pOutputSize = Text.Size;
+		if ( !sResult ) {
+			if ( Text.Size != SIZE_MAX ) __xrtErrorSetOutOfMemory();
+			return NULL;
+		}
+		/* 等长短模式按原偏移覆盖，省去逐段复制前缀。 */
+		while ( Part.Size && (Part.Size <= Text.Size - iRead) ) {
+			size_t iFound = Part.Size == 1 ?
+				__xrtStrFindByte(Text, (unsigned char)Part.Data[0], iRead) :
+				xrtStrFind(Text, Part, iRead);
+
+			if ( iFound == XRT_NPOS ) break;
+			memcpy(sResult + iFound, Replacement.Data, Part.Size);
+			iRead = iFound + Part.Size;
+		}
+		if ( pOutputSize ) *pOutputSize = Text.Size;
 		return sResult;
 	}
-	/* 等长替换的容量就是原长度，省去一次完整的匹配计数。 */
-	iMatchCount = Part.Size == Replacement.Size ? 0 : xrtStrCount(Text, Part);
+	/* 等长替换不预先计数，以原文长度作为匹配次数上界。 */
+	iMatchCount = Part.Size == Replacement.Size ? Text.Size : xrtStrCount(Text, Part);
 	iResultSize = Text.Size;
-	if ( Replacement.Size >= Part.Size ) {
+	if ( Replacement.Size > Part.Size ) {
 		size_t iGrowth = Replacement.Size - Part.Size;
 
-		if ( (iGrowth != 0) && (iMatchCount > ((SIZE_MAX - iResultSize) / iGrowth)) ) {
+		if ( iMatchCount > ((SIZE_MAX - iResultSize) / iGrowth) ) {
 			__xrtErrorSetSizeOverflow();
 			return NULL;
 		}
@@ -125975,32 +126085,9 @@ XRT_API str xrtStrReplaceSized(xstrview Text, xstrview Part,
 		__xrtErrorSetOutOfMemory();
 		return NULL;
 	}
-	while ( iRead < Text.Size ) {
-		size_t iFound = xrtStrFind(Text, Part, iRead);
-
-		if ( iFound == XRT_NPOS ) {
-			size_t iTail = Text.Size - iRead;
-
-			if ( iTail != 0 ) {
-				memcpy(sResult + iWrite, Text.Data + iRead, iTail);
-				iWrite += iTail;
-			}
-			break;
-		}
-		if ( iFound != iRead ) {
-			size_t iPrefix = iFound - iRead;
-
-			memcpy(sResult + iWrite, Text.Data + iRead, iPrefix);
-			iWrite += iPrefix;
-		}
-		if ( Replacement.Size != 0 ) {
-			memcpy(sResult + iWrite, Replacement.Data, Replacement.Size);
-			iWrite += Replacement.Size;
-		}
-		iRead = iFound + Part.Size;
-	}
-	sResult[iWrite] = 0;
-	if ( pOutputSize != NULL ) *pOutputSize = iWrite;
+	__xrtStrWriteReplacement(sResult, Text, Part, Replacement, iMatchCount, iResultSize);
+	sResult[iResultSize] = 0;
+	if ( pOutputSize != NULL ) *pOutputSize = iResultSize;
 	return sResult;
 }
 
@@ -148877,6 +148964,27 @@ XRT_API xstrlist* xrtStrListAlloc(size_t iCount, size_t iDataSize)
 
 
 
+/* 调用方已验证列表布局和下标，每项仍须为结尾零字节留出空间。 */
+static inline bool __xrtStrListWriteItem(xstrlist* pList, size_t iIndex,
+	xstrview Item, size_t* pOffset)
+{
+	str sWrite;
+
+	if ( (*pOffset >= pList->DataSize) || (Item.Size >= pList->DataSize - *pOffset) ) {
+		__xrtErrorSetRange();
+		return false;
+	}
+	sWrite = (str)(pList->Items + pList->Count + 1u) + *pOffset;
+	pList->Items[iIndex].Data = sWrite;
+	pList->Items[iIndex].Size = Item.Size;
+	if ( Item.Size ) memmove(sWrite, Item.Data, Item.Size);
+	sWrite[Item.Size] = 0;
+	*pOffset += Item.Size + 1u;
+	return true;
+}
+
+
+
 /* 把借用片段复制到结果的连续零结尾数据区。 */
 XRT_API bool xrtStrListWrite(
 	xstrlist* pList,
@@ -148885,11 +148993,6 @@ XRT_API bool xrtStrListWrite(
 	size_t* pOffset
 )
 {
-	size_t iItemCount;
-	size_t iItemBytes;
-	size_t iNeed;
-	str sWrite;
-
 	if ( (pList == NULL) || (pOffset == NULL) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
@@ -148901,38 +149004,12 @@ XRT_API bool xrtStrListWrite(
 		__xrtErrorSetRange();
 		return false;
 	}
-	if ( pList->Count == SIZE_MAX ) {
+	if ( (pList->Count >= SIZE_MAX / sizeof(xstrview)) ||
+		 (pList->Items != (xstrview*)(pList + 1)) ) {
 		__xrtErrorSetInvalidState();
 		return false;
 	}
-	iItemCount = pList->Count + 1u;
-	if ( iItemCount > (SIZE_MAX / sizeof(xstrview)) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iItemBytes = iItemCount * sizeof(xstrview);
-	if ( pList->Items != (xstrview*)(pList + 1) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if ( (Item.Size == SIZE_MAX) || (*pOffset > pList->DataSize) ) {
-		__xrtErrorSetRange();
-		return false;
-	}
-	iNeed = Item.Size + 1u;
-	if ( iNeed > (pList->DataSize - *pOffset) ) {
-		__xrtErrorSetRange();
-		return false;
-	}
-	sWrite = (str)pList->Items + iItemBytes + *pOffset;
-	pList->Items[iIndex].Data = sWrite;
-	pList->Items[iIndex].Size = Item.Size;
-	if ( Item.Size != 0 ) {
-		memmove(sWrite, Item.Data, Item.Size);
-	}
-	sWrite[Item.Size] = 0;
-	*pOffset += iNeed;
-	return true;
+	return __xrtStrListWriteItem(pList, iIndex, Item, pOffset);
 }
 
 
@@ -149112,18 +149189,38 @@ XRT_API bool xrtStrFieldsNext(xstrfields* pFields, xstrview* pField)
 
 
 
+/* 逐项写入已经分配好的独立拆分结果。 */
+static xstrlist* __xrtStrWriteSplit(xstrlist* pList, xstrview Text, xstrview Separator,
+	size_t iMatches)
+{
+	uint32 arrShift[256];
+	size_t iRead = 0;
+	size_t iOffset = 0;
+
+	for ( size_t i = 0; i <= iMatches; i++ ) {
+		size_t iEnd = i == iMatches ? Text.Size :
+			__xrtStrNextMatch(Text, Separator, iRead, arrShift);
+		xstrview Item = { iRead ? Text.Data + iRead : Text.Data, iEnd - iRead };
+
+		if ( !__xrtStrListWriteItem(pList, i, Item, &iOffset) ) {
+			xrtStrListFree(pList);
+			return NULL;
+		}
+		if ( i < iMatches ) iRead = iEnd + Separator.Size;
+	}
+	return pList;
+}
+
+
+
 /* 一次性拆分字符串并返回独立的零结尾片段。 */
 XRT_API xstrlist* xrtStrSplit(xstrview Text, xstrview Separator)
 {
-	xstrsplit tSplit;
-	xstrview Item;
 	xstrlist* pList;
 	size_t iMatches;
 	size_t iDataSize;
-	size_t iIndex = 0;
-	size_t iOffset = 0;
 
-	if ( !xrtStrSplitInit(&tSplit, Text, Separator) ) {
+	if ( !__xrtStrViewValid(Text) || !__xrtStrViewValid(Separator) ) {
 		return NULL;
 	}
 	/* 分隔符互不重叠。每个分隔符换成一个零字节，末项再补一个。 */
@@ -149137,13 +149234,7 @@ XRT_API xstrlist* xrtStrSplit(xstrview Text, xstrview Separator)
 	if ( pList == NULL ) {
 		return NULL;
 	}
-	while ( xrtStrSplitNext(&tSplit, &Item) ) {
-		if ( !xrtStrListWrite(pList, iIndex++, Item, &iOffset) ) {
-			xrtStrListFree(pList);
-			return NULL;
-		}
-	}
-	return pList;
+	return __xrtStrWriteSplit(pList, Text, Separator, iMatches);
 }
 
 

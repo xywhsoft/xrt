@@ -100,6 +100,27 @@ XRT_API xstrlist* xrtStrListAlloc(size_t iCount, size_t iDataSize)
 
 
 
+/* 调用方已验证列表布局和下标，每项仍须为结尾零字节留出空间。 */
+static inline bool __xrtStrListWriteItem(xstrlist* pList, size_t iIndex,
+	xstrview Item, size_t* pOffset)
+{
+	str sWrite;
+
+	if ( (*pOffset >= pList->DataSize) || (Item.Size >= pList->DataSize - *pOffset) ) {
+		__xrtErrorSetRange();
+		return false;
+	}
+	sWrite = (str)(pList->Items + pList->Count + 1u) + *pOffset;
+	pList->Items[iIndex].Data = sWrite;
+	pList->Items[iIndex].Size = Item.Size;
+	if ( Item.Size ) memmove(sWrite, Item.Data, Item.Size);
+	sWrite[Item.Size] = 0;
+	*pOffset += Item.Size + 1u;
+	return true;
+}
+
+
+
 /* 把借用片段复制到结果的连续零结尾数据区。 */
 XRT_API bool xrtStrListWrite(
 	xstrlist* pList,
@@ -108,11 +129,6 @@ XRT_API bool xrtStrListWrite(
 	size_t* pOffset
 )
 {
-	size_t iItemCount;
-	size_t iItemBytes;
-	size_t iNeed;
-	str sWrite;
-
 	if ( (pList == NULL) || (pOffset == NULL) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
@@ -124,38 +140,12 @@ XRT_API bool xrtStrListWrite(
 		__xrtErrorSetRange();
 		return false;
 	}
-	if ( pList->Count == SIZE_MAX ) {
+	if ( (pList->Count >= SIZE_MAX / sizeof(xstrview)) ||
+		 (pList->Items != (xstrview*)(pList + 1)) ) {
 		__xrtErrorSetInvalidState();
 		return false;
 	}
-	iItemCount = pList->Count + 1u;
-	if ( iItemCount > (SIZE_MAX / sizeof(xstrview)) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iItemBytes = iItemCount * sizeof(xstrview);
-	if ( pList->Items != (xstrview*)(pList + 1) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if ( (Item.Size == SIZE_MAX) || (*pOffset > pList->DataSize) ) {
-		__xrtErrorSetRange();
-		return false;
-	}
-	iNeed = Item.Size + 1u;
-	if ( iNeed > (pList->DataSize - *pOffset) ) {
-		__xrtErrorSetRange();
-		return false;
-	}
-	sWrite = (str)pList->Items + iItemBytes + *pOffset;
-	pList->Items[iIndex].Data = sWrite;
-	pList->Items[iIndex].Size = Item.Size;
-	if ( Item.Size != 0 ) {
-		memmove(sWrite, Item.Data, Item.Size);
-	}
-	sWrite[Item.Size] = 0;
-	*pOffset += iNeed;
-	return true;
+	return __xrtStrListWriteItem(pList, iIndex, Item, pOffset);
 }
 
 
@@ -335,18 +325,38 @@ XRT_API bool xrtStrFieldsNext(xstrfields* pFields, xstrview* pField)
 
 
 
+/* 逐项写入已经分配好的独立拆分结果。 */
+static xstrlist* __xrtStrWriteSplit(xstrlist* pList, xstrview Text, xstrview Separator,
+	size_t iMatches)
+{
+	uint32 arrShift[256];
+	size_t iRead = 0;
+	size_t iOffset = 0;
+
+	for ( size_t i = 0; i <= iMatches; i++ ) {
+		size_t iEnd = i == iMatches ? Text.Size :
+			__xrtStrNextMatch(Text, Separator, iRead, arrShift);
+		xstrview Item = { iRead ? Text.Data + iRead : Text.Data, iEnd - iRead };
+
+		if ( !__xrtStrListWriteItem(pList, i, Item, &iOffset) ) {
+			xrtStrListFree(pList);
+			return NULL;
+		}
+		if ( i < iMatches ) iRead = iEnd + Separator.Size;
+	}
+	return pList;
+}
+
+
+
 /* 一次性拆分字符串并返回独立的零结尾片段。 */
 XRT_API xstrlist* xrtStrSplit(xstrview Text, xstrview Separator)
 {
-	xstrsplit tSplit;
-	xstrview Item;
 	xstrlist* pList;
 	size_t iMatches;
 	size_t iDataSize;
-	size_t iIndex = 0;
-	size_t iOffset = 0;
 
-	if ( !xrtStrSplitInit(&tSplit, Text, Separator) ) {
+	if ( !__xrtStrViewValid(Text) || !__xrtStrViewValid(Separator) ) {
 		return NULL;
 	}
 	/* 分隔符互不重叠。每个分隔符换成一个零字节，末项再补一个。 */
@@ -360,13 +370,7 @@ XRT_API xstrlist* xrtStrSplit(xstrview Text, xstrview Separator)
 	if ( pList == NULL ) {
 		return NULL;
 	}
-	while ( xrtStrSplitNext(&tSplit, &Item) ) {
-		if ( !xrtStrListWrite(pList, iIndex++, Item, &iOffset) ) {
-			xrtStrListFree(pList);
-			return NULL;
-		}
-	}
-	return pList;
+	return __xrtStrWriteSplit(pList, Text, Separator, iMatches);
 }
 
 

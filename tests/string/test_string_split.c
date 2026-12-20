@@ -46,6 +46,18 @@ int main(void)
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_RANGE,
 		"string list capacity error mismatch");
 	xrtClearError();
+	iOffset = 0;
+	testRequire(!xrtStrListWrite(pList, 0, (xstrview){ "a", SIZE_MAX }, &iOffset) &&
+		iOffset == 0 && xrtErrorKind(xrtGetError()) == XERR_RANGE,
+		"string list must reserve the terminator without wrapping");
+	xrtClearError();
+	pList->Count = SIZE_MAX / sizeof(xstrview);
+	testRequire(!xrtStrListWrite(pList, 0, XRT_STR_LITERAL("x"), &iOffset) &&
+		iOffset == 0 && xrtErrorKind(xrtGetError()) == XERR_STATE,
+		"string list must reject a count that leaves no room for the sentinel");
+	pList->Count = 2;
+	testRequire(testItemEqual(pList, 0, "ab", 2), "rejected write changed the first item");
+	xrtClearError();
 	xrtStrListFree(pList);
 
 	/* 未初始化和损坏的公开状态必须失败，且不能泄漏上一次输出。 */
@@ -92,6 +104,17 @@ int main(void)
 	testRequire(pList && pList->Count == 3 && pList->DataSize == 4 &&
 		testItemEqual(pList, 0, "", 0) && testItemEqual(pList, 1, "", 0) &&
 		testItemEqual(pList, 2, "a", 1), "overlapping separator layout mismatch");
+	xrtStrListFree(pList);
+	pList = xrtStrSplit(XRT_STR_LITERAL("ab\0defghab\0defghx\0yab\0defgh"),
+		XRT_STR_LITERAL("ab\0defgh"));
+	testRequire(pList && pList->Count == 4 && pList->DataSize == 7 &&
+		testItemEqual(pList, 0, "", 0) && testItemEqual(pList, 1, "", 0) &&
+		testItemEqual(pList, 2, "x\0y", 3) && testItemEqual(pList, 3, "", 0) &&
+		!pList->Items[4].Data, "long binary separator layout mismatch");
+	xrtStrListFree(pList);
+	pList = xrtStrSplit((xstrview){ NULL, 0 }, XRT_STR_LITERAL("abcdefgh"));
+	testRequire(pList && pList->Count == 1 && testItemEqual(pList, 0, "", 0),
+		"null empty view must produce one empty item");
 	xrtStrListFree(pList);
 	pList = xrtStrSplit(XRT_STR_LITERAL("abc"), XRT_STR_LITERAL(""));
 	testRequire(pList && pList->Count == 1 && pList->DataSize == 4 &&
