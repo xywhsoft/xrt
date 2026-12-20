@@ -515,17 +515,36 @@ static void testUrlLong(void)
 static void testUrlNormalizeOne(cstr sInput, cstr sExpected)
 {
 	char Output[256];
+	char InPlace[256];
+	xstrview Input = { sInput, strlen(sInput) };
 	size_t iSize = 0;
+	size_t iExpected = strlen(sExpected);
+	str sResult;
 
+	testRequire((Input.Size < sizeof(InPlace)) &&
+		(iExpected < sizeof(Output)), "URL fixture too long");
+	memset(Output, '!', sizeof(Output));
 	testRequire(xrtUrlPathNormalize(
-		(xstrview){ sInput, strlen(sInput) },
-		Output,
-		sizeof(Output),
-		&iSize
+		Input, Output, iExpected, &iSize
 	), "URL path normalize failed");
-	testRequire((iSize == strlen(sExpected)) &&
-		((iSize == 0) || (memcmp(Output, sExpected, iSize) == 0)),
-		"URL path normalize result mismatch");
+	testRequire((iSize == iExpected) &&
+		(memcmp(Output, sExpected, iSize) == 0) &&
+		(Output[iSize] == '!'),
+		"URL path normalize exact output mismatch");
+	memcpy(InPlace, sInput, Input.Size + 1u);
+	testRequire(xrtUrlPathNormalize(
+		(xstrview){ InPlace, Input.Size },
+		InPlace, iExpected, &iSize
+	) && (iSize == iExpected) &&
+		(memcmp(InPlace, sExpected, iSize) == 0) &&
+		(memcmp(InPlace + iSize, sInput + iSize,
+			Input.Size - iSize + 1u) == 0),
+		"URL path normalize in-place output mismatch");
+	sResult = xrtUrlPathNormalizeBuild(Input, &iSize);
+	testRequire((sResult != NULL) && (iSize == iExpected) &&
+		(memcmp(sResult, sExpected, iSize + 1u) == 0),
+		"URL path normalize Build mismatch");
+	xrtFree(sResult);
 }
 
 
@@ -550,6 +569,12 @@ static void testUrlNormalize(void)
 	testUrlNormalizeOne("a/../b", "/b");
 	testUrlNormalizeOne("/../", "/");
 	testUrlNormalizeOne("/.", "/");
+	testUrlNormalizeOne("/pages/../doc", "/doc");
+	testUrlNormalizeOne("/a/temporary/sub/../../x", "/a/x");
+	testUrlNormalizeOne("/keep/temporary/a/../..", "/keep/");
+	testUrlNormalizeOne("/drop/temporary/../../.", "/");
+	testUrlNormalizeOne("temporary//../../a", "/a");
+	testUrlNormalizeOne("long/../x//", "/x//");
 	testRequire(xrtUrlPathNormalize(
 		(xstrview){ Overlap, strlen(Overlap) },
 		Overlap,
@@ -594,6 +619,15 @@ static void testUrlResolveOne(
 	size_t iSize;
 	size_t iWritten;
 
+	iSize = strlen(sExpected);
+	testRequire(iSize < sizeof(Output), "URL resolution fixture too long");
+	memset(Output, '!', sizeof(Output));
+	testRequire(xrtUrlResolve(
+		pBase, (xstrview){ sReference, strlen(sReference) },
+		Output, iSize, &iWritten
+	) && (iWritten == iSize) &&
+		(memcmp(Output, sExpected, iSize) == 0) && (Output[iSize] == '!'),
+		"URL exact reference resolution mismatch");
 	sResolved = xrtUrlResolveBuild(
 		pBase,
 		(xstrview){ sReference, strlen(sReference) },
@@ -683,6 +717,10 @@ static void testUrlResolve(void)
 	), "URL fragment base parse failed");
 	testUrlResolveOne(&FragmentBase, "", "http://a/b?x");
 	testUrlResolveOne(&FragmentBase, "#new", "http://a/b?x#new");
+	testRequire(xrtUrlParse(
+		XRT_STR_LITERAL("https://example.test/pages/start"), &FragmentBase
+	), "URL parent base parse failed");
+	testUrlResolveOne(&FragmentBase, "../doc", "https://example.test/doc");
 
 	memset(Output, 'z', sizeof(Output));
 	testRequire(!xrtUrlResolve(
