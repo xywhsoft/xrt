@@ -17,28 +17,26 @@ void __xrtExecutorOwnershipEnd(xexecutor* pExecutor, xrtownershipscope* pScope)
 	__xrtExecutorMutationEnd(pScope);
 }
 
+/* 为每个槽位预留一个可计数的引用，冻结时可以直接加上未固定的排队项。 */
+static inline bool __xrtExecutorCanRetain(const xexecutor* pExecutor)
+{
+	return pExecutor->References && pExecutor->References < SIZE_MAX - pExecutor->SlotCount;
+}
+
 /* OwnershipLock never encloses a queue lock, wait, or user callback. API
  * entries keep a real reference until their LAST access, including notify. */
-bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal, size_t iJobs)
+bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal)
 {
-	xrtownershipscope Mutation = {0}; bool bEntered = false, bOverflow = false;
+	xrtownershipscope Mutation = {0}; bool bEntered = false;
 	if (!pExecutor) { __xrtErrorSetInvalidArgument(); return false; }
 	__xrtExecutorOwnershipBegin(pExecutor, &Mutation);
-	if (pExecutor->Initialized && pExecutor->References && pExecutor->References < SIZE_MAX &&
+	if (pExecutor->Initialized && __xrtExecutorCanRetain(pExecutor) &&
 		pExecutor->Entries < SIZE_MAX && !pExecutor->Retiring && !pExecutor->Joining &&
 		(!pExecutor->Retired || bTerminal) && (!pExecutor->OwnershipCleared || bTerminal)) {
-		/* 一次加锁同时保留 API 引用和待发布的作业引用，拒绝时由 Leave 归还。 */
-		bOverflow = iJobs >= SIZE_MAX - pExecutor->References || iJobs > SIZE_MAX - pExecutor->LiveJobs;
-		if (!bOverflow) {
-			pExecutor->References += iJobs + 1u;
-			pExecutor->LiveJobs += iJobs;
-			++pExecutor->Entries;
-			bEntered = true;
-		}
+		++pExecutor->References; ++pExecutor->Entries; bEntered = true;
 	}
 	__xrtExecutorOwnershipEnd(pExecutor, &Mutation);
-	if (bOverflow) __xrtErrorSetSizeOverflow();
-	else if (!bEntered) __xrtErrorSetInvalidState();
+	if (!bEntered) __xrtErrorSetInvalidState();
 	return bEntered;
 }
 static void __xrtExecutorDropLocked(xexecutor* pExecutor)
@@ -46,7 +44,7 @@ static void __xrtExecutorDropLocked(xexecutor* pExecutor)
 	if (!pExecutor->References) abort();
 	bool bLast = --pExecutor->References == 0;
 	if (bLast && (!pExecutor->Retired || pExecutor->OwnerHeld || pExecutor->Entries ||
-		pExecutor->LiveJobs || pExecutor->Callbacks || pExecutor->StartedThreads ||
+		!__xrtExecutorIdle(pExecutor) || pExecutor->Callbacks || pExecutor->StartedThreads ||
 		pExecutor->ExitData || pExecutor->ExitPolicy)) abort();
 	if (!xrtMutexUnlock(&pExecutor->OwnershipLock)) abort();
 	if (bLast) {
@@ -64,12 +62,10 @@ void __xrtExecutorRelease(const void* pData)
 	__xrtExecutorDropLocked(pExecutor);
 	__xrtExecutorMutationEnd(&Mutation);
 }
-void __xrtExecutorLeave(xexecutor* pExecutor, size_t iRollback)
+void __xrtExecutorLeave(xexecutor* pExecutor)
 {
 	xrtownershipscope Mutation = {0}; __xrtExecutorOwnershipBegin(pExecutor, &Mutation);
-	if (!pExecutor->Entries || pExecutor->LiveJobs < iRollback || pExecutor->References <= iRollback) abort();
-	pExecutor->LiveJobs -= iRollback;
-	pExecutor->References -= iRollback;
+	if (!pExecutor->Entries) abort();
 	--pExecutor->Entries; __xrtExecutorDropLocked(pExecutor);
 	__xrtExecutorMutationEnd(&Mutation);
 }
@@ -81,17 +77,18 @@ void __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob)
 	if (iRefs < 0) abort();
 	if (iRefs == 0) {
 		xrt_executor_worker* pOwner = pJob->Owner; xexecutor* pExecutor = pOwner->Executor;
+		bool bPinned = pJob->ShellPin;
 		if (!pJob->Finished || pJob->Active || pJob->Data || pJob->Destroy || pJob->DestroyContext) abort();
-		/* The last pin, not just execution completion, permits slot reuse. Keep
-		 * embedded locks alive until this slot's real containing ref is dropped. */
+		/* 归还槽位后它可立即复用，之后只使用已保存的执行器和引用标志。 */
 		pJob->Proc = NULL; pJob->DataPolicy = NULL; pJob->OwnershipClaim = NULL;
-		pJob->OwnershipCleared = false; pJob->Finished = false; pJob->Previous = NULL;
+		pJob->ShellPin = false; pJob->OwnershipCleared = false; pJob->Finished = false; pJob->Previous = NULL;
 		__xrtSpinLock(&pOwner->Lock);
 		pJob->Next = pOwner->Free; pOwner->Free = pJob; ++pOwner->FreeCount;
 		__xrtSpinUnlock(&pOwner->Lock);
-		if (!xrtMutexLock(&pExecutor->OwnershipLock)) abort();
-		if (!pExecutor->LiveJobs) abort();
-		--pExecutor->LiveJobs; __xrtExecutorDropLocked(pExecutor);
+		if (bPinned) {
+			if (!xrtMutexLock(&pExecutor->OwnershipLock)) abort();
+			__xrtExecutorDropLocked(pExecutor);
+		}
 	}
 }
 
@@ -138,16 +135,17 @@ static bool __xrtExecutorOwnershipCount(const void* pData, size_t* pCount)
 	const xexecutor* pExecutor = pData;
 	if (!pExecutor || !pCount || !pExecutor->Initialized || !pExecutor->References ||
 		pExecutor->Entries || pExecutor->Callbacks || pExecutor->Destroying || pExecutor->Joining ||
-		pExecutor->Retiring || pExecutor->OwnershipCleared || pExecutor->LiveJobs > pExecutor->SlotCount ||
-		pExecutor->References < pExecutor->LiveJobs ||
+		pExecutor->Retiring || pExecutor->OwnershipCleared ||
 		xrtAtomic32Load(&pExecutor->Running, XMEMORY_ACQUIRE) ||
 		xrtAtomic32Load(&pExecutor->Submitters, XMEMORY_ACQUIRE)) return false;
 	size_t iQueued = xrtAtomic32Load(&pExecutor->Queued, XMEMORY_ACQUIRE);
-	if (iQueued != xrtAtomic32Load(&pExecutor->Outstanding, XMEMORY_ACQUIRE)) return false;
+	if (iQueued > pExecutor->SlotCount || iQueued > SIZE_MAX - pExecutor->References ||
+		iQueued != xrtAtomic32Load(&pExecutor->Outstanding, XMEMORY_ACQUIRE)) return false;
 	if (pExecutor->Retired) {
 		if (!pExecutor->Joined || pExecutor->StartedThreads || iQueued ||
 			!xrtAtomic32Load(&pExecutor->Closed, XMEMORY_ACQUIRE)) return false;
 	} else if (pExecutor->StartedThreads != pExecutor->ThreadCount) return false;
+	size_t iRefs = pExecutor->References;
 	size_t iSeen = 0; uint32 iExited = 0;
 	for (uint32 i = 0; i < pExecutor->ThreadCount; ++i) {
 		const xrt_executor_worker* pWorker = &pExecutor->Workers[i];
@@ -159,6 +157,8 @@ static bool __xrtExecutorOwnershipCount(const void* pData, size_t* pCount)
 			if (iJobs++ == pWorker->Queued || pJob->Owner != pWorker || pJob->Active ||
 				pJob->Finished || pJob->OwnershipCleared || pJob->Previous != pTail ||
 				__xrtAtomicRefLoad(&pJob->RefCount) <= 0) return false;
+			/* 未固定的排队槽位由 Outstanding 保活，每个槽位计入一个实际引用。 */
+			if (!pJob->ShellPin) ++iRefs;
 			pTail = pJob;
 		}
 		if (iJobs != pWorker->Queued || pTail != pWorker->Tail || iJobs > iQueued - iSeen) return false;
@@ -166,7 +166,7 @@ static bool __xrtExecutorOwnershipCount(const void* pData, size_t* pCount)
 	}
 	if (iSeen != iQueued || iExited != xrtAtomic32Load(&pExecutor->ExitedWorkers, XMEMORY_ACQUIRE) ||
 		(pExecutor->ExitData == NULL) != (pExecutor->ExitPolicy == NULL)) return false;
-	*pCount = pExecutor->References; return true;
+	*pCount = iRefs; return true;
 }
 static bool __xrtExecutorOwnershipTrace(const void* pData, xrtownershipvisitor pVisit, ptr pContext)
 {
@@ -200,7 +200,7 @@ static bool __xrtExecutorHold(const void* pData)
 {
 	xexecutor* pExecutor = (xexecutor*)pData; xrtownershipscope Mutation = {0}; bool bHeld = false;
 	__xrtExecutorOwnershipBegin(pExecutor, &Mutation);
-	if (pExecutor->References && pExecutor->References < SIZE_MAX && !pExecutor->OwnershipCleared) {
+	if (__xrtExecutorCanRetain(pExecutor) && !pExecutor->OwnershipCleared) {
 		++pExecutor->References; bHeld = true;
 	}
 	__xrtExecutorOwnershipEnd(pExecutor, &Mutation); return bHeld;
@@ -321,12 +321,23 @@ XRT_API const xrtownershipquiescencev1* xrtExecutorJobOwnershipQuiescenceV1Get(v
 	static const xrtownershipquiescencev1 Policy = {sizeof(Policy), &__xrtExecutorJobOps, __xrtExecutorJobBusy};
 	return &Policy;
 }
+/* 只有外部固定的槽位才能活过工作完成。首次固定时将其执行器引用
+ * 记入 References，所有外部持有者共用，到槽位真正回收时归还。 */
 static bool __xrtExecutorJobHold(const void* pData)
 {
-	xrt_executor_job* pJob = (xrt_executor_job*)pData; xrtownershipscope Mutation = {0};
-	__xrtExecutorMutationBegin(&Mutation);
-	bool bHeld = !pJob->OwnershipCleared && xrtRefRetain(&pJob->RefCount) >= 0;
-	__xrtExecutorMutationEnd(&Mutation); return bHeld;
+	xrt_executor_job* pJob = (xrt_executor_job*)pData;
+	xexecutor* pExecutor = pJob->Owner->Executor;
+	xrtownershipscope Mutation = {0};
+	__xrtExecutorOwnershipBegin(pExecutor, &Mutation);
+	bool bHeld = !pJob->OwnershipCleared &&
+		(pJob->ShellPin || __xrtExecutorCanRetain(pExecutor)) &&
+		xrtRefRetain(&pJob->RefCount) >= 0;
+	if (bHeld && !pJob->ShellPin) {
+		++pExecutor->References;
+		pJob->ShellPin = true;
+	}
+	__xrtExecutorOwnershipEnd(pExecutor, &Mutation);
+	return bHeld;
 }
 static bool __xrtExecutorJobClaim(const void* pData, const void* pToken)
 {

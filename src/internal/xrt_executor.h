@@ -11,8 +11,8 @@ typedef struct xrt_executor_worker xrt_executor_worker;
 enum { XRT_EXECUTOR_OPEN, XRT_EXECUTOR_CLOSING, XRT_EXECUTOR_CLOSED };
 
 /* Slots stay inside the containing allocation. The queue/worker transfers ONE
- * reference; collector pins delay reuse. Each live slot owns one real shell
- * reference, so that its identity and spinlock survive thread retirement. */
+ * reference. Outstanding keeps the shell alive until completion. A collector
+ * pin moves that one shell reference to References until the slot is recycled. */
 typedef struct xrt_executor_job {
 	struct xrt_executor_job* Previous;
 	struct xrt_executor_job* Next;
@@ -27,6 +27,7 @@ typedef struct xrt_executor_job {
 	bool Active;
 	bool Finished;
 	bool OwnershipCleared;
+	bool ShellPin;
 } xrt_executor_job;
 
 struct xrt_executor_worker {
@@ -79,9 +80,9 @@ struct xexecutor {
 	xatomic64 Stolen;
 	xatomic64 Cancelled;
 	xatomic64 Rejected;
+	/* 未被固定的槽位由 Outstanding 保活，首次固定时转为显式引用。 */
 	size_t References;
 	size_t Entries;
-	size_t LiveJobs;
 	xrt_executor_callback* Callbacks;
 	ptr ExitData;
 	const xexecutorworkerexitownershipv1* ExitPolicy;
@@ -101,8 +102,8 @@ void __xrtExecutorMutationBegin(xrtownershipscope* pScope);
 void __xrtExecutorMutationEnd(xrtownershipscope* pScope);
 void __xrtExecutorOwnershipBegin(xexecutor* pExecutor, xrtownershipscope* pScope);
 void __xrtExecutorOwnershipEnd(xexecutor* pExecutor, xrtownershipscope* pScope);
-bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal, size_t iJobs);
-void __xrtExecutorLeave(xexecutor* pExecutor, size_t iRollback);
+bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal);
+void __xrtExecutorLeave(xexecutor* pExecutor);
 void __xrtExecutorRelease(const void* pData);
 void __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob);
 xrtownershipref __xrtExecutorJobOwnership(const xrt_executor_job* pJob);

@@ -12,7 +12,7 @@ static int32 shutdownRounds(ptr raw)
 {
     xatomic32* completed = raw;
     for (unsigned round = 0; round < 1024; ++round) {
-        xexecutorconfig config = {round % 8 == 0 ? 2u : 1u, 4, 0};
+        xexecutorconfig config = {(round % 8 == 0 || round % 32 == 6) ? 2u : 1u, 4, 0};
         xatomic32 jobs; xrtAtomic32Init(&jobs, 0);
         xexecutor* executor = xrtExecutorCreate(&config);
         shutdownRequire(executor != NULL, "create");
@@ -22,6 +22,10 @@ static int32 shutdownRounds(ptr raw)
             items[i] = (xexecutoritem){shutdownJob, &jobs, NULL, NULL};
         if (expected)
             shutdownRequire(xrtExecutorSubmitBatch(executor, items, expected), "submit");
+        /* A later Close/Destroy broadcast must not mask a missed work notification.
+         * The driver watchdog also bounds this wait. Keep immediate shutdown cases. */
+        if (round & 4u)
+            while (xrtAtomic32Load(&jobs, XMEMORY_ACQUIRE) < expected) xrtThreadYield();
         if (round % 2) {
             shutdownRequire(xrtExecutorClose(executor), "close");
             shutdownRequire(xrtExecutorWaitFor(executor, 5000) == XWAIT_OK, "drain");

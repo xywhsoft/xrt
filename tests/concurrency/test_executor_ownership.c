@@ -157,6 +157,12 @@ static void queued(void)
         assert(!job_adapter(job,&sentinel));slot->DataPolicy=saved;
         assert(test.counts==counts&&test.traces==traces);
         adapters[i]=job_adapter(job,&preparations[i]);assert(adapters[i]&&adapters[i]->Hold(job.Data));
+        /* Multiple pins keep the same slot alive, with just one edge to the executor. */
+        assert(adapters[i]->Hold(job.Data));
+        assert(job.Ops->Count(job.Data,&refs)&&refs==3);
+        assert(ref.Ops->Count(ref.Data,&refs)&&refs==5);
+        adapters[i]->Drop(job.Data);
+        assert(ref.Ops->Count(ref.Data,&refs)&&refs==5);
         assert(job.Ops->Count(job.Data,&refs)&&refs==2&&adapters[i]->Claim(job.Data,&test));
         assert(preparations[i]->Prepare(job.Data,&test)==XRT_OWNERSHIP_PREPARE_BUSY);
     }
@@ -203,6 +209,14 @@ static void reuse(void)
     adapters[0]->Drop(jobs[0].Data);assert(xrtExecutorSubmitOwnedV1(test.pool,items[2],&policy));
     Edges edges={0};xrtownershipref ref=xrtExecutorOwnership(test.pool);
     assert(ref.Ops->Trace(ref.Data,edge,&edges)&&edges.count==1&&edges.items[0].Data==jobs[0].Data);
+    size_t refs;
+    assert(ref.Ops->Count(ref.Data,&refs)&&refs==3);
+    /* Drop the last external pin while the recycled slot is still queued. */
+    const xrtownershippreparationv1* preparation=NULL;
+    const xrtownershipadapterv1* adapter=job_adapter(edges.items[0],&preparation);
+    assert(adapter&&adapter->Hold(edges.items[0].Data));
+    adapter->Drop(edges.items[0].Data);
+    assert(ref.Ops->Count(ref.Data,&refs)&&refs==3);
     assert(xrtOwnershipScopeEnd(&freeze));assert(xrtExecutorDestroy(test.pool));
     assert(xrtAtomic32Load(&test.runs,XMEMORY_ACQUIRE)==3&&xrtAtomic32Load(&test.drops,XMEMORY_ACQUIRE)==3);
     adapters[1]->Drop(jobs[1].Data);balance(&before);++reuse_cases;
@@ -253,7 +267,9 @@ static void rejected(void)
     items[1].Policy=NULL;assert(!xrtExecutorSubmitOwnedBatchV1(test.pool,items,2));
     assert(xrtExecutorClose(test.pool));assert(!xrtExecutorSubmitOwnedV1(test.pool,a,&policy));xrtClearError();
     xrtownershipscope freeze={0};idle_freeze(test.pool,&freeze);
-    assert(test.pool->References==1&&!test.pool->LiveJobs&&!test.pool->Entries);
+    size_t refs;xrtownershipref ref=xrtExecutorOwnership(test.pool);
+    assert(ref.Ops->Count(ref.Data,&refs)&&refs==1);
+    assert(test.pool->Workers[0].FreeCount==test.pool->SlotCount);
     assert(xrtOwnershipScopeEnd(&freeze));
     assert(xrtAtomic32Load(&test.runs,XMEMORY_ACQUIRE)==0&&xrtAtomic32Load(&test.drops,XMEMORY_ACQUIRE)==0);
     drop_data(a,NULL);drop_data(b,NULL);assert(xrtExecutorDestroy(test.pool));balance(&before);
