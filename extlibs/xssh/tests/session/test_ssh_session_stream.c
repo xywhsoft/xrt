@@ -143,8 +143,13 @@ static void testSshSessionStreamOpen(
 	testsshsessionstreamendpoint* pEndpoint =
 		(testsshsessionstreamendpoint*)pData;
 
+	/* 仅由 Worker 写入，通过 Opened 的 release/acquire 发布给主线程。 */
+	if ( pEndpoint->Client ) {
+		pEndpoint->Stream = xrtSshSessionStreamTcp(pSession);
+	}
 	testRequire((pSession == &pEndpoint->Session) &&
 		(xrtSshSessionStreamState(pSession) == XSSH_SESSION_STREAM_OPEN) &&
+		(pEndpoint->Stream != NULL) &&
 		(xrtSshSessionStreamTcp(pSession) == pEndpoint->Stream),
 		"ssh stream open ownership failed");
 	(void)xrtAtomic32FetchAdd(
@@ -341,6 +346,7 @@ static void testSshSessionStreamLoopback(void)
 	xnetlistenconfig ListenConfig;
 	xnetstreamconfig StreamConfig;
 	xnetlistener* pListener;
+	xnetstream* pClient;
 	xnetaddr Address;
 
 	memset(&Context, 0, sizeof(Context));
@@ -401,7 +407,10 @@ static void testSshSessionStreamLoopback(void)
 	StreamConfig.WriteHighWater = 2048u;
 	StreamConfig.WriteLowWater = 1024u;
 	StreamConfig.WriteLimit = 4096u;
-	Context.Client.Stream = xrtNetStreamConnect(
+	/* 连接任务发布后，Worker 可以在 Connect 返回前完成 Open。 */
+	testRequire(xrtSshSessionStreamTcp(&Context.Client.Session) == NULL,
+		"ssh stream attached before connect");
+	pClient = xrtNetStreamConnect(
 		Context.Engine,
 		&Address,
 		1u,
@@ -409,14 +418,13 @@ static void testSshSessionStreamLoopback(void)
 		xrtSshSessionStreamNetEvents(),
 		&Context.Client.Session
 	);
-	testRequire((Context.Client.Stream != NULL) &&
-		(xrtSshSessionStreamTcp(
-			&Context.Client.Session
-		) == NULL), "ssh stream connect creation failed");
+	testRequire(pClient != NULL, "ssh stream connect creation failed");
 	testSshSessionStreamWait(&Context.Accepted, 1u,
 		"ssh stream accept missing");
 	testSshSessionStreamWait(&Context.Opened, 2u,
 		"ssh stream open missing or duplicated");
+	testRequire(Context.Client.Stream == pClient,
+		"ssh stream open published the wrong client");
 	testSshSessionStreamWait(&Context.Identifications, 2u,
 		"ssh stream identifications incomplete");
 	testSshSessionStreamWait(&Context.Held, 1u,
