@@ -76,26 +76,32 @@ void __xrtExecutorLeave(xexecutor* pExecutor)
 	__xrtExecutorMutationEnd(&Mutation);
 }
 
-/* 工作完成和外部引用释放都已进入 mutation，复用该范围直到槽位回收结束。 */
-void __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob)
+/* 在现有 mutation 内释放引用。归还槽位时，工作线程可同时取走下一项。 */
+xrt_executor_job* __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob, xrt_executor_worker* pWorker)
 {
 	int32 iRefs = xrtRefRelease(&pJob->RefCount);
 	if (iRefs < 0) abort();
-	if (iRefs == 0) {
-		xrt_executor_worker* pOwner = pJob->Owner; xexecutor* pExecutor = pOwner->Executor;
-		bool bPinned = pJob->ShellPin;
-		if (!pJob->Finished || pJob->Active || pJob->Data || pJob->Destroy || pJob->DestroyContext) abort();
-		/* 归还槽位后它可立即复用，之后只使用已保存的执行器和引用标志。 */
-		pJob->Proc = NULL; pJob->DataPolicy = NULL; pJob->OwnershipClaim = NULL;
-		pJob->ShellPin = false; pJob->OwnershipCleared = false; pJob->Finished = false; pJob->Previous = NULL;
-		__xrtSpinLock(&pOwner->Lock);
-		pJob->Next = pOwner->Free; pOwner->Free = pJob; ++pOwner->FreeCount;
-		__xrtSpinUnlock(&pOwner->Lock);
-		if (bPinned) {
-			if (!xrtMutexLock(&pExecutor->OwnershipLock)) abort();
-			__xrtExecutorDropLocked(pExecutor);
-		}
+	if (iRefs) return NULL;
+
+	xrt_executor_worker* pOwner = pJob->Owner;
+	xexecutor* pExecutor = pOwner->Executor;
+	bool bPinned = pJob->ShellPin;
+	if (!pJob->Finished || pJob->Active || pJob->Data || pJob->Destroy || pJob->DestroyContext) abort();
+	/* 归还槽位后它可立即复用，之后只使用已保存的执行器和引用标志。 */
+	pJob->Proc = NULL; pJob->DataPolicy = NULL; pJob->OwnershipClaim = NULL;
+	pJob->ShellPin = false; pJob->OwnershipCleared = false; pJob->Finished = false; pJob->Previous = NULL;
+
+	xrt_executor_job* pNext = NULL;
+	__xrtSpinLock(&pOwner->Lock);
+	pJob->Next = pOwner->Free; pOwner->Free = pJob; ++pOwner->FreeCount;
+	/* 仅本地工作线程合并取队尾，取消和外部释放只归还槽位。 */
+	if (pOwner == pWorker) pNext = __xrtExecutorPopLocked(pOwner, true);
+	__xrtSpinUnlock(&pOwner->Lock);
+	if (bPinned) {
+		if (!xrtMutexLock(&pExecutor->OwnershipLock)) abort();
+		__xrtExecutorDropLocked(pExecutor);
 	}
+	return pNext;
 }
 
 /* 收集器可在执行器退出之后归还引用，需要独立进入 mutation。 */
@@ -103,7 +109,7 @@ static void __xrtExecutorJobRelease(const void* pData)
 {
 	xrtownershipscope Mutation = {0};
 	__xrtExecutorMutationBegin(&Mutation);
-	__xrtExecutorJobReleaseInMutation((xrt_executor_job*)pData);
+	(void)__xrtExecutorJobReleaseInMutation((xrt_executor_job*)pData, NULL);
 	__xrtExecutorMutationEnd(&Mutation);
 }
 

@@ -50932,8 +50932,8 @@ typedef struct xrt_executor_job {
 	xexecutorfreeproc Destroy;
 	ptr DestroyContext;
 	const xexecutordataownershipv1* DataPolicy;
-	volatile int32 RefCount;
 	const void* OwnershipClaim;
+	volatile int32 RefCount;
 	bool Active;
 	bool Finished;
 	bool OwnershipCleared;
@@ -50941,14 +50941,14 @@ typedef struct xrt_executor_job {
 } xrt_executor_job;
 
 struct xrt_executor_worker {
-	xexecutor* Executor;
-	xthread* Thread;
 	xrt_spinlock Lock;
+	uint32 Queued; /* 创建时验证每个队列的容量不超过 UINT32_MAX。 */
 	xrt_executor_job* Free;
 	xrt_executor_job* Head;
 	xrt_executor_job* Tail;
 	size_t FreeCount;
-	size_t Queued;
+	xexecutor* Executor;
+	xthread* Thread;
 	uint32 Index;
 	bool Parked;
 	bool Exited;
@@ -51002,6 +51002,23 @@ struct xexecutor {
 	bool OwnershipCleared;
 };
 
+/* 在队列锁内摘下本地队尾或被窃取的队首，交给当前工作线程。 */
+static inline xrt_executor_job* __xrtExecutorPopLocked(xrt_executor_worker* pQueue, bool bLocal)
+{
+	xrt_executor_job* pJob = bLocal ? pQueue->Tail : pQueue->Head;
+	if (!pJob) return NULL;
+	if (pJob->Active || pJob->Finished || __xrtAtomicRefLoad(&pJob->RefCount) <= 0) abort();
+	if (pJob->Previous) pJob->Previous->Next = pJob->Next;
+	else pQueue->Head = pJob->Next;
+	if (pJob->Next) pJob->Next->Previous = pJob->Previous;
+	else pQueue->Tail = pJob->Previous;
+	pJob->Previous = NULL;
+	pJob->Next = NULL;
+	pJob->Active = true;
+	--pQueue->Queued;
+	return pJob;
+}
+
 /* 总排队容量加线程数不超过 UINT32_MAX。即使出队数回绕，差值仍是实际排队数。 */
 static inline uint32 __xrtExecutorQueued(uint64 iSubmitted, uint64 iLoad)
 {
@@ -51016,7 +51033,7 @@ bool __xrtExecutorTryEnterInMutation(xexecutor* pExecutor, bool bTerminal);
 bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal);
 void __xrtExecutorLeave(xexecutor* pExecutor);
 void __xrtExecutorRelease(const void* pData);
-void __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob);
+xrt_executor_job* __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob, xrt_executor_worker* pWorker);
 xrtownershipref __xrtExecutorJobOwnership(const xrt_executor_job* pJob);
 bool __xrtExecutorIdle(const xexecutor* pExecutor);
 void __xrtExecutorWake(xexecutor* pExecutor, bool bBatch);
@@ -123439,67 +123456,6 @@ static xrt_executor_worker* __xrtExecutorCurrent(xexecutor* pExecutor)
 
 
 
-/* 本地 Worker 从队尾取工作，保持嵌套提交的缓存局部性。 */
-static xrt_executor_job* __xrtExecutorPopLocal(
-	xrt_executor_worker* pWorker
-)
-{
-	xrt_executor_job* pJob;
-
-	__xrtSpinLock(&pWorker->Lock);
-	pJob = pWorker->Tail;
-	if ( pJob != NULL ) {
-		pWorker->Tail = pJob->Previous;
-		if ( pWorker->Tail == NULL ) {
-			pWorker->Head = NULL;
-		} else {
-			pWorker->Tail->Next = NULL;
-		}
-		pJob->Previous = NULL;
-		pJob->Next = NULL;
-		pWorker->Queued--;
-	}
-	__xrtSpinUnlock(&pWorker->Lock);
-	return pJob;
-}
-
-
-
-/* 空闲 Worker 从其他队列的最旧端窃取，避免与所有者竞争同一端。 */
-static xrt_executor_job* __xrtExecutorSteal(
-	xrt_executor_worker* pWorker
-)
-{
-	xexecutor* pExecutor = pWorker->Executor;
-
-	for ( uint32 i = 1; i < pExecutor->ThreadCount; i++ ) {
-		uint32 iIndex = (pWorker->Index + i) % pExecutor->ThreadCount;
-		xrt_executor_worker* pVictim = &pExecutor->Workers[iIndex];
-		xrt_executor_job* pJob;
-
-		__xrtSpinLock(&pVictim->Lock);
-		pJob = pVictim->Head;
-		if ( pJob != NULL ) {
-			pVictim->Head = pJob->Next;
-			if ( pVictim->Head == NULL ) {
-				pVictim->Tail = NULL;
-			} else {
-				pVictim->Head->Previous = NULL;
-			}
-			pJob->Previous = NULL;
-			pJob->Next = NULL;
-			pVictim->Queued--;
-		}
-		__xrtSpinUnlock(&pVictim->Lock);
-		if ( pJob != NULL ) {
-			return pJob;
-		}
-	}
-	return NULL;
-}
-
-
-
 /* 入睡前与发布、Sleepers 共用同一全序。并发出队时多探测一次无害。 */
 static inline bool __xrtExecutorHasWork(const xexecutor* pExecutor)
 {
@@ -123517,21 +123473,20 @@ static inline void __xrtExecutorStartJobs(xexecutor* pExecutor, uint32 iCount)
 
 
 
-/* 优先取得本地工作，本地为空时再遍历其他 Worker。 */
-static xrt_executor_job* __xrtExecutorTake(
-	xrt_executor_worker* pWorker
-)
+/* 本地从队尾取，其他队列从队首窃取。一次只持有一把队列锁。 */
+static xrt_executor_job* __xrtExecutorTake(xrt_executor_worker* pWorker)
 {
-	xrt_executor_job* pJob = __xrtExecutorPopLocal(pWorker);
-
-	if ( pJob == NULL ) {
-		pJob = __xrtExecutorSteal(pWorker);
-	}
-	if ( pJob != NULL ) {
-		if (pJob->Active || pJob->Finished || __xrtAtomicRefLoad(&pJob->RefCount) <= 0) abort();
-		pJob->Active = true;
-	}
-	return pJob;
+	xexecutor* pExecutor = pWorker->Executor;
+	uint32 iIndex = pWorker->Index;
+	do {
+		xrt_executor_worker* pQueue = &pExecutor->Workers[iIndex];
+		__xrtSpinLock(&pQueue->Lock);
+		xrt_executor_job* pJob = __xrtExecutorPopLocked(pQueue, pQueue == pWorker);
+		__xrtSpinUnlock(&pQueue->Lock);
+		if ( pJob ) return pJob;
+		if ( ++iIndex == pExecutor->ThreadCount ) iIndex = 0;
+	} while ( iIndex != pWorker->Index );
+	return NULL;
 }
 
 
@@ -123576,9 +123531,8 @@ static xrt_executor_job* __xrtExecutorComplete(
 	if (!pJob->Active || pJob->Finished) abort();
 	pJob->Data = NULL; pJob->Destroy = NULL; pJob->DestroyContext = NULL;
 	pJob->Active = false; pJob->Finished = true;
-	__xrtExecutorJobReleaseInMutation(pJob);
-	xrt_executor_job* pNext = NULL;
-	if ( pWorker && __xrtExecutorHasWork(pExecutor) ) {
+	xrt_executor_job* pNext = __xrtExecutorJobReleaseInMutation(pJob, pWorker);
+	if ( !pNext && pWorker && __xrtExecutorHasWork(pExecutor) ) {
 		pNext = __xrtExecutorTake(pWorker);
 	}
 	if ( !pWorker ) {
@@ -123739,19 +123693,24 @@ static xexecutor* __xrtExecutorCreate(const xexecutorconfig* pConfig,
 		__xrtErrorSetSizeOverflow();
 		return NULL;
 	}
+	/* 多线程下将 64 字节的工作队列逐个对齐，避免相邻队列共用缓存行。 */
+	size_t iMask = (Config.Threads > 1 && sizeof(xrt_executor_worker) == 64) ? 63 : 0;
+	size_t iHeaderBytes = sizeof(*pExecutor) + iMask;
 	iWorkerBytes = Config.Threads * sizeof(xrt_executor_worker);
 	iJobBytes = iJobCount * sizeof(xrt_executor_job);
-	if ( (iWorkerBytes > (SIZE_MAX - sizeof(*pExecutor))) ||
-		(iJobBytes > (SIZE_MAX - sizeof(*pExecutor) - iWorkerBytes)) ) {
+	if ( (iWorkerBytes > (SIZE_MAX - iHeaderBytes)) ||
+		(iJobBytes > (SIZE_MAX - iHeaderBytes - iWorkerBytes)) ) {
 		__xrtErrorSetSizeOverflow();
 		return NULL;
 	}
-	iTotal = sizeof(*pExecutor) + iWorkerBytes + iJobBytes;
+	iTotal = iHeaderBytes + iWorkerBytes + iJobBytes;
 	pExecutor = (xexecutor*)xrtCalloc(1, iTotal);
 	if ( pExecutor == NULL ) {
 		return NULL;
 	}
-	pExecutor->Workers = (xrt_executor_worker*)(pExecutor + 1);
+	pExecutor->Workers = (xrt_executor_worker*)(
+		((uintptr_t)(pExecutor + 1) + iMask) & ~(uintptr_t)iMask
+	);
 	pExecutor->Jobs = (xrt_executor_job*)(
 		(uint8*)pExecutor->Workers + iWorkerBytes
 	);
@@ -123897,7 +123856,7 @@ static bool __xrtExecutorSubmitTo(
 	}
 	pWorker->Tail = pLast;
 	pWorker->FreeCount -= iCount;
-	pWorker->Queued += iCount;
+	pWorker->Queued += (uint32)iCount;
 	(void)xrtAtomic64FetchAdd(&pExecutor->Submitted, iCount, XMEMORY_SEQ_CST);
 	__xrtSpinUnlock(&pWorker->Lock);
 	return true;
@@ -124423,26 +124382,32 @@ void __xrtExecutorLeave(xexecutor* pExecutor)
 	__xrtExecutorMutationEnd(&Mutation);
 }
 
-/* 工作完成和外部引用释放都已进入 mutation，复用该范围直到槽位回收结束。 */
-void __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob)
+/* 在现有 mutation 内释放引用。归还槽位时，工作线程可同时取走下一项。 */
+xrt_executor_job* __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob, xrt_executor_worker* pWorker)
 {
 	int32 iRefs = xrtRefRelease(&pJob->RefCount);
 	if (iRefs < 0) abort();
-	if (iRefs == 0) {
-		xrt_executor_worker* pOwner = pJob->Owner; xexecutor* pExecutor = pOwner->Executor;
-		bool bPinned = pJob->ShellPin;
-		if (!pJob->Finished || pJob->Active || pJob->Data || pJob->Destroy || pJob->DestroyContext) abort();
-		/* 归还槽位后它可立即复用，之后只使用已保存的执行器和引用标志。 */
-		pJob->Proc = NULL; pJob->DataPolicy = NULL; pJob->OwnershipClaim = NULL;
-		pJob->ShellPin = false; pJob->OwnershipCleared = false; pJob->Finished = false; pJob->Previous = NULL;
-		__xrtSpinLock(&pOwner->Lock);
-		pJob->Next = pOwner->Free; pOwner->Free = pJob; ++pOwner->FreeCount;
-		__xrtSpinUnlock(&pOwner->Lock);
-		if (bPinned) {
-			if (!xrtMutexLock(&pExecutor->OwnershipLock)) abort();
-			__xrtExecutorDropLocked(pExecutor);
-		}
+	if (iRefs) return NULL;
+
+	xrt_executor_worker* pOwner = pJob->Owner;
+	xexecutor* pExecutor = pOwner->Executor;
+	bool bPinned = pJob->ShellPin;
+	if (!pJob->Finished || pJob->Active || pJob->Data || pJob->Destroy || pJob->DestroyContext) abort();
+	/* 归还槽位后它可立即复用，之后只使用已保存的执行器和引用标志。 */
+	pJob->Proc = NULL; pJob->DataPolicy = NULL; pJob->OwnershipClaim = NULL;
+	pJob->ShellPin = false; pJob->OwnershipCleared = false; pJob->Finished = false; pJob->Previous = NULL;
+
+	xrt_executor_job* pNext = NULL;
+	__xrtSpinLock(&pOwner->Lock);
+	pJob->Next = pOwner->Free; pOwner->Free = pJob; ++pOwner->FreeCount;
+	/* 仅本地工作线程合并取队尾，取消和外部释放只归还槽位。 */
+	if (pOwner == pWorker) pNext = __xrtExecutorPopLocked(pOwner, true);
+	__xrtSpinUnlock(&pOwner->Lock);
+	if (bPinned) {
+		if (!xrtMutexLock(&pExecutor->OwnershipLock)) abort();
+		__xrtExecutorDropLocked(pExecutor);
 	}
+	return pNext;
 }
 
 /* 收集器可在执行器退出之后归还引用，需要独立进入 mutation。 */
@@ -124450,7 +124415,7 @@ static void __xrtExecutorJobRelease(const void* pData)
 {
 	xrtownershipscope Mutation = {0};
 	__xrtExecutorMutationBegin(&Mutation);
-	__xrtExecutorJobReleaseInMutation((xrt_executor_job*)pData);
+	(void)__xrtExecutorJobReleaseInMutation((xrt_executor_job*)pData, NULL);
 	__xrtExecutorMutationEnd(&Mutation);
 }
 

@@ -242,6 +242,36 @@ static void check_progress(const xexecutorstats* stats)
     assert(stats->Completed==stats->Executed+stats->Cancelled);
     assert(stats->Stolen<=stats->Submitted-stats->Queued);
 }
+/* One worker holds the parent. The other steals from its head, takes its own
+ * nested jobs from the tail, then comes back for the rest of the parent queue. */
+typedef struct EndItem {ExecutorCase* test;unsigned index;} EndItem;
+static void end_job(ptr data)
+{
+    EndItem* item=data;ExecutorCase* test=item->test;
+    assert(xrtAtomic32FetchAdd(&test->runs,1,XMEMORY_ACQ_REL)==item->index);
+    if(item->index==0){
+        xexecutoritem local[]={{end_job,item+2,NULL,NULL},{end_job,item+1,NULL,NULL}};
+        assert(xrtExecutorSubmitBatch(test->pool,local,2));
+    }
+    if(item->index==4)xrtAtomic32Store(&test->gate,1,XMEMORY_RELEASE);
+}
+static void end_parent(ptr data)
+{
+    EndItem* items=data;ExecutorCase* test=items->test;
+    xexecutoritem jobs[]={{end_job,items,NULL,NULL},{end_job,items+3,NULL,NULL},{end_job,items+4,NULL,NULL}};
+    assert(xrtExecutorSubmitBatch(test->pool,jobs,3));
+    signal_wait(&test->gate);
+}
+static void queue_ends(void)
+{
+    xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);ExecutorCase test;create(&test,2,3);
+    EndItem items[5];for(unsigned i=0;i<5;i++)items[i]=(EndItem){&test,i};
+    assert(xrtExecutorSubmit(test.pool,end_parent,items,NULL,NULL));signal_wait(&test.gate);
+    assert(xrtExecutorClose(test.pool)&&xrtExecutorWaitFor(test.pool,5000)==XWAIT_OK);
+    xexecutorstats stats;assert(xrtExecutorGet(test.pool,&stats));check_progress(&stats);
+    assert(stats.Completed==6&&stats.Executed==6&&stats.Stolen>=3&&stats.Stolen<=4);
+    assert(xrtExecutorDestroy(test.pool));balance(&before);
+}
 static void noop(ptr data){(void)data;}
 static void live_stats(uint64 prior)
 {
@@ -349,7 +379,7 @@ int main(void)
 {
     /* Warm the calling thread's lazy contexts before exact allocation ledgers. */
     assert(xrtMemDebugEnable(true));xrtClearError();assert(xrtTemp(8));assert(xrtTempClear());
-    for(unsigned i=0;i<16;++i){idle(1,(i&1)!=0);idle(3,(i&1)==0);queued();reuse();opaque();cleanup_tail();rejected();parallel();}
+    for(unsigned i=0;i<16;++i){idle(1,(i&1)!=0);idle(3,(i&1)==0);queued();reuse();opaque();queue_ends();cleanup_tail();rejected();parallel();}
     idle(8,false);live_stats(0);live_stats(UINT32_MAX-2047u);create_prefixes();
     close_during_submit(false);
     close_during_submit(true);

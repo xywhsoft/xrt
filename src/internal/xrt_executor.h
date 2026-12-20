@@ -23,8 +23,8 @@ typedef struct xrt_executor_job {
 	xexecutorfreeproc Destroy;
 	ptr DestroyContext;
 	const xexecutordataownershipv1* DataPolicy;
-	volatile int32 RefCount;
 	const void* OwnershipClaim;
+	volatile int32 RefCount;
 	bool Active;
 	bool Finished;
 	bool OwnershipCleared;
@@ -32,14 +32,14 @@ typedef struct xrt_executor_job {
 } xrt_executor_job;
 
 struct xrt_executor_worker {
-	xexecutor* Executor;
-	xthread* Thread;
 	xrt_spinlock Lock;
+	uint32 Queued; /* 创建时验证每个队列的容量不超过 UINT32_MAX。 */
 	xrt_executor_job* Free;
 	xrt_executor_job* Head;
 	xrt_executor_job* Tail;
 	size_t FreeCount;
-	size_t Queued;
+	xexecutor* Executor;
+	xthread* Thread;
 	uint32 Index;
 	bool Parked;
 	bool Exited;
@@ -93,6 +93,23 @@ struct xexecutor {
 	bool OwnershipCleared;
 };
 
+/* 在队列锁内摘下本地队尾或被窃取的队首，交给当前工作线程。 */
+static inline xrt_executor_job* __xrtExecutorPopLocked(xrt_executor_worker* pQueue, bool bLocal)
+{
+	xrt_executor_job* pJob = bLocal ? pQueue->Tail : pQueue->Head;
+	if (!pJob) return NULL;
+	if (pJob->Active || pJob->Finished || __xrtAtomicRefLoad(&pJob->RefCount) <= 0) abort();
+	if (pJob->Previous) pJob->Previous->Next = pJob->Next;
+	else pQueue->Head = pJob->Next;
+	if (pJob->Next) pJob->Next->Previous = pJob->Previous;
+	else pQueue->Tail = pJob->Previous;
+	pJob->Previous = NULL;
+	pJob->Next = NULL;
+	pJob->Active = true;
+	--pQueue->Queued;
+	return pJob;
+}
+
 /* 总排队容量加线程数不超过 UINT32_MAX。即使出队数回绕，差值仍是实际排队数。 */
 static inline uint32 __xrtExecutorQueued(uint64 iSubmitted, uint64 iLoad)
 {
@@ -107,7 +124,7 @@ bool __xrtExecutorTryEnterInMutation(xexecutor* pExecutor, bool bTerminal);
 bool __xrtExecutorEnter(xexecutor* pExecutor, bool bTerminal);
 void __xrtExecutorLeave(xexecutor* pExecutor);
 void __xrtExecutorRelease(const void* pData);
-void __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob);
+xrt_executor_job* __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob, xrt_executor_worker* pWorker);
 xrtownershipref __xrtExecutorJobOwnership(const xrt_executor_job* pJob);
 bool __xrtExecutorIdle(const xexecutor* pExecutor);
 void __xrtExecutorWake(xexecutor* pExecutor, bool bBatch);
