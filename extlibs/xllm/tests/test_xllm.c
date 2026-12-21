@@ -1704,6 +1704,50 @@ static void test_private_engine_drain(void)
     xrtClearError();
 }
 
+/* Model destruction after dial resolution but before the watch can adopt
+ * the stream. A separate reference lets the test observe the close event. */
+static void test_unclaimed_dial(void)
+{
+    xllm_client* pClient = test_make_client("http://127.0.0.1:1/v1", XLLM_PROVIDER_OPENAI_COMPAT);
+    xnetlistenconfig tListen;
+    xnetaddr tLocal;
+    xnetdialconfig tDial;
+    xnetlistener* pListener = NULL;
+    xnetstream* pPeer = NULL;
+    xnetstream* pObserved = NULL;
+    xllm_call* pCall = NULL;
+    bool bClosed = false;
+    if (!pClient) goto done;
+    xrtNetListenConfigInit(&tListen);
+    if (!xrtNetAddrParse(&tListen.Address, "127.0.0.1", 0u)) goto done;
+    pListener = xrtNetListen(pClient->pNetEngine, &tListen, NULL, NULL, NULL);
+    if (!pListener || !xrtNetListenerLocal(pListener, &tLocal)) goto done;
+    pCall = (xllm_call*)xllm__calloc(1u, sizeof(*pCall));
+    if (!pCall) goto done;
+    pCall->pClient = pClient;
+    pCall->iTerminal = 1;
+    xrtNetDialConfigInit(&tDial);
+    pCall->pUnclaimedDial = xrtNetDialAsync(pClient->pNetEngine, pClient->pResolver,
+        "127.0.0.1", tLocal.Port, &tDial, NULL, NULL);
+    if (!pCall->pUnclaimedDial || xrtFutureWaitFor(pCall->pUnclaimedDial, 5000) != XWAIT_OK ||
+        xrtFutureState(pCall->pUnclaimedDial) != XFUTURE_RESOLVED) goto done;
+    pObserved = xrtNetStreamRef((xnetstream*)xrtFutureValue(pCall->pUnclaimedDial));
+    pPeer = xrtNetListenerAcceptWait(pListener, 5000, NULL);
+    if (!pObserved || !pPeer) goto done;
+    xllmCallDestroy(pCall);
+    pCall = NULL;
+    (void)xrtNetStreamWait(pObserved, XNET_STREAM_WAIT_CLOSE, 5000, NULL);
+    bClosed = xrtNetStreamState(pObserved) == XNET_STREAM_CLOSED;
+done:
+    CHECK(bClosed, "unclaimed dial is aborted before dropping the call");
+    xllmCallDestroy(pCall);
+    if (pPeer) { (void)xrtNetStreamAbort(pPeer); xrtNetStreamDestroy(pPeer); }
+    if (pObserved) { (void)xrtNetStreamAbort(pObserved); xrtNetStreamDestroy(pObserved); }
+    if (pListener) { (void)xrtNetListenerClose(pListener); xrtNetListenerDestroy(pListener); }
+    xllmClientDestroy(pClient);
+    xrtClearError();
+}
+
 static void test_async_engine(void)
 {
     test_server_ctx tServerCtx = {0};
@@ -2308,6 +2352,7 @@ int main(void)
     test_dialect_responses();
     test_keepalive_and_concurrency();
     test_private_engine_drain();
+    test_unclaimed_dial();
     test_async_engine();
     test_audit_hardening();
     test_utf8_boundaries();
