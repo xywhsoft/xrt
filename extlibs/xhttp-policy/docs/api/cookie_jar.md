@@ -64,7 +64,8 @@ Config.MaxCookies = 1000;
 pJar = xrtCookieJarCreate(&Config);
 ```
 
-- `xrtCookieJarCreate`：复制配置并创建 Jar；空配置使用默认值。
+- `xrtCookieJarCreate` 复制配置并创建 Jar。空配置使用默认值，回调上下文由调用方保管。
+- `xrtCookieJarCreateOwned` 要求配置提供 `IsPublicSuffix`，并传入非空的释放函数。创建成功后，所有 Jar 引用共享一个上下文。释放最后一个引用的线程在锁外调用一次释放函数，参数为原来的 `PublicSuffixContext`。创建失败时不会调用释放函数。
 - `xrtCookieJarRetain`：增加引用计数。
 - `xrtCookieJarRelease`：释放引用；最后一个引用销毁 Jar。
 - `xrtCookieJarClear`：清空内容并保留数组容量。

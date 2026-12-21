@@ -4,8 +4,8 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `134` 个函数、`263` 个常量或宏、
-`111` 个公共类型。
+当前登记 `135` 个函数、`263` 个常量或宏、
+`112` 个公共类型。
 
 ## `extlibs/xhttp-policy/include/xhttp-policy/export.h`
 
@@ -20,7 +20,7 @@
 
 [查看带契约注释的公共头](../../include/xrt/cookie_jar.h)
 
-### 函数 (20)
+### 函数 (21)
 
 - `xrtCookieJarApply`
 - `xrtCookieJarBuild`
@@ -29,6 +29,7 @@
 - `xrtCookieJarConfigInit`
 - `xrtCookieJarCount`
 - `xrtCookieJarCreate`
+- `xrtCookieJarCreateOwned`
 - `xrtCookieJarPurge`
 - `xrtCookieJarRelease`
 - `xrtCookieJarRetain`
@@ -51,13 +52,14 @@
 - `XHTTP_FEATURE_SET_COOKIE`
 - `XHTTP_FEATURE_URL`
 
-### 类型 (16)
+### 类型 (17)
 
 - `xcookieinfo`
 - `xcookiejar`
 - `xcookiejarconfig`
 - `xcookiepriority`
 - `xcookiepublicsuffixfn`
+- `xcookiepublicsuffixreleasefn`
 - `xcookiereject`
 - `xcookierequestcontext`
 - `xcookiesamesite`
