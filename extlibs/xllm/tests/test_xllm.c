@@ -1676,6 +1676,34 @@ cleanup:
     if ( pContext ) { xrtTlsContextRelease(pContext); }
 }
 
+/* Reproduce a transport whose final worker-side reference outlives the
+ * caller waiting for the stream close signal. */
+static void test_release_engine_pin(xnetworker* pWorker, ptr pData)
+{
+    (void)pWorker;
+    xrtSleep(25u);
+    (void)xrtNetEngineUnpin((xnetengine*)pData);
+}
+
+static void test_private_engine_drain(void)
+{
+    xllm_client* pClient = test_make_client("http://127.0.0.1:1/v1", XLLM_PROVIDER_OPENAI_COMPAT);
+    xnetengine* pEngine;
+    bool bPinned;
+    bool bPosted;
+    CHECK(pClient && pClient->bEngineOwned, "private transport engine created");
+    if (!pClient) return;
+    pEngine = pClient->pNetEngine;
+    bPinned = xrtNetEnginePin(pEngine);
+    bPosted = bPinned && xrtNetEnginePost(pEngine, 0u, test_release_engine_pin, pEngine);
+    CHECK(bPosted, "delayed final transport release posted");
+    if (bPinned && !bPosted) (void)xrtNetEngineUnpin(pEngine);
+    xrtClearError();
+    xllmClientDestroy(pClient);
+    CHECK(xrtGetError() == NULL, "destroy drains the private transport engine");
+    xrtClearError();
+}
+
 static void test_async_engine(void)
 {
     test_server_ctx tServerCtx = {0};
@@ -2279,6 +2307,7 @@ int main(void)
     test_anthropic_history_replay();
     test_dialect_responses();
     test_keepalive_and_concurrency();
+    test_private_engine_drain();
     test_async_engine();
     test_audit_hardening();
     test_utf8_boundaries();
