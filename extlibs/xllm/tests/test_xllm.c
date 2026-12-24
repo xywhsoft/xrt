@@ -2281,6 +2281,7 @@ static void test_output_limit_contract(void)
         {XLLM_PROVIDER_OPENAI_COMPAT, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call\",\"function\":{\"name\":\"write_file\",\"arguments\":\"{\\\"content\\\":\\\"unfinished\"}}]},\"finish_reason\":\"length\"}]}\n\n", true},
         {XLLM_PROVIDER_OPENAI_RESPONSES, "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc\",\"call_id\":\"call\",\"name\":\"write_file\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc\",\"delta\":\"{\\\"content\\\":\\\"unfinished\"}\n\ndata: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n", true},
         {XLLM_PROVIDER_ANTHROPIC, "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call\",\"name\":\"write_file\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"content\\\":\\\"unfinished\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n", true},
+        {XLLM_PROVIDER_ANTHROPIC, "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call\",\"name\":\"write_file\",\"input\":{\"a\":1}}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"model_context_window_exceeded\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n", true},
         {XLLM_PROVIDER_OPENAI_COMPAT, "data: {\"choices\":[{\"delta\":{\"content\":\"partial prose\"},\"finish_reason\":\"length\"}]}\n\n", false}
     };
     for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
@@ -2302,7 +2303,12 @@ static void test_output_limit_contract(void)
         xllmRequestInit(&request);
         (void)xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "output limit");
         xllm_result result = xllmClientComplete(client, &request, &callbacks, &response, &error);
-        if (cases[i].tools) {
+        if (strstr(cases[i].body, "model_context_window_exceeded")) {
+            CHECK(result == XLLM_RESULT_ERROR && !response && events.iDone == 0 &&
+                  error.eCode == XLLM_ERROR_PROTOCOL && state.iToolFires[0] == 0 &&
+                  !strcmp(error.sProviderCode, "model_context_window_exceeded"),
+                  "exhausted context must not dispatch or trigger output-budget retries");
+        } else if (cases[i].tools) {
             CHECK(result == XLLM_RESULT_ERROR && !response && events.iDone == 0 &&
                 error.eCode == XLLM_ERROR_OUTPUT_LIMIT && state.iToolFires[0] == 0,
                 "output-capped tool generation is typed and never reaches tool hooks");

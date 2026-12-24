@@ -5042,12 +5042,22 @@ bool xllm__assemble_finalize(xllm_call *pCall)
      * applications that support continuing partial prose. */
     if (pResponse->eFinish == XLLM_FINISH_LENGTH && pResponse->iToolCallCount)
     {
-        xllm__error_set(&pCall->tError, XLLM_ERROR_OUTPUT_LIMIT,
-                        "model output limit interrupted tool-call generation");
+        /* Reissuing the same request cannot free a saturated context.
+         * Keep this separate from recoverable output-budget truncation. */
+        if (pResponse->sFinishReason && !strcmp(pResponse->sFinishReason, "model_context_window_exceeded"))
+        {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL,
+                            "model context window interrupted tool-call generation");
+            xllm__copy_text(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
+                            pResponse->sFinishReason);
+        }
+        else
+            xllm__error_set(&pCall->tError, XLLM_ERROR_OUTPUT_LIMIT,
+                            "model output limit interrupted tool-call generation");
         return false;
     }
     if (pResponse->iToolCallCount &&
-        ((pCall->bSse && !pResponse->sFinishReason &&
+        ((!pResponse->sFinishReason &&
           (pCall->pDialect == xllm__dialect_completions() || pCall->pDialect == xllm__dialect_anthropic())) ||
          pResponse->sRefusal || pResponse->eFinish == XLLM_FINISH_REFUSAL ||
          pResponse->eFinish == XLLM_FINISH_CONTENT_FILTER || pResponse->eFinish == XLLM_FINISH_OTHER))
@@ -5072,10 +5082,7 @@ bool xllm__assemble_finalize(xllm_call *pCall)
     }
     for (i = 0u; i < pResponse->iToolCallCount; ++i)
     {
-        xllm_block *pToolBlock;
         xllm_tool_call *pTool = &pResponse->pToolCalls[i];
-        bool bHasBlock = false;
-        size_t j;
         if (!pTool->sId || !pTool->sId[0])
         {
             (void)snprintf(sGeneratedId, sizeof(sGeneratedId), "call_%u", (unsigned)i);
@@ -5100,6 +5107,22 @@ bool xllm__assemble_finalize(xllm_call *pCall)
             if (!xllm__replace(&pTool->sArgumentsJson, "{}"))
                 goto oom;
         }
+        if (pCall->pDialect == xllm__dialect_responses() &&
+            !xrtJsonValid(xrtStrView(pTool->sArgumentsJson)))
+        {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL, "invalid final tool arguments");
+            xllm__copy_text(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
+                            "unfinished_tool_call");
+            return false;
+        }
+    }
+    /* Validate the whole batch before any per-tool hook observes it. */
+    for (i = 0u; i < pResponse->iToolCallCount; ++i)
+    {
+        xllm_block *pToolBlock;
+        xllm_tool_call *pTool = &pResponse->pToolCalls[i];
+        bool bHasBlock = false;
+        size_t j;
         if (pCall->bHasHooks && pCall->tHooks.pOnToolCall)
         {
             if (!pCall->tHooks.pOnToolCall(pCall->pClient, pTool, (uint32_t)i,
