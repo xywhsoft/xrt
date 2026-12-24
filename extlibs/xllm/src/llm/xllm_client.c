@@ -1030,7 +1030,11 @@ char *xllm__client_serialize_body(xllm_client *pClient, const xllm_request *pReq
     char *sBody;
     if (pClient->pDialect->BuildRequestCached && pRequest->pStablePrefixOwner)
     {
-        bool bHit = pClient->pPrefixCacheOwner == pRequest->pStablePrefixOwner &&
+        char scope[65] = {0};
+        const char *model = pRequest->sModel && pRequest->sModel[0] ? pRequest->sModel : pClient->sModel;
+        bool bHit = xllm__replay_scope(pClient, model, scope) &&
+                    !strcmp(scope, pClient->sPrefixScope) &&
+                    pClient->pPrefixCacheOwner == pRequest->pStablePrefixOwner &&
                     pClient->uPrefixCacheStamp == pRequest->uStablePrefixStamp &&
                     pClient->iPrefixCacheMessages <= pRequest->iStableMessages;
         xllm_buf tInner;
@@ -1040,6 +1044,7 @@ char *xllm__client_serialize_body(xllm_client *pClient, const xllm_request *pReq
             pClient->iPrefixCacheMessages = 0u;
             pClient->pPrefixCacheOwner = pRequest->pStablePrefixOwner;
             pClient->uPrefixCacheStamp = pRequest->uStablePrefixStamp;
+            memcpy(pClient->sPrefixScope, scope, sizeof(scope));
         }
         tInner.pData = pClient->sPrefixCacheInner;
         tInner.iLen = pClient->iPrefixCacheLen;
@@ -1552,6 +1557,15 @@ void xllmCallDestroy(xllm_call *pCall)
     xllm__free(pCall->pBlockState);
     xllm__free(pCall->pBlockMap);
     xllm__free(pCall->pItemMap);
+    while (pCall->pDetailBuffers)
+    {
+        xllm_detail_buffer *buf = pCall->pDetailBuffers;
+        pCall->pDetailBuffers = buf->pNext;
+        xllm__buf_reset(&buf->tBytes);
+        xllm__free(buf);
+    }
+    xrtValueRelease(pCall->pReasoningDetails);
+    xrtValueRelease(pCall->pGoogleSignatures);
     xrtValueRelease(pCall->pResponsesItems);
     if (pCall->pExtraHeaderNames)
     {

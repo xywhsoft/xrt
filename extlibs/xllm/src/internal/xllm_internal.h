@@ -139,6 +139,7 @@ struct xllm_client
      * view-render stamp; the accumulator only grows between misses. */
     void *pPrefixCacheOwner;
     uint64_t uPrefixCacheStamp;
+    char sPrefixScope[65]; /* model overrides can change while the view stays stable */
     size_t iPrefixCacheMessages;
     char *sPrefixCacheInner;
     size_t iPrefixCacheLen;
@@ -157,6 +158,15 @@ typedef struct xllm_block_state
 {
     size_t iTextLen;
 } xllm_block_state;
+
+/* Created only for repeated, fragmented reasoning payloads. */
+typedef struct xllm_detail_buffer
+{
+    struct xllm_detail_buffer *pNext;
+    size_t iDetail;
+    const char *sField;
+    xllm_buf tBytes;
+} xllm_detail_buffer;
 
 struct xllm_call
 {
@@ -249,6 +259,9 @@ struct xllm_call
     struct xllm_item_map *pItemMap; /* provider item id -> tool index */
     size_t iItemCount;
     size_t iItemCap;
+    xllm_detail_buffer *pDetailBuffers;
+    xvalue *pReasoningDetails; /* ordered Chat Completions reasoning blocks */
+    xvalue *pGoogleSignatures; /* keyed by streaming tool index until ids are complete */
     xvalue *pResponsesItems; /* SSE output_item.done fallback for sparse completed frames */
     uint32_t uHttpStatus;
     uint32_t uAttempt;
@@ -363,6 +376,14 @@ bool xllm__assemble_text(xllm_call *pCall, xllm_block_kind eKind, xstrview tText
 bool xllm__assemble_native(xllm_call *pCall, xllm_block_kind eKind, xstrview tNative);
 bool xllm__assemble_tool(xllm_call *pCall, size_t iIndex, xstrview tId, xstrview tName,
                          xstrview tArguments);
+bool xllm__replay_scope(const xllm_client *pClient, const char *sModel, char sHex[65]);
+bool xllm__replay_read(const xllm_message *pMessage, const char *sPrefix, const char *sScope,
+                       xvalue **ppReplay);
+bool xllm__write_value(xllm_buf *pBuf, xvalue *pValue);
+bool xllm__view_is(xstrview tValue, const char *s);
+bool xllm__anthropic_capture(xllm_call *pCall);
+bool xllm__completions_capture(xllm_call *pCall);
+bool xllm__assemble_block_open(xllm_call *pCall, xllm_block_kind eKind, size_t *piBlock);
 bool xllm__assemble_block_mark_tool(xllm_call *pCall, size_t iToolIndex);
 size_t xllm__assemble_map_block_tool(xllm_call *pCall, size_t iWireIndex);
 bool xllm__assemble_set_block_tool(xllm_call *pCall, size_t iWireIndex, size_t iToolIndex);

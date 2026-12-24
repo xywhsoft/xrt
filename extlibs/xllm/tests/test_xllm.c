@@ -876,6 +876,110 @@ static bool test_json_text_equals(xvalue* pObject, const char* sKey, const char*
         tText.Size == strlen(sExpected) && memcmp(tText.Data, sExpected, tText.Size) == 0;
 }
 
+static void test_scoped_reasoning_replay(void)
+{
+    static const char claude[] =
+        "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"think\",\"signature\":\"sig1\"},"
+        "{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig2\"},"
+        "{\"type\":\"redacted_thinking\",\"data\":\"opaque-1\"},"
+        "{\"type\":\"text\",\"text\":\"before\"},"
+        "{\"type\":\"tool_use\",\"name\":\"read\",\"id\":\"ta\",\"input\":{\"old\":true}},"
+        "{\"type\":\"redacted_thinking\",\"data\":\"opaque-2\"},"
+        "{\"type\":\"text\",\"text\":\"after\"}],\"stop_reason\":\"tool_use\"}";
+    static const char chat[] =
+        "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"index\":2,\"type\":\"reasoning.encrypted\","
+        "\"data\":\"opaque-\",\"format\":\"custom\",\"extra\":{\"keep\":1}}],"
+        "\"tool_calls\":[{\"index\":1,\"id\":\"tb\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},"
+        "{\"index\":0,\"id\":\"t\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"index\":2,\"type\":\"reasoning.encrypted\","
+        "\"data\":\"1\"},{\"index\":3,\"type\":\"reasoning.text\",\"text\":\"abc\"}],"
+        "\"tool_calls\":[{\"index\":0,\"id\":\"a\",\"extra_content\":{\"google\":{\"thought_signature\":\"sig1\"}}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"reasoning_details\":[{\"index\":3,\"text\":\"def\",\"signature\":\"signed\"}],"
+        "\"tool_calls\":[{\"index\":0,\"extra_content\":{\"google\":{\"thought_signature\":\"sig1\"}}}]},"
+        "\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    unsigned i;
+    for (i = 0; i < 2; ++i) {
+        xllm_provider provider = i ? XLLM_PROVIDER_OPENAI_COMPAT : XLLM_PROVIDER_ANTHROPIC;
+        xllm_client *client = test_make_client("http://127.0.0.1:1/v1", provider);
+        xllm_client *other = test_make_client("http://127.0.0.1:2/v1", provider);
+        xllm_call *call = (xllm_call*)calloc(1u, sizeof(*call));
+        xllm_message msg = {0};
+        xllm_request req;
+        xllm_error err;
+        const char *a, *b, *c, *d, *e;
+        char *body;
+        bool ok;
+        CHECK(client && other && call, "reasoning scope fixtures create");
+        if (!client || !other || !call) {
+            free(call);
+            xllmClientDestroy(client);
+            xllmClientDestroy(other);
+            return;
+        }
+        call->pClient = client;
+        call->pDialect = client->pDialect;
+        call->sSelectedModel = xllm__strdup(client->sModel);
+        call->uHttpStatus = 200u;
+        call->bSse = call->bStreamWanted = i != 0;
+        xllmRequestInit(&req);
+        ok = i ? (xllm__sse_feed(call, chat, sizeof(chat)-1u) && xllm__sse_finish(call))
+               : call->pDialect->DecodeJsonBody(call, xrtStrView(claude));
+        ok = ok && xllm__assemble_finalize(call) && xllmMessageFromResponse(call->pResponse, &msg) &&
+             xllmMessageHasReplay(&msg) && !strstr(msg.sNative, "old") && !strstr(msg.sNative, "test-key") &&
+             !strstr(call->pResponse->sContent, "opaque") && msg.iToolCallCount == 1u + i &&
+             xllmRequestAddMessage(&req, &msg);
+        CHECK(ok, "scoped metadata is copied independently of tool input, visible text and keys");
+        xllmMessageUnit(&msg);
+        xllmCallDestroy(call);
+        if (ok) {
+            xllm_tool_call *tool = &req.pMessages[0].pToolCalls[0];
+            xllm__free(tool->sArgumentsJson);
+            tool->sArgumentsJson = xllm__strdup("{\"edited\":1}");
+            req.pStablePrefixOwner = &req;
+            req.iStableMessages = 1u;
+            body = xllmClientBuildRequestJson(client, &req, &err);
+            CHECK(body && xrtJsonValid(xrtStrView(body)) && strstr(body, "edited") && !strstr(body, "old"),
+                "replayed tool uses live input");
+            if (i) {
+                a = body ? strstr(body, "\"id\":\"ta\"") : NULL;
+                b = a ? strstr(a, "\"thought_signature\":\"sig1\"") : NULL;
+                c = b ? strstr(b, "\"id\":\"tb\"") : NULL;
+                CHECK(c && !strstr(c, "thought_signature") && strstr(body, "\"data\":\"opaque-1\"") &&
+                    strstr(body, "\"extra\":{\"keep\":1}") && strstr(body, "\"text\":\"abcdef\"") &&
+                    strstr(body, "\"signature\":\"signed\""), "parallel tool signatures and indexed reasoning deltas");
+            } else {
+                a = body ? strstr(body, "\"thinking\":\"think\",\"signature\":\"sig1\"") : NULL;
+                b = a ? strstr(a, "\"thinking\":\"\",\"signature\":\"sig2\"") : NULL;
+                c = b ? strstr(b, "opaque-1") : NULL;
+                d = c ? strstr(c, "before") : NULL;
+                e = d ? strstr(d, "\"id\":\"ta\"") : NULL;
+                a = e ? strstr(e, "opaque-2") : NULL;
+                CHECK(a && strstr(a, "after"), "adjacent, omitted and redacted Claude thinking retain block order");
+            }
+            xllmFree(body);
+            body = xllmClientBuildRequestJson(other, &req, &err);
+            CHECK(body && strstr(body, "edited") && !strstr(body, "sig1") && !strstr(body, "opaque"),
+                "another endpoint does not receive reasoning state");
+            xllmFree(body);
+            client->sApiKey[0] = 'X';
+            body = xllmClientBuildRequestJson(client, &req, &err);
+            CHECK(body && !strstr(body, "sig1") && !strstr(body, "opaque"), "credential rotation invalidates replay");
+            xllmFree(body);
+            client->sApiKey[0] = 't';
+            body = xllmClientBuildRequestJson(client, &req, &err);
+            CHECK(body && strstr(body, "opaque-1"), "matching scope re-enables original replay");
+            xllmFree(body);
+            CHECK(xllmRequestSetModel(&req, "another-model"), "model override for same history");
+            body = xllmClientBuildRequestJson(client, &req, &err);
+            CHECK(body && !strstr(body, "sig1") && !strstr(body, "opaque"), "model overrides cannot reuse scoped prefix bytes");
+            xllmFree(body);
+        }
+        xllmRequestUnit(&req);
+        xllmClientDestroy(client);
+        xllmClientDestroy(other);
+    }
+}
+
 static void test_anthropic_history_replay(void)
 {
     xllm_client* pClient = test_make_client("http://127.0.0.1:1/v1", XLLM_PROVIDER_ANTHROPIC);
@@ -2361,6 +2465,7 @@ int main(void)
     test_dialect_anthropic();
     test_anthropic_cached_context();
     test_anthropic_history_replay();
+    test_scoped_reasoning_replay();
     test_dialect_responses();
     test_keepalive_and_concurrency();
     test_async_engine();

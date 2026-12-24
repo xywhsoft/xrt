@@ -3057,9 +3057,12 @@ typedef struct xllm_tool_call {
     char* sArgumentsJson;
 } xllm_tool_call;
 
-/* Ordered Responses metadata stored in the existing message-native JSON slot.
+/* Ordered provider metadata stored in the existing message-native JSON slot.
  * Text and call arguments remain in the normal, editable message fields. */
 #define XLLM_RESPONSES_REPLAY_PREFIX "{\"xllm_responses_v1\":\""
+
+#define XLLM_ANTHROPIC_REPLAY_PREFIX "{\"xllm_anthropic_v1\":\""
+#define XLLM_COMPLETIONS_REPLAY_PREFIX "{\"xllm_completions_v1\":\""
 
 typedef struct xllm_message {
     xllm_role eRole;
@@ -3120,7 +3123,8 @@ typedef enum xllm_finish {
 typedef enum xllm_block_kind {
     XLLM_BLOCK_TEXT = 0,
     XLLM_BLOCK_REASONING,
-    XLLM_BLOCK_TOOL_CALL
+    XLLM_BLOCK_TOOL_CALL,
+    XLLM_BLOCK_REDACTED_THINKING  /* opaque JSON in sNative, never a text delta */
 } xllm_block_kind;
 
 /* Responses arrive as ordered blocks so callers can render interleaved
@@ -3163,7 +3167,7 @@ typedef struct xllm_response {
     uint32_t uHttpStatus;
     xllm_diagnostics tDiagnostics;
     xllm_stats tStats;
-    char* sResponsesReplay; /* owned, opaque; only for xllmMessageFromResponse */
+    char* sResponsesReplay; /* owned, dialect-specific continuation for xllmMessageFromResponse */
 } xllm_response;
 
 /* ------------------------------------------------------------------ */
@@ -3295,6 +3299,9 @@ XRT_API bool xllmMessageSetReasoning(xllm_message* pMessage, const char* sReason
 XRT_API bool xllmMessageSetToolCallId(xllm_message* pMessage, const char* sToolCallId);
 XRT_API bool xllmMessageAddToolCall(xllm_message* pMessage, const char* sId, const char* sName, const char* sArgumentsJson);
 XRT_API bool xllmMessageAddPart(xllm_message* pMessage, const xllm_part* pPart);
+/* Recognizes the SDK's structured continuation metadata. Tool outputs are
+ * independent of this state and may still be reduced by history policies. */
+XRT_API bool xllmMessageHasReplay(const xllm_message* pMessage);
 XRT_API bool xllmMessageSetNative(xllm_message* pMessage, const char* sNativeJson);
 
 /* Convenience: build a history assistant message from a completed response

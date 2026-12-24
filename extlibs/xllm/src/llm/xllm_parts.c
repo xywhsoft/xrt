@@ -390,6 +390,67 @@ bool xllm__part_is_thinking_signature(const xllm_part *pPart)
            strcmp(pPart->sNativeType, "thinking_signature") == 0;
 }
 
+bool xllm__view_is(xstrview tValue, const char *s)
+{
+    return tValue.Data && tValue.Size == strlen(s) && !memcmp(tValue.Data, s, tValue.Size);
+}
+
+/* A persisted conversation may be reopened with another model, provider or
+ * credential. Never forward state across those boundaries. */
+bool xllm__replay_scope(const xllm_client *pClient, const char *sModel, char sHex[65])
+{
+    static const char sDigits[] = "0123456789abcdef";
+    xsha256 tHash;
+    unsigned char aDigest[32];
+    size_t i;
+    if (!pClient || !pClient->sBaseUrl || !pClient->sApiKey || !sModel) return false;
+    xrtSha256Init(&tHash);
+    if (!xrtSha256Update(&tHash, pClient->sBaseUrl, strlen(pClient->sBaseUrl) + 1u) ||
+        !xrtSha256Update(&tHash, sModel, strlen(sModel) + 1u) ||
+        !xrtSha256Update(&tHash, pClient->sApiKey, strlen(pClient->sApiKey)) ||
+        !xrtSha256Final(&tHash, aDigest)) return false;
+    for (i = 0; i < sizeof(aDigest); ++i) {
+        sHex[2*i] = sDigits[aDigest[i] >> 4];
+        sHex[2*i+1] = sDigits[aDigest[i] & 15];
+    }
+    sHex[64] = 0;
+    return true;
+}
+
+bool xllm__write_value(xllm_buf *pBuf, xvalue *pValue)
+{
+    size_t n = 0;
+    char *s = xrtJsonStringify(pValue, false, &n);
+    bool ok = s && xllm__buf_append(pBuf, s, n);
+    xrtFree(s);
+    return ok;
+}
+
+/* Only open SDK-generated envelopes for this dialect and this exact scope.
+ * The prefix and digest have a fixed ASCII encoding. Skip stale envelopes
+ * without even allocating a parse tree for their encrypted data. */
+bool xllm__replay_read(const xllm_message *pMessage, const char *sPrefix, const char *sScope,
+                       xvalue **ppReplay)
+{
+    const char *s = pMessage->sNative;
+    size_t n = strlen(sPrefix);
+    *ppReplay = NULL;
+    if (pMessage->eRole != XLLM_ROLE_ASSISTANT || !s || strncmp(s, sPrefix, n) ||
+        !sScope || !sScope[0] || strncmp(s + n, sScope, 64u) || s[n + 64u] != '"')
+        return true;
+    *ppReplay = xrtJsonParse(xrtStrView(s));
+    return *ppReplay != NULL;
+}
+
+bool xllmMessageHasReplay(const xllm_message *pMessage)
+{
+    const char *s = pMessage ? pMessage->sNative : NULL;
+    return s && pMessage->eRole == XLLM_ROLE_ASSISTANT &&
+        (!strncmp(s, XLLM_RESPONSES_REPLAY_PREFIX, sizeof(XLLM_RESPONSES_REPLAY_PREFIX) - 1u) ||
+         !strncmp(s, XLLM_ANTHROPIC_REPLAY_PREFIX, sizeof(XLLM_ANTHROPIC_REPLAY_PREFIX) - 1u) ||
+         !strncmp(s, XLLM_COMPLETIONS_REPLAY_PREFIX, sizeof(XLLM_COMPLETIONS_REPLAY_PREFIX) - 1u));
+}
+
 bool xllmMessageFromResponse(const xllm_response *pResponse, xllm_message *pMessage)
 {
     size_t i;
@@ -409,7 +470,8 @@ bool xllmMessageFromResponse(const xllm_response *pResponse, xllm_message *pMess
     for (i = 0u; i < pResponse->iBlockCount; ++i)
     {
         const xllm_block *pBlock = &pResponse->pBlocks[i];
-        if (pBlock->eKind == XLLM_BLOCK_REASONING && pBlock->sNative && pBlock->sNative[0])
+        if ((pBlock->eKind == XLLM_BLOCK_REASONING && pBlock->sNative && pBlock->sNative[0]) ||
+            pBlock->eKind == XLLM_BLOCK_REDACTED_THINKING)
             bSigned = true;
     }
     if (!bSigned)
@@ -430,8 +492,8 @@ bool xllmMessageFromResponse(const xllm_response *pResponse, xllm_message *pMess
             if (pBlock->eKind != XLLM_BLOCK_TEXT && pBlock->eKind != XLLM_BLOCK_REASONING)
                 continue;
             tPart.eKind = pBlock->eKind == XLLM_BLOCK_TEXT ? XLLM_PART_TEXT : XLLM_PART_REASONING;
-            if (!xllm__utf8_valid(pBlock->sText)) goto fail;
-            tPart.sText = pBlock->sText;
+            tPart.sText = pBlock->sText ? pBlock->sText : "";
+            if (!xllm__utf8_valid(tPart.sText)) goto fail;
             if (!xllmMessageAddPart(pMessage, &tPart))
                 goto fail;
             if (pBlock->eKind == XLLM_BLOCK_TEXT)
@@ -447,7 +509,7 @@ bool xllmMessageFromResponse(const xllm_response *pResponse, xllm_message *pMess
             }
         }
         /* Custom completed responses may only supply the joined text view. */
-        if (!bText && pResponse->sContent)
+        if (!bText && pResponse->sContent && pResponse->sContent[0])
         {
             xllm_part tPart = {0};
             tPart.eKind = XLLM_PART_TEXT;
@@ -871,13 +933,8 @@ uint64_t xllmEstimateMessageTokens(const xllm_message *pMessage)
         else
             uTokens += xllmEstimateTextTokens(pPart->sText);
     }
-    /* Native replay is opaque; retain a bounded text estimate rather than
-     * silently treating a structured message as zero input. */
-    /* The Responses envelope carries positions and opaque transport data.
-     * Counting ciphertext as prose would move the existing pruning thresholds. */
-    if (!pMessage->sNative || pMessage->eRole != XLLM_ROLE_ASSISTANT ||
-        strncmp(pMessage->sNative, XLLM_RESPONSES_REPLAY_PREFIX,
-                sizeof(XLLM_RESPONSES_REPLAY_PREFIX) - 1u))
+    /* Opaque continuation bytes are not prose. */
+    if (!xllmMessageHasReplay(pMessage))
         uTokens += xllmEstimateTextTokens(pMessage->sNative);
     for (i = 0u; i < pMessage->iToolCallCount; ++i)
     {

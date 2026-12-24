@@ -361,7 +361,7 @@ oom:
     return false;
 }
 
-static bool xllm__assemble_block_open(xllm_call *pCall, xllm_block_kind eKind, size_t *piBlock)
+bool xllm__assemble_block_open(xllm_call *pCall, xllm_block_kind eKind, size_t *piBlock)
 {
     xllm_response *pResponse = xllm__assemble_ensure(pCall);
     xllm_block *pNew;
@@ -846,6 +846,10 @@ bool xllm__assemble_finalize(xllm_call *pCall)
         pResponse->pBlocks[pResponse->iBlockCount].iToolIndex = i;
         ++pResponse->iBlockCount;
     }
+    /* Bind signatures to complete accepted IDs before hook compaction
+     * renumbers tool slots. */
+    if ((pCall->pReasoningDetails || pCall->pGoogleSignatures) &&
+        !xllm__completions_capture(pCall)) goto oom;
     { /* compaction pass: hooks may have dropped tool calls (sName NULL).
        * Block staleness consults the ORIGINAL tool array before any move;
        * prefix sums remap surviving TOOL_CALL block indexes. */
@@ -906,6 +910,8 @@ bool xllm__assemble_finalize(xllm_call *pCall)
         }
         pResponse->iToolCallCount = iKept;
     }
+    if (pCall->pDialect == xllm__dialect_anthropic() &&
+        !xllm__anthropic_capture(pCall)) goto oom;
     if (pResponse->sRefusal && pResponse->sRefusal[0])
     {
         pResponse->eFinish = XLLM_FINISH_REFUSAL;
