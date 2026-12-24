@@ -54,15 +54,48 @@ static int32 testCookieJarThread(ptr pData)
 
 
 
+/* 本测试只关注策略上下文的所有权。 */
+static bool testJarSuffix(ptr pContext, xstrview Domain)
+{
+	(void)pContext;
+	(void)Domain;
+	return false;
+}
+
+
+
+/* 调用方在 Jar 销毁后检查释放次数。 */
+static void testJarSuffixRelease(ptr pContext)
+{
+	++*(unsigned*)pContext;
+}
+
+
+
+/* 接收主线程移交的最后一个引用，在工作线程上完成释放。 */
+static int32 testCookieJarDropThread(ptr pData)
+{
+	xrtCookieJarRelease((xcookiejar*)pData);
+	return 0;
+}
+
+
+
 /* 验证共享 Jar 的系统 mutex 契约和最终主键完整性。 */
 int main(void)
 {
-	xcookiejar* pJar = xrtCookieJarCreate(NULL);
+	xcookiejarconfig Config;
+	xcookiejar* pJar;
+	unsigned Releases = 0;
 	test_cookie_thread Contexts[4];
 	xthread* Threads[4];
 	xcookiesnapshot* pSnapshot;
 	size_t i;
 
+	xrtCookieJarConfigInit(&Config);
+	Config.IsPublicSuffix = testJarSuffix;
+	Config.PublicSuffixContext = &Releases;
+	pJar = xrtCookieJarCreateOwned(&Config, testJarSuffixRelease);
 	testRequire(pJar != NULL, "cookie jar thread create failed");
 	for ( i = 0; i < 4u; i++ ) {
 		Contexts[i].Jar = pJar;
@@ -86,7 +119,15 @@ int main(void)
 		(xrtCookieSnapshotCount(pSnapshot) == 4u),
 		"cookie jar concurrent overwrite lost a storage key");
 	xrtCookieSnapshotDestroy(pSnapshot);
+	testRequire(xrtCookieJarRetain(pJar) == pJar,
+		"cookie jar transfer retain failed");
 	xrtCookieJarRelease(pJar);
+	testRequire(Releases == 0, "suffix context dropped before transfer");
+	Threads[0] = xrtThreadCreate(testCookieJarDropThread, pJar, 0);
+	testRequire(Threads[0] != NULL && xrtThreadWait(Threads[0]) == XWAIT_OK,
+		"cookie jar release worker failed");
+	xrtThreadDestroy(Threads[0]);
+	testRequire(Releases == 1, "suffix context release on worker");
 	printf("[PASS] cookie_jar_threads\n");
 	return 0;
 }

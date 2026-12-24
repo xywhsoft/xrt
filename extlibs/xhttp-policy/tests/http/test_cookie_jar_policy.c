@@ -358,6 +358,82 @@ static void testCookiePolicyArguments(void)
 
 
 
+/* 记录公共后缀回调与最后一次释放。 */
+typedef struct test_cookie_suffix_state {
+	int Checks;
+	int Releases;
+} test_cookie_suffix_state;
+
+
+
+static bool testCookiePolicySuffix(ptr pContext, xstrview Domain)
+{
+	test_cookie_suffix_state* pState = pContext;
+
+	testRequire(!pState->Releases && Domain.Size == 12 &&
+		!memcmp(Domain.Data, "example.test", 12),
+		"cookie suffix received a stale or noncanonical domain");
+	++pState->Checks;
+	return true;
+}
+
+
+
+static void testCookiePolicySuffixRelease(ptr pContext)
+{
+	test_cookie_suffix_state* pState = pContext;
+
+	++pState->Releases;
+}
+
+
+
+/* 校验创建失败、借用上下文及共享引用的释放时机。 */
+static void testCookiePolicySuffixLifetime(void)
+{
+	test_cookie_suffix_state State = {0};
+	xcookiejarconfig Config;
+	xcookiejar* pJar;
+	xcookiejar* pRetained;
+	xcookiereject Reject = XCOOKIE_REJECT_NONE;
+
+	xrtCookieJarConfigInit(&Config);
+	Config.PublicSuffixContext = &State;
+	testRequire(xrtCookieJarCreateOwned(
+		&Config, testCookiePolicySuffixRelease
+	) == NULL, "missing suffix callback accepted");
+	Config.IsPublicSuffix = testCookiePolicySuffix;
+	testRequire(xrtCookieJarCreateOwned(&Config, NULL) == NULL,
+		"missing suffix release accepted");
+	Config.MaxCookies = 0;
+	testRequire(xrtCookieJarCreateOwned(
+		&Config, testCookiePolicySuffixRelease
+	) == NULL && !State.Releases, "failed creation consumed suffix context");
+	xrtCookieJarConfigInit(&Config);
+	Config.IsPublicSuffix = testCookiePolicySuffix;
+	Config.PublicSuffixContext = &State;
+	pJar = xrtCookieJarCreate(&Config);
+	testRequire(pJar != NULL, "borrowed jar failed");
+	xrtCookieJarRelease(pJar);
+	testRequire(!State.Releases, "borrowed suffix context was released");
+	pJar = xrtCookieJarCreateOwned(&Config, testCookiePolicySuffixRelease);
+	testRequire(pJar != NULL, "owned jar failed");
+	pRetained = xrtCookieJarRetain(pJar);
+	testRequire(pRetained == pJar, "retaining owned jar failed");
+	xrtCookieJarRelease(pJar);
+	testRequire(!State.Releases, "suffix context released too soon");
+	testRequire(xrtCookieJarStoreUrl(
+		pRetained, XRT_STR_LITERAL("https://a.example.test/"),
+		XRT_STR_LITERAL("color=blue; Domain=EXAMPLE.TEST"), &Reject
+	) == XCOOKIE_STORE_REJECTED &&
+		Reject == XCOOKIE_REJECT_PUBLIC_SUFFIX &&
+		State.Checks == 1, "retained suffix policy was not applied");
+	xrtCookieJarRelease(pRetained);
+	testRequire(State.Releases == 1, "owned suffix context release count");
+}
+
+
+
 /* 执行 CookieJar 请求与存储策略测试。 */
 int main(void)
 {
@@ -366,6 +442,7 @@ int main(void)
 	testCookiePolicyPartition();
 	testCookiePolicyStorage();
 	testCookiePolicyArguments();
+	testCookiePolicySuffixLifetime();
 	printf("[PASS] cookie_jar_policy\n");
 	return 0;
 }

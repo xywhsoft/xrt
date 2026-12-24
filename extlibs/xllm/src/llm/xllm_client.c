@@ -1545,6 +1545,25 @@ void xllmCallDestroy(xllm_call *pCall)
     {
         xrtSleep(1u);
     }
+    /* No notifier can claim the stream now. Dropping a successful dial
+     * future releases its reference but leaves the socket open. */
+    if (pCall->pUnclaimedDial)
+    {
+        xfuture *pDial = pCall->pUnclaimedDial;
+        if (xrtFutureState(pDial) == XFUTURE_PENDING)
+        {
+            (void)xrtFutureCancel(pDial);
+            (void)xrtFutureWait(pDial);
+        }
+        if (xrtFutureState(pDial) == XFUTURE_RESOLVED)
+        {
+            if (pCall->pClient->bTls)
+                (void)xrtTlsStreamAbort((xtlsstream *)xrtFutureValue(pDial));
+            else
+                (void)xrtNetStreamAbort((xnetstream *)xrtFutureValue(pDial));
+        }
+        xrtFutureDestroy(pDial);
+    }
     if (pCall->pClonedRequest)
     {
         xllmRequestUnit(pCall->pClonedRequest);

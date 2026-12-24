@@ -176,6 +176,9 @@ struct xllm_call
     /* async engine-driven transport */
     xpromise *pPromise;
     xfuture *pFuture;
+    /* A dial can succeed between cancellation and delivery of its watch.
+     * The call must abort any stream the transport did not take over. */
+    xfuture *pUnclaimedDial;
     /* The current operation is one mutex-protected, reference-counted node.
      * Its slot and Watch references jointly keep the node and operation
      * Future alive across completion, cancellation, and teardown. */

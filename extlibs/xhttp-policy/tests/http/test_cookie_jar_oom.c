@@ -358,6 +358,54 @@ done:
 
 
 
+/* 本测试只关注策略上下文的所有权。 */
+static bool testJarSuffix(ptr pContext, xstrview Domain)
+{
+	(void)pContext;
+	(void)Domain;
+	return false;
+}
+
+
+
+/* 调用方在 Jar 销毁后检查释放次数。 */
+static void testJarSuffixRelease(ptr pContext)
+{
+	++*(unsigned*)pContext;
+}
+
+
+
+/* 用单字节预算限制逻辑分配，避免小对象缓存绕过底层分配器。 */
+static void testCookieJarOwnedOom(void)
+{
+	xcookiejarconfig Config;
+	xcookiejar* pJar;
+	unsigned Releases = 0;
+	xallocationbudget* pBudget = NULL;
+	xallocationscope Scope = {0};
+
+	xrtCookieJarConfigInit(&Config);
+	Config.IsPublicSuffix = testJarSuffix;
+	Config.PublicSuffixContext = &Releases;
+	testRequire(xrtAllocationBudgetCreate(1u, &pBudget) &&
+		xrtAllocationBudgetEnter(pBudget, &Scope),
+		"CookieJar allocation budget setup failed");
+	pJar = xrtCookieJarCreateOwned(&Config, testJarSuffixRelease);
+	testRequire(xrtAllocationBudgetLeave(&Scope),
+		"CookieJar allocation budget leave failed");
+	xrtAllocationBudgetFree(pBudget);
+	testRequire(pJar == NULL && Releases == 0,
+		"CookieJar allocation failure consumed suffix context");
+	testCookieJarOomError("owned CookieJar did not publish OOM");
+	pJar = xrtCookieJarCreateOwned(&Config, testJarSuffixRelease);
+	testRequire(pJar != NULL, "owned CookieJar retry failed");
+	xrtCookieJarRelease(pJar);
+	testRequire(Releases == 1, "owned CookieJar retry release count");
+}
+
+
+
 /* 扫描实际 backing 分配序号并要求失败路径回到同一存活基线。 */
 int main(void)
 {
@@ -379,6 +427,7 @@ int main(void)
 	testRequire(testCookieJarOomAttempt(),
 		"CookieJar OOM warm-up failed");
 	iMaxCalls = State.Calls + 1u;
+	testCookieJarOwnedOom();
 	for ( iFail = 1; iFail <= iMaxCalls; iFail++ ) {
 		State.Calls = 0;
 		State.FailAt = iFail;

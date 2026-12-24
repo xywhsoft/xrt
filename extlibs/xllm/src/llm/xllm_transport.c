@@ -103,8 +103,12 @@ static void xllm__transport_fail(xllm_call *pCall, const char *sPhase,
 
 static void xllm__connection_close(xllm_connection *pConnection)
 {
+    xerror *pPrevious, *pCleanup = NULL;
     if (!pConnection)
         return;
+    /* Aborting an already closed socket can cancel the close waiter.
+     * That is a teardown detail, not the result of the model request. */
+    pPrevious = xrtTakeError();
     if (pConnection->pIdleRead)
     {
         (void)xrtFutureCancel(pConnection->pIdleRead);
@@ -130,6 +134,10 @@ static void xllm__connection_close(xllm_connection *pConnection)
         xrtNetStreamDestroy(pConnection->pTcp);
     }
     xllm__free(pConnection);
+    if (xrtTrySwapErrorTake(pPrevious, &pCleanup))
+        xrtErrorFree(pCleanup);
+    else
+        xrtSetErrorTake(pPrevious);
 }
 
 static bool xllm__connection_open(const xllm_connection *pConnection)
@@ -557,8 +565,19 @@ void xllm__transport_client_unit(xllm_client *pClient)
     }
     if (pClient->bEngineOwned && pClient->pNetEngine)
     {
-        (void)xrtNetEngineStop(pClient->pNetEngine);
-        (void)xrtNetEngineDestroy(pClient->pNetEngine);
+        /* Close notification can precede the last worker-side stream
+         * release. Keep the creator reference while those objects drain.
+         * Once retirement has closed admission, join without polling. */
+        xnetengine *pEngine = pClient->pNetEngine;
+        while (xrtNetEngineTryDestroy(pEngine) == XNET_RETIRE_BUSY)
+        {
+            if (xrtNetEngineState(pEngine) == XNET_ENGINE_DESTROYING)
+            {
+                (void)xrtNetEngineDestroy(pEngine);
+                break;
+            }
+            xrtSleep(1u);
+        }
     }
     pClient->pNetEngine = NULL;
     pClient->bEngineOwned = false;
@@ -776,6 +795,19 @@ static void xllm__op_submit_chain(xllm_call *pCall, xfuture *pFuture)
         xllm__transport_finish(pCall, XLLM_TRANSPORT_ERROR);
         return;
     }
+    if (pCall->ePhase == XLLM_ASYNC_DIAL)
+    {
+        /* The watch owns a separate reference. Its release callback may
+         * run without handing a completed dial to xllm__step_dial. */
+        pCall->pUnclaimedDial = pFuture;
+        pFuture = xrtFutureRef(pFuture);
+        if (!pFuture)
+        {
+            xllm__transport_fail(pCall, "submit", XLLM_TRANSPORT_ERROR, "dial_ref", xrtGetError());
+            xllm__transport_finish(pCall, XLLM_TRANSPORT_ERROR);
+            return;
+        }
+    }
     for (;;)
     {
         xllm_op_arm_result eArm;
@@ -863,6 +895,14 @@ static xfuture *xllm__step_dial(xllm_call *pCall, xfuture *pFuture)
     {
         pCall->pConnection->pTcp = xrtNetStreamRef((xnetstream *)xrtFutureValue(pFuture));
     }
+    if (!pCall->pConnection->pTls && !pCall->pConnection->pTcp)
+    {
+        xllm__transport_fail(pCall, "connect", XLLM_TRANSPORT_ERROR, "stream_ref", xrtGetError());
+        xllm__transport_finish(pCall, XLLM_TRANSPORT_ERROR);
+        return NULL;
+    }
+    xrtFutureDestroy(pCall->pUnclaimedDial);
+    pCall->pUnclaimedDial = NULL;
     pCall->tHttpDiagnostics.uConnectedMs = xllm__clock_ms();
     pCall->ePhase = XLLM_ASYNC_SEND;
     pCall->iSendOffset = 0u;
@@ -1419,7 +1459,9 @@ void xllm__transport_abort(xllm_call *pCall)
         (void)xrtFutureCancel(pOpFuture);
         xrtFutureDestroy(pOpFuture);
     }
-    if (pCall->pFuture)
+    /* Once closing, no watch may advance the call. Waiting for the
+     * promise here would exhaust the grace period on every abandonment. */
+    if (pCall->pFuture && xllm__atomic_load(&pCall->iClosing) == 0)
     {
         /* xrtFutureWaitFor takes relative milliseconds. */
         uint64 uGiveUp = xllm__clock_ms() + 3000u;

@@ -677,7 +677,10 @@ XHTTP_POLICY_API void xrtCookieJarConfigInit(xcookiejarconfig* pConfig)
 
 
 /* 创建 CookieJar 并初始化系统互斥锁。 */
-XHTTP_POLICY_API xcookiejar* xrtCookieJarCreate(const xcookiejarconfig* pConfig)
+static xcookiejar* __xrtCookieJarCreate(
+	const xcookiejarconfig* pConfig,
+	xcookiepublicsuffixreleasefn Release
+)
 {
 	xcookiejarconfig Config;
 	xcookiejar* pJar;
@@ -690,7 +693,8 @@ XHTTP_POLICY_API xcookiejar* xrtCookieJarCreate(const xcookiejarconfig* pConfig)
 		}
 		memcpy(&Config, pConfig, sizeof(Config));
 	}
-	if ( !__xrtCookieJarConfigValid(&Config) ) {
+	if ( !__xrtCookieJarConfigValid(&Config) ||
+		((Release != NULL) && (Config.IsPublicSuffix == NULL)) ) {
 		xrtSetErrorKind(XERR_ARGUMENT);
 		return NULL;
 	}
@@ -705,7 +709,31 @@ XHTTP_POLICY_API xcookiejar* xrtCookieJarCreate(const xcookiejarconfig* pConfig)
 		xrtFree(pJar);
 		return NULL;
 	}
+	pJar->ReleasePublicSuffix = Release;
 	return pJar;
+}
+
+
+
+/* 原入口仍然借用配置中的回调上下文。 */
+XHTTP_POLICY_API xcookiejar* xrtCookieJarCreate(const xcookiejarconfig* pConfig)
+{
+	return __xrtCookieJarCreate(pConfig, NULL);
+}
+
+
+
+/* 接管公共后缀上下文，失败时仍由调用方负责释放。 */
+XHTTP_POLICY_API xcookiejar* xrtCookieJarCreateOwned(
+	const xcookiejarconfig* pConfig,
+	xcookiepublicsuffixreleasefn Release
+)
+{
+	if ( Release == NULL ) {
+		xrtSetErrorKind(XERR_ARGUMENT);
+		return NULL;
+	}
+	return __xrtCookieJarCreate(pConfig, Release);
 }
 
 
@@ -738,6 +766,9 @@ XHTTP_POLICY_API void xrtCookieJarRelease(xcookiejar* pJar)
 	}
 	xrtFree(pJar->Cookies);
 	(void)xrtMutexUnit(&pJar->Lock);
+	if ( pJar->ReleasePublicSuffix != NULL ) {
+		pJar->ReleasePublicSuffix(pJar->Config.PublicSuffixContext);
+	}
 	memset(pJar, 0, sizeof(*pJar));
 	xrtFree(pJar);
 }
