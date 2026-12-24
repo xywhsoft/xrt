@@ -2035,6 +2035,40 @@ static void test_stream_terminal_contract(void)
     }
 }
 
+static void test_responses_incomplete_json(void)
+{
+    static const char *details[] = {
+        ",\"incomplete_details\":{\"reason\":\"content_filter\"}",
+        ",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}", ""
+    };
+    for (size_t i = 0; i < sizeof(details)/sizeof(details[0]); ++i) {
+        xllm_client *client = test_make_client("http://127.0.0.1:1/v1", XLLM_PROVIDER_OPENAI_RESPONSES);
+        test_hook_state state = {0};
+        xllm_hooks hooks = {0};
+        xllm_request request;
+        xllm_error error;
+        xllm_response *response = NULL;
+        char body[512];
+        CHECK(client != NULL, "incomplete JSON client");
+        if (!client) continue;
+        snprintf(body, sizeof(body), "{\"status\":\"incomplete\"%s,\"output\":[{\"type\":\"message\","
+                 "\"content\":[{\"type\":\"output_text\",\"text\":\"partial\"}]}]}", details[i]);
+        state.sRawPre = body;
+        hooks.pOnResponseBody = test_hook_on_raw;
+        hooks.pUserData = &state;
+        xllmClientSetHooks(client, &hooks);
+        xllmRequestInit(&request);
+        request.bStream = false;
+        (void)xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "limit");
+        CHECK(xllmClientComplete(client, &request, NULL, &response, &error) == XLLM_RESULT_OK &&
+              response && response->eFinish == (i ? XLLM_FINISH_LENGTH : XLLM_FINISH_CONTENT_FILTER),
+              "nonstreaming incomplete response preserves the finish reason");
+        xllmResponseDestroy(response);
+        xllmRequestUnit(&request);
+        xllmClientDestroy(client);
+    }
+}
+
 static void test_output_limit_contract(void)
 {
     static const struct { xllm_provider provider; const char* body; bool tools; } cases[] = {
@@ -2290,6 +2324,7 @@ int main(void)
     test_fragmented_parser();
     test_malformed_parser();
     test_stream_terminal_contract();
+    test_responses_incomplete_json();
     test_output_limit_contract();
     test_transport();
     printf("xllm v2: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);

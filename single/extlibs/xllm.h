@@ -7667,7 +7667,7 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         xvalue *pDetails = xllm__json_get(pResponse, "incomplete_details");
         xstrview tReason = xllm__json_text(pDetails, "reason");
         if (!xllm__assemble_finish(pCall,
-                                   tReason.Data ? tReason : (xstrview){"max_output_tokens", 17u}))
+                                   tReason.Size ? tReason : (xstrview){"max_output_tokens", 17u}))
         {
             bOk = false;
         }
@@ -7819,6 +7819,14 @@ static bool xllm__responses_decode_json(xllm_call *pCall, xstrview tBody)
     if (bOk)
     {
         xstrview tStatus = xllm__json_text(pRoot, "status");
+        /* Match response.incomplete in the streaming decoder. Preserve
+         * the reason before the generic status hides length or filtering. */
+        if (tStatus.Size == 10u && memcmp(tStatus.Data, "incomplete", 10u) == 0)
+        {
+            xvalue *pDetails = xllm__json_get(pRoot, "incomplete_details");
+            xstrview tReason = xllm__json_text(pDetails, "reason");
+            tStatus = tReason.Size ? tReason : (xstrview){"max_output_tokens", 17u};
+        }
         if (tStatus.Data && !xllm__assemble_finish(pCall, tStatus))
         {
             bOk = false;
