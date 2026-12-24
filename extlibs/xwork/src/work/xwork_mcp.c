@@ -3279,8 +3279,11 @@ start_transport:
         bool bSupported = false;
         const bool bProbeStdio = Automatic && pClient->eTransport == XWORK_MCP_TRANSPORT_STDIO;
         uint32_t uProbe = pClient->uStartupTimeoutMs;
-        if (bProbeStdio && uProbe > 3000u)
-            uProbe = 3000u;
+        /* Budget a fraction of cold startup for discovery. A three-second
+         * ceiling used to downgrade slow modern servers before they read
+         * their first message. Existing modern peers keep the full timeout. */
+        if (bProbeStdio && !pClient->sNegotiatedProtocolVersion && uProbe > 3000u)
+            uProbe = uProbe / 8u > 3000u ? uProbe / 8u : 3000u;
         tRoot = xwork__mcp_request(pClient, "server/discover", "{}", pCancel, uDeadline,
                                    uProbe, false, pError);
         /* Some older programs silently ignore all traffic before initialize.
@@ -3838,16 +3841,8 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
     }
     if (!tRendered.iLen && !xwork__buf_append_cstr(&tRendered, "MCP tool returned no content"))
         goto oom;
-    /* Keep the full result for the existing artifact path. Bound the inline
-     * model payload on a UTF-8 boundary, including structured-only replies. */
-    if (tRendered.iLen > 128u * 1024u)
-    {
-        tRendered.iLen = 128u * 1024u;
-        while (tRendered.iLen && (tRendered.pData[tRendered.iLen] & 0xc0) == 0x80)
-            --tRendered.iLen;
-        if (!xwork__buf_append_cstr(&tRendered, "\n[MCP output truncated at 128 KiB]"))
-            goto oom;
-    }
+    /* The transport bounds the frame. Let the Agent retain the complete
+     * rendered response before applying its inline preview budget. */
     if (!xworkToolOutputSet(pOutput, !bIsError, tRendered.pData))
         goto oom;
     for (i = 0; i < xrtValueCount(tContent); i++)

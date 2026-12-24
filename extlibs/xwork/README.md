@@ -1,10 +1,25 @@
-# xwork v3.11
+# xwork v3.12
 
 xwork is the C runtime above xllm-session: runtime/agent/run lifetimes, immutable
 catalogs, tool permissions, bounded tool results, asynchronous tasks, subagents,
 MCP transports, durable recovery, scheduling, events and host-owned artifacts.
 
-The public API is in `include/xwork/api.h`. ABI version is 10; event schema is 3.
+The public API is in `include/xwork/api.h`. ABI version is 11. Event schema remains 3.
+Rebuild all consumers together. The process limits and read recovery settings
+change the layout of agent and definition configs and process output options.
+
+The host selects preview, capture and retention budgets via ProcessLimits.
+Process success follows exit status. Truncated previews point to retained
+artifacts when available. ReadRecovery aliases and the legacy prefix are
+optional borrowed host strings. A successful tool resets the failure streak.
+Set uRepeatedToolBatchLimit to UINT32_MAX to opt out of the separate guard
+for identical successful file observations.
+
+AUTO retains the dominant original ending with LF for new files. SYSTEM
+selects CRLF on Windows and LF elsewhere. FOLLOW_FILE uses the dominant
+original separator, falling back to SYSTEM on ties. Non-legacy edits match
+CR, LF and CRLF as one newline and normalize the whole file on write.
+The optional header-only codec under extlibs/xcp936 supplies GBK mappings.
 This replaces the v2 public record layouts. Recompile hosts and SDK consumers
 when adopting it; an existing v2 binary must not load a v3 library.
 

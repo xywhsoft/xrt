@@ -12,6 +12,10 @@
 	"declaration_marker": "XWORK_DECLARATIONS",
 	"package_consumer": "extlibs/xwork/tests/package/test_consumer.c",
 	"product_root": "extlibs/xwork",
+	"bundled_internal_headers": [
+		"extlibs/xcp936/xcp936_table.h",
+		"extlibs/xcp936/xcp936.h"
+	],
 	"performance_config": "extlibs/xwork/config/performance_profiles.json",
 	"size_config": "extlibs/xwork/config/size_profiles.json",
 	"scope": {
@@ -53,6 +57,7 @@
 				"xllm_session",
 				"json_write",
 				"regex",
+				"charset_detect",
 				"file_temp",
 				"file_tree",
 				"process_run",
@@ -71,7 +76,10 @@
 				"extlibs/xwork/include/xwork/api.h"
 			],
 			"internal_headers": [
-				"extlibs/xwork/src/internal/xwork_internal.h"
+				"extlibs/xwork/src/internal/xwork_internal.h",
+				"extlibs/xcp936/xcp936_table.h",
+				"extlibs/xcp936/xcp936.h",
+				"extlibs/xwork/src/internal/xwork_text.h"
 			],
 			"sources": [
 				"extlibs/xwork/src/work/xwork_core.c",

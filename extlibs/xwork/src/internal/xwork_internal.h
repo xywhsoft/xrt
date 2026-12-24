@@ -160,6 +160,7 @@ typedef struct xwork_process_entry
     int64_t iEndedAtUs;
     int64_t iScheduledAtUs;
     bool bExitStatusValid;
+    bool bInformationalExitOne;
     int32_t iExitCode;
     int32_t iExitSignal;
     int32_t iStopReason;
@@ -184,6 +185,7 @@ typedef struct xwork_process_entry
     uint64_t uStartedUs;     /* xllmClockUs() at start */
     uint64_t uExitedUs;      /* first observed exit; 0 while running */
     bool bNoticeTaken;       /* completion notice consumed by the host */
+    bool bReportRead; /* explicit status/wait already supplied the report */
     bool bNudged;            /* uncollected-notice nudge already sent */
     /* Agent-task fields (eKind == XWORK_TASK_AGENT). The delegate thread
      * owns its child objects; the entry owns the cancel token and result. */
@@ -263,10 +265,20 @@ typedef struct xwork_process_capture
     xwork_process_capture_stream tStderr;
 } xwork_process_capture;
 
+typedef struct xwork_codec_cache_entry {
+    uint64_t Device, Identity, Size, Sample;
+    xtime Modified, Changed;
+    const char *Name; /* static codec identifiers only */
+    const char *Source;
+    bool Process;
+} xwork_codec_cache_entry;
+
 struct xwork_runtime
 {
+    xwork_codec_cache_entry Codecs[32]; /* bounded, protected by pLock */
     volatile long iRefs;
     xmutex *pLock;
+    xcond *pDelegateReady;
     xwork_process_entry **ppTasks; /* stable, individually allocated entries */
     size_t iTaskCount;
     size_t iTaskCap;
@@ -417,6 +429,8 @@ struct xwork_agent_definition
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
     size_t iMaxInlineToolBytes;
+    xwork_process_limits ProcessLimits;
+    xwork_read_recovery ReadRecovery;
     size_t iMaxCapturedCommandBytes;
     bool bRegisterBuiltinTools;
     bool bAutoSaveSession;
@@ -503,6 +517,9 @@ struct xwork_agent
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
     size_t iMaxInlineToolBytes;
+    xwork_process_limits ProcessLimits;
+    xwork_read_recovery ReadRecovery;
+    size_t ProcessBatchWidth;
     size_t iMaxCapturedCommandBytes;
     bool bAutoSaveSession;
     bool bAllowArtifactWrites;
@@ -580,6 +597,7 @@ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_co
                                         xwork_task_kind eKind);
 void xwork__task_entry_ref(xwork_process_entry *pEntry);
 void xwork__task_entry_release(xwork_process_entry *pEntry);
+xwork_process_entry *xwork__evict_receipt_locked(xwork_runtime *Runtime);
 void xwork__process_remove_entry(xwork_agent *pAgent, xwork_process_entry *pEntry);
 void xwork__runtime_tasks_unit(xwork_runtime *pRuntime);
 void xwork__task_set_state_locked(xwork_process_entry *pEntry, xwork_task_state eState);
@@ -634,6 +652,7 @@ xroot xwork__artifact_open_directory(const xwork_agent *Agent, const char *Absol
 xfile xwork__artifact_temp(xroot Directory, char Name[64]);
 void xwork__runtime_observability_unit(xwork_runtime *pRuntime);
 bool xwork__save(xwork_agent *pAgent, xwork_error *pError);
+const char *xwork__storage_stage(const xllm_error *pError);
 bool xwork__checkpoint(xwork_agent *pAgent, xwork_error *pError);
 bool xwork__recover(xwork_agent*,const char*,xwork_error*,uint32_t,bool);
 const xwork_tool_entry *xwork__find_tool(const xwork_agent *pAgent, const char *sName);
@@ -830,6 +849,11 @@ bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value);
 bool xwork__receipt_key(const xwork_tool_entry *Tool, const xllm_tool_call *Call, uint64_t Turn,
                         char Key[65]);
 char *xwork__result_locator(xwork_agent *Agent, const char *Path);
+char *xwork__artifact_preview(xwork_agent *Agent, const char *Relative, uint64_t Id,
+                               const char *Preview, size_t Visible, size_t Limit, bool Partial);
+char *xwork__retained_preview(xwork_agent *Agent, const char *Tool, const char *Full, size_t Bytes,
+                                const char *Preview, size_t Visible, size_t Limit, bool Partial,
+                                char **PathOut, uint64_t *IdOut);
 int xwork__receipt_load(xwork_agent *Agent, const xwork_tool_entry *Tool,
                         const xllm_tool_call *Call, uint64_t Turn, xwork_tool_output *Output,
                         char **Artifact, xwork_error *Error);

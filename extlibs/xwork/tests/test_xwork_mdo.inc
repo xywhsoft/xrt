@@ -676,7 +676,8 @@ static void test_native_explore_tools(void)
                   : XWORK_RESULT_ERROR;
     CHECK(eResult == XWORK_RESULT_OK && tOutput.bSuccess && tOutput.sContent &&
               strstr(tOutput.sContent, "a.txt:1:") && strstr(tOutput.sContent, "needle") &&
-              strlen(tOutput.sContent) < 500u,
+              strstr(tOutput.sContent, "full output saved as artifact") &&
+              strlen(strstr(tOutput.sContent, "a.txt:1:")) < 500u,
           "grep matches the complete long line before emitting a centered preview");
     xworkToolOutputUnit(&tOutput);
 
@@ -689,7 +690,7 @@ static void test_native_explore_tools(void)
     CHECK(eResult == XWORK_RESULT_OK && tOutput.bSuccess && tOutput.sContent &&
               strstr(tOutput.sContent, "Dir/B.TXT:1:") && strstr(tOutput.sContent, "a.txt:1:") &&
               strstr(tOutput.sContent, "z.txt:1:") &&
-              strstr(tOutput.sContent, "binary_or_invalid_utf8=1") &&
+              strstr(tOutput.sContent, "binary_or_invalid_text=1") &&
               !strstr(tOutput.sContent, "workflow.yml"),
           "grep applies explicit ASCII case folding and reports skipped binary input");
     xworkToolOutputUnit(&tOutput);
@@ -701,7 +702,7 @@ static void test_native_explore_tools(void)
                     : XWORK_RESULT_ERROR;
     CHECK(eResult == XWORK_RESULT_OK && tOutput.bSuccess && tOutput.sContent &&
               strstr(tOutput.sContent, "[truncated: shown=1") &&
-              strstr(tOutput.sContent, "binary_or_invalid_utf8=1"),
+              strstr(tOutput.sContent, "binary_or_invalid_text=1"),
           "grep enforces its result ceiling and retains scan diagnostics");
     xworkToolOutputUnit(&tOutput);
 
@@ -6897,9 +6898,15 @@ static void test_result_file_pages(void)
                     Page.bSuccess;
             if (!Exact)
                 break;
-            Start = strchr(Page.sContent, '\n');
-            End = Start ? strstr(Start + 1u, "\n[") : NULL;
+            /* Read pages contain encoding and file headers. A continued
+             * long line is numbered only once, at its actual beginning. */
+            Start = strstr(Page.sContent, "\nfile: ");
+            Start = Start ? strchr(Start + 1u, '\n') : NULL;
+            if (!Cursor && Start)
+                Start = !strncmp(Start + 1u, "1: ", 3u) ? Start + 3u : NULL;
+            End = Start ? strstr(Start + 1u, "\nUse read on this same file") : NULL;
             Next = End ? strstr(End, "offset=") : NULL;
+            if (Start && !End) End = strstr(Start + 1u, "\n[complete:");
             if (!Start || !End || !xrtUtf8Valid(xrtStrView(Page.sContent), NULL))
                 Exact = false;
             else

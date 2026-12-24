@@ -1,4 +1,5 @@
 #include "../internal/xwork_internal.h"
+#include "../internal/xwork_text.h"
 
 #include <inttypes.h>
 
@@ -167,10 +168,15 @@ static char *xwork__explore_resolve_existing(xwork_agent *pAgent, const char *sP
     sTargetReal = xrtPathReal(sResolved);
     if (!sRootReal || !sTargetReal)
     {
+        const xerror *Cause = xrtGetError();
+        xerrkind Kind = Cause ? xrtErrorKind(Cause) : XERR_NONE;
         xrtFree(sRootReal);
         xrtFree(sTargetReal);
         free(sResolved);
-        xwork__set_error(pError, XWORK_ERROR_IO, "failed to resolve the physical discovery path");
+        xwork__set_error(pError, XWORK_ERROR_IO,
+            Kind == XERR_NOT_FOUND ? "discovery path not found; list the parent directory" :
+            Kind == XERR_PERMISSION ? "access denied to discovery path" :
+            "failed to resolve the physical discovery path");
         return NULL;
     }
     bInside = xwork__explore_path_inside(sRootReal, sTargetReal);
@@ -640,6 +646,26 @@ bool xwork__list_directory(const char *sDirectory, bool bLong, bool bAll, xwork_
     return true;
 }
 
+static bool xwork__listing_output(xwork_agent *Agent, const char *Tool,
+                                    xwork_tool_output *Output, xwork_buf *Text,
+                                    size_t Preview, size_t Footer, bool Partial)
+{
+    if (Preview==Footer && !Partial)
+        return xworkToolOutputSet(Output,true,Text->pData ? Text->pData : "");
+    xwork_buf Page={0};
+    if (!xwork__buf_append(&Page,Text->pData,Preview) ||
+        !xwork__buf_append(&Page,Text->pData+Footer,Text->iLen-Footer)) {
+        xwork__buf_unit(&Page);
+        return false;
+    }
+    char *Index=xwork__retained_preview(Agent,Tool,Text->pData,Footer,Page.pData,Page.iLen,
+                                         Agent->iMaxInlineToolBytes,Partial,NULL,NULL);
+    xwork__buf_unit(&Page);
+    bool Ok=Index && xworkToolOutputSet(Output,true,Index);
+    free(Index);
+    return Ok;
+}
+
 static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pContext,
                                    const char *sArgumentsJson, xwork_tool_output *pOutput,
                                    xwork_error *pError)
@@ -675,6 +701,12 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
         eResult = xwork__tool_fail(pOutput, "long must be boolean");
         goto cleanup;
     }
+    uint64_t Offset = xwork__json_u64(tArgs, "result_offset", 0u, &bValid);
+    if (!bValid || Offset > XWORK_EXPLORE_MAX_TOTAL_BYTES)
+    {
+        eResult = xwork__tool_fail(pOutput, "invalid result_offset; use the returned next_result_offset");
+        goto cleanup;
+    }
     uMax = xwork__json_u64(tArgs, "max_results", 500u, &bValid);
     if (!bValid || !uMax || uMax > 2000u)
     {
@@ -690,9 +722,18 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
     }
     {
         xfileinfo tInfo;
-        if (!xrtPathStat(sResolved, false, &tInfo) || tInfo.Type != XFILE_TYPE_DIRECTORY)
+        if (!xrtPathStat(sResolved, false, &tInfo))
         {
-            eResult = xwork__tool_fail(pOutput, "path is not a directory or is a symbolic link");
+            const xerror *Cause=xrtGetError();
+            eResult=xwork__tool_fail(pOutput, Cause && xrtErrorKind(Cause)==XERR_PERMISSION
+                ? "access denied to directory" : "cannot inspect directory; check path and parent");
+            goto cleanup;
+        }
+        if (tInfo.Type != XFILE_TYPE_DIRECTORY)
+        {
+            eResult=xwork__tool_fail(pOutput, tInfo.Type==XFILE_TYPE_LINK ?
+                "symbolic link not traversed; provide the real directory" :
+                "path is not a directory; use read for a file or list its parent");
             goto cleanup;
         }
     }
@@ -702,12 +743,15 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
         eResult = xwork__explore_status_result(eStatus, "failed to enumerate directory", pError);
         goto cleanup;
     }
-    for (i = 0u; i < tEntries.iCount && iShown < (size_t)uMax; ++i)
+    size_t Visible = 0u, Preview = 0u;
+    for (i = 0u; i < tEntries.iCount; ++i)
     {
         xwork_explore_entry *pEntry = &tEntries.pItems[i];
         const char *sSuffix;
         if (!bAll && pEntry->sName[0] == '.')
             continue;
+        if (Visible++ < Offset) continue;
+        if (tOutput.iLen>=pAgent->iMaxCapturedCommandBytes) break;
         sSuffix = pEntry->tInfo.Type == XFILE_TYPE_DIRECTORY ? "/"
                   : pEntry->tInfo.Type == XFILE_TYPE_LINK
                       ? "@"
@@ -734,15 +778,17 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
             eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
             goto cleanup;
         }
-        ++iShown;
+        if (iShown<(size_t)uMax) { ++iShown; Preview=tOutput.iLen; }
     }
-    if (!iShown && !xwork__buf_append_cstr(&tOutput, "(empty directory)\n"))
+    if (!iShown && !xwork__buf_append_cstr(&tOutput, Offset ? "(end of listing)\n" : "(empty directory)\n"))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
-    if (i < tEntries.iCount &&
-        !xwork__buf_appendf(&tOutput, "[truncated: shown=%" PRIu64 " entries]\n", uMax))
+    if (!iShown) Preview=tOutput.iLen;
+    size_t Footer=tOutput.iLen;
+    if (Visible > Offset+iShown &&
+        !xwork__buf_appendf(&tOutput, "[truncated: shown=%" PRIu64 " entries; next_result_offset=%" PRIu64 "]\n", (uint64_t)iShown, Offset+iShown))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
@@ -753,7 +799,8 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
-    if (!xworkToolOutputSet(pOutput, true, tOutput.pData ? tOutput.pData : "(empty directory)\n"))
+    if (!xwork__listing_output(pAgent,"ls",pOutput,&tOutput,Preview,Footer,
+                                i<tEntries.iCount || tEntries.iInvalidUtf8))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
@@ -976,7 +1023,7 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
     bool bValid;
     size_t i;
     size_t iMatches = 0u;
-    size_t iShown = 0u;
+    size_t iShown = 0u, Preview = 0u;
     xwork_explore_files tFiles = {0};
     xwork_buf tOutput = {0};
     xwork_explore_status eStatus;
@@ -999,6 +1046,12 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
     sPath = xwork__json_text(tArgs, "path");
     if (!sPath || !sPath[0])
         sPath = ".";
+    uint64_t Offset = xwork__json_u64(tArgs, "result_offset", 0u, &bValid);
+    if (!bValid || Offset > XWORK_EXPLORE_MAX_TOTAL_BYTES)
+    {
+        eResult = xwork__tool_fail(pOutput, "invalid result_offset; use the returned next_result_offset");
+        goto cleanup;
+    }
     uMax = xwork__json_u64(tArgs, "max_results", 200u, &bValid);
     if (!bValid || !uMax || uMax > 1000u)
     {
@@ -1032,9 +1085,18 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
     }
     {
         xfileinfo tInfo;
-        if (!xrtPathStat(sResolved, false, &tInfo) || tInfo.Type != XFILE_TYPE_DIRECTORY)
+        if (!xrtPathStat(sResolved, false, &tInfo))
         {
-            eResult = xwork__tool_fail(pOutput, "path is not a directory or is a symbolic link");
+            const xerror *Cause=xrtGetError();
+            eResult=xwork__tool_fail(pOutput, Cause && xrtErrorKind(Cause)==XERR_PERMISSION
+                ? "access denied to directory" : "cannot inspect directory; check path and parent");
+            goto cleanup;
+        }
+        if (tInfo.Type != XFILE_TYPE_DIRECTORY)
+        {
+            eResult=xwork__tool_fail(pOutput, tInfo.Type==XFILE_TYPE_LINK ?
+                "symbolic link not traversed; provide the real directory" :
+                "path is not a directory; use read for a file or list its parent");
             goto cleanup;
         }
     }
@@ -1059,7 +1121,7 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
         if (xwork__explore_glob_match(sPattern, tFiles.pItems[i].sSearchRelative, bIgnoreCase))
         {
             ++iMatches;
-            if (iShown < (size_t)uMax)
+            if (iMatches > Offset)
             {
                 if (!xwork__buf_appendf(&tOutput, "%s\n", tFiles.pItems[i].sWorkspaceRelative))
                 {
@@ -1067,17 +1129,26 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
                         xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
                     goto cleanup;
                 }
-                ++iShown;
+                if (iShown<(size_t)uMax) { ++iShown; Preview=tOutput.iLen; }
+                if (tOutput.iLen>=pAgent->iMaxCapturedCommandBytes && i+1u<tFiles.iCount) {
+                    tFiles.bScanLimited=true;
+                    break;
+                }
             }
         }
     }
-    if (!iMatches && !xwork__buf_append_cstr(&tOutput, "(no matches)\n"))
+    bool Partial = tFiles.bScanLimited || tFiles.iDepthSkipped || tFiles.iInvalidUtf8 || tFiles.iLinksSkipped;
+    if (!iShown && !xwork__buf_append_cstr(&tOutput, Partial ? "(no further matches in scanned portion; partial search)\n"
+            : Offset ? "(end of results)\n" : "(no matches)\n"))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
-    if (iMatches > iShown &&
-        !xwork__buf_appendf(&tOutput, "[truncated: shown=%zu matches=%zu]\n", iShown, iMatches))
+    if (!iShown) Preview=tOutput.iLen;
+    size_t Footer=tOutput.iLen;
+    if ((iMatches > Offset+iShown || (iShown && tFiles.bScanLimited)) &&
+        !xwork__buf_appendf(&tOutput, "[truncated: shown=%zu matches=%zu; next_result_offset=%zu]\n",
+                             iShown, iMatches, (size_t)Offset+iShown))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
@@ -1087,7 +1158,7 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
-    if (!xworkToolOutputSet(pOutput, true, tOutput.pData ? tOutput.pData : "(no matches)\n"))
+    if (!xwork__listing_output(pAgent,"glob",pOutput,&tOutput,Preview,Footer,Partial))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
@@ -1112,14 +1183,19 @@ typedef struct xwork_grep_state
     size_t iLiteralLength;
     bool bIgnoreCase;
     size_t iMaxResults;
+    size_t Offset;
+    const char *Encoding;
     size_t iMatches;
     size_t iShown;
     size_t iBytesScanned;
     size_t iBinarySkipped;
     size_t iOversizedSkipped;
     bool bTruncated;
+    bool bClippedLine;
+    xwork_buf Retained;
     bool bScanLimited;
     bool ResultLogs;
+    xwork_agent *Agent;
     const xwork_tool_context *pContext;
     xwork_buf *pOutput;
 } xwork_grep_state;
@@ -1235,97 +1311,6 @@ static bool xwork__explore_append_preview(xwork_buf *pOutput, const char *pLine,
     return true;
 }
 
-static xwork_explore_status xwork__explore_read_file(const xwork_explore_file *pFile,
-                                                     xwork_grep_state *pState,
-                                                     unsigned char **ppData, size_t *piSize)
-{
-    xfileoptions tOptions;
-    xfile hFile;
-    xfileinfo tInfo;
-    unsigned char *pData;
-    size_t iUsed = 0u;
-    size_t iRead;
-    xwork_explore_status eStatus;
-    *ppData = NULL;
-    *piSize = 0u;
-    if (xwork__explore_binary_extension(pFile->sWorkspaceRelative))
-    {
-        ++pState->iBinarySkipped;
-        return XWORK_EXPLORE_OK;
-    }
-    xrtFileOptionsInit(&tOptions);
-    hFile = xrtFileOpen(pFile->sAbsolute, &tOptions);
-    if (!hFile || !xrtFileStat(hFile, &tInfo) || tInfo.Type != XFILE_TYPE_FILE)
-    {
-        if (hFile)
-            (void)xrtClose(hFile);
-        return XWORK_EXPLORE_IO;
-    }
-    if (tInfo.Size > XWORK_EXPLORE_MAX_FILE_BYTES)
-    {
-        ++pState->iOversizedSkipped;
-        (void)xrtClose(hFile);
-        return XWORK_EXPLORE_OK;
-    }
-    if (tInfo.Size > XWORK_EXPLORE_MAX_TOTAL_BYTES - pState->iBytesScanned)
-    {
-        pState->bScanLimited = true;
-        (void)xrtClose(hFile);
-        return XWORK_EXPLORE_LIMIT;
-    }
-    if (tInfo.Size > SIZE_MAX - 1u)
-    {
-        (void)xrtClose(hFile);
-        return XWORK_EXPLORE_LIMIT;
-    }
-    pData = (unsigned char *)malloc((size_t)tInfo.Size + 1u);
-    if (!pData)
-    {
-        (void)xrtClose(hFile);
-        return XWORK_EXPLORE_OUT_OF_MEMORY;
-    }
-    while (iUsed < (size_t)tInfo.Size)
-    {
-        size_t iChunk = (size_t)tInfo.Size - iUsed;
-        if (iChunk > 64u * 1024u)
-            iChunk = 64u * 1024u;
-        eStatus = xwork__explore_scope_status(pState->pContext);
-        if (eStatus != XWORK_EXPLORE_OK)
-        {
-            free(pData);
-            (void)xrtClose(hFile);
-            return eStatus;
-        }
-        if (!xrtRead(hFile, pData + iUsed, iChunk, &iRead))
-        {
-            free(pData);
-            (void)xrtClose(hFile);
-            return XWORK_EXPLORE_IO;
-        }
-        if (!iRead)
-            break;
-        iUsed += iRead;
-    }
-    if (!xrtClose(hFile))
-    {
-        free(pData);
-        return XWORK_EXPLORE_IO;
-    }
-    pData[iUsed] = 0u;
-    pState->iBytesScanned += iUsed;
-    if (memchr(pData, 0, iUsed) || !xrtUtf8Valid((xstrview){(const char *)pData, iUsed}, NULL))
-    {
-        ++pState->iBinarySkipped;
-        free(pData);
-        return XWORK_EXPLORE_OK;
-    }
-    *ppData = pData;
-    *piSize = iUsed;
-    return XWORK_EXPLORE_OK;
-}
-
-/* Search large result files with bounded memory. Ordinary workspace limits
- * stay unchanged. A snapshot ends at the size observed when the file opens. */
 static xwork_explore_status xwork__explore_grep_log_line(const xwork_explore_file *File,
                                                          xwork_grep_state *State, const char *Text,
                                                          size_t Size, size_t Line)
@@ -1334,15 +1319,23 @@ static xwork_explore_status xwork__explore_grep_log_line(const xwork_explore_fil
         Size--;
     if (memchr(Text, 0, Size) || !xrtUtf8Valid((xstrview){Text, Size}, NULL))
         return XWORK_EXPLORE_IO;
-    if (State->bTruncated)
-        return XWORK_EXPLORE_OK;
     size_t Begin = 0, End = 0;
     bool Match = false;
     xwork_explore_status Result =
         xwork__explore_line_match(State, Text, Size, &Begin, &End, &Match);
     if (Result != XWORK_EXPLORE_OK || !Match)
         return Result;
-    State->iMatches++;
+    if (++State->iMatches <= State->Offset) return XWORK_EXPLORE_OK;
+    if (!xwork__buf_appendf(&State->Retained,"%s:%zu: ",File->sWorkspaceRelative,Line) ||
+        !xwork__buf_append(&State->Retained,Text,Size) ||
+        !xwork__buf_append_char(&State->Retained,'\n'))
+        return XWORK_EXPLORE_OUT_OF_MEMORY;
+    if (State->Retained.iLen>State->Agent->iMaxCapturedCommandBytes) {
+        State->bScanLimited=true;
+        State->bTruncated=true;
+        return XWORK_EXPLORE_OK;
+    }
+    if (Size>XWORK_EXPLORE_LINE_PREVIEW) State->bClippedLine=true;
     if (State->iShown >= State->iMaxResults)
     {
         State->bTruncated = true;
@@ -1356,168 +1349,112 @@ static xwork_explore_status xwork__explore_grep_log_line(const xwork_explore_fil
     return XWORK_EXPLORE_OK;
 }
 
-static xwork_explore_status xwork__explore_grep_log(const xwork_explore_file *File,
-                                                    xwork_grep_state *State)
+/* One streaming path for workspace files and retained logs. Never allocate
+ * a file-sized buffer. A skipped giant line must not hide following lines. */
+static xwork_explore_status xwork__explore_grep_file(const xwork_explore_file *File,
+                                                     xwork_grep_state *State)
 {
     if (xwork__explore_binary_extension(File->sWorkspaceRelative))
     {
-        State->iBinarySkipped++;
+        ++State->iBinarySkipped;
         return XWORK_EXPLORE_OK;
     }
     xfileoptions Options;
     xrtFileOptionsInit(&Options);
     Options.Flags = XFILE_READ | XFILE_NOFOLLOW;
-    xfile Handle = xrtFileOpen(File->sAbsolute, &Options);
+    xwork_text_reader R = {0};
+    R.File = xrtFileOpen(File->sAbsolute,&Options);
     xfileinfo Info;
-    if (!Handle || !xrtFileStat(Handle, &Info) || Info.Type != XFILE_TYPE_FILE)
+    if (!R.File || !xrtFileStat(R.File,&Info) || Info.Type!=XFILE_TYPE_FILE)
     {
-        if (Handle)
-            xrtClose(Handle);
+        if (R.File) xrtClose(R.File);
         return XWORK_EXPLORE_IO;
     }
-    if (Info.Size > XWORK_EXPLORE_MAX_TOTAL_BYTES - State->iBytesScanned)
+    size_t Budget = XWORK_EXPLORE_MAX_TOTAL_BYTES-State->iBytesScanned;
+    bool Limited = Info.Size>Budget, Skip=false, Binary=false;
+    R.Size = Limited ? Budget : Info.Size;
+    size_t BeforeRetained=State->Retained.iLen;
+    bool Clipped=State->bClippedLine,Truncated=State->bTruncated;
+    size_t BeforeSize=State->pOutput->iLen, BeforeShown=State->iShown, BeforeMatches=State->iMatches;
+    xwork_buf Line={0};
+    size_t LineNumber=0;
+    xwork_explore_status Result=XWORK_EXPLORE_OK;
+    if (!xwork__text_fill(&R) || !xwork__reader_codec(&R,State->Agent,State->Encoding,State->ResultLogs))
     {
-        State->bScanLimited = true;
-        xrtClose(Handle);
-        return XWORK_EXPLORE_LIMIT;
+        xrtClose(R.File);
+        return XWORK_EXPLORE_IO;
     }
-    size_t BeforeSize = State->pOutput->iLen, BeforeShown = State->iShown,
-           BeforeMatches = State->iMatches;
-    bool BeforeTruncated = State->bTruncated, Binary = false;
-    xwork_buf Line = {0};
-    size_t LineNumber = 0;
-    uint64_t Remaining = Info.Size;
-    unsigned char Chunk[32768];
-    xwork_explore_status Result = XWORK_EXPLORE_OK;
-    while (Remaining)
+    R.Position=R.At=R.Codec.Bom;
+    while (R.Position<R.Size && !State->bScanLimited)
     {
-        Result = xwork__explore_scope_status(State->pContext);
-        if (Result != XWORK_EXPLORE_OK)
-            break;
-        size_t Want = Remaining > sizeof(Chunk) ? sizeof(Chunk) : (size_t)Remaining, Got = 0;
-        if (!xrtRead(Handle, Chunk, Want, &Got))
+        Result=xwork__explore_scope_status(State->pContext);
+        if (Result!=XWORK_EXPLORE_OK) break;
+        if (!xwork__text_fill(&R)) { Result=XWORK_EXPLORE_IO;break; }
+        const char *P=(const char*)R.Data+R.At;
+        size_t N=0;
+        if (R.Codec.Unicode==XENCODING_UTF8)
         {
-            Result = XWORK_EXPLORE_IO;
-            break;
+            while (N<R.Count-R.At && P[N]!='\n' && P[N]!='\r') ++N;
+            R.Position+=N;
+            R.At+=N;
         }
-        if (!Got)
+        bool End=false;
+        char ScalarBytes[4];
+        if (!N)
         {
-            State->bScanLimited = true;
-            Result = XWORK_EXPLORE_LIMIT;
-            break;
-        }
-        Remaining -= Got;
-        State->iBytesScanned += Got;
-        size_t At = 0;
-        while (At < Got)
-        {
-            const unsigned char *Newline = memchr(Chunk + At, '\n', Got - At);
-            size_t N = Newline ? (size_t)(Newline - (Chunk + At)) : Got - At;
-            if (N > XWORK_EXPLORE_MAX_FILE_BYTES - Line.iLen)
+            uint32 Scalar;
+            int Step=xwork__text_next(&R,&Scalar);
+            if (Step<0)
             {
-                State->bScanLimited = true;
-                Result = XWORK_EXPLORE_LIMIT;
+                if (Step==-1) Result=XWORK_EXPLORE_IO;
+                else if (!Limited || R.Size-R.Position>4u) Binary=true;
                 break;
             }
-            if (!xwork__buf_append(&Line, Chunk + At, N))
-            {
-                Result = XWORK_EXPLORE_OUT_OF_MEMORY;
-                break;
-            }
-            At += N + (Newline ? 1u : 0u);
-            if (Newline)
-            {
-                Result = xwork__explore_grep_log_line(File, State, Line.pData ? Line.pData : "",
-                                                      Line.iLen, ++LineNumber);
-                if (Result == XWORK_EXPLORE_IO)
-                {
-                    Binary = true;
-                    break;
-                }
-                if (Result != XWORK_EXPLORE_OK)
-                    break;
-                Line.iLen = 0;
-                if (Line.pData)
-                    Line.pData[0] = 0;
-            }
+            End=Scalar=='\n';
+            if (!End) { N=xrtUtf8Encode(Scalar,ScalarBytes); P=ScalarBytes; }
         }
-        if (Binary || Result != XWORK_EXPLORE_OK)
-            break;
+        if (N>XWORK_EXPLORE_MAX_FILE_BYTES-Line.iLen) Skip=true;
+        if (N && !Skip && !xwork__buf_append(&Line,P,N))
+        { Result=XWORK_EXPLORE_OUT_OF_MEMORY;break; }
+        if (End || (!Limited && R.Position==R.Size))
+        {
+            ++LineNumber;
+            if (Skip) ++State->iOversizedSkipped;
+            else
+            {
+                Result=xwork__explore_grep_log_line(File,State,Line.pData?Line.pData:"",
+                                                     Line.iLen,LineNumber);
+                if (Result==XWORK_EXPLORE_IO) Binary=true;
+                if (Result!=XWORK_EXPLORE_OK) break;
+            }
+            Skip=false;
+            Line.iLen=0;
+            if (Line.pData) Line.pData[0]=0;
+        }
     }
-    if (!Binary && Result == XWORK_EXPLORE_OK && Line.iLen)
-    {
-        Result = xwork__explore_grep_log_line(File, State, Line.pData, Line.iLen, ++LineNumber);
-        if (Result == XWORK_EXPLORE_IO)
-            Binary = true;
-    }
+    State->iBytesScanned+=(size_t)R.Position+(R.Count-R.At);
     if (Binary)
     {
-        State->pOutput->iLen = BeforeSize;
-        if (State->pOutput->pData)
-            State->pOutput->pData[BeforeSize] = 0;
-        State->iShown = BeforeShown;
-        State->iMatches = BeforeMatches;
-        State->bTruncated = BeforeTruncated;
-        State->iBinarySkipped++;
-        Result = XWORK_EXPLORE_OK;
+        State->Retained.iLen=BeforeRetained;
+        if (State->Retained.pData) State->Retained.pData[BeforeRetained]=0;
+        State->bClippedLine=Clipped;
+        State->bTruncated=Truncated;
+        State->pOutput->iLen=BeforeSize;
+        if (State->pOutput->pData) State->pOutput->pData[BeforeSize]=0;
+        State->iShown=BeforeShown;
+        State->iMatches=BeforeMatches;
+        ++State->iBinarySkipped;
+        Result=XWORK_EXPLORE_OK;
     }
-    xwork__buf_unit(&Line);
-    if (!xrtClose(Handle) && Result == XWORK_EXPLORE_OK)
-        Result = XWORK_EXPLORE_IO;
-    return Result;
-}
-
-static xwork_explore_status xwork__explore_grep_file(const xwork_explore_file *pFile,
-                                                     xwork_grep_state *pState)
-{
-    if (pState->ResultLogs)
-        return xwork__explore_grep_log(pFile, pState);
-    unsigned char *pData = NULL;
-    size_t iSize = 0u;
-    size_t iOffset = 0u;
-    size_t iLine = 0u;
-    xwork_explore_status eStatus = xwork__explore_read_file(pFile, pState, &pData, &iSize);
-    if (eStatus != XWORK_EXPLORE_OK || !pData)
-        return eStatus;
-    while (iOffset < iSize)
+    else if (Limited && Result==XWORK_EXPLORE_OK)
     {
-        const char *pLine = (const char *)pData + iOffset;
-        const char *pNewline = (const char *)memchr(pLine, '\n', iSize - iOffset);
-        size_t iLength = pNewline ? (size_t)(pNewline - pLine) : iSize - iOffset;
-        size_t iBegin;
-        size_t iEnd;
-        bool bMatch;
-        ++iLine;
-        if (iLength && pLine[iLength - 1u] == '\r')
-            --iLength;
-        eStatus = xwork__explore_scope_status(pState->pContext);
-        if (eStatus != XWORK_EXPLORE_OK)
-            break;
-        eStatus = xwork__explore_line_match(pState, pLine, iLength, &iBegin, &iEnd, &bMatch);
-        if (eStatus != XWORK_EXPLORE_OK)
-            break;
-        if (bMatch)
-        {
-            ++pState->iMatches;
-            if (pState->iShown >= pState->iMaxResults)
-            {
-                pState->bTruncated = true;
-                break;
-            }
-            if (!xwork__buf_appendf(pState->pOutput, "%s:%zu: ", pFile->sWorkspaceRelative,
-                                    iLine) ||
-                !xwork__explore_append_preview(pState->pOutput, pLine, iLength, iBegin, iEnd) ||
-                !xwork__buf_append_cstr(pState->pOutput, "\n"))
-            {
-                eStatus = XWORK_EXPLORE_OUT_OF_MEMORY;
-                break;
-            }
-            ++pState->iShown;
-        }
-        iOffset = pNewline ? (size_t)(pNewline - (const char *)pData) + 1u : iSize;
+        State->bScanLimited=true;
+        Result=XWORK_EXPLORE_LIMIT;
     }
-    free(pData);
-    return eStatus;
+    if (!Binary && Result==XWORK_EXPLORE_OK) xwork__codec_cache(&R,true);
+    xwork__buf_unit(&Line);
+    if (!xrtClose(R.File) && Result==XWORK_EXPLORE_OK) Result=XWORK_EXPLORE_IO;
+    return Result;
 }
 
 static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *pContext,
@@ -1571,6 +1508,12 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
     if (!bValid)
     {
         eResult = xwork__tool_fail(pOutput, "hidden must be boolean");
+        goto cleanup;
+    }
+    uint64_t Offset = xwork__json_u64(tArgs, "result_offset", 0u, &bValid);
+    if (!bValid || Offset > XWORK_EXPLORE_MAX_TOTAL_BYTES)
+    {
+        eResult = xwork__tool_fail(pOutput, "invalid result_offset; use the returned next_result_offset");
         goto cleanup;
     }
     uMax = xwork__json_u64(tArgs, "max_results", 100u, &bValid);
@@ -1628,8 +1571,17 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
     tGrep.sLiteral = sPattern;
     tGrep.iLiteralLength = strlen(sPattern);
     tGrep.bIgnoreCase = bIgnoreCase;
+    tGrep.Offset = (size_t)Offset;
+    tGrep.Encoding = xwork__json_text(tArgs,"encoding");
+    xwork_text_codec Requested;
+    if (!xwork__codec_name(tGrep.Encoding,&Requested))
+    {
+        eResult=xwork__tool_fail(pOutput,"unsupported encoding; use auto or specify a supported Unicode encoding");
+        goto cleanup;
+    }
     tGrep.iMaxResults = (size_t)uMax;
     tGrep.pContext = pContext;
+    tGrep.Agent = pAgent;
     tGrep.pOutput = &tOutput;
     if (bRegex)
     {
@@ -1641,7 +1593,7 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
         tGrep.pRegex = xrtRegexCompileConfig((xstrview){sPattern, strlen(sPattern)}, &tRegexConfig);
         if (!tGrep.pRegex)
         {
-            eResult = xwork__tool_fail(pOutput, "invalid or over-budget regex pattern");
+            eResult = xwork__tool_fail(pOutput, "invalid or over-budget regex pattern; check groups and escapes, or use regex=false for literal text");
             goto cleanup;
         }
         tGrep.pMatcher = xrtRegexMatcherCreate(tGrep.pRegex);
@@ -1651,7 +1603,7 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
             goto cleanup;
         }
     }
-    for (i = 0u; i < tFiles.iCount && !tGrep.bTruncated; ++i)
+    for (i = 0u; i < tFiles.iCount && !tGrep.bScanLimited; ++i)
     {
         eStatus = xwork__explore_grep_file(&tFiles.pItems[i], &tGrep);
         if (eStatus == XWORK_EXPLORE_LIMIT && tGrep.bScanLimited)
@@ -1665,27 +1617,29 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
             goto cleanup;
         }
     }
-    if (tGrep.ResultLogs && tGrep.bScanLimited &&
+    if (tGrep.bScanLimited &&
         !xwork__buf_append_cstr(&tOutput,
                                 "[partial search: byte or line limit reached; read in pages or use "
                                 "an external tool for the remaining data]\n"))
         goto cleanup;
-    if (!tGrep.iMatches &&
-        !xwork__buf_append_cstr(&tOutput, tGrep.bScanLimited ? "(no matches in scanned portion)\n"
-                                                             : "(no matches)\n"))
+    bool Partial=tGrep.bScanLimited || tFiles.bScanLimited || tFiles.iInvalidUtf8 ||
+                 tFiles.iDepthSkipped || tFiles.iLinksSkipped || tGrep.iBinarySkipped || tGrep.iOversizedSkipped;
+    if (!tGrep.iShown && !xwork__buf_append_cstr(&tOutput, Partial ?
+            "(no matches in scanned portion; partial search, check skipped files or encoding)\n"
+            : Offset ? "(end of results)\n" : "(no matches)\n"))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
-    if (tGrep.bTruncated && !xwork__buf_appendf(&tOutput, "[truncated: shown=%zu matches>=%zu]\n",
-                                                tGrep.iShown, tGrep.iMatches))
+    if (tGrep.bTruncated && !xwork__buf_appendf(&tOutput, "[truncated: shown=%zu matches>=%zu; next_result_offset=%zu]\n",
+                                                tGrep.iShown, tGrep.iMatches, tGrep.Offset+tGrep.iShown))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
     tFiles.bScanLimited = tFiles.bScanLimited || tGrep.bScanLimited;
     if ((tGrep.iBinarySkipped || tGrep.iOversizedSkipped) &&
-        !xwork__buf_appendf(&tOutput, "[skipped: binary_or_invalid_utf8=%zu oversized=%zu]\n",
+        !xwork__buf_appendf(&tOutput, "[skipped: binary_or_invalid_text=%zu oversized_lines=%zu]\n",
                             tGrep.iBinarySkipped, tGrep.iOversizedSkipped))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
@@ -1696,13 +1650,25 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
-    if (!xworkToolOutputSet(pOutput, true, tOutput.pData ? tOutput.pData : "(no matches)\n"))
+    char *Index=NULL;
+    if (tGrep.Retained.iLen && (Partial || tGrep.bClippedLine || tGrep.bTruncated ||
+                               tOutput.iLen>pAgent->iMaxInlineToolBytes)) {
+        Index=xwork__retained_preview(pAgent,"grep",tGrep.Retained.pData,tGrep.Retained.iLen,
+                                       tOutput.pData,tOutput.iLen,pAgent->iMaxInlineToolBytes,
+                                       Partial,NULL,NULL);
+        if (!Index) goto cleanup;
+    }
+    bool Delivered=xworkToolOutputSet(pOutput,true,Index ? Index :
+                                      tOutput.pData ? tOutput.pData : "(no matches)\n");
+    free(Index);
+    if (!Delivered)
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
     eResult = XWORK_RESULT_OK;
 cleanup:
+    xwork__buf_unit(&tGrep.Retained);
     if (tGrep.pMatcher)
         xrtRegexMatcherFree(tGrep.pMatcher);
     if (tGrep.pRegex)
@@ -1723,9 +1689,10 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
          "List one workspace directory in deterministic UTF-8 order. "
          "Directories end with '/', links with '@', and special entries "
          "with '?'. Long mode adds stable type, byte-size, and Unix-epoch-"
-         "microsecond columns.",
+         "microsecond columns. Continue with result_offset=next_result_offset.",
          "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},"
          "\"all\":{\"type\":\"boolean\"},\"long\":{\"type\":\"boolean\"},"
+         "\"result_offset\":{\"type\":\"integer\",\"minimum\":0},"
          "\"max_results\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2000}},"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_ls, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
@@ -1733,25 +1700,28 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
         {"glob",
          "Find regular workspace files with deterministic native globbing. "
          "'*' and '?' stay within one path segment; a complete '**' segment "
-         "crosses directories. Matching is case-sensitive unless requested.",
+         "crosses directories. Case-sensitive by default. Continue with result_offset=next_result_offset.",
          "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\","
          "\"minLength\":1,\"maxLength\":4096},\"path\":{\"type\":\"string\"},"
          "\"ignore_case\":{\"type\":\"boolean\"},\"hidden\":{\"type\":\"boolean\"},"
          "\"max_depth\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":64},"
+         "\"result_offset\":{\"type\":\"integer\",\"minimum\":0},"
          "\"max_results\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000}},"
          "\"required\":[\"pattern\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_glob, NULL, NULL, NULL, NULL, 0u, NULL,
          NULL, false, NULL},
         {"grep",
-         "Search UTF-8 text in regular workspace files without external "
+         "Search text in regular workspace files without external "
          "programs. Results are deterministic workspace-relative "
-         "file:line previews; links, binary files, and oversized files "
-         "are skipped and reported.",
+         "file:line previews; regex defaults to true. Continue with result_offset=next_result_offset. "
+         "Skipped files and lines are reported.",
          "{\"type\":\"object\",\"properties\":{\"pattern\":{\"type\":\"string\","
          "\"minLength\":1,\"maxLength\":4096},\"path\":{\"type\":\"string\"},"
+         "\"encoding\":{\"type\":\"string\",\"description\":\"same as read\"},"
          "\"regex\":{\"type\":\"boolean\"},\"ignore_case\":{\"type\":\"boolean\"},"
          "\"hidden\":{\"type\":\"boolean\"},\"max_depth\":{\"type\":\"integer\","
-         "\"minimum\":1,\"maximum\":64},\"max_results\":{\"type\":\"integer\","
+         "\"minimum\":1,\"maximum\":64},\"result_offset\":{\"type\":\"integer\",\"minimum\":0},"
+         "\"max_results\":{\"type\":\"integer\","
          "\"minimum\":1,\"maximum\":500}},\"required\":[\"pattern\"],"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_grep, NULL, NULL, NULL, NULL, 0u, NULL,

@@ -1737,6 +1737,9 @@
 #if !defined(XRT_FEATURE_XLON_WRITE)
 #define XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_WRITE 1
 #endif
+#if !defined(XRT_MODULE_CHARSET_DETECT)
+#define XRT_DECLARATIONS_RESTORE_XRT_MODULE_CHARSET_DETECT 1
+#endif
 #if !defined(XRT_MODULE_CRYPTO_SHA256)
 #define XRT_DECLARATIONS_RESTORE_XRT_MODULE_CRYPTO_SHA256 1
 #endif
@@ -3499,6 +3502,9 @@
 #ifndef XRT_MODULE_REGEX
 #define XRT_MODULE_REGEX
 #endif
+#ifndef XRT_MODULE_CHARSET_DETECT
+#define XRT_MODULE_CHARSET_DETECT
+#endif
 #ifndef XRT_MODULE_FILE_TEMP
 #define XRT_MODULE_FILE_TEMP
 #endif
@@ -3547,6 +3553,9 @@
 
 #if defined(XWORK_FEATURE_XWORK)
 
+#if !defined(XRT_FEATURE_CHARSET_DETECT)
+#error "xwork requires charset_detect (XRT_FEATURE_CHARSET_DETECT)"
+#endif
 #if !defined(XRT_FEATURE_FILE_ROOT)
 #error "xwork requires file_root (XRT_FEATURE_FILE_ROOT)"
 #endif
@@ -3610,10 +3619,10 @@ extern "C" {
 #endif
 
 #define XWORK_VERSION_MAJOR 3
-#define XWORK_VERSION_MINOR 11
+#define XWORK_VERSION_MINOR 12
 #define XWORK_VERSION_PATCH 0
-#define XWORK_VERSION_TEXT "3.11.0"
-#define XWORK_ABI_VERSION 10u
+#define XWORK_VERSION_TEXT "3.12.0"
+#define XWORK_ABI_VERSION 11u
 #define XWORK_EVENT_SCHEMA_VERSION 3u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -3708,7 +3717,9 @@ typedef enum xwork_eol_policy {
     XWORK_EOL_AUTO = 0,
     XWORK_EOL_FORCE_LF,
     XWORK_EOL_FORCE_CRLF,
-    XWORK_EOL_PRESERVE   /* legacy strict mode: raw bytes, exact matching */
+    XWORK_EOL_PRESERVE, /* legacy strict mode: raw bytes, exact matching */
+    XWORK_EOL_FOLLOW_FILE, /* dominant separator, SYSTEM on ties or new files */
+    XWORK_EOL_SYSTEM /* CRLF on Windows, LF elsewhere */
 } xwork_eol_policy;
 
 typedef enum xwork_permission_decision {
@@ -4167,6 +4178,21 @@ typedef struct xwork_agent_extension_context {
 } xwork_agent_extension_context;
 typedef xwork_result (*xwork_agent_extension_fn)(void*,xwork_agent_extension_context*,xwork_error*);
 
+/* Zero-valued limits select the library defaults. The host owns storage
+ * policy. Tool arguments can only narrow the returned preview. */
+typedef struct xwork_process_limits {
+    size_t PreviewBytes, TurnBytes;
+    uint64_t CaptureBytes, StoreBytes, MaxAgeSeconds;
+    bool DisableAutoSave, DisableFolding;
+} xwork_process_limits;
+
+/* Optional host-supplied aliases for recovering a unique missing topic.
+ * Borrowed strings must outlive definitions, agents and their children.
+ * LegacyPath, if supplied, uses forward slashes and ends in a slash. */
+typedef struct xwork_read_recovery {
+    const char *GlobalAlias, *ProjectAlias, *Index, *LegacyPath;
+} xwork_read_recovery;
+
 typedef struct xwork_agent_config {
     /* Borrowed dependencies; they must outlive the agent. */
     xllm_client* pClient;
@@ -4200,12 +4226,14 @@ typedef struct xwork_agent_config {
 
     uint32_t uCommandTimeoutMs;
     uint32_t uMaxAgentTurns;          /* 0 means unlimited. */
-    uint32_t uRepeatedToolBatchLimit;
+    uint32_t uRepeatedToolBatchLimit; /* UINT32_MAX disables unchanged-read guard */
     uint32_t uConsecutiveFailureLimit;
     uint32_t uMaxManagedProcesses;
     uint32_t uCompletionVerificationRetries; /* Premature final answers after a write; default 2. */
     uint32_t uCompactionQualityRetries;       /* Retries after a structurally rejected summary. */
     size_t iMaxInlineToolBytes;
+    xwork_process_limits ProcessLimits;
+    xwork_read_recovery ReadRecovery;
     size_t iMaxCapturedCommandBytes;
     bool bRegisterBuiltinTools;
     bool bAutoSaveSession;
@@ -4266,12 +4294,14 @@ typedef struct xwork_agent_definition_config {
     xwork_eol_policy eEolPolicy;
     uint32_t uCommandTimeoutMs;
     uint32_t uMaxAgentTurns;
-    uint32_t uRepeatedToolBatchLimit;
+    uint32_t uRepeatedToolBatchLimit; /* UINT32_MAX disables unchanged-read guard */
     uint32_t uConsecutiveFailureLimit;
     uint32_t uMaxManagedTasks;
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
     size_t iMaxInlineToolBytes;
+    xwork_process_limits ProcessLimits;
+    xwork_read_recovery ReadRecovery;
     size_t iMaxCapturedCommandBytes;
     bool bRegisterBuiltinTools;
     bool bAutoSaveSession;
@@ -4386,6 +4416,10 @@ typedef struct xwork_process_output_options {
     uint64_t MaxBytes;
     bool FilesFromStart;
     bool MergeStderr;
+    uint64_t StoreBytes;
+    uint64_t MaxAgeSeconds;
+    bool FoldWarnings;
+    bool DisableAutoSave;
 } xwork_process_output_options;
 XRT_API void xworkProcessOutputOptionsInit(xwork_process_output_options* Options);
 XRT_API xwork_process_output* xworkProcessOutputCreate(
@@ -4394,6 +4428,7 @@ XRT_API bool xworkProcessOutputWrite(xwork_process_output* Output, bool Stderr,
     const void* Bytes, size_t Size);
 XRT_API void xworkProcessOutputFinish(xwork_process_output* Output);
 XRT_API xvalue* xworkProcessOutputSnapshot(xwork_process_output* Output, bool IncludeText);
+XRT_API xvalue* xworkProcessOutputPreview(xwork_process_output* Output, bool PreferStderr);
 XRT_API void xworkProcessOutputDestroy(xwork_process_output* Output);
 /* Removes only recognized, unlocked process-output directories; never follows
  * links or removes explicit output destinations. Age is measured in seconds. */
@@ -7659,6 +7694,10 @@ XRT_API void xworkExecutorUnbind(xllm_executor* pExecutor);
 #undef XRT_FEATURE_XLON_WRITE
 #undef XRT_DECLARATIONS_RESTORE_XRT_FEATURE_XLON_WRITE
 #endif
+#if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_CHARSET_DETECT)
+#undef XRT_MODULE_CHARSET_DETECT
+#undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_CHARSET_DETECT
+#endif
 #if defined(XRT_DECLARATIONS_RESTORE_XRT_MODULE_CRYPTO_SHA256)
 #undef XRT_MODULE_CRYPTO_SHA256
 #undef XRT_DECLARATIONS_RESTORE_XRT_MODULE_CRYPTO_SHA256
@@ -7739,6 +7778,9 @@ XRT_API void xworkExecutorUnbind(xllm_executor* pExecutor);
 #endif
 #ifndef XRT_MODULE_REGEX
 #define XRT_MODULE_REGEX
+#endif
+#ifndef XRT_MODULE_CHARSET_DETECT
+#define XRT_MODULE_CHARSET_DETECT
 #endif
 #ifndef XRT_MODULE_FILE_TEMP
 #define XRT_MODULE_FILE_TEMP

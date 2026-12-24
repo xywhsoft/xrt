@@ -438,6 +438,12 @@ def _product_layout(manifests: list[dict]) -> tuple[list[dict], list[dict], list
 	], all_platforms=True)
 	owned = {module["name"] for module in manifests[-1]["modules"]}
 	product_root = manifests[-1].get("product_root", ".").rstrip("/")
+	# A header-only support library has no independently emitted implementation.
+	# Require explicit opt-in and membership in the owner's internal header list.
+	bundled = set(manifests[-1].get("bundled_internal_headers", []))
+	if any(not path.endswith(".h") or not path.startswith("extlibs/") or
+		".." in Path(path).parts for path in bundled):
+		raise ValueError("invalid bundled internal header")
 	modules = []
 	for module in all_modules:
 		if module["name"] not in owned:
@@ -445,7 +451,8 @@ def _product_layout(manifests: list[dict]) -> tuple[list[dict], list[dict], list
 		copy = dict(module)
 		for field in ("public_headers", "internal_headers", "sources"):
 			copy[field] = [path for path in module[field]
-				if product_root == "." or path.startswith(product_root + "/")]
+				if product_root == "." or path.startswith(product_root + "/")
+				or (field == "internal_headers" and path in bundled)]
 		modules.append(copy)
 	include_dirs = list(dict.fromkeys([
 		"include", *(directory for manifest in manifests[1:]

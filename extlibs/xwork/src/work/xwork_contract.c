@@ -147,6 +147,13 @@ bool xworkToolResultWriterWrite(xwork_tool_result_writer *pWriter, const char *p
     if (iLength > pWriter->iMaxBytes - pWriter->iImageBytes ||
         pWriter->tText.iLen > pWriter->iMaxBytes - pWriter->iImageBytes - iLength)
     {
+        /* A failed all-or-nothing write used to discard even the portion
+         * that fits. Keep only the permitted prefix for the result file. */
+        size_t Room=pWriter->iMaxBytes-pWriter->iImageBytes-pWriter->tText.iLen;
+        if (Room && !xwork__buf_append(&pWriter->tText,pText,Room)) {
+            xwork__result_writer_fail(pWriter,XWORK_ERROR_OUT_OF_MEMORY,"cannot retain tool result prefix");
+            return false;
+        }
         xwork__result_writer_fail(pWriter, XWORK_ERROR_LIMIT,
                                   "tool result writer byte limit was exceeded");
         return false;

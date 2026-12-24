@@ -594,12 +594,6 @@ static xwork_process_entry *xwork__runtime_task_allocate(xwork_runtime *pRuntime
     size_t iCap;
     if (!pRuntime || !xrtMutexLock(pRuntime->pLock))
         return NULL;
-    if (pRuntime->iTaskCount >= pRuntime->uMaxTasks)
-    {
-        (void)xrtMutexUnlock(pRuntime->pLock);
-        xwork__set_error(pError, XWORK_ERROR_LIMIT, "runtime task limit reached");
-        return NULL;
-    }
     if (uRequestedId)
     {
         for (i = 0u; i < pRuntime->iTaskCount; ++i)
@@ -611,6 +605,14 @@ static xwork_process_entry *xwork__runtime_task_allocate(xwork_runtime *pRuntime
                 return NULL;
             }
         }
+    }
+    xwork_process_entry *Reclaimed = NULL;
+    if (pRuntime->iTaskCount >= pRuntime->uMaxTasks &&
+        !(Reclaimed = xwork__evict_receipt_locked(pRuntime)))
+    {
+        (void)xrtMutexUnlock(pRuntime->pLock);
+        xwork__set_error(pError, XWORK_ERROR_LIMIT, "runtime task limit reached");
+        return NULL;
     }
     if (pRuntime->iTaskCount == pRuntime->iTaskCap)
     {
@@ -641,9 +643,11 @@ static xwork_process_entry *xwork__runtime_task_allocate(xwork_runtime *pRuntime
         pRuntime->uNextTaskId = pEntry->uId;
     pRuntime->ppTasks[pRuntime->iTaskCount++] = pEntry;
     (void)xrtMutexUnlock(pRuntime->pLock);
+    xwork__task_entry_release(Reclaimed);
     return pEntry;
 oom_locked:
     (void)xrtMutexUnlock(pRuntime->pLock);
+    xwork__task_entry_release(Reclaimed);
     xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to allocate task entry");
     return NULL;
 }

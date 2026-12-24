@@ -906,7 +906,8 @@ bool xwork__recover(xwork_agent *Agent,const char *Stage,xwork_error *Error,
     xwork_event Event={0};Event.eKind=XWORK_EVENT_RECOVERY_WAIT;Event.sText=Stage;
     xllm_session_tail Tail={0};if(xllmSessionGetTail(Agent->pSession,&Tail))Event.uAgentTurn=Tail.uTurn;
     Event.sProviderCode=Context.bRecoveryWaiting?"waiting_resource":"recovering_resource";
-    if(!strcmp(Stage,"storage"))Event.sProviderCode="waiting_storage";
+    bool Storage = !strcmp(Stage, "storage") || !strcmp(Stage, "storage_full");
+    if(Storage)Event.sProviderCode="waiting_storage";
     if(!strncmp(Stage,"compaction",10))Event.sProviderCode="waiting_compaction";
     if(!strcmp(Stage,"context"))Event.sProviderCode="waiting_context";
     if(!strcmp(Stage,"callback"))Event.sProviderCode="waiting_callback";
@@ -915,7 +916,7 @@ bool xwork__recover(xwork_agent *Agent,const char *Stage,xwork_error *Error,
     Event.tDiagnostics.uAttemptCount=Attempt;Event.tDiagnostics.uRetryAfterMs=Context.uRecoveryDelayMs;
     /* A storage outage must not recursively ask the failed sink to persist
      * its own recovery notice. The original operation remains authoritative. */
-    bool Notify=strcmp(Stage,"storage")&&strcmp(Stage,"callback_quiet")&&strcmp(Stage,"callback_resource_quiet");
+    bool Notify=!Storage&&strcmp(Stage,"callback_quiet")&&strcmp(Stage,"callback_resource_quiet");
     if(Notify&&!xwork__emit(Agent,&Event))return false;
     uint64_t Until=xllmClockUs()+(uint64_t)Context.uRecoveryDelayMs*1000u,NextProbe=xllmClockUs();
     do{
@@ -934,6 +935,17 @@ bool xwork__recover(xwork_agent *Agent,const char *Stage,xwork_error *Error,
     return true;
 }
 
+const char *xwork__storage_stage(const xllm_error *pError)
+{
+    int32_t Code = pError->tCause.iSystemCode;
+#if defined(_WIN32)
+    bool Full = Code == ERROR_DISK_FULL || Code == ERROR_HANDLE_DISK_FULL;
+#else
+    bool Full = Code == ENOSPC;
+#endif
+    return Full ? "storage_full" : "storage";
+}
+
 bool xwork__checkpoint(xwork_agent *pAgent, xwork_error *pError)
 {
     xllm_error tError;
@@ -950,9 +962,18 @@ retry_checkpoint:
     xllmErrorInit(&tError);
     if (!xllmSessionCheckpoint(pAgent->pSession, pAgent->sSessionPath, &tError))
     {
+        const char *Stage = xwork__storage_stage(&tError);
+        if (!strcmp(Stage, "storage_full") &&
+            !strcmp(tError.tCause.sOperation, "snapshot-write") &&
+            xllmSessionCanDeferCheckpoint(pAgent->pSession, pAgent->sSessionPath))
+        {
+            xrtClearError();
+            xworkErrorInit(pError);
+            return true;
+        }
         xwork__set_error(pError, XWORK_ERROR_IO,
                          tError.sMessage[0] ? tError.sMessage : "failed to save session");
-        if(xwork__recover(pAgent,"storage",pError,++Attempt,true))goto retry_checkpoint;
+        if(xwork__recover(pAgent,Stage,pError,++Attempt,true))goto retry_checkpoint;
         return false;
     }
     return true;
@@ -1445,6 +1466,8 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
     pAgent->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pAgent->iMaxInlineToolBytes =
         pConfig->iMaxInlineToolBytes ? pConfig->iMaxInlineToolBytes : 64u * 1024u;
+    pAgent->ProcessLimits = pConfig->ProcessLimits;
+    pAgent->ReadRecovery = pConfig->ReadRecovery;
     pAgent->iMaxCapturedCommandBytes =
         pConfig->iMaxCapturedCommandBytes ? pConfig->iMaxCapturedCommandBytes : 8u * 1024u * 1024u;
     pAgent->bAutoSaveSession = pConfig->bAutoSaveSession;
@@ -1701,4 +1724,100 @@ xwork_result xwork__agent_extension(xwork_agent *Agent, xwork_agent_extension_co
     Context->pCancel = xwork__active_cancel(Agent);
     Context->uDeadline = xwork__active_deadline(Agent);
     return Agent->OnExtension(Agent->pExtensionUserData, Context, Error);
+}
+
+/* Store once, before applying any display budget. Paths are session-owned.
+ * A full disk or ephemeral home must not prompt a replay of side effects. */
+char *xwork__artifact_preview(xwork_agent *Agent, const char *Relative, uint64_t Id,
+                               const char *Preview, size_t Visible, size_t Limit, bool Partial)
+{
+    xwork_buf Index={0};
+    char *Locator=Relative ? xwork__result_locator(Agent,Relative) : NULL;
+    const char *Path=Locator && *Locator ? Locator : Relative;
+    char *Result=NULL;
+    if (!Path && !Agent->bAllowArtifactWrites && Limit <= 256u) {
+        /* A short read-only receipt must still carry evidence and diagnostics. */
+        const char Marker[] = "[artifact writes disabled]\n";
+        size_t Header = sizeof(Marker) - 1u;
+        if (Header > Limit) Header = Limit;
+        size_t Take = Visible < Limit - Header ? Visible : Limit - Header;
+        while (Take && Take < Visible && ((unsigned char)Preview[Take] & 0xc0u) == 0x80u) --Take;
+        if (!xwork__buf_append(&Index, Marker, Header) ||
+            (Take && !xwork__buf_append(&Index, Preview, Take))) goto done;
+        Result = xwork__buf_detach(&Index);
+        goto done;
+    }
+    if (Path) {
+        if (!xwork__buf_appendf(&Index,
+            "[truncated: %s saved as artifact %llu]\nUse read on %s for more.\n",
+            Partial?"partial output":"full output",(unsigned long long)Id,Path))
+            goto done;
+        if (Index.iLen>Limit) {
+            xwork__buf_unit(&Index);
+            if (!xwork__buf_appendf(&Index,"[%s output; read(path=\"%s\")]\n",
+                                     Partial?"partial":"full",Path)) goto done;
+        }
+    } else {
+        if (!xwork__buf_appendf(&Index,"[preview only; result file unavailable: %s; "
+            "output incomplete, do not replay side effects]\n",
+            Agent->bAllowArtifactWrites?"storage or capture limit":"artifact writes disabled"))
+            goto done;
+    }
+    /* Never return a clipped path as a usable locator. A very small host
+     * budget can only carry an ID. The artifact event retains the path. */
+    if (Index.iLen > Limit) {
+        xwork__buf_unit(&Index);
+        if (Path) {
+            if (!xwork__buf_appendf(&Index, "[truncated: artifact %llu]",
+                                    (unsigned long long)Id)) goto done;
+        } else if (!xwork__buf_append_cstr(&Index, "[truncated: no file]")) goto done;
+        if (Index.iLen > Limit) Index.pData[Index.iLen = Limit] = 0;
+    }
+    if (Preview && Limit>Index.iLen+64u) {
+        size_t Budget=Limit-Index.iLen;
+        if (Visible<=Budget) {
+            if (!xwork__buf_append(&Index,Preview,Visible)) goto done;
+        } else {
+            size_t Tail=Budget/4u;
+            if (Tail>640u) Tail=640u;
+            size_t Head=Budget-Tail-40u;
+            while (Head && ((unsigned char)Preview[Head]&0xc0u)==0x80u) --Head;
+            while (Tail && ((unsigned char)Preview[Visible-Tail]&0xc0u)==0x80u) --Tail;
+            if (!xwork__buf_append(&Index,Preview,Head) ||
+                !xwork__buf_append_cstr(&Index,"\n[... preview omitted ...]\n") ||
+                !xwork__buf_append(&Index,Preview+Visible-Tail,Tail)) goto done;
+        }
+    }
+    Result=xwork__buf_detach(&Index);
+done:
+    free(Locator);
+    xwork__buf_unit(&Index);
+    return Result;
+}
+
+char *xwork__retained_preview(xwork_agent *Agent, const char *Tool, const char *Full, size_t Bytes,
+                                const char *Preview, size_t Visible, size_t Limit, bool Partial,
+                                char **PathOut, uint64_t *IdOut)
+{
+    xwork_error Error;
+    uint64_t Id = 0;
+    char *Relative = NULL, *Result = NULL;
+    xworkErrorInit(&Error);
+    if (Bytes > Agent->iMaxCapturedCommandBytes) {
+        Bytes=Agent->iMaxCapturedCommandBytes;
+        while (Bytes && ((unsigned char)Full[Bytes]&0xc0u)==0x80u) --Bytes;
+        Partial=true;
+    }
+    if (Agent->bAllowArtifactWrites && Bytes &&
+        !xwork__runtime_write_artifact(Agent,Tool,Full,Bytes,"text/plain; charset=utf-8",
+                                       &Id,&Relative,&Error)) {
+        free(Relative);
+        Relative=NULL;
+        Id=0;
+    }
+    Result=xwork__artifact_preview(Agent,Relative,Id,Preview,Visible,Limit,Partial);
+    if (PathOut && Result) { *PathOut=Relative; Relative=NULL; }
+    if (IdOut && Result) *IdOut=Id;
+    free(Relative);
+    return Result;
 }

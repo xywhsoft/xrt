@@ -537,7 +537,8 @@ xwork__subagent_roster_tool_catalog(xwork_agent *pAgent, const xwork_tool_catalo
     if (!xwork__buf_append_cstr(
             &tDescription,
             ". Foreground is the default; background=true is accepted only by definitions "
-            "that allow it and returns a task_id for wait/status/stop."))
+            "that allow it. Completion reports arrive automatically. Do independent work "
+            "without polling. Use wait to block or stop to cancel a task_id."))
         goto oom;
     memset(&tTool, 0, sizeof(tTool));
     tTool.sName = "agent";
@@ -628,32 +629,15 @@ bool xworkAgentReplaceSubagentDefinitions(xwork_agent *pAgent,
     return bPublished;
 }
 
-static bool xwork__truncate_text(char **psText, size_t iLimit)
+static bool xwork__delegate_preview(xwork_agent *Parent,char **Text,size_t Limit)
 {
-    static const char sMarker[] = "\n[delegation report truncated by the type budget]";
-    char *sNext;
-    size_t iLen;
-    size_t iKeep;
-    size_t iMarker;
-    if (!psText || !*psText)
-        return true;
-    iLen = strlen(*psText);
-    if (iLen <= iLimit)
-        return true;
-    iMarker = sizeof(sMarker) - 1u;
-    if (iMarker > iLimit)
-        iMarker = iLimit;
-    iKeep = iLimit - iMarker;
-    sNext = (char *)malloc(iLimit + 1u);
-    if (!sNext)
-        return false;
-    if (iKeep)
-        memcpy(sNext, *psText, iKeep);
-    if (iMarker)
-        memcpy(sNext + iKeep, sMarker, iMarker);
-    sNext[iLimit] = '\0';
-    free(*psText);
-    *psText = sNext;
+    size_t Bytes=Text && *Text ? strlen(*Text) : 0;
+    if (Bytes<=Limit) return true;
+    char *Preview=xwork__retained_preview(Parent,"delegate",*Text,Bytes,*Text,Bytes,Limit,
+                                          false,NULL,NULL);
+    if (!Preview) return false;
+    free(*Text);
+    *Text=Preview;
     return true;
 }
 
@@ -824,6 +808,8 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
         pArgs->pParent->uCompletionVerificationRetries;
     tDefinitionConfig.uCompactionQualityRetries = pArgs->pParent->uCompactionQualityRetries;
     tDefinitionConfig.iMaxInlineToolBytes = pArgs->pParent->iMaxInlineToolBytes;
+    tDefinitionConfig.ProcessLimits = pArgs->pParent->ProcessLimits;
+    tDefinitionConfig.ReadRecovery = pArgs->pParent->ReadRecovery;
     tDefinitionConfig.iMaxCapturedCommandBytes = pArgs->pParent->iMaxCapturedCommandBytes;
     tDefinitionConfig.bRegisterBuiltinTools = false;
     tDefinitionConfig.bAutoSaveSession = false;
@@ -968,7 +954,10 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
         pArgs->sFinal =
             xwork__strdup(pError && pError->sMessage[0] ? pError->sMessage : "delegation failed");
     }
-    if (!xwork__truncate_text(&pArgs->sFinal, pType->iMaxFinalBytes))
+    size_t FinalLimit=pType->iMaxFinalBytes;
+    if (pArgs->pEntry && FinalLimit>pArgs->pParent->pRuntime->iMaxRetainedTaskBytes)
+        FinalLimit=pArgs->pParent->pRuntime->iMaxRetainedTaskBytes;
+    if (!xwork__delegate_preview(pArgs->pParent,&pArgs->sFinal,FinalLimit))
         goto oom;
     bOk = true;
     goto cleanup;
@@ -1020,35 +1009,6 @@ xwork__subagent_permission(void *pUserData, const xwork_permission_request *pReq
             return eDecision;
     }
     return XWORK_PERMISSION_DEFAULT;
-}
-
-static bool xwork__truncate_subagent_final(xwork_run_result *pResult, size_t iLimit)
-{
-    static const char sMarker[] = "\n[subagent final response truncated by host budget]";
-    size_t iLength;
-    size_t iKeep;
-    size_t iMarker;
-    char *sNext;
-    if (!pResult || !pResult->sFinalText)
-        return true;
-    iLength = strlen(pResult->sFinalText);
-    if (iLength <= iLimit)
-        return true;
-    iMarker = sizeof(sMarker) - 1u;
-    if (iMarker > iLimit)
-        iMarker = iLimit;
-    iKeep = iLimit - iMarker;
-    sNext = (char *)malloc(iLimit + 1u);
-    if (!sNext)
-        return false;
-    if (iKeep)
-        memcpy(sNext, pResult->sFinalText, iKeep);
-    if (iMarker)
-        memcpy(sNext + iKeep, sMarker, iMarker);
-    sNext[iLimit] = '\0';
-    free(pResult->sFinalText);
-    pResult->sFinalText = sNext;
-    return true;
 }
 
 void xworkReadOnlySubagentConfigInit(xwork_readonly_subagent_config *pConfig)
@@ -1178,6 +1138,8 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     tAgentConfig.uCompletionVerificationRetries = 1u;
     tAgentConfig.uCompactionQualityRetries = pParent->uCompactionQualityRetries;
     tAgentConfig.iMaxInlineToolBytes = pParent->iMaxInlineToolBytes;
+    tAgentConfig.ProcessLimits = pParent->ProcessLimits;
+    tAgentConfig.ReadRecovery = pParent->ReadRecovery;
     tAgentConfig.iMaxCapturedCommandBytes = pParent->iMaxCapturedCommandBytes;
     tAgentConfig.bRegisterBuiltinTools = false;
     tAgentConfig.bAutoSaveSession = false;
@@ -1215,7 +1177,17 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     pResult->uAgentDepth = pChild->uAgentDepth;
     pResult->uDelegationId = pChild->uDelegationId;
     iFinalLimit = pConfig->iMaxFinalBytes;
-    if (!xwork__truncate_subagent_final(pResult, iFinalLimit))
+    if (!pChild->bAllowArtifactWrites && pResult->sFinalText &&
+        strlen(pResult->sFinalText) > iFinalLimit)
+    {
+        /* The read-only child cannot acquire its parent's write permissions.
+         * iMaxFinalBytes was validated to be at least 256 bytes. */
+        static const char Marker[] = "\n[subagent final response truncated by host budget]";
+        size_t Keep = iFinalLimit - (sizeof(Marker) - 1u);
+        while (Keep && ((unsigned char)pResult->sFinalText[Keep] & 0xc0u) == 0x80u) --Keep;
+        memcpy(pResult->sFinalText + Keep, Marker, sizeof(Marker));
+    }
+    else if (!xwork__delegate_preview(pChild,&pResult->sFinalText,iFinalLimit))
     {
         xworkRunResultUnit(pResult);
         xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
@@ -1295,6 +1267,11 @@ static int32_t xwork__delegate_threadProc(ptr pData)
             pArgs->pEntry->uExitedUs = xllmClockUs();
         }
         (void)xrtMutexUnlock(pArgs->pEntry->pStateLock);
+        /* Publish after releasing the state lock. The consumer checks the
+         * queue and enters its wait under this same runtime mutex. */
+        xrtMutexLock(pEntry->pRuntime->pLock);
+        xrtCondBroadcast(pEntry->pRuntime->pDelegateReady);
+        xrtMutexUnlock(pEntry->pRuntime->pLock);
     }
     /* The entry owns the cancel token and destroys it after joining this
      * thread; the foreground path destroys it in tool_agent cleanup. */

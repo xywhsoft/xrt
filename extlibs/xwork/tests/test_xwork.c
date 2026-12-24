@@ -1225,6 +1225,33 @@ static void test_task_system(void)
 /* discipline, auto parent creation.                                   */
 /* ------------------------------------------------------------------ */
 
+static void test_output_preview_limits(void)
+{
+    xwork_process_output_options options;
+    xwork_error error;
+    xworkProcessOutputOptionsInit(&options);
+    options.InlineBytes = 8;
+    options.DisableAutoSave = true;
+    xwork_process_output *output = xworkProcessOutputCreate(&options, &error);
+    CHECK(output && xworkProcessOutputWrite(output, true, "warning!", 8) &&
+          xworkProcessOutputWrite(output, false, "0123456789", 10),
+          "separate capture exceeds the shared preview budget");
+    if (!output) return;
+    xworkProcessOutputFinish(output);
+    xvalue *preview = xworkProcessOutputPreview(output, false);
+    xvalue *out = preview ? xrtValueObjectGet(preview, XRT_STR_LITERAL("stdout")) : NULL;
+    xvalue *err = preview ? xrtValueObjectGet(preview, XRT_STR_LITERAL("stderr")) : NULL;
+    uint64 n = 0;
+    CHECK(out && err && xrtValueGetUInt(xrtValueObjectGet(out, XRT_STR_LITERAL("bytes")), &n) &&
+          n == 10 && xrtValueGetUInt(xrtValueObjectGet(err, XRT_STR_LITERAL("bytes")), &n) && n == 8,
+          "limited preview retains both independent byte counts");
+    CHECK(out && err && xwork__json_text(out, "text") && xwork__json_text(err, "text") &&
+          !strcmp(xwork__json_text(out, "text"), "012345") &&
+          !strcmp(xwork__json_text(err, "text"), "wa"), "stdout has priority on successful commands");
+    xrtValueRelease(preview);
+    xworkProcessOutputDestroy(output);
+}
+
 static void test_edit_eol_write(void)
 {
     static const char sWorkspace[] = "tests/tmp_xwork_edit";
@@ -1306,6 +1333,30 @@ static void test_edit_eol_write(void)
         strstr(tOut.sContent, "\r\n") == NULL,
         "read normalizes display to LF under any policy");
     xworkToolOutputUnit(&tOut);
+    if ( pAgent ) pAgent->eEolPolicy = XWORK_EOL_SYSTEM;
+    xworkToolOutputInit(&tOut);
+    CHECK(pWriteTool && test_entry_execute(pWriteTool, pWriteTool->pUserData, &tCtx,
+        "{\"path\":\"mixed.txt\",\"content\":\"a\\rb\\nc\\r\\n\",\"mode\":\"create\"}",
+        &tOut, &tError) == XWORK_RESULT_OK && tOut.bSuccess, "write mixed EOL file under system policy");
+    xworkToolOutputUnit(&tOut);
+    sFile = (char*)xrtFileReadAll("tests/tmp_xwork_edit/mixed.txt", &iSize);
+#ifdef _WIN32
+    CHECK(sFile && iSize == 9 && !memcmp(sFile, "a\r\nb\r\nc\r\n", 9), "system uses CRLF for all rows");
+#else
+    CHECK(sFile && iSize == 6 && !memcmp(sFile, "a\nb\nc\n", 6), "system uses LF for all rows");
+#endif
+    xrtFree(sFile);
+    if ( pAgent ) pAgent->eEolPolicy = XWORK_EOL_FOLLOW_FILE;
+    CHECK(xrtFileWriteAtomic("tests/tmp_xwork_edit/mixed.txt",
+                        (xbytesview){(const uint8*)"a\rb\nc\n",6u}), "seed mixed file");
+    xworkToolOutputInit(&tOut);
+    CHECK(pEditTool && test_entry_execute(pEditTool, pEditTool->pUserData, &tCtx,
+        "{\"path\":\"mixed.txt\",\"edits\":[{\"old_text\":\"b\\r\\nc\",\"new_text\":\"d\\re\"}]}",
+        &tOut, &tError) == XWORK_RESULT_OK && tOut.bSuccess, "match CRLF and insert CR");
+    xworkToolOutputUnit(&tOut);
+    sFile = (char*)xrtFileReadAll("tests/tmp_xwork_edit/mixed.txt", &iSize);
+    CHECK(sFile && iSize == 6 && !memcmp(sFile, "a\nd\ne\n", 6), "follow-file normalizes untouched rows");
+    xrtFree(sFile);
     if ( pAgent ) pAgent->eEolPolicy = XWORK_EOL_AUTO;
 
     xworkAgentDestroy(pAgent);
@@ -2285,6 +2336,7 @@ int main(int argc, char** argv)
     test_stream_restart();
     test_agent_context_deadline();
     test_command_context_deadline();
+    test_output_preview_limits();
     test_edit_eol_write();
     test_task_system();
     test_image_passthrough();

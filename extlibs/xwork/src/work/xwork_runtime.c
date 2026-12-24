@@ -72,6 +72,7 @@ xwork_runtime *xworkRuntimeCreate(const xwork_runtime_config *pConfig, xwork_err
     }
     pRuntime->iRefs = 1;
     pRuntime->pLock = xrtMutexCreate();
+    pRuntime->pDelegateReady = xrtCondCreate();
     pRuntime->pSchedulerLock = xrtMutexCreate();
     pRuntime->pObservabilityLock = xrtMutexCreate();
     pRuntime->uNextCatalogGeneration = 1u;
@@ -92,7 +93,7 @@ xwork_runtime *xworkRuntimeCreate(const xwork_runtime_config *pConfig, xwork_err
         (xwork_artifact_entry **)calloc(pRuntime->uMaxArtifacts, sizeof(*pRuntime->ppArtifacts));
     pRuntime->ppEvents =
         (xwork_event_entry **)calloc(pRuntime->uMaxEvents, sizeof(*pRuntime->ppEvents));
-    if (!pRuntime->pLock || !pRuntime->pSchedulerLock || !pRuntime->pObservabilityLock ||
+    if (!pRuntime->pDelegateReady || !pRuntime->pLock || !pRuntime->pSchedulerLock || !pRuntime->pObservabilityLock ||
         !pRuntime->pToolCatalog || !pRuntime->ppArtifacts || !pRuntime->ppEvents)
     {
         free(pRuntime->ppArtifacts);
@@ -103,6 +104,7 @@ xwork_runtime *xworkRuntimeCreate(const xwork_runtime_config *pConfig, xwork_err
             (void)xrtMutexDestroy(pRuntime->pObservabilityLock);
         if (pRuntime->pSchedulerLock)
             (void)xrtMutexDestroy(pRuntime->pSchedulerLock);
+        if (pRuntime->pDelegateReady) (void)xrtCondDestroy(pRuntime->pDelegateReady);
         if (pRuntime->pLock)
             (void)xrtMutexDestroy(pRuntime->pLock);
         free(pRuntime);
@@ -133,6 +135,7 @@ void xworkRuntimeRelease(xwork_runtime *pRuntime)
     xwork__runtime_observability_unit(pRuntime);
     (void)xrtMutexDestroy(pRuntime->pObservabilityLock);
     (void)xrtMutexDestroy(pRuntime->pSchedulerLock);
+    (void)xrtCondDestroy(pRuntime->pDelegateReady);
     (void)xrtMutexDestroy(pRuntime->pLock);
     free(pRuntime);
 }
@@ -438,6 +441,8 @@ xwork_agent_definition *xworkAgentDefinitionCreate(const xwork_agent_definition_
     pDefinition->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pDefinition->iMaxInlineToolBytes =
         pConfig->iMaxInlineToolBytes ? pConfig->iMaxInlineToolBytes : 64u * 1024u;
+    pDefinition->ProcessLimits = pConfig->ProcessLimits;
+    pDefinition->ReadRecovery = pConfig->ReadRecovery;
     pDefinition->iMaxCapturedCommandBytes =
         pConfig->iMaxCapturedCommandBytes ? pConfig->iMaxCapturedCommandBytes : 8u * 1024u * 1024u;
     pDefinition->bRegisterBuiltinTools = pConfig->bRegisterBuiltinTools;
@@ -531,6 +536,8 @@ static void xwork__definition_to_legacy(const xwork_agent_definition *pDefinitio
     pConfig->uCompletionVerificationRetries = pDefinition->uCompletionVerificationRetries;
     pConfig->uCompactionQualityRetries = pDefinition->uCompactionQualityRetries;
     pConfig->iMaxInlineToolBytes = pDefinition->iMaxInlineToolBytes;
+    pConfig->ProcessLimits = pDefinition->ProcessLimits;
+    pConfig->ReadRecovery = pDefinition->ReadRecovery;
     pConfig->iMaxCapturedCommandBytes = pDefinition->iMaxCapturedCommandBytes;
     pConfig->bRegisterBuiltinTools = pDefinition->bRegisterBuiltinTools;
     pConfig->bAutoSaveSession = pDefinition->bAutoSaveSession;
@@ -594,6 +601,8 @@ xwork_agent *xworkAgentCreate(const xwork_agent_config *pConfig, xwork_error *pE
     tDefinitionConfig.uCompletionVerificationRetries = pConfig->uCompletionVerificationRetries;
     tDefinitionConfig.uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     tDefinitionConfig.iMaxInlineToolBytes = pConfig->iMaxInlineToolBytes;
+    tDefinitionConfig.ProcessLimits = pConfig->ProcessLimits;
+    tDefinitionConfig.ReadRecovery = pConfig->ReadRecovery;
     tDefinitionConfig.iMaxCapturedCommandBytes = pConfig->iMaxCapturedCommandBytes;
     tDefinitionConfig.bRegisterBuiltinTools = pConfig->bRegisterBuiltinTools;
     tDefinitionConfig.bAutoSaveSession = pConfig->bAutoSaveSession;

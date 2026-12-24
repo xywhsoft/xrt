@@ -4,14 +4,14 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `198` 个函数、`149` 个常量或宏、
-`109` 个公共类型。
+当前登记 `199` 个函数、`151` 个常量或宏、
+`111` 个公共类型。
 
 ## `extlibs/xwork/include/xwork/api.h`
 
 [查看带契约注释的公共头](../../include/xwork/api.h)
 
-### 函数 (198)
+### 函数 (199)
 
 - `xworkAgentAdoptRuntimeToolCatalog`
 - `xworkAgentAllowExternalPaths`
@@ -98,6 +98,7 @@
 - `xworkProcessOutputDestroy`
 - `xworkProcessOutputFinish`
 - `xworkProcessOutputOptionsInit`
+- `xworkProcessOutputPreview`
 - `xworkProcessOutputSnapshot`
 - `xworkProcessOutputWrite`
 - `xworkReadOnlySubagentConfigInit`
@@ -212,7 +213,7 @@
 - `xworkToolResultWriterWrite`
 - `xworkToolResultWriterWriteText`
 
-### 常量与宏 (149)
+### 常量与宏 (151)
 
 - `XWORK_ABI_VERSION`
 - `XWORK_AGENT_EXTENSION_AFTER_TOOL`
@@ -233,9 +234,11 @@
 - `XWORK_ARTIFACT_READ_MAX_BYTES`
 - `XWORK_ARTIFACT_TOOL_OUTPUT`
 - `XWORK_EOL_AUTO`
+- `XWORK_EOL_FOLLOW_FILE`
 - `XWORK_EOL_FORCE_CRLF`
 - `XWORK_EOL_FORCE_LF`
 - `XWORK_EOL_PRESERVE`
+- `XWORK_EOL_SYSTEM`
 - `XWORK_ERROR_CANCELLED`
 - `XWORK_ERROR_CONTEXT`
 - `XWORK_ERROR_INVALID_ARGUMENT`
@@ -364,7 +367,7 @@
 - `XWORK_VERSION_PATCH`
 - `XWORK_VERSION_TEXT`
 
-### 类型 (109)
+### 类型 (111)
 
 - `xwork_agent`
 - `xwork_agent_config`
@@ -412,10 +415,12 @@
 - `xwork_permission_request`
 - `xwork_permission_resource`
 - `xwork_permission_resource_writer`
+- `xwork_process_limits`
 - `xwork_process_output`
 - `xwork_process_output_options`
 - `xwork_process_owner_acquire_fn`
 - `xwork_process_owner_release_fn`
+- `xwork_read_recovery`
 - `xwork_readonly_subagent_config`
 - `xwork_recovery_action`
 - `xwork_recovery_call_info`
