@@ -6,6 +6,7 @@
 
 typedef struct xllm_completions_dialect
 {
+    bool bScoped;
     bool bReasoningContentField;  /* assistant history carries reasoning_content */
     bool bThinkingObject;         /* reasoning control serializes as a thinking object */
     bool bToolStreamField;        /* tool_stream hint belongs to the wire contract */
@@ -20,6 +21,7 @@ static xllm_completions_dialect xllm__completions_flags(const xllm_client *pClie
 {
     xllm_completions_dialect tFlags;
     memset(&tFlags, 0, sizeof(tFlags));
+    tFlags.bScoped = pClient && (pClient->tModelProfile.uCapabilities & XLLM_CAP_SCOPED_HISTORY);
     if (pClient && pClient->eProvider == XLLM_PROVIDER_GLM)
     {
         tFlags.bReasoningContentField = true;
@@ -39,6 +41,8 @@ static xllm_completions_dialect xllm__completions_flags(const xllm_client *pClie
                 (pClient->tModelProfile.uCapabilities & XLLM_CAP_DEVELOPER_ROLE) != 0u;
         }
     }
+    if (pClient && (pClient->tModelProfile.uCapabilities & XLLM_CAP_REASONING_REPLAY))
+        tFlags.bReasoningContentField = true;
     return tFlags;
 }
 
@@ -334,7 +338,8 @@ static bool xllm__append_message(xllm_buf *pBuf, const xllm_message *pMessage,
     }
     else calls = NULL;
 
-    if (pFlags->bReasoningContentField && pMessage->eRole == XLLM_ROLE_ASSISTANT &&
+    if (pFlags->bReasoningContentField && (calls || (!pFlags->bScoped && !pMessage->sNative)) &&
+        pMessage->eRole == XLLM_ROLE_ASSISTANT &&
         pMessage->sReasoningContent && pMessage->sReasoningContent[0])
     {
         if (!xllm__buf_append_cstr(pBuf, ",\"reasoning_content\":") ||
@@ -538,7 +543,7 @@ static char *xllm__completions_build_request_cached(xllm_client *pClient,
         const xllm_message *msg = &pRequest->pMessages[i];
         xvalue *replay = NULL;
         bool ok;
-        if (msg->sNative && !scope[0]) (void)xllm__replay_scope(pClient, sModel, scope);
+        if (msg->sNative && !scope[0]) (void)xllm__replay_scope(pClient, sModel, pRequest->sReplayIdentity, scope);
         ok = xllm__replay_read(msg, XLLM_COMPLETIONS_REPLAY_PREFIX, scope, &replay) &&
              xllm__append_message(pInner, msg, &tFlags, replay, pError);
         xrtValueRelease(replay);
@@ -705,7 +710,9 @@ static void xllm__completions_fill_usage(xllm_usage *pUsage, xvalue *pUsageObjec
     pUsage->uTotalTokens = xllm__json_u64(pUsageObject, "total_tokens");
     pPromptDetails = xllm__json_get(pUsageObject, "prompt_tokens_details");
     pCompletionDetails = xllm__json_get(pUsageObject, "completion_tokens_details");
-    pUsage->uCachedInputTokens = xllm__json_u64(pPromptDetails, "cached_tokens");
+    pUsage->uCachedInputTokens = xllm__json_get(pPromptDetails, "cached_tokens")
+        ? xllm__json_u64(pPromptDetails, "cached_tokens")
+        : xllm__json_u64(pUsageObject, "prompt_cache_hit_tokens");
     pUsage->uReasoningTokens = xllm__json_u64(pCompletionDetails, "reasoning_tokens");
     if (pUsage->uReasoningTokens == 0u)
     {
@@ -882,7 +889,13 @@ bool xllm__completions_capture(xllm_call *call)
     char scope[65];
     size_t i, kept = 0;
     xllm_detail_buffer *detail;
-    if (!xllm__replay_scope(call->pClient, call->sSelectedModel, scope)) return true;
+    if (!call->pReasoningDetails && !call->pGoogleSignatures)
+    {
+        for (i = 0; i < r->iBlockCount; ++i)
+            if (r->pBlocks[i].eKind == XLLM_BLOCK_REASONING) break;
+        if (i == r->iBlockCount) return true;
+    }
+    if (!xllm__replay_scope(call->pClient, call->sSelectedModel, call->sReplayIdentity, scope)) return true;
     for (detail = call->pDetailBuffers; detail; detail = detail->pNext)
     {
         xvalue *item = xrtValueArrayEdit(call->pReasoningDetails, detail->iDetail);

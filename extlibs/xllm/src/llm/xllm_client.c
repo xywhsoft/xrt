@@ -961,6 +961,7 @@ bool xllm__request_clone(xllm_request *pDst, const xllm_request *pSrc)
     pDst->pStablePrefixOwner = NULL;
     pDst->uStablePrefixStamp = 0u;
     pDst->iStableMessages = 0u;
+    memcpy(pDst->sReplayIdentity, pSrc->sReplayIdentity, sizeof(pDst->sReplayIdentity));
     pDst->uReasoningBudgetTokens = pSrc->uReasoningBudgetTokens;
     pDst->uMaxOutputTokens = pSrc->uMaxOutputTokens;
     pDst->fTemperature = pSrc->fTemperature;
@@ -1032,7 +1033,7 @@ char *xllm__client_serialize_body(xllm_client *pClient, const xllm_request *pReq
     {
         char scope[65] = {0};
         const char *model = pRequest->sModel && pRequest->sModel[0] ? pRequest->sModel : pClient->sModel;
-        bool bHit = xllm__replay_scope(pClient, model, scope) &&
+        bool bHit = xllm__replay_scope(pClient, model, pRequest->sReplayIdentity, scope) &&
                     !strcmp(scope, pClient->sPrefixScope) &&
                     pClient->pPrefixCacheOwner == pRequest->pStablePrefixOwner &&
                     pClient->uPrefixCacheStamp == pRequest->uStablePrefixStamp &&
@@ -1218,6 +1219,7 @@ static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *p
     xllmErrorInit(&pCall->tError);
     sModel = (pEffective->sModel && pEffective->sModel[0]) ? pEffective->sModel : pClient->sModel;
     pCall->sSelectedModel = xllm__strdup(sModel);
+    memcpy(pCall->sReplayIdentity, pEffective->sReplayIdentity, sizeof(pCall->sReplayIdentity));
     pCall->sRequestBody = sBody;
     sBody = NULL;
     pCall->uScopeDeadline = pEffective->uDeadline;

@@ -528,6 +528,10 @@ typedef uint64_t xllm_capability_flags;
 /* The dialect accepts binary media input parts. Despite the historical
  * name this bit gates image, audio, and file parts alike. */
 #define XLLM_CAP_IMAGE_IN              (1ull << 11)
+/* Opt in only when the Chat endpoint accepts reasoning_content on input. */
+#define XLLM_CAP_REASONING_REPLAY      (1ull << 12)
+/* Skip legacy assistant signatures whose source cannot be authenticated. */
+#define XLLM_CAP_SCOPED_HISTORY        (1ull << 13)
 
 typedef enum xllm_window_mode {
     XLLM_WINDOW_UNSPECIFIED = 0,
@@ -652,6 +656,9 @@ typedef struct xllm_request {
     void* pStablePrefixOwner;
     uint64_t uStablePrefixStamp;
     size_t iStableMessages;
+    /* Optional host-supplied non-secret identity digest for per-request
+     * authentication. Empty uses the configured API key. Never serialized. */
+    char sReplayIdentity[65];
 } xllm_request;
 
 XRT_API void xllmRequestInit(xllm_request* pRequest);

@@ -6569,6 +6569,7 @@ static bool xllm_session__snapshot_request_clone(xllm_request *pTarget, const xl
     xllm_request tCopy;
     size_t i;
     xllmRequestInit(&tCopy);
+    memcpy(tCopy.sReplayIdentity, pSource->sReplayIdentity, sizeof(tCopy.sReplayIdentity));
     tCopy.uReasoningBudgetTokens = pSource->uReasoningBudgetTokens;
     tCopy.uMaxOutputTokens = pSource->uMaxOutputTokens;
     tCopy.fTemperature = pSource->fTemperature;

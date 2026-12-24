@@ -115,7 +115,7 @@ static bool xllm__responses_capture(xllm_call *pCall, xvalue *pOutput)
             break;
         }
     }
-    if (!needed || !xllm__replay_scope(pCall->pClient, pCall->sSelectedModel, sScope)) return true;
+    if (!needed || !xllm__replay_scope(pCall->pClient, pCall->sSelectedModel, pCall->sReplayIdentity, sScope)) return true;
     pResponse = xllm__assemble_ensure(pCall);
     if (!pResponse || !xllm__buf_append_cstr(&tBuf, XLLM_RESPONSES_REPLAY_PREFIX) ||
         !xllm__buf_append_cstr(&tBuf, sScope) || !xllm__buf_append_cstr(&tBuf, "\",\"items\":[")) goto fail;
@@ -249,7 +249,7 @@ static bool xllm__responses_append_items(xllm_buf *pBuf, const xllm_request *pRe
             pMessage->sNative && !strncmp(pMessage->sNative, XLLM_RESPONSES_REPLAY_PREFIX,
                                            sizeof(XLLM_RESPONSES_REPLAY_PREFIX) - 1u)) {
             int result;
-            if (!scope[0] && !xllm__replay_scope(pClient, sModel, scope)) return false;
+            if (!scope[0] && !xllm__replay_scope(pClient, sModel, pRequest->sReplayIdentity, scope)) return false;
             result = xllm__responses_replay(pBuf, pMessage, scope);
             if (result < 0) return false;
             if (result > 0) continue;
@@ -579,6 +579,9 @@ static char *xllm__responses_build_request(xllm_client *pClient, const xllm_requ
             goto fail;
         }
     }
+    if (pRequest->iToolCount && !pRequest->bParallelToolCalls &&
+        (!pRequest->sExtraBodyJson || !strstr(pRequest->sExtraBodyJson, "\"parallel_tool_calls\"")) &&
+        !xllm__buf_append_cstr(&tBody, ",\"parallel_tool_calls\":false")) goto oom;
     /* Older stateless endpoints require an explicit request for the opaque item. */
     if (sEffort && sEffort[0] && strcmp(sEffort, "off") &&
         (!pRequest->sExtraBodyJson || !strstr(pRequest->sExtraBodyJson, "\"include\"")) &&
@@ -666,6 +669,204 @@ static void xllm__responses_fill_usage(xllm_usage *pUsage, xvalue *pUsageObject)
     }
 }
 
+static bool xllm__responses_error(xllm_call *call, const char *why)
+{
+    xllm__error_set(&call->tError, XLLM_ERROR_PROTOCOL, why);
+    xllm__copy_text(call->tError.sProviderCode, sizeof(call->tError.sProviderCode), "unfinished_provider_item");
+    return false;
+}
+
+static bool xllm__responses_same_id(xvalue *a, xvalue *b)
+{
+    xstrview x = xllm__json_text(a, "id"), y = xllm__json_text(b, "id");
+    if (!x.Size || !y.Size)
+    {
+        x = xllm__json_text(a, "call_id");
+        y = xllm__json_text(b, "call_id");
+    }
+    return x.Size && x.Size == y.Size && !memcmp(x.Data, y.Data, x.Size);
+}
+
+/* completed.output may be only a subset of output_item.done. Its local
+ * array offsets must not displace items already bound to wire indices. */
+static bool xllm__responses_put(xllm_call *call, xvalue *item, size_t pos, bool indexed)
+{
+    xvalue *items, *old;
+    size_t n, i;
+    if (!item || xrtValueType(item) != XVALUE_OBJECT)
+        return xllm__responses_error(call, "invalid provider output item");
+    if (!call->pResponsesItems) call->pResponsesItems = xrtValueArray();
+    items = call->pResponsesItems;
+    if (!items) goto oom;
+    n = xrtValueCount(items);
+    for (i = 0; i < n; ++i)
+    {
+        if (!xllm__responses_same_id(xrtValueArrayGet(items, i), item)) continue;
+        if (indexed && pos != i) return xllm__responses_error(call, "provider changed output index");
+        pos = i;
+        break;
+    }
+    if (!indexed && i == n && pos < n && xrtValueIs(xrtValueArrayGet(items, pos), XVALUE_OBJECT))
+        pos = n;
+    if (pos > n && !indexed) pos = n;
+    if (pos >= 4096u) return xllm__responses_error(call, "provider output index exceeds limit");
+    while (n < pos)
+    {
+        if (!xrtValueArrayAppendNew(items, xrtValueNull())) goto oom;
+        ++n;
+    }
+    if (pos == n)
+    {
+        if (!xrtValueArrayAppend(items, item)) goto oom;
+        return true;
+    }
+    old = xrtValueArrayGet(items, pos);
+    if (!xrtValueIs(old, XVALUE_OBJECT))
+    {
+        if (!xrtValueArraySet(items, pos, item)) goto oom;
+        return true;
+    }
+    if (xllm__json_text(old, "id").Size && xllm__json_text(item, "id").Size &&
+        !xllm__responses_same_id(old, item))
+        return xllm__responses_error(call, "conflicting provider output identifiers");
+    old = xrtValueArrayEdit(items, pos);
+    if (!old) goto oom;
+    if (!xllm__json_get(item, "status") &&
+        xllm__view_is(xllm__json_text(old, "status"), "in_progress") &&
+        !xrtValueObjectRemove(old, xrtStrView("status"))) goto oom;
+    for (i = 0; i < xrtValueCount(item); ++i)
+    {
+        xstrview key;
+        xvalue *v = xrtValueObjectAt(item, i, &key);
+        xvalue *before = xrtValueObjectGet(old, key);
+        if (before && (xrtValueType(v) == XVALUE_NULL ||
+            (xrtValueType(v) == XVALUE_ARRAY && !xrtValueCount(v) && xrtValueCount(before)))) continue;
+        if (before && (xllm__view_is(key, "type") || xllm__view_is(key, "call_id") ||
+                       xllm__view_is(key, "name")) && !xllm__json_same(before, v))
+            return xllm__responses_error(call, "provider changed an output item identity");
+        if (!xrtValueObjectSet(old, key, v)) goto oom;
+    }
+    return true;
+oom:
+    xllm__error_set(&call->tError, XLLM_ERROR_OUT_OF_MEMORY, "cannot retain provider output");
+    return false;
+}
+
+static bool xllm__responses_tool(xllm_call *call, xvalue *item, bool added)
+{
+    xstrview id = xllm__json_text(item, "id"), cid = xllm__json_text(item, "call_id");
+    xstrview name = xllm__json_text(item, "name");
+    const xllm_tool_call *tool;
+    size_t index;
+    if (!id.Size) id = cid;
+    if (!cid.Size) cid = id;
+    if (!id.Size || !name.Size || id.Size >= sizeof(call->pItemMap[0].sId))
+        return xllm__responses_error(call, "missing or invalid provider call identity");
+    index = xllm__assemble_find_item_tool(call, id.Data);
+    if (index == SIZE_MAX)
+    {
+        index = xllm__assemble_add_item_tool(call, id.Data, cid, name);
+        if (index == SIZE_MAX || !xllm__assemble_block_mark_tool(call, index)) return false;
+    }
+    tool = &call->pResponse->pToolCalls[index];
+    if (!xllm__view_is(cid, tool->sId) || !xllm__view_is(name, tool->sName))
+        return xllm__responses_error(call, "conflicting provider tool identities");
+    return added || xllm__confirm_arguments(call, index, xllm__json_text(item, "arguments"));
+}
+
+static bool xllm__responses_status(xllm_call *call, xvalue *item)
+{
+    xstrview status = xllm__json_text(item, "status");
+    return !status.Size || xllm__view_is(status, "completed") ||
+           xllm__responses_error(call, "provider output is not complete");
+}
+
+static bool xllm__responses_refusal(xllm_call *call, xstrview text)
+{
+    xllm_response *r = xllm__assemble_ensure(call);
+    if (!r) return false;
+    if (!r->sRefusal || !text.Size) return xllm__assemble_refusal(call, text);
+    if (!xllm__view_is(text, r->sRefusal))
+    {
+        xllm__free(r->sRefusal);
+        r->sRefusal = NULL;
+        return xllm__assemble_refusal(call, text);
+    }
+    return true;
+}
+
+static bool xllm__responses_complete(xllm_call *call, xvalue *response)
+{
+    xvalue *output = xllm__json_get(response, "output");
+    xllm_response *r = xllm__assemble_ensure(call);
+    size_t i, j, sent = 0;
+    xllm_buf text = {0};
+    bool ok = false, prefix = true;
+    if (!r || !xllm__responses_status(call, response) ||
+        !xllm__assemble_metadata(call, xllm__json_text(response, "id"),
+                                  xllm__json_text(response, "model"))) return false;
+    for (i = 0; output && i < xrtValueCount(output); ++i)
+        if (!xllm__responses_put(call, xrtValueArrayGet(output, i), i, false)) return false;
+    output = call->pResponsesItems;
+    for (i = 0; output && i < xrtValueCount(output); ++i)
+    {
+        xvalue *item = xrtValueArrayGet(output, i);
+        xstrview type = xllm__json_text(item, "type");
+        if (xllm__view_is(type, "function_call"))
+        {
+            if (!xllm__responses_status(call, item) || !xllm__responses_tool(call, item, false)) goto done;
+        }
+        else if (xllm__view_is(type, "message"))
+        {
+            xvalue *parts = xllm__json_get(item, "content");
+            for (j = 0; parts && j < xrtValueCount(parts); ++j)
+            {
+                xvalue *part = xrtValueArrayGet(parts, j);
+                xstrview kind = xllm__json_text(part, "type");
+                if (xllm__view_is(kind, "output_text"))
+                {
+                    xstrview partText = xllm__json_text(part, "text");
+                    if (!xllm__buf_append(&text, partText.Data, partText.Size)) goto oom;
+                }
+                else if (xllm__view_is(kind, "refusal") &&
+                         !xllm__responses_refusal(call, xllm__json_text(part, "refusal"))) goto done;
+            }
+        }
+    }
+    /* Emit only the missing suffix. A gateway can omit an earlier message's
+     * deltas; in that case the ordered final view is authoritative for history. */
+    if (text.iLen)
+    {
+        for (i = 0; i < r->iBlockCount; ++i)
+        {
+            const xllm_block *b = &r->pBlocks[i];
+            size_t n;
+            if (b->eKind != XLLM_BLOCK_TEXT || !b->sText) continue;
+            n = strlen(b->sText);
+            if (n > text.iLen - sent || memcmp(text.pData + sent, b->sText, n))
+            {
+                prefix = false;
+                break;
+            }
+            sent += n;
+        }
+        if (!prefix)
+        {
+            xllm__free(r->sContent);
+            r->sContent = xllm__buf_detach(&text);
+        }
+        else if (sent < text.iLen && !xllm__assemble_text(call, XLLM_BLOCK_TEXT,
+                 (xstrview){text.pData + sent, text.iLen - sent}, NULL)) goto done;
+    }
+    ok = xllm__responses_capture(call, output);
+    goto done;
+oom:
+    xllm__error_set(&call->tError, XLLM_ERROR_OUT_OF_MEMORY, "cannot assemble final message");
+done:
+    xllm__buf_reset(&text);
+    return ok;
+}
+
 static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *pFields)
 {
     xvalue *pRoot;
@@ -710,82 +911,78 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
             bOk = false;
         }
     }
-    else if (XLLM_IS("response.output_item.added"))
+    else if (XLLM_IS("response.output_text.done"))
     {
-        xvalue *pItem = xllm__json_get(pRoot, "item");
-        xstrview tItemType = xllm__json_text(pItem, "type");
-        xstrview tItemId = xllm__json_text(pItem, "id");
-        if (tItemType.Size == 13u && memcmp(tItemType.Data, "function_call", 13u) == 0)
+        /* Some bridges send no text deltas or output_item.done. Retain
+         * the completed part without displaying a second copy of it. */
+        xvalue *parts, *part, *msg = xrtValueObject();
+        xstrview id = xllm__json_text(pRoot, "item_id");
+        int64 pos = 0;
+        bool indexed = xrtValueGetInt(xllm__json_get(pRoot, "output_index"), &pos) && pos >= 0;
+        uint64 content = xllm__json_u64(pRoot, "content_index");
+        if (!indexed && !id.Size) pos = 0;
+        bOk = msg && xrtValueObjectSetNew(msg, xrtStrView("type"), xrtValueString(xrtStrView("message"))) &&
+              (!id.Size || xrtValueObjectSetNew(msg, xrtStrView("id"), xrtValueString(id))) &&
+              xllm__responses_put(pCall, msg, indexed ? (size_t)pos : SIZE_MAX, indexed);
+        if (bOk && !indexed)
         {
-            xstrview tCallId = xllm__json_text(pItem, "call_id");
-            xstrview tName = xllm__json_text(pItem, "name");
-            char sId[80];
-            size_t iTool;
-            if (!tCallId.Data && tItemId.Data && tItemId.Size < sizeof(sId))
-            {
-                memcpy(sId, tItemId.Data, tItemId.Size);
-                sId[tItemId.Size] = 0;
-                tCallId.Data = sId;
-                tCallId.Size = tItemId.Size;
-            }
-            iTool = xllm__assemble_add_item_tool(
-                pCall, tItemId.Data ? (const char *)tItemId.Data : "", tCallId, tName);
-            if (iTool == (size_t)-1 || !xllm__assemble_block_mark_tool(pCall, iTool))
-            {
-                bOk = false;
-            }
+            pos = (int64)xrtValueCount(pCall->pResponsesItems) - 1;
+            while (pos > 0 && id.Size && !xllm__responses_same_id(
+                   xrtValueArrayGet(pCall->pResponsesItems, (size_t)pos), msg)) --pos;
         }
+        xrtValueRelease(msg);
+        msg = bOk ? xrtValueArrayEdit(pCall->pResponsesItems, (size_t)pos) : NULL;
+        if (msg && !xllm__json_get(msg, "content"))
+            bOk = xrtValueObjectSetNew(msg, xrtStrView("content"), xrtValueArray());
+        parts = bOk && msg ? xrtValueObjectEdit(msg, xrtStrView("content")) : NULL;
+        part = xrtValueObject();
+        bOk = parts && part && content < 4096u &&
+              xrtValueObjectSetNew(part, xrtStrView("type"), xrtValueString(xrtStrView("output_text"))) &&
+              xrtValueObjectSetNew(part, xrtStrView("text"), xrtValueString(xllm__json_text(pRoot, "text")));
+        while (bOk && xrtValueCount(parts) < content) bOk = xrtValueArrayAppendNew(parts, xrtValueNull());
+        if (bOk) bOk = content == xrtValueCount(parts) ? xrtValueArrayAppend(parts, part)
+                                                      : xrtValueArraySet(parts, (size_t)content, part);
+        xrtValueRelease(part);
+        if (!bOk && pCall->tError.eCode == XLLM_ERROR_NONE)
+            xllm__error_set(&pCall->tError, XLLM_ERROR_OUT_OF_MEMORY, "cannot retain final message part");
     }
-    else if (XLLM_IS("response.function_call_arguments.delta"))
-    {
-        char sId[80];
-        size_t iTool;
-        xstrview tItemId = xllm__json_text(pRoot, "item_id");
-        if (tItemId.Data && tItemId.Size < sizeof(sId))
-        {
-            memcpy(sId, tItemId.Data, tItemId.Size);
-            sId[tItemId.Size] = 0;
-            iTool = xllm__assemble_find_item_tool(pCall, sId);
-            if (iTool != (size_t)-1 &&
-                !xllm__assemble_tool(pCall, iTool, (xstrview){0}, (xstrview){0},
-                                     xllm__json_text(pRoot, "delta")))
-            {
-                bOk = false;
-            }
-        }
-    }
-    if (bOk && (XLLM_IS("response.output_item.done") || XLLM_IS("response.output_item.added")))
+    else if (XLLM_IS("response.refusal.delta"))
+        bOk = xllm__assemble_refusal(pCall, xllm__json_text(pRoot, "delta"));
+    else if (XLLM_IS("response.refusal.done"))
+        bOk = xllm__responses_refusal(pCall, xllm__json_text(pRoot, "refusal"));
+    else if (XLLM_IS("response.output_item.done") || XLLM_IS("response.output_item.added"))
     {
         xvalue *item = xllm__json_get(pRoot, "item");
-        int64 position;
-        xvalue *field = xllm__json_get(pRoot, "output_index");
-        bool indexed = field && xrtValueGetInt(field, &position) && position >= 0;
-        uint64 index = indexed ? (uint64)position : 0;
-        /* Some compatible streams omit completed.output. Use the final item
-         * at each index, even when parallel calls finish out of order. */
-        if (item && (indexed || XLLM_IS("response.output_item.done"))) {
-            if (!pCall->pResponsesItems) pCall->pResponsesItems = xrtValueArray();
-            if (!pCall->pResponsesItems) bOk = false;
-            if (!indexed && bOk) index = xrtValueCount(pCall->pResponsesItems);
-            if (index < 4096u) {
-                while (bOk && xrtValueCount(pCall->pResponsesItems) < index)
-                    bOk = xrtValueArrayAppendNew(pCall->pResponsesItems, xrtValueNull());
-                if (bOk) bOk = index == xrtValueCount(pCall->pResponsesItems)
-                    ? xrtValueArrayAppend(pCall->pResponsesItems, item)
-                    : xrtValueArraySet(pCall->pResponsesItems, (size_t)index, item);
-            }
-            if (!bOk) {
-                xllm__error_set(&pCall->tError, XLLM_ERROR_OUT_OF_MEMORY, "cannot retain output item");
-            }
+        bool added = XLLM_IS("response.output_item.added");
+        int64 pos = 0;
+        bool indexed = xrtValueGetInt(xllm__json_get(pRoot, "output_index"), &pos) && pos >= 0;
+        if (item)
+        {
+            bOk = xllm__responses_put(pCall, item, indexed ? (size_t)pos : SIZE_MAX, indexed);
+            if (bOk && xllm__view_is(xllm__json_text(item, "type"), "function_call"))
+                bOk = (added || xllm__responses_status(pCall, item)) &&
+                      xllm__responses_tool(pCall, item, added);
+        }
+    }
+    else if (XLLM_IS("response.function_call_arguments.delta") ||
+             XLLM_IS("response.function_call_arguments.done"))
+    {
+        xstrview id = xllm__json_text(pRoot, "item_id");
+        size_t iTool = xllm__assemble_find_item_tool(pCall, id.Data);
+        if (iTool != SIZE_MAX)
+        {
+            if (XLLM_IS("response.function_call_arguments.done"))
+                bOk = xllm__confirm_arguments(pCall, iTool, xllm__json_text(pRoot, "arguments"));
+            else
+                bOk = xllm__assemble_tool(pCall, iTool, (xstrview){0}, (xstrview){0},
+                                           xllm__json_text(pRoot, "delta"));
         }
     }
     else if (XLLM_IS("response.completed"))
     {
         xvalue *pResponse = xllm__json_get(pRoot, "response");
-        xvalue *pOutput = xllm__json_get(pResponse, "output");
         xllm_usage tUsage;
-        if (!pOutput || !xrtValueCount(pOutput)) pOutput = pCall->pResponsesItems;
-        bOk = xllm__responses_capture(pCall, pOutput);
+        bOk = xllm__responses_complete(pCall, pResponse);
         xrtValueRelease(pCall->pResponsesItems);
         pCall->pResponsesItems = NULL;
         memset(&tUsage, 0, sizeof(tUsage));
@@ -899,6 +1096,14 @@ static bool xllm__responses_decode_json(xllm_call *pCall, xstrview tBody)
         xrtValueRelease(pRoot);
         return false;
     }
+    {
+        xstrview status = xllm__json_text(pRoot, "status");
+        if (!xllm__view_is(status, "incomplete") && !xllm__responses_status(pCall, pRoot))
+        {
+            xrtValueRelease(pRoot);
+            return false;
+        }
+    }
     pOutput = xllm__json_get(pRoot, "output");
     if (bOk) bOk = xllm__responses_capture(pCall, pOutput);
     if (pOutput && xrtValueType(pOutput) == XVALUE_ARRAY)
@@ -920,7 +1125,9 @@ static bool xllm__responses_decode_json(xllm_call *pCall, xstrview tBody)
                     {
                         xvalue *pBlock = xrtValueArrayGet(pContent, j);
                         xstrview tBlockType = xllm__json_text(pBlock, "type");
-                        if (tBlockType.Size == 11u &&
+                        if (xllm__view_is(tBlockType, "refusal"))
+                            bOk = xllm__responses_refusal(pCall, xllm__json_text(pBlock, "refusal"));
+                        else if (tBlockType.Size == 11u &&
                             memcmp(tBlockType.Data, "output_text", 11u) == 0)
                         {
                             if (!xllm__assemble_text(pCall, XLLM_BLOCK_TEXT,
@@ -934,7 +1141,7 @@ static bool xllm__responses_decode_json(xllm_call *pCall, xstrview tBody)
             }
             else if (tType.Size == 13u && memcmp(tType.Data, "function_call", 13u) == 0)
             {
-                if (!xllm__assemble_tool(
+                if (!xllm__responses_status(pCall, pItem) || !xllm__assemble_tool(
                         pCall, pResponse->iToolCallCount, xllm__json_text(pItem, "call_id"),
                         xllm__json_text(pItem, "name"), xllm__json_text(pItem, "arguments")))
                 {

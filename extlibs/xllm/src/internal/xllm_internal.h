@@ -269,6 +269,7 @@ struct xllm_call
     char sRequestId[160];
     char sContentType[160];
     char *sSelectedModel;
+    char sReplayIdentity[65];
     volatile long iCallbackActive;
     volatile long iClosing;
     bool bSse;
@@ -376,7 +377,7 @@ bool xllm__assemble_text(xllm_call *pCall, xllm_block_kind eKind, xstrview tText
 bool xllm__assemble_native(xllm_call *pCall, xllm_block_kind eKind, xstrview tNative);
 bool xllm__assemble_tool(xllm_call *pCall, size_t iIndex, xstrview tId, xstrview tName,
                          xstrview tArguments);
-bool xllm__replay_scope(const xllm_client *pClient, const char *sModel, char sHex[65]);
+bool xllm__replay_scope(const xllm_client *pClient, const char *sModel, const char *identity, char sHex[65]);
 bool xllm__replay_read(const xllm_message *pMessage, const char *sPrefix, const char *sScope,
                        xvalue **ppReplay);
 bool xllm__write_value(xllm_buf *pBuf, xvalue *pValue);
@@ -393,6 +394,8 @@ size_t xllm__assemble_add_item_tool(xllm_call *pCall, const char *sItemId, xstrv
 bool xllm__assemble_usage(xllm_call *pCall, const xllm_usage *pUsage);
 bool xllm__assemble_finish(xllm_call *pCall, xstrview tRaw);
 bool xllm__assemble_finalize(xllm_call *pCall);
+bool xllm__json_same(xvalue *a, xvalue *b);
+bool xllm__confirm_arguments(xllm_call *call, size_t index, xstrview final);
 bool xllm__assemble_refusal(xllm_call *pCall, xstrview tRefusal);
 void xllm__assemble_first_token(xllm_call *pCall);
 

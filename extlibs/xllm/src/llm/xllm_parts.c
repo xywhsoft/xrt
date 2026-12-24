@@ -397,7 +397,7 @@ bool xllm__view_is(xstrview tValue, const char *s)
 
 /* A persisted conversation may be reopened with another model, provider or
  * credential. Never forward state across those boundaries. */
-bool xllm__replay_scope(const xllm_client *pClient, const char *sModel, char sHex[65])
+bool xllm__replay_scope(const xllm_client *pClient, const char *sModel, const char *identity, char sHex[65])
 {
     static const char sDigits[] = "0123456789abcdef";
     xsha256 tHash;
@@ -407,7 +407,10 @@ bool xllm__replay_scope(const xllm_client *pClient, const char *sModel, char sHe
     xrtSha256Init(&tHash);
     if (!xrtSha256Update(&tHash, pClient->sBaseUrl, strlen(pClient->sBaseUrl) + 1u) ||
         !xrtSha256Update(&tHash, sModel, strlen(sModel) + 1u) ||
-        !xrtSha256Update(&tHash, pClient->sApiKey, strlen(pClient->sApiKey)) ||
+        (identity && identity[0]
+             ? (!memchr(identity, 0, 65u) || !xrtSha256Update(&tHash, "\0host\0", 6u) ||
+                !xrtSha256Update(&tHash, identity, strlen(identity)))
+             : !xrtSha256Update(&tHash, pClient->sApiKey, strlen(pClient->sApiKey))) ||
         !xrtSha256Final(&tHash, aDigest)) return false;
     for (i = 0; i < sizeof(aDigest); ++i) {
         sHex[2*i] = sDigits[aDigest[i] >> 4];

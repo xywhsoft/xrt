@@ -876,6 +876,57 @@ static bool test_json_text_equals(xvalue* pObject, const char* sKey, const char*
         tText.Size == strlen(sExpected) && memcmp(tText.Data, sExpected, tText.Size) == 0;
 }
 
+static void test_final_output_reconciliation(void)
+{
+    static const char *const frames[] = {
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m\",\"phase\":\"commentary\",\"content\":[]}}\n\n"
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"par\"}\n\n"
+        "data: {\"type\":\"response.output_text.done\",\"item_id\":\"m\",\"output_index\":0,\"content_index\":0,\"text\":\"part\"}\n\n"
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"reasoning\",\"id\":\"r\",\"encrypted_content\":\"opaque\"}}\n\n"
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"id\":\"f\",\"name\":\"read\",\"call_id\":\"c\",\"status\":\"in_progress\"}}\n\n"
+        "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"f\",\"arguments\":\"{\\\"a\\\":1,\\\"b\\\":[2]}\"}\n\n"
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"id\":\"f\",\"call_id\":\"c\",\"name\":\"read\",\"type\":\"function_call\",\"arguments\":\"{\\\"b\\\":[2], \\\"a\\\": 1}\"}]}}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"f\",\"call_id\":\"c\",\"name\":\"read\"}}\n\n"
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"f\",\"delta\":\"{\\\"a\\\":1}\"}\n\n"
+        "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"f\",\"arguments\":\"{\\\"a\\\":2}\"}\n\n"
+        "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"function_call\",\"status\":\"incomplete\",\"id\":\"f\",\"call_id\":\"c\",\"name\":\"read\",\"arguments\":\"{}\"}]}}\n\n",
+        "data: {\"type\":\"response.refusal.delta\",\"delta\":\"no\"}\n\n"
+        "data: {\"type\":\"response.refusal.done\",\"refusal\":\"no thanks\"}\n\n"
+        "data: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+    };
+    xllm_client *client = test_make_client("http://127.0.0.1:1/v1", XLLM_PROVIDER_OPENAI_RESPONSES);
+    size_t i;
+    CHECK(client != NULL, "reconciliation client");
+    if (!client) return;
+    for (i = 0; i < sizeof(frames)/sizeof(*frames); ++i) {
+        xllm_call *call = (xllm_call *)calloc(1u,sizeof(*call));
+        bool ok;
+        if (!call) { CHECK(false, "reconciliation allocation"); break; }
+        call->pDialect = client->pDialect;
+        call->pClient = client;
+        call->sSelectedModel = xllm__strdup(client->sModel);
+        call->bSse = call->bStreamWanted = true;
+        call->uHttpStatus = 200u;
+        ok = xllm__sse_feed(call, frames[i], strlen(frames[i])) &&
+             xllm__sse_finish(call) && xllm__assemble_finalize(call);
+        if (i == 0) {
+            xllm_response *r = call->pResponse;
+            CHECK(ok && r && !strcmp(r->sContent,"part") && r->iToolCallCount == 1 &&
+                  r->sResponsesReplay && strstr(r->sResponsesReplay, "opaque") &&
+                  strstr(r->sResponsesReplay, "commentary") &&
+                  !strcmp(r->pToolCalls[0].sArgumentsJson,"{\"a\":1,\"b\":[2]}"),
+                  "sparse completion recovers text and equivalent final arguments once");
+        } else if (i == 3) {
+            CHECK(ok && call->pResponse->eFinish == XLLM_FINISH_REFUSAL &&
+                  !strcmp(call->pResponse->sRefusal,"no thanks"), "refusal is a terminal outcome");
+        } else CHECK(!ok && call->tError.eCode == XLLM_ERROR_PROTOCOL,
+                     "conflicting or unfinished calls are not dispatched");
+        xllmCallDestroy(call);
+    }
+    xllmClientDestroy(client);
+}
+
 static void test_scoped_reasoning_replay(void)
 {
     static const char claude[] =
@@ -2466,6 +2517,7 @@ int main(void)
     test_anthropic_cached_context();
     test_anthropic_history_replay();
     test_scoped_reasoning_replay();
+    test_final_output_reconciliation();
     test_dialect_responses();
     test_keepalive_and_concurrency();
     test_async_engine();
