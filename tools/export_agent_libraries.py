@@ -45,6 +45,7 @@ def export_files(name: str, revision: str) -> dict[str, str]:
         if path.suffix not in {".c", ".h"}:
             continue
         value = text(path)
+        value = value.replace('#include "../../../xcp936/xcp936.h"', '#include "xcp936.h"')
         value = re.sub(r'#include "../internal/([^"\n]+)"', r'#include "\1"', value)
         value = value.replace(f"#include <{name}.h>",
                               f'#include "../{name}.h"\n#include "../{name}-xrt.h"')
@@ -56,6 +57,9 @@ def export_files(name: str, revision: str) -> dict[str, str]:
         if destination in files:
             raise ValueError(f"duplicate flat SDK path: {name}/{destination}")
         files[destination] = value
+    if name == "xwork":
+        for header in ("xcp936.h", "xcp936_table.h"):
+            files["src/" + header] = text(ROOT / "extlibs/xcp936" / header)
     if name == "xllm":
         value = text(root / "include/xllm/executor.h")
         files["xllm-executor.h"] = value.replace("#include <xllm/api.h>", '#include "xllm.h"')
@@ -84,13 +88,15 @@ def main() -> int:
         parser.error("revision must be a full Git object ID")
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     dirty = subprocess.check_output(["git", "status", "--porcelain", "--", "tools/export_agent_libraries.py",
-                                    *("extlibs/" + name for name in LIBRARIES)],
+                                    "extlibs/xcp936", *("extlibs/" + name for name in LIBRARIES)],
                                    cwd=ROOT, text=True)
     if head != revision or dirty:
         parser.error("export requires a clean, committed source tree at the selected revision")
     destination = args.xserver.resolve()
     if not (destination / "lib/xrt.h").is_file():
         parser.error("destination must be an XS source checkout")
+    if any((destination / "lib" / name / "config/modules.json").exists() for name in LIBRARIES):
+        parser.error("modular XS uses tools/sync_xrt.py; use a separate flat SDK destination")
     failures = []
     for name in LIBRARIES:
         exported = export_files(name, revision)
