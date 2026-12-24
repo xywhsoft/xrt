@@ -8881,7 +8881,8 @@ char *xwork__artifact_preview(xwork_agent *Agent, const char *Relative, uint64_t
     }
     if (Path) {
         if (!xwork__buf_appendf(&Index,
-            "[truncated: %s saved as artifact %llu]\nUse read on %s for more.\n",
+            "[truncated: %s saved as artifact %llu at %s]\n"
+            "Use read(path=above, offset=0). Do not rerun.\n",
             Partial?"partial output":"full output",(unsigned long long)Id,Path))
             goto done;
         if (Index.iLen>Limit) {

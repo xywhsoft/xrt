@@ -677,6 +677,8 @@ static void test_native_explore_tools(void)
     CHECK(eResult == XWORK_RESULT_OK && tOutput.bSuccess && tOutput.sContent &&
               strstr(tOutput.sContent, "a.txt:1:") && strstr(tOutput.sContent, "needle") &&
               strstr(tOutput.sContent, "full output saved as artifact") &&
+              strstr(tOutput.sContent, "]\nUse read(path=above, offset=0") &&
+              strstr(tOutput.sContent, "Do not rerun.") &&
               strlen(strstr(tOutput.sContent, "a.txt:1:")) < 500u,
           "grep matches the complete long line before emitting a centered preview");
     xworkToolOutputUnit(&tOutput);
