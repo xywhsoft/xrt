@@ -338,6 +338,10 @@ typedef struct xllm_tool_call {
     char* sArgumentsJson;
 } xllm_tool_call;
 
+/* Ordered Responses metadata stored in the existing message-native JSON slot.
+ * Text and call arguments remain in the normal, editable message fields. */
+#define XLLM_RESPONSES_REPLAY_PREFIX "{\"xllm_responses_v1\":\""
+
 typedef struct xllm_message {
     xllm_role eRole;
     /* Text content must be valid UTF-8; the setters reject anything else
@@ -440,6 +444,7 @@ typedef struct xllm_response {
     uint32_t uHttpStatus;
     xllm_diagnostics tDiagnostics;
     xllm_stats tStats;
+    char* sResponsesReplay; /* owned, opaque; only for xllmMessageFromResponse */
 } xllm_response;
 
 /* ------------------------------------------------------------------ */

@@ -1552,6 +1552,7 @@ void xllmCallDestroy(xllm_call *pCall)
     xllm__free(pCall->pBlockState);
     xllm__free(pCall->pBlockMap);
     xllm__free(pCall->pItemMap);
+    xrtValueRelease(pCall->pResponsesItems);
     if (pCall->pExtraHeaderNames)
     {
         for (i = 0u; i < pCall->iExtraHeaderCount; ++i)

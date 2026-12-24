@@ -249,6 +249,7 @@ struct xllm_call
     struct xllm_item_map *pItemMap; /* provider item id -> tool index */
     size_t iItemCount;
     size_t iItemCap;
+    xvalue *pResponsesItems; /* SSE output_item.done fallback for sparse completed frames */
     uint32_t uHttpStatus;
     uint32_t uAttempt;
     uint32_t uRetryAfterMs;

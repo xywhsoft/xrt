@@ -40,7 +40,7 @@ static const xllm_test_provider_golden XLLM_TEST_PROVIDER_GOLDENS[] = {
         "responses",
         "/responses",
         "{\"model\":\"golden-model\",\"store\":false,\"max_output_tokens\":32,"
-            "\"reasoning\":{\"effort\":\"max\"},\"input\":["
+            "\"reasoning\":{\"effort\":\"max\"},\"include\":[\"reasoning.encrypted_content\"],\"input\":["
             "{\"type\":\"message\",\"role\":\"user\",\"content\":\"ping\"}]}",
         "{\"id\":\"resp-1\",\"model\":\"golden-model\",\"status\":\"completed\",\"output\":["
             "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\","

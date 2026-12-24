@@ -400,6 +400,9 @@ bool xllmMessageFromResponse(const xllm_response *pResponse, xllm_message *pMess
         return false;
     }
     xllmMessageInit(pMessage, XLLM_ROLE_ASSISTANT);
+    if (pResponse->sResponsesReplay &&
+        !xllmMessageSetNative(pMessage, pResponse->sResponsesReplay))
+        goto fail;
     if (pResponse->sReasoningContent &&
         !xllmMessageSetReasoning(pMessage, pResponse->sReasoningContent))
         goto fail;
@@ -870,7 +873,12 @@ uint64_t xllmEstimateMessageTokens(const xllm_message *pMessage)
     }
     /* Native replay is opaque; retain a bounded text estimate rather than
      * silently treating a structured message as zero input. */
-    uTokens += xllmEstimateTextTokens(pMessage->sNative);
+    /* The Responses envelope carries positions and opaque transport data.
+     * Counting ciphertext as prose would move the existing pruning thresholds. */
+    if (!pMessage->sNative || pMessage->eRole != XLLM_ROLE_ASSISTANT ||
+        strncmp(pMessage->sNative, XLLM_RESPONSES_REPLAY_PREFIX,
+                sizeof(XLLM_RESPONSES_REPLAY_PREFIX) - 1u))
+        uTokens += xllmEstimateTextTokens(pMessage->sNative);
     for (i = 0u; i < pMessage->iToolCallCount; ++i)
     {
         const xllm_tool_call *pCall = &pMessage->pToolCalls[i];
@@ -898,6 +906,7 @@ void xllmResponseDestroy(xllm_response *pResponse)
     xllm__free(pResponse->sRefusal);
     xllm__free(pResponse->sFinishReason);
     xllm__free(pResponse->sRequestId);
+    xllm__free(pResponse->sResponsesReplay);
     for (i = 0u; i < pResponse->iBlockCount; ++i)
     {
         xllm__free(pResponse->pBlocks[i].sText);

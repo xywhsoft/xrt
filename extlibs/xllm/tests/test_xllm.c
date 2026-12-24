@@ -720,10 +720,60 @@ static void test_dialect_responses(void)
     CHECK(sJson && strstr(sJson, "\"input\":[") &&
         strstr(sJson, "{\"type\":\"message\",\"role\":\"user\",\"content\":\"Hi\"}"), "responses typed input items");
     CHECK(sJson && strstr(sJson, "\"reasoning\":{\"effort\":\"low\"}") &&
+        strstr(sJson, "\"include\":[\"reasoning.encrypted_content\"]") &&
         strstr(sJson, "{\"type\":\"function\",\"name\":\"read_file\"") && strstr(sJson, "\"strict\":true"),
         "responses reasoning effort and function tools");
     xllmFree(sJson);
     xllmRequestUnit(&tRequest);
+    {
+        static const char replay[] =
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Wait\"}\n\n"
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":3,\"item\":{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"call_2\",\"name\":\"read_file\"}}\n\n"
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_2\",\"delta\":\"{}\"}\n\n"
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"reasoning\",\"id\":\"rs2\",\"summary\":[],\"encrypted_content\":\"opaque2\"}}\n\n"
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":\"msg\",\"phase\":\"commentary\",\"content\":[{\"type\":\"output_text\",\"text\":\"Wait\"}]}}\n\n"
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs1\",\"summary\":[],\"encrypted_content\":\"opaque1\"}}\n\n"
+            "data: {\"type\":\"response.completed\",\"response\":{\"output\":[]}}\n\n";
+        xllm_call* call = (xllm_call*)calloc(1u, sizeof(*call));
+        xllm_message msg;
+        xllm_client* other = test_make_client("http://127.0.0.1:2/v1", XLLM_PROVIDER_OPENAI_RESPONSES);
+        const char *a, *b, *c, *d;
+        call->pDialect = xllm__dialect_responses();
+        call->pClient = pClient;
+        call->sSelectedModel = xllm__strdup(pClient->sModel);
+        call->uHttpStatus = 200u;
+        call->bSse = call->bStreamWanted = true;
+        xllmRequestInit(&tRequest);
+        xllmMessageInit(&msg, XLLM_ROLE_ASSISTANT);
+        CHECK(xllm__sse_feed(call, replay, sizeof(replay)-1u) && xllm__sse_finish(call) &&
+            xllm__assemble_finalize(call) && xllmMessageFromResponse(call->pResponse, &msg) &&
+            msg.sNative && !strstr(msg.sNative, "Wait") && !strstr(msg.sNative, "arguments") &&
+            xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_USER, "Hi") &&
+            xllmRequestAddMessage(&tRequest, &msg) && xllmRequestAddToolResult(&tRequest, "call_2", "ok"),
+            "responses retain only ordered metadata with no duplicated text or arguments");
+        xllmCallDestroy(call);
+        xllmMessageUnit(&msg);
+        sJson = xllmClientBuildRequestJson(pClient, &tRequest, &tError);
+        a = sJson ? strstr(sJson, "opaque1") : NULL;
+        b = a ? strstr(a, "\"phase\":\"commentary\"") : NULL;
+        c = b ? strstr(b, "opaque2") : NULL;
+        d = c ? strstr(c, "\"call_id\":\"call_2\"") : NULL;
+        CHECK(d && xrtJsonValid(xrtStrView(sJson)) && !strstr(a+1, "opaque1") &&
+            strstr(d, "function_call_output") && strstr(sJson, "Wait"),
+            "responses done-only SSE fallback honors output_index and call pairing");
+        xllmFree(sJson);
+        sJson = xllmClientBuildRequestJson(other, &tRequest, &tError);
+        CHECK(sJson && !strstr(sJson, "opaque") && strstr(sJson, "call_2"),
+              "responses never send opaque history to another endpoint");
+        xllmFree(sJson);
+        xllmClientDestroy(other);
+        CHECK(xllmRequestSetModel(&tRequest, "different-model"), "responses switch model");
+        sJson = xllmClientBuildRequestJson(pClient, &tRequest, &tError);
+        CHECK(sJson && !strstr(sJson, "opaque") && strstr(sJson, "Wait"),
+              "responses retain ordinary history on model change");
+        xllmFree(sJson);
+        xllmRequestUnit(&tRequest);
+    }
     {
         xllm_message tAssistant, tParts;
         xllm_part tPart;
