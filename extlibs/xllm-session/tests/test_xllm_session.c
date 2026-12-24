@@ -482,12 +482,17 @@ static void test_journal_checkpoint_recovery(void)
     xllmCompactionDestroy(pCompaction);
     pCompaction = NULL;
 
+    SESSION_CHECK(xllmSessionCanDeferCheckpoint(pRecovered, sSnapshotPath) &&
+                  !xllmSessionCanDeferCheckpoint(pRecovered, sJournalPath),
+                  "flushed journal covers only the matching snapshot");
     iCompleteSize = (size_t)test_path_size(sJournalPath);
     SESSION_CHECK(xrtFileAppend(sJournalPath,
         (xbytesview){ (const uint8*)"\"} torn", 8u }) > 0 || true, "test simulates a torn final journal record");
     SESSION_CHECK(xrtFileAppend(sJournalPath,
         (xbytesview){ (const uint8*)"{\"partial\":", 11u }),
         "torn tail bytes appended");
+    SESSION_CHECK(!xllmSessionCanDeferCheckpoint(pRecovered, sSnapshotPath),
+                  "unexpected journal size prevents checkpoint deferral");
     pStale = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
     SESSION_CHECK(pStale != NULL, "snapshot plus journal recovery ignores torn tail");
     SESSION_CHECK(test_path_size(sJournalPath) == (uint64_t)iCompleteSize,

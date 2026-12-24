@@ -125,6 +125,7 @@ static bool xllm_session__journal_write(xllm_session *pSession, xllm_session_buf
         return false;
     }
     ++pSession->uJournalSequence;
+    pSession->uJournalBytes = iOriginalSize + pRecord->iLen;
     pSession->bStatsDirty = true;
     pSession->bHasLastPersistenceError = false;
     xllmErrorInit(&pSession->tLastPersistenceError);
@@ -642,6 +643,7 @@ static bool xllm_session__replay_journal(xllm_session *pSession, const char *sJo
                                     "failed to discard an incomplete session journal tail");
         return false;
     }
+    pSession->uJournalBytes = iComplete;
     xrtFree(pData);
     return true;
 }
@@ -665,6 +667,8 @@ static bool xllm_session__set_journal_path(xllm_session *pSession, const char *s
     }
     free(pSession->sJournalPath);
     pSession->sJournalPath = sCopy;
+    free(pSession->sCheckpointPath);
+    pSession->sCheckpointPath = NULL;
     return true;
 }
 
@@ -782,11 +786,34 @@ void xllmSessionDisableJournal(xllm_session *pSession)
     pSession->bStatsDirty = true;
     free(pSession->sJournalPath);
     pSession->sJournalPath = NULL;
+    free(pSession->sCheckpointPath);
+    pSession->sCheckpointPath = NULL;
+    pSession->uJournalBytes = 0u;
 }
 
 const char *xllmSessionJournalPath(const xllm_session *pSession)
 {
     return pSession ? pSession->sJournalPath : NULL;
+}
+
+bool xllmSessionCanDeferCheckpoint(const xllm_session *pSession, const char *sSnapshotPath)
+{
+    bool bExists;
+    uint64_t iSize;
+    /* Stay below the rollover threshold and away from the replay limit. An
+     * uncertain write or a replaced/truncated journal still requires repair. */
+    return pSession && sSnapshotPath && pSession->sCheckpointPath &&
+        strcmp(pSession->sCheckpointPath, sSnapshotPath) == 0 &&
+        pSession->sJournalPath &&
+        pSession->tConfig.eJournalDurability == XLLM_SESSION_DURABILITY_FLUSH &&
+        pSession->eState != XLLM_SESSION_STATE_RECOVERY_REQUIRED &&
+        pSession->eState != XLLM_SESSION_STATE_CORRUPT &&
+        pSession->uJournalBytes && pSession->uJournalBytes < 1024u * 1024u &&
+        pSession->uJournalBytes <= pSession->tConfig.uJournalMaxBytes / 2u &&
+        xllm_session__storage_path_info(sSnapshotPath, &bExists, &iSize) &&
+        bExists && iSize &&
+        xllm_session__storage_path_info(pSession->sJournalPath, &bExists, &iSize) &&
+        bExists && iSize == pSession->uJournalBytes;
 }
 
 bool xllmSessionCheckpoint(xllm_session *pSession, const char *sSnapshotPath, xllm_error *pError)
@@ -822,6 +849,12 @@ bool xllmSessionCheckpoint(xllm_session *pSession, const char *sSnapshotPath, xl
             pError, XLLM_ERROR_STAGE_WRITE, "journal-delete", pSession->sJournalPath,
             "session checkpoint is durable but covered journal records could not be removed");
         return false;
+    }
+    pSession->uJournalBytes = 0u;
+    if (!pSession->sCheckpointPath || strcmp(pSession->sCheckpointPath, sSnapshotPath) != 0)
+    {
+        free(pSession->sCheckpointPath);
+        pSession->sCheckpointPath = xllm_session__strdup(sSnapshotPath);
     }
     xllm_session__event(pSession, XLLM_SESSION_EVENT_CHECKPOINT_SAVED, 0u, 0u, NULL);
     return true;
@@ -871,6 +904,8 @@ xllm_session *xllmSessionRecover(const char *sSnapshotPath, const char *sJournal
         return NULL;
     }
     pSession->bRestoring = false;
+    if (bSnapshotExists)
+        pSession->sCheckpointPath = xllm_session__strdup(sSnapshotPath);
     /* Snapshot/journal usage anchors remain valid across process restarts. */
     xllm_session__event(pSession, XLLM_SESSION_EVENT_SESSION_RECOVERED, 0u, 0u, NULL);
     return pSession;

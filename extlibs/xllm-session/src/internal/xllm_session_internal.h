@@ -85,6 +85,8 @@ struct xllm_session
     uint64_t uJournalSequence;
     char *sSummary;
     char *sJournalPath;
+    char *sCheckpointPath; /* baseline for this journal */
+    uint64_t uJournalBytes;
     char *sStyleStorage; /* owned config strings */
     char *sSnapshotPathStorage;
     xllm_error tLastPersistenceError;

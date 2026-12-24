@@ -627,6 +627,9 @@ XRT_API bool xllmSessionEnableJournal(xllm_session* pSession, const char* sJourn
 XRT_API bool xllmSessionFlushJournal(xllm_session* pSession, xllm_error* pError);
 XRT_API void xllmSessionDisableJournal(xllm_session* pSession);
 XRT_API const char* xllmSessionJournalPath(const xllm_session* pSession);
+/* Single writer only. Requires a durable baseline and a flushed journal.
+ * The caller must exclude concurrent modification or replacement of both files. */
+XRT_API bool xllmSessionCanDeferCheckpoint(const xllm_session* pSession, const char* sSnapshotPath);
 XRT_API bool xllmSessionCheckpoint(xllm_session* pSession, const char* sSnapshotPath, xllm_error* pError);
 /* Both paths are required and must be non-empty; a snapshot FILE that does
  * not exist yet selects the journal-only replay: the session is created from

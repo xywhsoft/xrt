@@ -834,6 +834,13 @@ bool xllmSessionApplyProfile(xllm_session *pSession, const xllm_session_config *
     tCandidate.uMaxOutputTokens = pPrepared->tConfig.uMaxOutputTokens;
     tCandidate.uOutputReserveTokens = pPrepared->tConfig.uOutputReserveTokens;
     tCandidate.uSafetyReserveTokens = pPrepared->tConfig.uSafetyReserveTokens;
+    /* Recovered sessions can predate larger structured process receipts.
+     * Only raise a finite admission cap, never invalidate historical rows. */
+    if (pOverrides && tCandidate.uToolResultCapBytes &&
+        pOverrides->uToolResultCapBytes > tCandidate.uToolResultCapBytes)
+        tCandidate.uToolResultCapBytes = pOverrides->uToolResultCapBytes;
+    if (pOverrides && pOverrides->uToolResultTotalCapBytes)
+        tCandidate.uToolResultTotalCapBytes = pOverrides->uToolResultTotalCapBytes;
     if (tCandidate.uSummaryMaxTokens > tCandidate.uMaxOutputTokens)
     {
         tCandidate.uSummaryMaxTokens = tCandidate.uMaxOutputTokens;
@@ -845,6 +852,21 @@ bool xllmSessionApplyProfile(xllm_session *pSession, const xllm_session_config *
     }
     /* Commit is allocation-free. The preserved owned paths/styles still point
      * to this session; failed validation cannot alter any ledger/cache field. */
+    /* Profile changes are not journal records. Require a new baseline
+     * before using the journal as a substitute for a full checkpoint. */
+    if (tCandidate.eWindowMode != pSession->tConfig.eWindowMode ||
+        tCandidate.uContextWindowTokens != pSession->tConfig.uContextWindowTokens ||
+        tCandidate.uMaxInputTokens != pSession->tConfig.uMaxInputTokens ||
+        tCandidate.uMaxOutputTokens != pSession->tConfig.uMaxOutputTokens ||
+        tCandidate.uOutputReserveTokens != pSession->tConfig.uOutputReserveTokens ||
+        tCandidate.uSafetyReserveTokens != pSession->tConfig.uSafetyReserveTokens ||
+        tCandidate.uToolResultCapBytes != pSession->tConfig.uToolResultCapBytes ||
+        tCandidate.uToolResultTotalCapBytes != pSession->tConfig.uToolResultTotalCapBytes ||
+        tCandidate.uSummaryMaxTokens != pSession->tConfig.uSummaryMaxTokens)
+    {
+        free(pSession->sCheckpointPath);
+        pSession->sCheckpointPath = NULL;
+    }
     pSession->tConfig = tCandidate;
     if (pSession->uProfileFingerprint != xllm_session__profile_fingerprint(pProfile))
     {
@@ -1351,6 +1373,7 @@ void xllmSessionDestroy(xllm_session *pSession)
     free(pSession->pEntries);
     free(pSession->sSummary);
     free(pSession->sJournalPath);
+    free(pSession->sCheckpointPath);
     free(pSession->sStyleStorage);
     free(pSession->sSnapshotPathStorage);
     for (i = 0u; i < pSession->iReadFileCount; ++i)
