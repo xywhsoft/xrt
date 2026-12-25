@@ -629,12 +629,13 @@ bool xworkAgentReplaceSubagentDefinitions(xwork_agent *pAgent,
     return bPublished;
 }
 
-static bool xwork__delegate_preview(xwork_agent *Parent,char **Text,size_t Limit)
+static bool xwork__delegate_preview(xwork_agent *Parent,char **Text,size_t Limit, xwork_retention *Retained)
 {
     size_t Bytes=Text && *Text ? strlen(*Text) : 0;
     if (Bytes<=Limit) return true;
     char *Preview=xwork__retained_preview(Parent,"delegate",*Text,Bytes,*Text,Bytes,Limit,
-                                          false,NULL,NULL);
+                                          false,Retained ? Retained->Path : NULL,
+                                          Retained ? Retained->Id : NULL);
     if (!Preview) return false;
     free(*Text);
     *Text=Preview;
@@ -657,6 +658,7 @@ typedef struct xwork_delegate_args
     uint64_t uParentTurn; /* delegation origin turn (event tags) */
     uint64_t uParentRunId;
     char *sFinal; /* owned result */
+    xwork_retention *pRetention; /* foreground call only */
     xwork_result eResult;
     bool bSuccess;
     struct xwork_process_entry *pEntry; /* background target; NULL = foreground */
@@ -951,7 +953,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     size_t FinalLimit=pType->iMaxFinalBytes;
     if (pArgs->pEntry && FinalLimit>pArgs->pParent->pRuntime->iMaxRetainedTaskBytes)
         FinalLimit=pArgs->pParent->pRuntime->iMaxRetainedTaskBytes;
-    if (!xwork__delegate_preview(pArgs->pParent,&pArgs->sFinal,FinalLimit))
+    if (!xwork__delegate_preview(pArgs->pParent,&pArgs->sFinal,FinalLimit,pArgs->pRetention))
         goto oom;
     bOk = true;
     goto cleanup;
@@ -1183,7 +1185,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
         while (Keep && ((unsigned char)pResult->sFinalText[Keep] & 0xc0u) == 0x80u) --Keep;
         memcpy(pResult->sFinalText + Keep, Marker, sizeof(Marker));
     }
-    else if (!xwork__delegate_preview(pChild,&pResult->sFinalText,iFinalLimit))
+    else if (!xwork__delegate_preview(pChild,&pResult->sFinalText,iFinalLimit,NULL))
     {
         xworkRunResultUnit(pResult);
         xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
@@ -1424,6 +1426,7 @@ static xwork_result xwork__tool_agent(void *pUserData, const xwork_tool_context 
 
     if (!bBackground)
     {
+        pDelegate->pRetention = pContext ? pContext->pRetention : NULL;
         if (!xwork__delegate_compose(pDelegate, pError))
         {
             eResult = XWORK_RESULT_ERROR;

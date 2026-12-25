@@ -3623,7 +3623,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 16u
+#define XWORK_ABI_VERSION 17u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -3985,6 +3985,7 @@ typedef struct xwork_tool_context {
     char sExecutionId[65]; /* stable across recovery of this ledger operation */
     bool bDurableCall;
     size_t iInlineBytes; /* available body bytes, excluding the status/tool envelope */
+    struct xwork_retention* pRetention; /* private, synchronous callback lifetime only */
 } xwork_tool_context;
 
 typedef struct xwork_tool_output {
@@ -4134,7 +4135,7 @@ typedef enum xwork_recovery_action {
     /* Do not execute the tool. Append a durable uncertainty result so the
      * model can continue and ask the user to inspect external state. */
     XWORK_RECOVERY_RECORD_UNCERTAIN,
-    /* Output only. Restore a sealed result, never invoke the callback. */
+    /* Require a sealed result. Never fall back to running the callback. */
     XWORK_RECOVERY_RESTORE
 } xwork_recovery_action;
 
@@ -5676,11 +5677,15 @@ XRT_API size_t xworkRecoverySnapshotCount(const xwork_recovery_snapshot* pSnapsh
 XRT_API bool xworkRecoverySnapshotAt(const xwork_recovery_snapshot* pSnapshot,
     size_t iIndex, xwork_recovery_call_info* pInfo);
 
+/* Read-only admission check. Execution repeats the check against a fresh snapshot. */
+XRT_API bool xworkRecoverySnapshotValidate(const xwork_recovery_snapshot* pSnapshot,
+    const xwork_resume_options* pOptions, xwork_error* pError);
+
 /* Resume without appending another user prompt. Model-only interruptions are
  * retried normally. Pending tools are preflighted as one batch before any are
  * executed: DEFAULT automatically retries only known read-only tools; every
- * other call requires an explicit decision. Decisions match stable tool-call
- * IDs, are validated together, and are consumed only for this resume attempt. */
+ * other call requires an explicit decision. Decisions match both the execution
+ * and tool-call IDs, are validated together, and are consumed only for this resume attempt. */
 XRT_API xwork_result xworkAgentResumeWithOptions(xwork_agent* pAgent,
     const xwork_resume_options* pOptions,
     xwork_run_result* pResult, xwork_error* pError);

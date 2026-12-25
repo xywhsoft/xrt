@@ -45,6 +45,13 @@ struct xwork_permission_resource_writer
     char sFailure[160];
 };
 
+/* Builtins that paginate while producing output publish into the same
+ * artifact slot as the ordinary result writer. Never copied to a task. */
+typedef struct xwork_retention {
+    char **Path;
+    uint64_t *Id;
+} xwork_retention;
+
 struct xwork_tool_result_writer
 {
     uint64_t uMagic;

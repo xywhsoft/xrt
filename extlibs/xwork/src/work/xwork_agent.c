@@ -858,9 +858,12 @@ xwork_result xwork__execute_tool_prepared(
         }
         else
         {
+            xwork_retention retention = { &sArtifact, &uArtifactId };
+            tContext.pRetention = &retention;
             eResult = pTool->OnExecute(pTool->pUserData, &tContext,
                                        pCall->sArgumentsJson ? pCall->sArgumentsJson : "{}",
                                        &tOutput, pError);
+            tContext.pRetention = NULL;
         }
         if (eResult != XWORK_RESULT_OK)
         {
@@ -927,8 +930,11 @@ xwork_result xwork__execute_tool_prepared(
                 Kept=iResultLimit;
                 while (Kept && ((unsigned char)tOutput.sContent[Kept]&0xc0u)==0x80u) --Kept;
             }
-            char *Notice=xwork__retained_preview(pAgent,pCall->sName,tOutput.sContent,Kept,
-                tOutput.sContent,Kept,tContext.iInlineBytes,true,NULL,NULL);
+            char *Notice=sArtifact ?
+                xwork__artifact_preview(pAgent,sArtifact,uArtifactId,tOutput.sContent,Kept,
+                                        tContext.iInlineBytes,true) :
+                xwork__retained_preview(pAgent,pCall->sName,tOutput.sContent,Kept,
+                    tOutput.sContent,Kept,tContext.iInlineBytes,true,&sArtifact,&uArtifactId);
             bool Success=tOutput.bSuccess;
             xworkToolOutputUnit(&tOutput);
             if (!Notice || !xworkToolOutputSet(&tOutput,Success,Notice)) { free(Notice); goto oom; }

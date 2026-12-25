@@ -665,8 +665,10 @@ static bool xwork__listing_output(xwork_agent *Agent, const xwork_tool_context *
         xwork__buf_unit(&Page);
         return false;
     }
+    xwork_retention *Retained = Context ? Context->pRetention : NULL;
     char *Index=xwork__retained_preview(Agent,Tool,Text->pData,Footer,Page.pData,Page.iLen,
-                                         xwork__explore_budget(Agent,Context),Partial,NULL,NULL);
+                                         xwork__explore_budget(Agent,Context),Partial,
+                                         Retained ? Retained->Path : NULL, Retained ? Retained->Id : NULL);
     xwork__buf_unit(&Page);
     bool Ok=Index && xworkToolOutputSet(Output,true,Index);
     free(Index);
@@ -1660,9 +1662,11 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
     char *Index=NULL;
     if (tGrep.Retained.iLen && (Partial || tGrep.bClippedLine || tGrep.bTruncated ||
                                tOutput.iLen>xwork__explore_budget(pAgent,pContext))) {
+        xwork_retention *Retained = pContext ? pContext->pRetention : NULL;
         Index=xwork__retained_preview(pAgent,"grep",tGrep.Retained.pData,tGrep.Retained.iLen,
                                        tOutput.pData,tOutput.iLen,xwork__explore_budget(pAgent,pContext),
-                                       Partial,NULL,NULL);
+                                       Partial,Retained ? Retained->Path : NULL,
+                                       Retained ? Retained->Id : NULL);
         if (!Index) goto cleanup;
     }
     bool Delivered=xworkToolOutputSet(pOutput,true,Index ? Index :

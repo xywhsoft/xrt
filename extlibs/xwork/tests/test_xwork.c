@@ -2241,11 +2241,20 @@ static void test_run_window_and_durable_recovery(void)
     CHECK(pending && xworkRecoverySnapshotAt(pending, 0u, &info) && !info.bResultSaved,
           "unstarted write has no completion receipt");
     memcpy(decision.sExecutionId, info.sExecutionId, sizeof(decision.sExecutionId));
-    xworkRecoverySnapshotRelease(pending);
-    decision.eAction = XWORK_RECOVERY_RETRY;
+    decision.eAction = XWORK_RECOVERY_RESTORE;
     xworkResumeOptionsInit(&options);
     options.pDecisions = &decision;
     options.iDecisionCount = 1u;
+    CHECK(!xworkRecoverySnapshotValidate(pending, &options, &tError) &&
+          tError.eCode == XWORK_ERROR_RECOVERY_REQUIRED &&
+          !xrtFileExists((str)"tests/tmp_xwork_durable/t1.txt"),
+          "missing receipt can never turn an explicit restore into a fresh write");
+    decision.eAction = XWORK_RECOVERY_RETRY;
+    decision.sExecutionId[0] = info.sExecutionId[0] == '0' ? '1' : '0';
+    CHECK(!xworkRecoverySnapshotValidate(pending, &options, &tError), "reused call id does not authorize stale execution");
+    decision.sExecutionId[0] = info.sExecutionId[0];
+    CHECK(xworkRecoverySnapshotValidate(pending, &options, &tError), "matching decision admitted");
+    xworkRecoverySnapshotRelease(pending);
     CHECK(pSession && xworkAgentResumeWithOptions(pAgent, &options, &tSummary, &tError) == XWORK_RESULT_OK &&
         tSummary.sFinalText && strcmp(tSummary.sFinalText, "t1 finished") == 0,
         "resumed run drains the pending call and finishes");

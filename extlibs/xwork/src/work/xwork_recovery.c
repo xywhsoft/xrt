@@ -189,7 +189,7 @@ bool xwork__resume_options_clone(xwork_resume_options *pTarget,
             (size_t)pDecision->uSize < sizeof(*pDecision) || !pDecision->sToolCallId ||
             !pDecision->sToolCallId[0] || !pDecision->sExecutionId[0] ||
             pDecision->sExecutionId[64] || pDecision->eAction < XWORK_RECOVERY_DEFAULT ||
-            pDecision->eAction > XWORK_RECOVERY_RECORD_UNCERTAIN)
+            pDecision->eAction > XWORK_RECOVERY_RESTORE)
         {
             xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
                              "a recovery decision is invalid");
@@ -277,12 +277,17 @@ bool xworkRecoverySnapshotAt(const xwork_recovery_snapshot *pSnapshot, size_t iI
     return true;
 }
 
-static bool xwork__recovery_decisions_valid(const xwork_resume_options *pOptions,
-                                            const xwork_recovery_snapshot *pSnapshot,
-                                            xwork_error *pError)
+bool xworkRecoverySnapshotValidate(const xwork_recovery_snapshot *pSnapshot,
+                                   const xwork_resume_options *pOptions, xwork_error *pError)
 {
     size_t i;
     size_t j;
+    xworkErrorInit(pError);
+    if (!pSnapshot)
+    {
+        xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT, "missing recovery snapshot");
+        return false;
+    }
     if (!pOptions)
         return true;
     if (pOptions->uAbiVersion != XWORK_ABI_VERSION || (size_t)pOptions->uSize < sizeof(*pOptions) ||
@@ -300,7 +305,7 @@ static bool xwork__recovery_decisions_valid(const xwork_resume_options *pOptions
             (size_t)pDecision->uSize < sizeof(*pDecision) || !pDecision->sToolCallId ||
             !pDecision->sToolCallId[0] || !pDecision->sExecutionId[0] ||
             pDecision->sExecutionId[64] || pDecision->eAction < XWORK_RECOVERY_DEFAULT ||
-            pDecision->eAction > XWORK_RECOVERY_RECORD_UNCERTAIN)
+            pDecision->eAction > XWORK_RECOVERY_RESTORE)
         {
             xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
                              "a recovery decision is invalid");
@@ -321,6 +326,11 @@ static bool xwork__recovery_decisions_valid(const xwork_resume_options *pOptions
                 !memcmp(pDecision->sExecutionId, pSnapshot->pCalls[j].tInfo.sExecutionId,
                         sizeof(pDecision->sExecutionId)))
             {
+                if (pDecision->eAction == XWORK_RECOVERY_RESTORE && !pSnapshot->pCalls[j].tInfo.bResultSaved)
+                {
+                    xwork__set_error(pError, XWORK_ERROR_RECOVERY_REQUIRED, "the inspected tool receipt is unavailable");
+                    return false;
+                }
                 bMatched = true;
                 break;
             }
@@ -388,7 +398,7 @@ xwork_recovery_plan *xwork__recovery_plan_create(xwork_agent *pAgent,
     pSnapshot = xwork__recovery_snapshot_create_unlocked(pAgent, pError);
     if (!pSnapshot)
         return NULL;
-    if (!xwork__recovery_decisions_valid(pOptions, pSnapshot, pError))
+    if (!xworkRecoverySnapshotValidate(pSnapshot, pOptions, pError))
     {
         xworkRecoverySnapshotRelease(pSnapshot);
         return NULL;
