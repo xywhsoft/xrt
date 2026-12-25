@@ -891,6 +891,8 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
                         xwork_tool_output *Output, bool *Effect, char **Artifact,
                         uint64_t *ArtifactId, xwork_error *Error);
 bool xwork__finalize_image(const xwork_agent *Agent, xwork_tool_output *Output, bool *Attach);
+bool xwork__seal_assets(xwork_agent *Agent, xllm_session_result_ref *Ref, const char *Artifact,
+                         xwork_error *Error);
 bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, const char *Text,
                          const xwork_tool_output *Output, bool AttachImage, bool Effect, const char *Artifact,
                          uint64_t ArtifactId, xwork_error *Error);

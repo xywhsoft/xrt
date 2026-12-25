@@ -1043,6 +1043,8 @@ tool_ready:
     *ppSessionContent = xwork__buf_detach(&tSession);
     if (!*ppSessionContent)
         goto oom;
+    if (!bReused && !xwork__seal_assets(pAgent, &tOutput.tSource, sArtifact, pError))
+        goto cleanup;
     if (bExecuted && Delivery.Enabled && pAgent->bAllowArtifactWrites)
     {
         if (!xwork__receipt_save(pAgent, &Delivery, sInline, &tOutput, AttachImage, bEffect, sArtifact,
@@ -1917,7 +1919,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
                 {
                     if (!xllmSessionAddToolResultWithImage(pAgent->pSession, uTurn, tCall.sId,
                                                            sToolResult, pToolImage, iToolImageSize,
-                                                           sToolImageMime))
+                                                           sToolImageMime, Source.iAssetCount ? &Source : NULL))
                     {
                         free(sToolResult);
                         free(pToolImage);
@@ -1928,7 +1930,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
                     }
                 }
                 else if (!xllmSessionAddToolResult(pAgent->pSession, uTurn, tCall.sId, sToolResult,
-                                                    Source.sSourceId[0] ? &Source : NULL))
+                                                    (Source.sSourceId[0] || Source.iAssetCount) ? &Source : NULL))
                 {
                     free(sToolResult);
                     free(pToolImage);
@@ -2381,13 +2383,14 @@ retry_ordered_result:
                 {
                     bRecorded = xllmSessionAddToolResultWithImage(
                         pAgent->pSession, uTurn, sCallId, pOutputs[i].sContent,
-                        pOutputs[i].pImageBytes, pOutputs[i].iImageSize, pOutputs[i].sImageMime);
+                        pOutputs[i].pImageBytes, pOutputs[i].iImageSize, pOutputs[i].sImageMime,
+                        pOutputs[i].tSource.iAssetCount ? &pOutputs[i].tSource : NULL);
                 }
                 else
                 {
                     bRecorded = xllmSessionAddToolResult(pAgent->pSession, uTurn, sCallId,
                                                          pOutputs[i].sContent,
-                                                         pOutputs[i].tSource.sSourceId[0] ?
+                                                         (pOutputs[i].tSource.sSourceId[0] || pOutputs[i].tSource.iAssetCount) ?
                                                          &pOutputs[i].tSource : NULL);
                 }
                 if (!bRecorded)

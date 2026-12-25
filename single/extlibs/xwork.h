@@ -194,7 +194,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 14u
+#define XWORK_ABI_VERSION 15u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -3189,6 +3189,8 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
                         xwork_tool_output *Output, bool *Effect, char **Artifact,
                         uint64_t *ArtifactId, xwork_error *Error);
 bool xwork__finalize_image(const xwork_agent *Agent, xwork_tool_output *Output, bool *Attach);
+bool xwork__seal_assets(xwork_agent *Agent, xllm_session_result_ref *Ref, const char *Artifact,
+                         xwork_error *Error);
 bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, const char *Text,
                          const xwork_tool_output *Output, bool AttachImage, bool Effect, const char *Artifact,
                          uint64_t ArtifactId, xwork_error *Error);
@@ -12507,7 +12509,21 @@ static uint64_t xwork__output_scan(xroot Root,uint64_t Target,uint64_t MaxAgeSec
         xfileinfo Info;if(!xrtRootStat(Root,Name,false,&Info)||Info.Type!=XFILE_TYPE_DIRECTORY)continue;
         xroot Run=xrtRootOpenIn(Root,Name);if(!Run){*Ok=false;continue;}
         uint64_t Limit=0,Bytes=0;int64_t Ended=0;
-        if(!xwork__output_receipt_read(Run,&Limit,&Ended)||!Limit||Limit>XWORK_OUTPUT_STORE_MAX){xrtRootClose(Run);continue;}
+        /* A finalized model result has a session lifetime. Imported files
+         * have no local lease/receipt either. Count both against quota,
+         * but never evict them while admitting a new process. */
+        if (xrtRootStat(Run, ".retained", false, &Info) ||
+            !xwork__output_receipt_read(Run,&Limit,&Ended) || !Limit || Limit>XWORK_OUTPUT_STORE_MAX) {
+            const char *Names[] = {"stdout.log", "stderr.log"};
+            for (size_t i = 0; i < 2u; ++i) {
+                if (xrtRootStat(Run,Names[i],false,&Info) && Info.Type==XFILE_TYPE_FILE) {
+                    if (Info.Size > UINT64_MAX - Total) { *Ok=false; Total=UINT64_MAX; }
+                    else Total+=Info.Size;
+                }
+            }
+            xrtRootClose(Run);
+            continue;
+        }
         bool Local=xwork__output_local_active(Name);
         xfile Lease=Local?NULL:xwork__output_file(Run,".active.lock",false);
         bool Active=Local||!Lease||!xrtFileLock(Lease,XFILE_LOCK_EXCLUSIVE,false);
@@ -15824,6 +15840,21 @@ static xwork_result xwork__tool_exec(void* User,const xwork_tool_context* Contex
     /* Format the native cause before closing output files can replace the
      * thread's error. Retaining partial logs must not hide the launch error. */
     if(!Ran)Result=xwork__tool_process_fail(Output,"exec/start-or-capture",Argv[0],Cwd,xrtGetError());
+    /* Reserve the originals before releasing the active writer lease.
+     * Explicit workspace destinations remain under the user's control. */
+    if (Capture->Run && Agent->pArtifactStore) {
+        xfile Pin = xwork__output_file(Capture->Run, ".retained", true);
+        if (!Pin || !xrtClose(Pin)) {
+            for (size_t i = 0; i < 2u; ++i) {
+                xwork_output_stream *Stream = &Capture->Streams[i];
+                if (Stream->Explicit) continue;
+                free(Stream->Locator); Stream->Locator=NULL;
+                free(Stream->Path); Stream->Path=NULL;
+                Stream->Lost=true;
+            }
+            xwork__output_error(Capture, "retention_failed");
+        }
+    }
     xworkProcessOutputFinish(Capture);
     if(!Ran){
         if(xrtMutexLock(Capture->Lock)) {xwork__output_error(Capture,"process_capture_failed");xrtMutexUnlock(Capture->Lock);}
@@ -15860,6 +15891,14 @@ static xwork_result xwork__tool_exec(void* User,const xwork_tool_context* Contex
 invalid_codes:Result=xwork__tool_fail(Output,"expected_exit_codes must contain 1-32 signed 32-bit integers");goto done;
 storage_error:Result=xwork__tool_fail(Output,Error&&Error->sMessage[0]?Error->sMessage:"process output storage unavailable");
 done:
+    if (Capture && Capture->Finished && Agent->pArtifactStore && Output->sContent) {
+        for (size_t i = 0; i < 2u; ++i) {
+            const char *Locator = Capture->Streams[i].Locator;
+            const char *Key = xwork__result_file_relative(Locator);
+            if (Key && strstr(Output->sContent, Locator))
+                strcpy(Output->tSource.tAssets[Output->tSource.iAssetCount++].sKey, Key);
+        }
+    }
     if(Held)Agent->OnProcessRelease(Agent->pProcessOwnerData,Lease);
     xrtProcessResultUnit(&Process);xworkProcessOutputDestroy(Capture);
     xwork__free_string_array(Argv,Argc);xwork__free_string_array(EnvStorage,EnvStorageCount);
@@ -16602,7 +16641,7 @@ static bool xwork__receipt_file_digest(xfile File, char Hex[65], uint64_t *Size)
     uint64_t Position = 0u;
     size_t Read, i;
     xrtSha256Init(&Hash);
-    if (!xrtFileSize(File, Size) || *Size > 64u * 1024u * 1024u)
+    if (!xrtFileSize(File, Size) || *Size > 1024u * 1024u * 1024u)
         return false;
     while (Position < *Size)
     {
@@ -16623,6 +16662,96 @@ static bool xwork__receipt_file_digest(xfile File, char Hex[65], uint64_t *Size)
     return true;
 }
 
+static bool xwork__inspect_asset(xwork_agent *Agent, xllm_session_asset *Asset)
+{
+    char Path[sizeof(Asset->sKey) + 9u];
+    xfile File;
+    bool Ok;
+    if (!memchr(Asset->sKey, 0, sizeof(Asset->sKey)))
+        return false;
+    snprintf(Path, sizeof(Path), "@results/%s", Asset->sKey);
+    File = xwork__result_file_open(Agent, Path);
+    if (!File) return false;
+    Ok = xwork__receipt_file_digest(File, Asset->sSha256, &Asset->uBytes);
+    return xrtClose(File) && Ok;
+}
+
+bool xwork__seal_assets(xwork_agent *Agent, xllm_session_result_ref *Ref,
+                         const char *Artifact, xwork_error *Error)
+{
+    size_t i;
+    if (Ref->iAssetCount > XLLM_SESSION_MAX_RESULT_ASSETS) goto fail;
+    if (Artifact && Agent->pArtifactStore)
+    {
+        char *Path = xwork__result_locator(Agent, Artifact);
+        const char *Key = xwork__result_file_relative(Path);
+        if (!Key || Ref->iAssetCount == XLLM_SESSION_MAX_RESULT_ASSETS)
+        {
+            free(Path);
+            goto fail;
+        }
+        strcpy(Ref->tAssets[Ref->iAssetCount++].sKey, Key);
+        free(Path);
+    }
+    for (i = 0; i < Ref->iAssetCount; ++i)
+    {
+        if (!xwork__inspect_asset(Agent, &Ref->tAssets[i])) goto fail;
+        for (size_t j = 0; j < i; ++j)
+            if (!strcmp(Ref->tAssets[i].sKey, Ref->tAssets[j].sKey)) goto fail;
+    }
+    return true;
+fail:
+    xwork__set_error(Error, XWORK_ERROR_IO, "cannot verify finalized tool originals");
+    return false;
+}
+
+static bool xwork__save_assets(xvalue *Object, const xllm_session_result_ref *Ref)
+{
+    xvalue *Assets = xrtValueArray();
+    bool Ok = Assets && Ref->iAssetCount <= XLLM_SESSION_MAX_RESULT_ASSETS;
+    for (size_t i = 0; Ok && i < Ref->iAssetCount; ++i)
+    {
+        const xllm_session_asset *Asset = &Ref->tAssets[i];
+        xvalue *Item = xrtValueObject();
+        Ok = Item && xwork__receipt_value(Item, "key", xrtValueString(xrtStrView(Asset->sKey))) &&
+             xwork__receipt_value(Item, "bytes", xrtValueUInt(Asset->uBytes)) &&
+             xwork__receipt_value(Item, "sha256", xrtValueString(xrtStrView(Asset->sSha256))) &&
+             xrtValueArrayAppend(Assets, Item);
+        xrtValueRelease(Item);
+    }
+    if (Ok) Ok = xrtValueObjectSetTake(Object, xrtStrView("assets"), &Assets);
+    xrtValueRelease(Assets);
+    return Ok;
+}
+
+static bool xwork__load_assets(xwork_agent *Agent, xvalue *Object,
+                                xllm_session_result_ref *Ref, const char *Locator)
+{
+    xvalue *Assets = xwork__json_get(Object, "assets");
+    const char *Primary = xwork__result_file_relative(Locator);
+    bool Found = !Locator[0];
+    if (!Assets || !xrtValueIs(Assets, XVALUE_ARRAY) ||
+        (Ref->iAssetCount = xrtValueCount(Assets)) > XLLM_SESSION_MAX_RESULT_ASSETS)
+        return false;
+    for (size_t i = 0; i < Ref->iAssetCount; ++i)
+    {
+        xllm_session_asset *Asset = &Ref->tAssets[i];
+        xvalue *Item = xrtValueArrayGet(Assets, i);
+        const char *Key = xwork__json_text(Item, "key");
+        const char *Digest = xwork__json_text(Item, "sha256");
+        bool Valid;
+        uint64_t Size = xwork__json_u64(Item, "bytes", 0u, &Valid);
+        if (!Key || !Digest || !Valid || strlen(Key) >= sizeof(Asset->sKey)) return false;
+        strcpy(Asset->sKey, Key);
+        if (!xwork__inspect_asset(Agent, Asset) || Asset->uBytes != Size ||
+            strcmp(Asset->sSha256, Digest)) return false;
+        if (Primary && !strcmp(Key, Primary)) Found = true;
+        for (size_t j = 0; j < i; ++j)
+            if (!strcmp(Key, Ref->tAssets[j].sKey)) return false;
+    }
+    return Found;
+}
+
 /* 0: no committed result; 1: reusable result; -1: damaged receipt. */
 int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
                         xwork_tool_output *Output, bool *Effect, char **Artifact,
@@ -16631,7 +16760,7 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     char Name[96];
     uint8 Expected[32], DigestBytes[32];
     xfileoptions Options;
-    xfile File = NULL, ResultFile = NULL;
+    xfile File = NULL;
     xvalue *Object = NULL;
     xjsonreadconfig Config;
     char *Text = NULL;
@@ -16668,8 +16797,8 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     Text[Size] = 0;
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = XWORK_RECEIPT_LIMIT;
-    Config.MaxDepth = 3u;
-    Config.MaxValues = 32u;
+    Config.MaxDepth = 5u;
+    Config.MaxValues = 64u;
     Object = xrtJsonRead(xrtStrViewN(Text, (size_t)Size), &Config);
     StoredKey = xwork__json_text(Object, "key");
     StoredText = xwork__json_text(Object, "text");
@@ -16688,17 +16817,8 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
         goto done;
     if (Locator[0])
     {
-        char Digest[65];
-        uint64_t FileSize, ExpectedSize;
-        bool Valid;
-        const char *ExpectedDigest = xwork__json_text(Object, "sha256");
         const char *Relative = xwork__result_file_relative(Locator);
-        ExpectedSize = xwork__json_u64(Object, "bytes", 0u, &Valid);
-        ResultFile = Relative ? xwork__result_file_open(Agent, Locator) : NULL;
-        if (!ResultFile || !Valid || !ExpectedDigest ||
-            !xwork__receipt_file_digest(ResultFile, Digest, &FileSize) ||
-            FileSize != ExpectedSize || strcmp(Digest, ExpectedDigest))
-            goto done;
+        if (!Relative) goto done;
         {
             char *Joined = xrtPathJoin(Agent->pArtifactStore->sDirectory, Relative);
             *Artifact = Joined ? xwork__strdup(Joined) : NULL;
@@ -16708,7 +16828,8 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
             goto done;
     }
     xworkToolOutputUnit(Output);
-    if (!xworkToolOutputSet(Output, Success, StoredText))
+    if (!xworkToolOutputSet(Output, Success, StoredText) ||
+        !xwork__load_assets(Agent, Object, &Output->tSource, Locator))
         goto done;
     if (AttachImage)
     {
@@ -16736,8 +16857,6 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
 done:
     if (File)
         (void)xrtClose(File);
-    if (ResultFile)
-        (void)xrtClose(ResultFile);
     xrtFree(Bytes);
     free(Text);
     xrtValueRelease(Object);
@@ -16756,15 +16875,14 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, con
                          const xwork_tool_output *Output, bool AttachImage, bool Effect, const char *Artifact,
                          uint64_t ArtifactId, xwork_error *Error)
 {
-    char Name[80], Temporary[64], Digest[65] = "";
+    char Name[80], Temporary[64];
     uint8 Checksum[32];
     char *Image = NULL;
     char *Locator = NULL;
     char *Json = NULL;
-    uint64_t Size = 0u;
     size_t JsonSize;
     xroot Directory = NULL;
-    xfile File = NULL, ResultFile = NULL;
+    xfile File = NULL;
     xvalue *Object = NULL;
     bool TemporaryOwned = false, Ok = false;
     if (!Delivery->Enabled || !Agent->bAllowArtifactWrites)
@@ -16780,12 +16898,6 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, con
     Locator = xwork__result_locator(Agent, Artifact);
     if (!Locator)
         goto done;
-    if (Locator[0])
-    {
-        ResultFile = xwork__result_file_open(Agent, Locator);
-        if (!ResultFile || !xwork__receipt_file_digest(ResultFile, Digest, &Size))
-            goto done;
-    }
     Object = xrtValueObject();
     if (!Object || !xwork__receipt_value(Object, "key", xrtValueString(xrtStrView(Delivery->Key))) ||
         !xwork__receipt_value(Object, "text", xrtValueString(xrtStrView(Text))) ||
@@ -16796,8 +16908,7 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, con
         !xwork__receipt_value(Object, "mime", xrtValueString(xrtStrView(Output->sImageMime))) ||
         !xwork__receipt_value(Object, "image", xrtValueString(xrtStrView(Image ? Image : ""))) ||
         !xwork__receipt_value(Object, "file", xrtValueString(xrtStrView(Locator))) ||
-        !xwork__receipt_value(Object, "bytes", xrtValueUInt(Size)) ||
-        !xwork__receipt_value(Object, "sha256", xrtValueString(xrtStrView(Digest))))
+        !xwork__save_assets(Object, &Output->tSource))
         goto done;
     if (Output->tSource.sSourceId[0] &&
         (!xwork__receipt_value(Object, "source", xrtValueString(xrtStrView(Output->tSource.sSourceId))) ||
@@ -16833,8 +16944,6 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, con
 done:
     if (File)
         (void)xrtClose(File);
-    if (ResultFile)
-        (void)xrtClose(ResultFile);
     if (TemporaryOwned)
         (void)xrtRootRemove(Directory, Temporary);
     if (Directory)
@@ -25214,6 +25323,8 @@ tool_ready:
     *ppSessionContent = xwork__buf_detach(&tSession);
     if (!*ppSessionContent)
         goto oom;
+    if (!bReused && !xwork__seal_assets(pAgent, &tOutput.tSource, sArtifact, pError))
+        goto cleanup;
     if (bExecuted && Delivery.Enabled && pAgent->bAllowArtifactWrites)
     {
         if (!xwork__receipt_save(pAgent, &Delivery, sInline, &tOutput, AttachImage, bEffect, sArtifact,
@@ -26088,7 +26199,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
                 {
                     if (!xllmSessionAddToolResultWithImage(pAgent->pSession, uTurn, tCall.sId,
                                                            sToolResult, pToolImage, iToolImageSize,
-                                                           sToolImageMime))
+                                                           sToolImageMime, Source.iAssetCount ? &Source : NULL))
                     {
                         free(sToolResult);
                         free(pToolImage);
@@ -26099,7 +26210,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
                     }
                 }
                 else if (!xllmSessionAddToolResult(pAgent->pSession, uTurn, tCall.sId, sToolResult,
-                                                    Source.sSourceId[0] ? &Source : NULL))
+                                                    (Source.sSourceId[0] || Source.iAssetCount) ? &Source : NULL))
                 {
                     free(sToolResult);
                     free(pToolImage);
@@ -26552,13 +26663,14 @@ retry_ordered_result:
                 {
                     bRecorded = xllmSessionAddToolResultWithImage(
                         pAgent->pSession, uTurn, sCallId, pOutputs[i].sContent,
-                        pOutputs[i].pImageBytes, pOutputs[i].iImageSize, pOutputs[i].sImageMime);
+                        pOutputs[i].pImageBytes, pOutputs[i].iImageSize, pOutputs[i].sImageMime,
+                        pOutputs[i].tSource.iAssetCount ? &pOutputs[i].tSource : NULL);
                 }
                 else
                 {
                     bRecorded = xllmSessionAddToolResult(pAgent->pSession, uTurn, sCallId,
                                                          pOutputs[i].sContent,
-                                                         pOutputs[i].tSource.sSourceId[0] ?
+                                                         (pOutputs[i].tSource.sSourceId[0] || pOutputs[i].tSource.iAssetCount) ?
                                                          &pOutputs[i].tSource : NULL);
                 }
                 if (!bRecorded)

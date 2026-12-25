@@ -332,7 +332,21 @@ static uint64_t xwork__output_scan(xroot Root,uint64_t Target,uint64_t MaxAgeSec
         xfileinfo Info;if(!xrtRootStat(Root,Name,false,&Info)||Info.Type!=XFILE_TYPE_DIRECTORY)continue;
         xroot Run=xrtRootOpenIn(Root,Name);if(!Run){*Ok=false;continue;}
         uint64_t Limit=0,Bytes=0;int64_t Ended=0;
-        if(!xwork__output_receipt_read(Run,&Limit,&Ended)||!Limit||Limit>XWORK_OUTPUT_STORE_MAX){xrtRootClose(Run);continue;}
+        /* A finalized model result has a session lifetime. Imported files
+         * have no local lease/receipt either. Count both against quota,
+         * but never evict them while admitting a new process. */
+        if (xrtRootStat(Run, ".retained", false, &Info) ||
+            !xwork__output_receipt_read(Run,&Limit,&Ended) || !Limit || Limit>XWORK_OUTPUT_STORE_MAX) {
+            const char *Names[] = {"stdout.log", "stderr.log"};
+            for (size_t i = 0; i < 2u; ++i) {
+                if (xrtRootStat(Run,Names[i],false,&Info) && Info.Type==XFILE_TYPE_FILE) {
+                    if (Info.Size > UINT64_MAX - Total) { *Ok=false; Total=UINT64_MAX; }
+                    else Total+=Info.Size;
+                }
+            }
+            xrtRootClose(Run);
+            continue;
+        }
         bool Local=xwork__output_local_active(Name);
         xfile Lease=Local?NULL:xwork__output_file(Run,".active.lock",false);
         bool Active=Local||!Lease||!xrtFileLock(Lease,XFILE_LOCK_EXCLUSIVE,false);
@@ -3649,6 +3663,21 @@ static xwork_result xwork__tool_exec(void* User,const xwork_tool_context* Contex
     /* Format the native cause before closing output files can replace the
      * thread's error. Retaining partial logs must not hide the launch error. */
     if(!Ran)Result=xwork__tool_process_fail(Output,"exec/start-or-capture",Argv[0],Cwd,xrtGetError());
+    /* Reserve the originals before releasing the active writer lease.
+     * Explicit workspace destinations remain under the user's control. */
+    if (Capture->Run && Agent->pArtifactStore) {
+        xfile Pin = xwork__output_file(Capture->Run, ".retained", true);
+        if (!Pin || !xrtClose(Pin)) {
+            for (size_t i = 0; i < 2u; ++i) {
+                xwork_output_stream *Stream = &Capture->Streams[i];
+                if (Stream->Explicit) continue;
+                free(Stream->Locator); Stream->Locator=NULL;
+                free(Stream->Path); Stream->Path=NULL;
+                Stream->Lost=true;
+            }
+            xwork__output_error(Capture, "retention_failed");
+        }
+    }
     xworkProcessOutputFinish(Capture);
     if(!Ran){
         if(xrtMutexLock(Capture->Lock)) {xwork__output_error(Capture,"process_capture_failed");xrtMutexUnlock(Capture->Lock);}
@@ -3685,6 +3714,14 @@ static xwork_result xwork__tool_exec(void* User,const xwork_tool_context* Contex
 invalid_codes:Result=xwork__tool_fail(Output,"expected_exit_codes must contain 1-32 signed 32-bit integers");goto done;
 storage_error:Result=xwork__tool_fail(Output,Error&&Error->sMessage[0]?Error->sMessage:"process output storage unavailable");
 done:
+    if (Capture && Capture->Finished && Agent->pArtifactStore && Output->sContent) {
+        for (size_t i = 0; i < 2u; ++i) {
+            const char *Locator = Capture->Streams[i].Locator;
+            const char *Key = xwork__result_file_relative(Locator);
+            if (Key && strstr(Output->sContent, Locator))
+                strcpy(Output->tSource.tAssets[Output->tSource.iAssetCount++].sKey, Key);
+        }
+    }
     if(Held)Agent->OnProcessRelease(Agent->pProcessOwnerData,Lease);
     xrtProcessResultUnit(&Process);xworkProcessOutputDestroy(Capture);
     xwork__free_string_array(Argv,Argc);xwork__free_string_array(EnvStorage,EnvStorageCount);

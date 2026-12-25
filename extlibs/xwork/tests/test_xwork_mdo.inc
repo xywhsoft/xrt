@@ -3819,7 +3819,7 @@ static void test_image_passthrough(void)
                   "image fixture call is pending before the result");
             CHECK(xllmSessionAddToolResultWithImage(pSession, uTurn, "img-1", tEResult.sContent,
                                                     tEResult.pImageBytes, tEResult.iImageSize,
-                                                    tEResult.sImageMime),
+                                                    tEResult.sImageMime, NULL),
                   "image tool result enters the ledger");
             CHECK(xllmSessionPendingToolCallCount(pSession) == 0u,
                   "the image result resolves its pending call");

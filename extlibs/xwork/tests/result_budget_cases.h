@@ -91,6 +91,19 @@ static void test_result_budget(void)
           Read == sizeof(Last) && !memcmp(Last, "log tail", sizeof(Last)),
           "all 128 KiB of raw process output are available by range");
     if (File) (void)xrtClose(File);
+    CHECK(Results[1].tSource.iAssetCount >= 1u && Locator &&
+          !strcmp(Results[1].tSource.tAssets[0].sKey, Locator + 9u) &&
+          Results[1].tSource.tAssets[0].uBytes == RawSize &&
+          strlen(Results[1].tSource.tAssets[0].sSha256) == 64u,
+          "the ledger receives the exact process original independently of preview text");
+    Root = xrtRootOpen(Storage);
+    CHECK(Root && !xworkProcessOutputCollect(Root, 1u, 0),
+          "retained output counts against quota and cannot be evicted");
+    if (Root) (void)xrtRootClose(Root);
+    File = Locator ? xwork__result_file_open(Agent, Locator) : NULL;
+    CHECK(File && xrtFileSize(File, &Size) && Size == RawSize,
+          "quota pressure does not invalidate a finalized process locator");
+    if (File) (void)xrtClose(File);
     Agent->ResultLimits.BatchBytes = 16u;
     Plan = xworkAgentPlanToolBatch(Agent, Calls, 2u, &Context, &Error);
     CHECK(!Plan && Error.eCode == XWORK_ERROR_LIMIT,
