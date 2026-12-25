@@ -185,6 +185,7 @@ static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
     xwork_error tDescriptorError;
     size_t i;
     memset(pEntry, 0, sizeof(*pEntry));
+    pEntry->pBatch = pPlan;
     pEntry->iSequence = iSequence;
     pEntry->sToolName = xwork__strdup(xwork__canonical_tool_name(pCall->sName ? pCall->sName : ""));
     if (!pEntry->sToolName)
@@ -465,6 +466,7 @@ bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls
             !xwork__recover(pAgent,"resource",pError,++PlanRecoveries,true))return false;
         pAgent->uMaxParallelTools=1;
     }
+    pPlan->pOutputs = pOutputs;
     uLimit = pAgent->uMaxParallelTools ? pAgent->uMaxParallelTools : 1u;
     if (uLimit > 64u)
         uLimit = 64u;

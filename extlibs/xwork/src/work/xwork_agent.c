@@ -434,6 +434,63 @@ static bool xwork__replacement_lines(xwork_buf *Delta, const char *Old, size_t O
     return !OldBytes && !NewBytes;
 }
 
+static bool xwork__same_skill(const xllm_session_result_ref *Base, const char *Text,
+                              const char *Source, const char *Body, size_t Bytes)
+{
+    if (!Base || Base->uBaseSequence || Base->uBodyBytes != Bytes || !Text ||
+        memcmp(Base->sSourceId, Source, sizeof(Base->sSourceId))) return false;
+    size_t Length = strlen(Text);
+    return Base->uBodyStart <= Length && Bytes == Length - Base->uBodyStart &&
+        !memcmp(Text + Base->uBodyStart, Body, Bytes);
+}
+
+static void xwork__finalize_skill(xwork_agent *Agent, const xwork_tool_batch_plan_entry *Entry,
+                                  const char *Source, xllm_session_result_ref *Ref,
+                                  char **Inline, size_t Header)
+{
+    const xwork_tool_batch_plan *Batch = Entry ? Entry->pBatch : NULL;
+    size_t Bytes = strlen(*Inline);
+    uint64_t Base = 0u;
+    /* Only earlier waves have joined. The ordered append loop writes one
+     * entry per slot, and the ledger verifies the actual base and digest at
+     * commit (including after a restart). Never borrow from a racing worker. */
+    if (Batch && Batch->pOutputs && Batch->iEntryCount == xllmSessionPendingToolCallCount(Agent->pSession)) {
+        uint64_t Last = xllmSessionLastSequence(Agent->pSession);
+        for (size_t i = 0; i < Entry->iSequence; ++i) {
+            if (Batch->pEntries[i].uWave >= Entry->uWave) continue;
+            const xwork_tool_batch_output *Prior = &Batch->pOutputs[i];
+            if (Last < UINT64_MAX - i && xwork__same_skill(&Prior->tSource, Prior->sContent,
+                                                           Source, *Inline, Bytes)) {
+                Base = Last + i + 1u;
+                break;
+            }
+        }
+    }
+    for (size_t i = xllmSessionEntryCount(Agent->pSession); !Base && i;) {
+        xllm_session_entry_view View = {0};
+        View.iSize = sizeof(View);
+        if (!xllmSessionEntryAt(Agent->pSession, --i, &View)) break;
+        if (View.bActive && xwork__same_skill(View.pResultRef, View.pMessage->sContent,
+                                             Source, *Inline, Bytes))
+            Base = View.uSequence;
+    }
+    memcpy(Ref->sSourceId, Source, sizeof(Ref->sSourceId));
+    if (Base) {
+        xwork_buf Note = {0};
+        if (xwork__buf_appendf(&Note, "{\"already_loaded\":true,\"source_sequence\":%llu,"
+                "\"notice\":\"Reuse the earlier Skill instructions for these arguments.\"}",
+                (unsigned long long)Base) && Note.iLen < Bytes) {
+            free(*Inline);
+            *Inline = xwork__buf_detach(&Note);
+            Ref->uBaseSequence = Base;
+            return;
+        }
+        xwork__buf_unit(&Note);
+    }
+    Ref->uBodyStart = Header;
+    Ref->uBodyBytes = Bytes;
+}
+
 static void xwork__finalize_source(xwork_agent *Agent, xwork_tool_output *Output,
                                     char **Inline, size_t Header)
 {
@@ -560,6 +617,7 @@ xwork_result xwork__execute_tool_prepared(
     size_t iResultLimit = 0u;
     bool AttachImage = false;
     char *Preview = NULL;
+    char SkillSource[65] = {0};
     uint64_t uAgentDeadline;
     uint32_t uResultRecoveries=0;
     xwork_error tPermissionError;
@@ -810,6 +868,8 @@ xwork_result xwork__execute_tool_prepared(
             sArtifact = tResultWriter.sArtifactPath;
             tResultWriter.sArtifactPath = NULL;
             uArtifactId = tResultWriter.uArtifactId;
+            if (eResult == XWORK_RESULT_OK && Delivery.Durable && pSource)
+                memcpy(SkillSource, tResultWriter.sSkillSource, sizeof(SkillSource));
             if (eResult == XWORK_RESULT_OK && tOutput.bSuccess && !tOutput.iImageSize &&
                 !sArtifact && tOutput.sContent && strlen(tOutput.sContent) > tContext.iInlineBytes)
             {
@@ -1006,7 +1066,10 @@ tool_ready:
                             tOutput.bSuccess ? "success" : "error",
                             pCall->sName ? pCall->sName : ""))
         goto oom;
-    if (!bReused)
+    if (!bReused && SkillSource[0] && !sArtifact && !tOutput.iImageSize &&
+        tOutput.bSuccess && tOutput.sContent && !strcmp(tOutput.sContent, sInline))
+        xwork__finalize_skill(pAgent, pPrepared, SkillSource, &tOutput.tSource, &sInline, tSession.iLen);
+    else if (!bReused)
         xwork__finalize_source(pAgent, &tOutput, &sInline, tSession.iLen);
     if (!xwork__buf_append_cstr(&tSession, sInline))
         goto oom;

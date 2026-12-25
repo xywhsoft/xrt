@@ -63,6 +63,7 @@ struct xwork_tool_result_writer
     uint64_t uArtifactId;
     xwork_tool_output *pOutput;
     char *sPreview;
+    char sSkillSource[65];
     xwork_buf tText;
     size_t iMaxBytes;
     size_t iImageBytes;
@@ -393,6 +394,7 @@ typedef struct xwork_recovery_plan
 
 typedef struct xwork_tool_batch_plan_entry
 {
+    const xwork_tool_batch_plan *pBatch;
     size_t iSequence;
     uint32_t uWave;
     char *sToolName;
@@ -410,6 +412,7 @@ struct xwork_tool_batch_plan
     xwork_tool_catalog *pCatalog;
     uint64_t uRunId;
     xwork_tool_batch_plan_entry *pEntries;
+    const struct xwork_tool_batch_output *pOutputs; /* borrowed until workers join */
     size_t iEntryCount;
     uint32_t uWaveCount;
 };

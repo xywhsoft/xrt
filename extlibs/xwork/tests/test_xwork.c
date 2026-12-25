@@ -3096,6 +3096,7 @@ int main(int argc, char** argv)
     test_report_delivery();
     test_result_budget();
     test_read_references();
+    test_skill_references();
     printf("xwork agent: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
     return g_iFailures ? 1 : 0;
 }

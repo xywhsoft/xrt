@@ -1254,6 +1254,11 @@ XRT_API bool xworkToolResultWriterWriteText(
  * otherwise exceed its inline budget. At most 8192 bytes. A failed offer
  * leaves capture intact. xwork always owns the final status and locator. */
 XRT_API bool xworkToolResultWriterSetPreview(xwork_tool_result_writer* pWriter, const char* sText);
+/* After a successful, authorized Skill body load, offer the complete text for
+ * exact reuse within the active transcript. Never mark search results, checks
+ * or resource pages. This is optional and does not skip the tool callback. */
+XRT_API bool xworkToolResultWriterMarkSkill(xwork_tool_result_writer* Writer,
+    const char* Name, const char* Arguments);
 XRT_API bool xworkToolResultWriterSetImage(
     xwork_tool_result_writer* pWriter,
     const unsigned char* pData, size_t iSize, const char* sMime);

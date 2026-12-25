@@ -1365,6 +1365,11 @@ XRT_API bool xworkToolResultWriterWriteText(
  * otherwise exceed its inline budget. At most 8192 bytes. A failed offer
  * leaves capture intact. xwork always owns the final status and locator. */
 XRT_API bool xworkToolResultWriterSetPreview(xwork_tool_result_writer* pWriter, const char* sText);
+/* After a successful, authorized Skill body load, offer the complete text for
+ * exact reuse within the active transcript. Never mark search results, checks
+ * or resource pages. This is optional and does not skip the tool callback. */
+XRT_API bool xworkToolResultWriterMarkSkill(xwork_tool_result_writer* Writer,
+    const char* Name, const char* Arguments);
 XRT_API bool xworkToolResultWriterSetImage(
     xwork_tool_result_writer* pWriter,
     const unsigned char* pData, size_t iSize, const char* sMime);
@@ -2419,6 +2424,7 @@ struct xwork_tool_result_writer
     uint64_t uArtifactId;
     xwork_tool_output *pOutput;
     char *sPreview;
+    char sSkillSource[65];
     xwork_buf tText;
     size_t iMaxBytes;
     size_t iImageBytes;
@@ -2749,6 +2755,7 @@ typedef struct xwork_recovery_plan
 
 typedef struct xwork_tool_batch_plan_entry
 {
+    const xwork_tool_batch_plan *pBatch;
     size_t iSequence;
     uint32_t uWave;
     char *sToolName;
@@ -2766,6 +2773,7 @@ struct xwork_tool_batch_plan
     xwork_tool_catalog *pCatalog;
     uint64_t uRunId;
     xwork_tool_batch_plan_entry *pEntries;
+    const struct xwork_tool_batch_output *pOutputs; /* borrowed until workers join */
     size_t iEntryCount;
     uint32_t uWaveCount;
 };
@@ -9953,6 +9961,7 @@ bool xworkToolResultWriterWrite(xwork_tool_result_writer *pWriter, const char *p
 {
     if (!pWriter || pWriter->uMagic != XWORK_RESULT_WRITER_MAGIC || pWriter->bFailed)
         return false;
+    if (iLength) pWriter->sSkillSource[0] = 0;
     if ((!pText && iLength) || (iLength && memchr(pText, '\0', iLength)))
     {
         xwork__result_writer_fail(pWriter, XWORK_ERROR_INVALID_ARGUMENT,
@@ -9998,6 +10007,32 @@ bool xworkToolResultWriterSetPreview(xwork_tool_result_writer *Writer, const cha
         return false;
     Writer->sPreview = xwork__strdup(Text);
     return Writer->sPreview != NULL;
+}
+
+bool xworkToolResultWriterMarkSkill(xwork_tool_result_writer *Writer,
+                                     const char *Name, const char *Arguments)
+{
+    if (!Writer || Writer->uMagic != XWORK_RESULT_WRITER_MAGIC || Writer->bFailed ||
+        !Writer->pAgent || !Writer->pTool || Writer->pTool->uEffects != XWORK_TOOL_EFFECT_READ ||
+        !Writer->bStatusSet || !Writer->pOutput->bSuccess || !Writer->tText.iLen ||
+        Writer->iImageBytes || !Name || !*Name || Writer->sSkillSource[0])
+        return false;
+    /* Include the complete rendered document (version and origin included
+     * by the provider). The raw arguments matter even if expansion ignores
+     * them. Never reuse a call solely on the basis of its name. */
+    const char *Fields[] = {"skill-body-1", Writer->pAgent->sExecutionScope,
+        Writer->pAgent->sWorkspaceRoot, Writer->pTool->sSource, Writer->pTool->sName,
+        Name, Arguments};
+    xsha256 Hash;
+    uint8 Digest[32];
+    xrtSha256Init(&Hash);
+    for (size_t i = 0; i < sizeof(Fields)/sizeof(Fields[0]); ++i) {
+        const char *Value = Fields[i] ? Fields[i] : "";
+        if (!xrtSha256Update(&Hash, Value, strlen(Value)+1u)) return false;
+    }
+    return xrtSha256Update(&Hash, Writer->tText.pData, Writer->tText.iLen) &&
+        xrtSha256Final(&Hash, Digest) &&
+        xwork__source_digest(Digest, sizeof(Digest), Writer->sSkillSource);
 }
 
 bool xworkToolResultWriterSetImage(xwork_tool_result_writer *pWriter, const unsigned char *pData,
@@ -25364,6 +25399,63 @@ static bool xwork__replacement_lines(xwork_buf *Delta, const char *Old, size_t O
     return !OldBytes && !NewBytes;
 }
 
+static bool xwork__same_skill(const xllm_session_result_ref *Base, const char *Text,
+                              const char *Source, const char *Body, size_t Bytes)
+{
+    if (!Base || Base->uBaseSequence || Base->uBodyBytes != Bytes || !Text ||
+        memcmp(Base->sSourceId, Source, sizeof(Base->sSourceId))) return false;
+    size_t Length = strlen(Text);
+    return Base->uBodyStart <= Length && Bytes == Length - Base->uBodyStart &&
+        !memcmp(Text + Base->uBodyStart, Body, Bytes);
+}
+
+static void xwork__finalize_skill(xwork_agent *Agent, const xwork_tool_batch_plan_entry *Entry,
+                                  const char *Source, xllm_session_result_ref *Ref,
+                                  char **Inline, size_t Header)
+{
+    const xwork_tool_batch_plan *Batch = Entry ? Entry->pBatch : NULL;
+    size_t Bytes = strlen(*Inline);
+    uint64_t Base = 0u;
+    /* Only earlier waves have joined. The ordered append loop writes one
+     * entry per slot, and the ledger verifies the actual base and digest at
+     * commit (including after a restart). Never borrow from a racing worker. */
+    if (Batch && Batch->pOutputs && Batch->iEntryCount == xllmSessionPendingToolCallCount(Agent->pSession)) {
+        uint64_t Last = xllmSessionLastSequence(Agent->pSession);
+        for (size_t i = 0; i < Entry->iSequence; ++i) {
+            if (Batch->pEntries[i].uWave >= Entry->uWave) continue;
+            const xwork_tool_batch_output *Prior = &Batch->pOutputs[i];
+            if (Last < UINT64_MAX - i && xwork__same_skill(&Prior->tSource, Prior->sContent,
+                                                           Source, *Inline, Bytes)) {
+                Base = Last + i + 1u;
+                break;
+            }
+        }
+    }
+    for (size_t i = xllmSessionEntryCount(Agent->pSession); !Base && i;) {
+        xllm_session_entry_view View = {0};
+        View.iSize = sizeof(View);
+        if (!xllmSessionEntryAt(Agent->pSession, --i, &View)) break;
+        if (View.bActive && xwork__same_skill(View.pResultRef, View.pMessage->sContent,
+                                             Source, *Inline, Bytes))
+            Base = View.uSequence;
+    }
+    memcpy(Ref->sSourceId, Source, sizeof(Ref->sSourceId));
+    if (Base) {
+        xwork_buf Note = {0};
+        if (xwork__buf_appendf(&Note, "{\"already_loaded\":true,\"source_sequence\":%llu,"
+                "\"notice\":\"Reuse the earlier Skill instructions for these arguments.\"}",
+                (unsigned long long)Base) && Note.iLen < Bytes) {
+            free(*Inline);
+            *Inline = xwork__buf_detach(&Note);
+            Ref->uBaseSequence = Base;
+            return;
+        }
+        xwork__buf_unit(&Note);
+    }
+    Ref->uBodyStart = Header;
+    Ref->uBodyBytes = Bytes;
+}
+
 static void xwork__finalize_source(xwork_agent *Agent, xwork_tool_output *Output,
                                     char **Inline, size_t Header)
 {
@@ -25490,6 +25582,7 @@ xwork_result xwork__execute_tool_prepared(
     size_t iResultLimit = 0u;
     bool AttachImage = false;
     char *Preview = NULL;
+    char SkillSource[65] = {0};
     uint64_t uAgentDeadline;
     uint32_t uResultRecoveries=0;
     xwork_error tPermissionError;
@@ -25740,6 +25833,8 @@ xwork_result xwork__execute_tool_prepared(
             sArtifact = tResultWriter.sArtifactPath;
             tResultWriter.sArtifactPath = NULL;
             uArtifactId = tResultWriter.uArtifactId;
+            if (eResult == XWORK_RESULT_OK && Delivery.Durable && pSource)
+                memcpy(SkillSource, tResultWriter.sSkillSource, sizeof(SkillSource));
             if (eResult == XWORK_RESULT_OK && tOutput.bSuccess && !tOutput.iImageSize &&
                 !sArtifact && tOutput.sContent && strlen(tOutput.sContent) > tContext.iInlineBytes)
             {
@@ -25936,7 +26031,10 @@ tool_ready:
                             tOutput.bSuccess ? "success" : "error",
                             pCall->sName ? pCall->sName : ""))
         goto oom;
-    if (!bReused)
+    if (!bReused && SkillSource[0] && !sArtifact && !tOutput.iImageSize &&
+        tOutput.bSuccess && tOutput.sContent && !strcmp(tOutput.sContent, sInline))
+        xwork__finalize_skill(pAgent, pPrepared, SkillSource, &tOutput.tSource, &sInline, tSession.iLen);
+    else if (!bReused)
         xwork__finalize_source(pAgent, &tOutput, &sInline, tSession.iLen);
     if (!xwork__buf_append_cstr(&tSession, sInline))
         goto oom;
@@ -28003,6 +28101,7 @@ static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
     xwork_error tDescriptorError;
     size_t i;
     memset(pEntry, 0, sizeof(*pEntry));
+    pEntry->pBatch = pPlan;
     pEntry->iSequence = iSequence;
     pEntry->sToolName = xwork__strdup(xwork__canonical_tool_name(pCall->sName ? pCall->sName : ""));
     if (!pEntry->sToolName)
@@ -28283,6 +28382,7 @@ bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls
             !xwork__recover(pAgent,"resource",pError,++PlanRecoveries,true))return false;
         pAgent->uMaxParallelTools=1;
     }
+    pPlan->pOutputs = pOutputs;
     uLimit = pAgent->uMaxParallelTools ? pAgent->uMaxParallelTools : 1u;
     if (uLimit > 64u)
         uLimit = 64u;

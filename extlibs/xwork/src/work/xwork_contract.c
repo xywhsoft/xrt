@@ -138,6 +138,7 @@ bool xworkToolResultWriterWrite(xwork_tool_result_writer *pWriter, const char *p
 {
     if (!pWriter || pWriter->uMagic != XWORK_RESULT_WRITER_MAGIC || pWriter->bFailed)
         return false;
+    if (iLength) pWriter->sSkillSource[0] = 0;
     if ((!pText && iLength) || (iLength && memchr(pText, '\0', iLength)))
     {
         xwork__result_writer_fail(pWriter, XWORK_ERROR_INVALID_ARGUMENT,
@@ -183,6 +184,32 @@ bool xworkToolResultWriterSetPreview(xwork_tool_result_writer *Writer, const cha
         return false;
     Writer->sPreview = xwork__strdup(Text);
     return Writer->sPreview != NULL;
+}
+
+bool xworkToolResultWriterMarkSkill(xwork_tool_result_writer *Writer,
+                                     const char *Name, const char *Arguments)
+{
+    if (!Writer || Writer->uMagic != XWORK_RESULT_WRITER_MAGIC || Writer->bFailed ||
+        !Writer->pAgent || !Writer->pTool || Writer->pTool->uEffects != XWORK_TOOL_EFFECT_READ ||
+        !Writer->bStatusSet || !Writer->pOutput->bSuccess || !Writer->tText.iLen ||
+        Writer->iImageBytes || !Name || !*Name || Writer->sSkillSource[0])
+        return false;
+    /* Include the complete rendered document (version and origin included
+     * by the provider). The raw arguments matter even if expansion ignores
+     * them. Never reuse a call solely on the basis of its name. */
+    const char *Fields[] = {"skill-body-1", Writer->pAgent->sExecutionScope,
+        Writer->pAgent->sWorkspaceRoot, Writer->pTool->sSource, Writer->pTool->sName,
+        Name, Arguments};
+    xsha256 Hash;
+    uint8 Digest[32];
+    xrtSha256Init(&Hash);
+    for (size_t i = 0; i < sizeof(Fields)/sizeof(Fields[0]); ++i) {
+        const char *Value = Fields[i] ? Fields[i] : "";
+        if (!xrtSha256Update(&Hash, Value, strlen(Value)+1u)) return false;
+    }
+    return xrtSha256Update(&Hash, Writer->tText.pData, Writer->tText.iLen) &&
+        xrtSha256Final(&Hash, Digest) &&
+        xwork__source_digest(Digest, sizeof(Digest), Writer->sSkillSource);
 }
 
 bool xworkToolResultWriterSetImage(xwork_tool_result_writer *pWriter, const unsigned char *pData,

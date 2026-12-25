@@ -1,3 +1,75 @@
+static xwork_result test_skill_body(void *Data, const xwork_tool_context *Context,
+                                     const char *Args, xwork_tool_result_writer *Writer, xwork_error *Error)
+{
+    (void)Context;
+    (void)Error;
+    ++*(int *)Data;
+    return xworkToolResultWriterSetSuccess(Writer, true) &&
+        xworkToolResultWriterWriteText(Writer, "FULL_SKILL_BODY: Read the source before editing. "
+            "Test the fix on both platforms. Document any untested assumptions and avoid "
+            "publishing externally without the user's permission.") &&
+        xworkToolResultWriterMarkSkill(Writer, "inspection", Args)
+        ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
+}
+
+static void test_skill_references(void)
+{
+    xllm_session_config Setup;
+    xwork_agent_config Config;
+    xwork_error Error;
+    xllmSessionConfigInit(&Setup);
+    xworkAgentConfigInit(&Config);
+    Config.pSession = xllmSessionCreate(&Setup, NULL);
+    Config.sWorkspaceRoot = ".";
+    Config.uMaxParallelTools = 4;
+    xwork_agent *Agent = xworkAgentCreate(&Config, &Error);
+    int Count = 0;
+    xwork_tool_definition Tool = {0};
+    Tool.sName = "load_guidance";
+    Tool.sSource = "host.skills";
+    Tool.sDescription = "Read authorized instructions";
+    Tool.sParametersJson = "{\"type\":\"object\"}";
+    Tool.OnExecuteV2 = test_skill_body;
+    Tool.pUserData = &Count;
+    Tool.uEffects = XWORK_TOOL_EFFECT_READ;
+    Tool.bParallelSafe = true;
+    Tool.sSerialGroup = "skills";
+    bool Ok = Agent && xworkAgentRegisterTool(Agent, &Tool, &Error);
+    uint64_t First = 0;
+    for (unsigned Step = 0; Ok && Step < 2u; ++Step) {
+        xllm_tool_call Calls[3] = {{0}};
+        xwork_tool_batch_output Results[3] = {0};
+        xllm_response Response = {0};
+        xwork_executor_ctx Batch = {0};
+        Batch.uTurn = xllmSessionBeginTurn(Config.pSession);
+        Batch.uDeadline = XLLM_DEADLINE_NEVER;
+        for (unsigned i = 0; i < 3; ++i) {
+            Calls[i].sId = i == 0 ? "one" : i == 1 ? "two" : "three";
+            Calls[i].sName = "load_guidance";
+            Calls[i].sArgumentsJson = i == 2 ? "{\"arg\":1}" : "{}";
+        }
+        Response.pToolCalls = Calls;
+        Response.iToolCallCount = 3;
+        Ok = xllmSessionAddText(Config.pSession, Batch.uTurn, XLLM_ROLE_USER, "inspect", 0u) &&
+            xllmSessionAddAssistantResponse(Config.pSession, Batch.uTurn, &Response) &&
+            xwork__execute_tool_batch(Agent, Calls, 3, &Batch, Results, &Error);
+        if (!Step) First = xllmSessionLastSequence(Config.pSession) + 1u;
+        for (unsigned i = 0; Ok && i < 3; ++i) {
+            uint64_t Expected = Step || i == 1 ? (i == 2 ? First + 2u : First) : 0;
+            Ok = Results[i].bSuccess && Results[i].tSource.sSourceId[0] &&
+                Results[i].tSource.uBaseSequence == Expected &&
+                strstr(Results[i].sContent, Expected ? "already_loaded" : "FULL_SKILL_BODY") &&
+                xllmSessionAddToolResult(Config.pSession, Batch.uTurn, Calls[i].sId,
+                                          Results[i].sContent, &Results[i].tSource);
+        }
+        xwork__tool_batch_outputs_unit(Results, 3);
+    }
+    if (!Ok) fprintf(stderr, "Skill delivery failed after %d callbacks: %s\n", Count, Error.sMessage);
+    CHECK(Ok && Count == 6, "authorized Skill bodies reuse complete ordered bases only for matching arguments");
+    xworkAgentDestroy(Agent);
+    xllmSessionDestroy(Config.pSession);
+}
+
 static char *test_read_once(xwork_agent *Agent, const char *Id, const char *Args,
                             uint64_t *Base)
 {
