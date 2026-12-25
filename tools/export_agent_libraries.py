@@ -34,7 +34,7 @@ def export_files(name: str, revision: str) -> dict[str, str]:
     if name != "xllm":
         includes += '#include "xllm.h"\n'
     if name == "xwork":
-        includes += '#include "xllm-session.h"\n'
+        includes += '#include <string.h>\n#include "xllm-session.h"\n'
     files = {name + ".h": f"#ifndef {guard}\n#define {guard}\n\n" + includes +
              "\n" + body + "\n\n#endif\n"}
     manifest = json.loads(text(root / "config/modules.json"))
