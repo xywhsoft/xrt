@@ -601,6 +601,11 @@ static char *xllm__completions_build_request_cached(xllm_client *pClient,
                     &tBody, !strcmp(sEffort, "none") ? ",\"thinking\":{\"type\":\"disabled\"}"
                         : ",\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}"))
                 goto oom;
+            if ((pClient->tModelProfile.uCapabilities & XLLM_CAP_GLM_REASONING_EFFORT) &&
+                strcmp(sEffort, "none") &&
+                (!xllm__buf_append_cstr(&tBody, ",\"reasoning_effort\":") ||
+                 !xllm__json_string(&tBody, sEffort)))
+                goto oom;
         }
         else
         {

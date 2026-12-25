@@ -3265,6 +3265,9 @@ typedef uint64_t xllm_capability_flags;
 #define XLLM_CAP_REASONING_REPLAY      (1ull << 12)
 /* Skip legacy assistant signatures whose source cannot be authenticated. */
 #define XLLM_CAP_SCOPED_HISTORY        (1ull << 13)
+/* GLM gateways advertising named effort levels in addition to the binary
+ * thinking switch. Plain GLM endpoints do not implicitly opt in. */
+#define XLLM_CAP_GLM_REASONING_EFFORT  (1ull << 14)
 
 typedef enum xllm_window_mode {
     XLLM_WINDOW_UNSPECIFIED = 0,

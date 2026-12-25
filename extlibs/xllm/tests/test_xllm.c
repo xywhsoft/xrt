@@ -457,6 +457,35 @@ static void test_build_json(void)
     CHECK(sJson && strstr(sJson, "\"max_tokens\":131072"), "configured output token budget serialized");
     CHECK(sJson && strstr(sJson, "\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}"), "GLM preserved thinking control serialized");
     CHECK(sJson && strstr(sJson, "\"tool_stream\":true"), "GLM streaming function calls enabled");
+    CHECK(sJson && !strstr(sJson, "\"reasoning_effort\""), "plain GLM preserves its binary thinking control");
+    {
+        xllm_model_profile profile = *xllmModelProfileBuiltin("glm-5.2");
+        profile.uCapabilities |= XLLM_CAP_GLM_REASONING_EFFORT;
+        xllm_client_config config;
+        xllmClientConfigInit(&config);
+        config.sBaseUrl = "http://127.0.0.1:1/v1";
+        config.sApiKey = "offline";
+        config.eProvider = XLLM_PROVIDER_GLM;
+        config.sModel = profile.sModel;
+        config.pModelProfile = &profile;
+        config.sReasoningEffort = "high";
+        xllm_client *gateway = xllmClientCreate(&config, &tError);
+        xllm_request probe;
+        xllmRequestInit(&probe);
+        xllmRequestAddTextMessage(&probe, XLLM_ROLE_USER, "effort");
+        const char *levels[] = {"high", "none", "default"};
+        for (unsigned i = 0; i < 3; ++i) {
+            xllmRequestSetReasoningEffort(&probe, levels[i]);
+            char *wire = gateway ? xllmClientBuildRequestJson(gateway, &probe, &tError) : NULL;
+            CHECK(wire && (i == 0 ? strstr(wire, "\"reasoning_effort\":\"high\"") &&
+                      strstr(wire, "\"clear_thinking\":false") : !strstr(wire, "\"reasoning_effort\"") &&
+                      (i == 1 ? strstr(wire, "\"type\":\"disabled\"") != NULL : !strstr(wire, "\"thinking\""))),
+                  "GLM gateway distinguishes explicit level, off and provider default");
+            xllmFree(wire);
+        }
+        xllmRequestUnit(&probe);
+        xllmClientDestroy(gateway);
+    }
     CHECK(sJson && strstr(sJson, "\"strict\":true") == NULL && strstr(sJson, "parallel_tool_calls") == NULL, "GLM request omits undocumented OpenAI-only tool fields");
     CHECK(sJson && strstr(sJson, "\"tool_call_id\":\"call_old\""), "tool result correlation serialized");
     CHECK(sJson && strstr(sJson, "\"reasoning_content\":\"continue prior thought\""), "GLM assistant history replays reasoning_content");

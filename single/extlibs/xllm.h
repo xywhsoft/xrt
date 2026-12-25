@@ -706,6 +706,9 @@ typedef uint64_t xllm_capability_flags;
 #define XLLM_CAP_REASONING_REPLAY      (1ull << 12)
 /* Skip legacy assistant signatures whose source cannot be authenticated. */
 #define XLLM_CAP_SCOPED_HISTORY        (1ull << 13)
+/* GLM gateways advertising named effort levels in addition to the binary
+ * thinking switch. Plain GLM endpoints do not implicitly opt in. */
+#define XLLM_CAP_GLM_REASONING_EFFORT  (1ull << 14)
 
 typedef enum xllm_window_mode {
     XLLM_WINDOW_UNSPECIFIED = 0,
@@ -6087,6 +6090,11 @@ static char *xllm__completions_build_request_cached(xllm_client *pClient,
             if (!xllm__buf_append_cstr(
                     &tBody, !strcmp(sEffort, "none") ? ",\"thinking\":{\"type\":\"disabled\"}"
                         : ",\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}"))
+                goto oom;
+            if ((pClient->tModelProfile.uCapabilities & XLLM_CAP_GLM_REASONING_EFFORT) &&
+                strcmp(sEffort, "none") &&
+                (!xllm__buf_append_cstr(&tBody, ",\"reasoning_effort\":") ||
+                 !xllm__json_string(&tBody, sEffort)))
                 goto oom;
         }
         else
