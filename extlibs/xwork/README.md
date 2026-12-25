@@ -44,8 +44,13 @@ The host selects preview, capture and retention budgets via ProcessLimits.
 Process success follows exit status. Truncated previews point to retained
 artifacts when available. ReadRecovery aliases and the legacy prefix are
 optional borrowed host strings. A successful tool resets the failure streak.
-Set uRepeatedToolBatchLimit to UINT32_MAX to opt out of the separate guard
-for identical successful file observations.
+The progress guard compares successful observations by target before shortening,
+in model call order. A changed target or an effective mutation resets the streak.
+It warns at half of uRepeatedToolBatchLimit and stops after that many repeats
+(default 8, UINT32_MAX disables it). Persist sStoppedBatch from the run result
+and supply it on resume to catch an immediate replay of the stalled batch.
+A host that independently verifies an unchanged write may set bUnchanged during
+the after-tool callback. That flag never changes its receipt or approval policy.
 
 AUTO retains the dominant original ending with LF for new files. SYSTEM
 selects CRLF on Windows and LF elsewhere. FOLLOW_FILE uses the dominant

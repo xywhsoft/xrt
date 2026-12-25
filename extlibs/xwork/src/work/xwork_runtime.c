@@ -378,7 +378,7 @@ void xworkAgentDefinitionConfigInit(xwork_agent_definition_config *pConfig)
     pConfig->eApprovalMode = XWORK_APPROVAL_AUTO;
     pConfig->eEolPolicy = XWORK_EOL_AUTO;
     pConfig->uCommandTimeoutMs = 120000u;
-    pConfig->uRepeatedToolBatchLimit = 3u;
+    pConfig->uRepeatedToolBatchLimit = 8u;
     pConfig->uConsecutiveFailureLimit = 5u;
     pConfig->uMaxManagedTasks = 8u;
     pConfig->uMaxParallelTools = 4u;
@@ -428,7 +428,7 @@ xwork_agent_definition *xworkAgentDefinitionCreate(const xwork_agent_definition_
         pConfig->uCommandTimeoutMs ? pConfig->uCommandTimeoutMs : 120000u;
     pDefinition->uMaxAgentTurns = pConfig->uMaxAgentTurns;
     pDefinition->uRepeatedToolBatchLimit =
-        pConfig->uRepeatedToolBatchLimit ? pConfig->uRepeatedToolBatchLimit : 3u;
+        pConfig->uRepeatedToolBatchLimit ? pConfig->uRepeatedToolBatchLimit : 8u;
     pDefinition->uConsecutiveFailureLimit =
         pConfig->uConsecutiveFailureLimit ? pConfig->uConsecutiveFailureLimit : 5u;
     pDefinition->uMaxManagedTasks = pConfig->uMaxManagedTasks ? pConfig->uMaxManagedTasks : 8u;

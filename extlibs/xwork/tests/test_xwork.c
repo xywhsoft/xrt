@@ -1273,6 +1273,78 @@ static void test_finish_policy(void)
     }
 }
 
+static bool progress_exchange(void *data, const xllm_exchange_request *request,
+                              xllm_exchange_response *reply, xllm_error *error)
+{
+    unsigned n = ++*(unsigned *)data;
+    char body[1024];
+    (void)error;
+    const char *hint = strstr(request->sBody, "Repeated tool results without progress");
+    CHECK((hint != NULL) == (n >= 5u) && (!hint || !strstr(hint+1, "Repeated tool results without progress")),
+          "one append-only progress hint at half the configured limit");
+    if (n < 9)
+        snprintf(body, sizeof(body),
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call%u\","
+            "\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"%c.txt\\\","
+            "\\\"max_bytes\\\":%u}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            n, n<7 && n%2 ? 'a' : 'b', 512u+n);
+    else
+        strcpy(body, "data: {\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n");
+    reply->uHttpStatus = 200;
+    reply->sBody = test_strdup(body);
+    reply->iBodySize = strlen(body);
+    return reply->sBody != NULL;
+}
+
+static void test_progress_guard(void)
+{
+    xllm_session_config session;
+    xllm_client_config client;
+    xwork_agent_config config;
+    xwork_error error;
+    xwork_run_result result = {0};
+    xwork_resume_options resume;
+    unsigned calls = 0;
+    CHECK(xrtDirCreateAll("tests/tmp_xwork_progress") &&
+          xrtFileWriteAtomic("tests/tmp_xwork_progress/a.txt", (xbytesview){(const uint8*)"one",3}) &&
+          xrtFileWriteAtomic("tests/tmp_xwork_progress/b.txt", (xbytesview){(const uint8*)"two",3}),
+          "isolated observation sources created");
+    xllmSessionConfigInit(&session);
+    xworkAgentConfigInit(&config);
+    config.pSession = xllmSessionCreate(&session, NULL);
+    config.sWorkspaceRoot = "tests/tmp_xwork_progress";
+    config.uRepeatedToolBatchLimit = 4;
+    config.uMaxAgentTurns = 10;
+    xllmClientConfigInit(&client);
+    client.sBaseUrl = "http://127.0.0.1:1/v1";
+    client.sModel = "progress";
+    client.sApiKey = "offline";
+    client.eProvider = XLLM_PROVIDER_OPENAI_COMPAT;
+    client.OnExchange = progress_exchange;
+    client.pExchangeData = &calls;
+    config.pClient = xllmClientCreate(&client, NULL);
+    xwork_agent *agent = xworkAgentCreate(&config, &error);
+    CHECK(agent && xworkAgentRun(agent, "Inspect both files", &result, &error) == XWORK_RESULT_LIMIT &&
+        calls == 6u && result.uToolCalls == 6u && error.eCode == XWORK_ERROR_LOOP_GUARD &&
+        strlen(result.sStoppedBatch) == 64u && !xllmSessionPendingToolCallCount(config.pSession),
+        "rotating unchanged results stop after four repeats; byte allowances do not count");
+    xworkResumeOptionsInit(&resume);
+    memcpy(resume.sStoppedBatch, result.sStoppedBatch, sizeof(resume.sStoppedBatch));
+    xworkRunResultUnit(&result);
+    CHECK(agent && xworkAgentResumeWithOptions(agent, &resume, &result, &error) == XWORK_RESULT_LIMIT &&
+        calls == 7u && result.uToolCalls == 1u && !strcmp(result.sStoppedBatch, resume.sStoppedBatch),
+        "resuming an unchanged stalled batch cannot buy another full loop");
+    xworkRunResultUnit(&result);
+    CHECK(xrtFileWriteAtomic("tests/tmp_xwork_progress/b.txt", (xbytesview){(const uint8*)"new",3}) &&
+        agent && xworkAgentResumeWithOptions(agent, &resume, &result, &error) == XWORK_RESULT_OK &&
+        calls == 9u && !result.sStoppedBatch[0], "changed observation permits progress on resume");
+    xworkRunResultUnit(&result);
+    xworkAgentDestroy(agent);
+    xllmClientDestroy(config.pClient);
+    xllmSessionDestroy(config.pSession);
+    (void)xrtDirRemoveAll("tests/tmp_xwork_progress");
+}
+
 static void test_stream_restart(void)
 {
     xllm_session_config sc;
@@ -2993,6 +3065,7 @@ int main(int argc, char** argv)
     test_path_boundaries();
     test_process_text_normalization();
     test_finish_policy();
+    test_progress_guard();
     test_stream_restart();
     test_agent_context_deadline();
     test_command_context_deadline();

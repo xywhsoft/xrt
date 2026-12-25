@@ -420,7 +420,8 @@ static int32 xwork__batch_worker_proc(ptr pData)
         pWorker->pAgent, pWorker->pCall, pWorker->pContext ? pWorker->pContext->uTurn : 0u,
         pWorker->pContext ? pWorker->pContext->pCancel : NULL,
         pWorker->pContext ? pWorker->pContext->uDeadline : XLLM_DEADLINE_NEVER,
-        pWorker->pPlan, NULL, &pWorker->pOutput->tSource, &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
+        pWorker->pPlan, NULL, &pWorker->pOutput->tSource, &pWorker->pOutput->observation,
+        &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
         &pWorker->pOutput->bEffectApplied, &pWorker->pOutput->pImageBytes,
         &pWorker->pOutput->iImageSize, pWorker->pOutput->sImageMime, &pWorker->tError);
     return 0;
@@ -433,6 +434,7 @@ void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iO
         return;
     for (i = 0u; i < iOutputCount; ++i)
     {
+        free(pOutputs[i].observation.poll);
         free(pOutputs[i].sContent);
         free(pOutputs[i].pImageBytes);
         xwork__result_ref_unit(&pOutputs[i].tSource);

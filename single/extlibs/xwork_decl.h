@@ -3623,7 +3623,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 22u
+#define XWORK_ABI_VERSION 23u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -4002,6 +4002,7 @@ typedef struct xwork_tool_output {
     xllm_session_result_ref tSource;
     bool bRefreshSource;
     bool bFullSource;
+    bool bUnchanged; /* verified no-op mutation, for progress accounting only */
 } xwork_tool_output;
 
 typedef xwork_result (*xwork_tool_execute_fn)(
@@ -4235,6 +4236,7 @@ typedef struct xwork_resume_options {
     uint32_t uAbiVersion;
     const xwork_recovery_decision* pDecisions;
     size_t iDecisionCount;
+    char sStoppedBatch[65]; /* optional digest from the interrupted result */
 } xwork_resume_options;
 
 /* Return false to request cooperative cancellation. Callbacks may be invoked
@@ -4548,7 +4550,7 @@ typedef struct xwork_agent_config {
 
     uint32_t uCommandTimeoutMs;
     uint32_t uMaxAgentTurns;          /* 0 means unlimited. */
-    uint32_t uRepeatedToolBatchLimit; /* UINT32_MAX disables unchanged-read guard */
+    uint32_t uRepeatedToolBatchLimit; /* repeats after first observation, 0 defaults to 8, UINT32_MAX disables */
     uint32_t uConsecutiveFailureLimit;
     uint32_t uMaxManagedProcesses;
     uint32_t uCompletionVerificationRetries; /* Premature final answers after a write; default 2. */
@@ -4588,6 +4590,7 @@ typedef struct xwork_run_result {
     uint64_t uDelegationId;
     xllm_usage tLastUsage;
     xllm_session_stats tFinalSessionStats;
+    char sStoppedBatch[65]; /* progress stop only, no arguments or tool content */
 } xwork_run_result;
 
 /* Process-wide owner for task, tool-catalog, MCP, scheduler, permission,
@@ -4618,7 +4621,7 @@ typedef struct xwork_agent_definition_config {
     xwork_eol_policy eEolPolicy;
     uint32_t uCommandTimeoutMs;
     uint32_t uMaxAgentTurns;
-    uint32_t uRepeatedToolBatchLimit; /* UINT32_MAX disables unchanged-read guard */
+    uint32_t uRepeatedToolBatchLimit; /* repeats after first observation, 0 defaults to 8, UINT32_MAX disables */
     uint32_t uConsecutiveFailureLimit;
     uint32_t uMaxManagedTasks;
     uint32_t uCompletionVerificationRetries;

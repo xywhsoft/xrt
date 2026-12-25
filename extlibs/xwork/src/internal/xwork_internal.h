@@ -414,8 +414,26 @@ struct xwork_tool_batch_plan
     uint32_t uWaveCount;
 };
 
+typedef struct xwork_observation_key {
+    uint8 target[32], value[32];
+} xwork_observation_key;
+
+typedef struct xwork_observation {
+    xwork_observation_key key;
+    bool valid, action;
+    char *poll;
+} xwork_observation;
+
+typedef struct xwork_progress {
+    xwork_observation_key history[128];
+    size_t count, next;
+    uint32_t repeats;
+    char stopped[65];
+} xwork_progress;
+
 typedef struct xwork_tool_batch_output
 {
+    xwork_observation observation;
     char *sContent;
     bool bSuccess;
     bool bEffectApplied;
@@ -725,12 +743,17 @@ size_t xwork__result_budget(const xwork_agent *Agent, const char *Name,
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
-    xwork_recovery_plan_entry *pRecovery, xllm_session_result_ref *pSource,
+    xwork_recovery_plan_entry *pRecovery, xllm_session_result_ref *pSource, xwork_observation *pObservation,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied, unsigned char **ppImageBytes,
     size_t *piImageSize, char *psImageMime, xwork_error *pError);
 bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls, size_t iCallCount,
                                const xwork_executor_ctx *pContext, xwork_tool_batch_output *pOutputs,
                                xwork_error *pError);
+void xwork__observe(xwork_observation *out, const xllm_tool_call *call,
+                    const xwork_tool_entry *tool, const xwork_tool_output *result);
+xwork_result xwork__progress_batch(xwork_agent *agent, xwork_progress *state,
+    const xwork_tool_batch_output *outputs, size_t count, uint64_t started,
+    bool *warn, xwork_run_result *run, xwork_error *error);
 void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iOutputCount);
 
 xllm_result xwork__model_complete(xwork_agent *pAgent, xwork_run_result *run,

@@ -54,45 +54,6 @@ static bool xwork__usable_model_response(const xllm_response *pResponse)
     return false;
 }
 
-static uint64_t xwork__hash_bytes(uint64_t uHash, const char *sText)
-{
-    const unsigned char *p = (const unsigned char *)(sText ? sText : "");
-    while (*p)
-    {
-        uHash ^= (uint64_t)*p++;
-        uHash *= UINT64_C(1099511628211);
-    }
-    return uHash;
-}
-
-static uint64_t xwork__tool_batch_hash(const xllm_response *pResponse)
-{
-    uint64_t uHash = UINT64_C(1469598103934665603);
-    size_t i;
-    for (i = 0u; i < pResponse->iToolCallCount; ++i)
-    {
-        uHash = xwork__hash_bytes(uHash, pResponse->pToolCalls[i].sName);
-        uHash ^= UINT64_C(0xff);
-        uHash *= UINT64_C(1099511628211);
-        uHash = xwork__hash_bytes(uHash, pResponse->pToolCalls[i].sArgumentsJson);
-        uHash ^= UINT64_C(0xfe);
-        uHash *= UINT64_C(1099511628211);
-    }
-    return uHash;
-}
-
-static bool xwork__is_file_observation(const xwork_tool_entry *pTool,
-                                      const xwork_tool_batch_output *pOutput)
-{
-    if (!pTool || !pOutput->bSuccess || pOutput->iImageSize ||
-        pTool->uEffects != XWORK_TOOL_EFFECT_READ)
-        return false;
-    /* Process polling and tools with effects can repeat legitimately. Restrict
-     * the guard to the built-in file observations with stable text results. */
-    return strcmp(pTool->sName, "read") == 0 || strcmp(pTool->sName, "ls") == 0 ||
-           strcmp(pTool->sName, "glob") == 0 || strcmp(pTool->sName, "grep") == 0;
-}
-
 static bool xwork__stream_event(void *pUserData, const xllm_event *pModelEvent)
 {
     xwork_stream_bridge *pBridge = (xwork_stream_bridge *)pUserData;
@@ -572,7 +533,7 @@ bool xwork__finalize_image(const xwork_agent *Agent, xwork_tool_output *Output, 
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
-    xwork_recovery_plan_entry *pRecovery, xllm_session_result_ref *pSource,
+    xwork_recovery_plan_entry *pRecovery, xllm_session_result_ref *pSource, xwork_observation *pObservation,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied,
     unsigned char **ppImageBytes,           /* optional out: ownership moves to caller */
     size_t *piImageSize, char *psImageMime, /* optional out: >=32 bytes */
@@ -1007,6 +968,8 @@ tool_ready:
         xwork__set_error(pError, XWORK_ERROR_POLICY, "saved tool result access denied");
         goto cleanup;
     }
+    if (pObservation && !bReused && pAgent->uRepeatedToolBatchLimit != UINT32_MAX)
+        xwork__observe(pObservation, pCall, pTool, &tOutput);
     if (!bReused && !xwork__finalize_image(pAgent, &tOutput, &AttachImage))
         goto oom;
     if (bReused)
@@ -1149,7 +1112,7 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
                                  char *psImageMime, xwork_error *pError)
 {
     return xwork__execute_tool_prepared(pAgent, pCall, uTurn, pOperationCancel, uOperationDeadline,
-                                        NULL, NULL, NULL, ppSessionContent, pbSuccess, pbEffectApplied,
+                                        NULL, NULL, NULL, NULL, ppSessionContent, pbSuccess, pbEffectApplied,
                                         ppImageBytes, piImageSize, psImageMime, pError);
 }
 
@@ -1836,8 +1799,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
 {
     uint64_t uTurn = 0u;
     uint64_t uUserMessageSequence = 0u;
-    uint64_t uPreviousObservation = 0u;
-    uint32_t uUnchangedObservations = 0u;
+    xwork_progress progress = {0};
     uint32_t uConsecutiveToolFailures = 0u;
     bool bModelClaimed = false;
     bool bRepairedOutput = false, bCorrection = false;
@@ -1906,6 +1868,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
             if (!pRecoveryPlan)
                 goto cleanup;
         }
+        if (pResumeOptions) memcpy(progress.stopped, pResumeOptions->sStoppedBatch, sizeof(progress.stopped));
         /* The previous process may have applied a write immediately before it
          * stopped. Conservatively require a fresh successful verification. */
         if (!xwork__resume_may_have_written(pAgent, &bWorkspaceChanged, pError))
@@ -2027,7 +1990,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
                 {
                     eResult =
                         xwork__execute_tool_prepared(pAgent, &tCall, uTurn, NULL,
-                                            XLLM_DEADLINE_NEVER, NULL, pRecovery, &Source,
+                                            XLLM_DEADLINE_NEVER, NULL, pRecovery, &Source, NULL,
                                             &sToolResult, &bToolSuccess, &bToolEffectApplied,
                                             &pToolImage, &iToolImageSize, sToolImageMime, pError);
                     if (eResult != XWORK_RESULT_OK)
@@ -2504,8 +2467,7 @@ retry_request_build:
             break;
         }
         {
-            bool bObservation = pAgent->uRepeatedToolBatchLimit != UINT32_MAX;
-            uint64_t uObservation = bObservation ? xwork__tool_batch_hash(pResponse) : 0;
+            uint64_t batchStarted = xllmClockUs();
             uint32_t BatchRecoveries=0;
 retry_batch_allocation:
             ;xwork_tool_batch_output *pOutputs =
@@ -2583,12 +2545,6 @@ retry_ordered_result:
                     xllmResponseDestroy(pResponse);
                     goto cleanup;
                 }
-                if (bObservation)
-                {
-                    bObservation = xwork__is_file_observation(pExecutedTool, &pOutputs[i]);
-                    uObservation = xwork__hash_bytes(uObservation, pOutputs[i].sContent);
-                    uObservation = (uObservation ^ UINT64_C(0xff)) * UINT64_C(1099511628211);
-                }
                 ++tRun.uToolCalls;
                 if (pOutputs[i].bEffectApplied && pExecutedTool &&
                     (pExecutedTool->uEffects & XWORK_TOOL_EFFECT_WORKSPACE_WRITE) != 0u)
@@ -2611,21 +2567,32 @@ retry_ordered_result:
                         ++uConsecutiveToolFailures;
                 }
             }
+            /* Only consider observations after every result is committed,
+             * in call order. Workers may have completed in any order. */
+            bool warn = false;
+            xwork_result progressResult = xwork__progress_batch(pAgent, &progress, pOutputs,
+                pResponse->iToolCallCount, batchStarted, &warn, &tRun, pError);
             xwork__tool_batch_outputs_unit(pOutputs, pResponse->iToolCallCount);
             free(pOutputs);
-            if (!bObservation || !uUnchangedObservations || uObservation != uPreviousObservation)
-                uUnchangedObservations = bObservation ? 1u : 0u;
-            else
-                ++uUnchangedObservations;
-            uPreviousObservation = uObservation;
-            if (uUnchangedObservations == 6u)
+            if (progressResult != XWORK_RESULT_OK)
             {
-                uint64_t uHintTurn = xwork__begin_turn_retained(pAgent, pError);
-                if (!uHintTurn || !xllmSessionAddText(pAgent->pSession, uHintTurn, XLLM_ROLE_USER,
-                     "The same file tools returned the same data repeatedly. Use the existing "
-                     "results, inspect a different location or report what is missing. Do not "
-                     "repeat the same unchanged reads.", XLLM_SESSION_ENTRY_SYNTHETIC) ||
-                    !xwork__save(pAgent, pError))
+                xwork_error saveError;
+                xworkErrorInit(&saveError);
+                eResult = progressResult;
+                if (!xwork__save(pAgent, &saveError)) {
+                    if (pError) *pError = saveError;
+                    eResult = XWORK_RESULT_ERROR;
+                }
+                xllmResponseDestroy(pResponse);
+                goto cleanup;
+            }
+            if (warn)
+            {
+                uint64_t hint = xwork__begin_turn_retained(pAgent, pError);
+                if (!hint || !xllmSessionAddText(pAgent->pSession, hint, XLLM_ROLE_USER,
+                     "Repeated tool results without progress. Use the existing results, try a "
+                     "different approach, or explain which information is still missing.",
+                     XLLM_SESSION_ENTRY_SYNTHETIC))
                 {
                     if (!pError || pError->eCode == XWORK_ERROR_NONE)
                         xwork__set_error(pError, XWORK_ERROR_CONTEXT, "cannot save the observation-loop hint");
@@ -2633,15 +2600,7 @@ retry_ordered_result:
                     xllmResponseDestroy(pResponse);
                     goto cleanup;
                 }
-            }
-            if (uUnchangedObservations >= 8u)
-            {
-                xwork__set_error(pError, XWORK_ERROR_LOOP_GUARD,
-                    "Task paused after repeated file reads returned unchanged results. "
-                    "Continue with a different approach or explain what should be checked.");
-                eResult = XWORK_RESULT_LIMIT;
-                xllmResponseDestroy(pResponse);
-                goto cleanup;
+                uTurn = hint;
             }
             /* Only the unfinished failure streak matters. Each requested call
              * has its own result, including identical reads and commands. */

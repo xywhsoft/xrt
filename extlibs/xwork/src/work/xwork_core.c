@@ -159,7 +159,7 @@ bool xworkToolOutputSet(xwork_tool_output *pOutput, bool bSuccess, const char *s
         return false;
     free(pOutput->sContent);
     xwork__result_ref_unit(&pOutput->tSource);
-    pOutput->bRefreshSource = pOutput->bFullSource = false;
+    pOutput->bRefreshSource = pOutput->bFullSource = pOutput->bUnchanged = false;
     pOutput->sContent = sCopy;
     pOutput->bSuccess = bSuccess;
     return true;
@@ -1105,7 +1105,7 @@ void xworkAgentConfigInit(xwork_agent_config *pConfig)
     pConfig->eApprovalMode = XWORK_APPROVAL_AUTO;
     pConfig->uCommandTimeoutMs = 120000u;
     pConfig->uMaxAgentTurns = 0u;
-    pConfig->uRepeatedToolBatchLimit = 3u;
+    pConfig->uRepeatedToolBatchLimit = 8u;
     pConfig->uConsecutiveFailureLimit = 5u;
     pConfig->uMaxManagedProcesses = 8u;
     pConfig->uMaxParallelTools = 4u;
@@ -1479,7 +1479,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
     pAgent->uCommandTimeoutMs = pConfig->uCommandTimeoutMs ? pConfig->uCommandTimeoutMs : 120000u;
     pAgent->uMaxAgentTurns = pConfig->uMaxAgentTurns;
     pAgent->uRepeatedToolBatchLimit =
-        pConfig->uRepeatedToolBatchLimit ? pConfig->uRepeatedToolBatchLimit : 3u;
+        pConfig->uRepeatedToolBatchLimit ? pConfig->uRepeatedToolBatchLimit : 8u;
     pAgent->uConsecutiveFailureLimit =
         pConfig->uConsecutiveFailureLimit ? pConfig->uConsecutiveFailureLimit : 5u;
     pAgent->uMaxManagedProcesses =

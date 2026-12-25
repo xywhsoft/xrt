@@ -53,7 +53,7 @@ static void test_terminal_result_batch(xwork_agent *Agent)
     memcpy(restore.tCall.tInfo.sExecutionId, delivery.Key, sizeof(delivery.Key));
     xworkErrorInit(&error);
     CHECK(xwork__execute_tool_prepared(Agent, &wait, batch.uTurn, NULL, XLLM_DEADLINE_NEVER,
-          NULL, &restore, &results[1].tSource, &results[1].sContent, &results[1].bSuccess,
+          NULL, &restore, &results[1].tSource, NULL, &results[1].sContent, &results[1].bSuccess,
           NULL, NULL, NULL, NULL, &error) == XWORK_RESULT_OK &&
           results[0].tSource.iAssetCount == 4u &&
           results[1].bSuccess && results[1].tSource.iAssetCount == 4u &&

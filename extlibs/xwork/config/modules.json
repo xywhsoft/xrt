@@ -93,6 +93,7 @@
 				"extlibs/xwork/src/skill/xwork_skill_catalog.c",
 				"extlibs/xwork/src/work/xwork_mcp.c",
 				"extlibs/xwork/src/work/xwork_recovery.c",
+				"extlibs/xwork/src/work/xwork_progress.c",
 				"extlibs/xwork/src/work/xwork_agent.c",
 				"extlibs/xwork/src/work/xwork_schedule.c",
 				"extlibs/xwork/src/work/xwork_executor.c",

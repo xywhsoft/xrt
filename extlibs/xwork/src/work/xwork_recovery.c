@@ -166,6 +166,8 @@ bool xwork__resume_options_clone(xwork_resume_options *pTarget,
     size_t j;
     if (!pTarget || !ppOwnedDecisions || !pSource || pSource->uAbiVersion != XWORK_ABI_VERSION ||
         (size_t)pSource->uSize < sizeof(*pSource) ||
+        pSource->sStoppedBatch[64] || (pSource->sStoppedBatch[0] &&
+         strspn(pSource->sStoppedBatch, "0123456789abcdef") != 64u) ||
         (pSource->iDecisionCount && !pSource->pDecisions) || pSource->iDecisionCount > 4096u)
     {
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
@@ -181,6 +183,7 @@ bool xwork__resume_options_clone(xwork_resume_options *pTarget,
             goto oom;
     }
     xworkResumeOptionsInit(pTarget);
+    memcpy(pTarget->sStoppedBatch, pSource->sStoppedBatch, sizeof(pTarget->sStoppedBatch));
     pTarget->pDecisions = pCopy;
     for (i = 0u; i < pSource->iDecisionCount; ++i)
     {
@@ -291,6 +294,8 @@ bool xworkRecoverySnapshotValidate(const xwork_recovery_snapshot *pSnapshot,
     if (!pOptions)
         return true;
     if (pOptions->uAbiVersion != XWORK_ABI_VERSION || (size_t)pOptions->uSize < sizeof(*pOptions) ||
+        pOptions->sStoppedBatch[64] || (pOptions->sStoppedBatch[0] &&
+         strspn(pOptions->sStoppedBatch, "0123456789abcdef") != 64u) ||
         (pOptions->iDecisionCount && !pOptions->pDecisions) || pOptions->iDecisionCount > 4096u)
     {
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
