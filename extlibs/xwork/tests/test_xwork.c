@@ -1123,6 +1123,20 @@ static bool finish_exchange(void *data, const xllm_exchange_request *request,
     const char *body;
     (void)error;
     ++f->attempts;
+    if (f->mode >= 11) {
+        CHECK(!strstr(request->sBody, "invisible-draft") &&
+              (strstr(request->sBody, "no visible answer") != NULL) == (f->attempts == 2),
+              "empty corrections contain only the committed input and repair instruction");
+        body = f->attempts == 2 && f->mode != 12 ?
+            "data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\n" :
+            f->mode == 13 ?
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"invisible-draft\"},\"finish_reason\":\"length\"}]}\n\n" :
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"invisible-draft\"},\"finish_reason\":\"stop\"}]}\n\n";
+        reply->uHttpStatus = 200;
+        reply->sBody = test_strdup(body);
+        reply->iBodySize = strlen(body);
+        return reply->sBody != NULL;
+    }
     if (f->mode >= 6) {
         bool retry = f->attempts == 2;
         CHECK(!strstr(request->sBody, "loop-") &&
@@ -1188,7 +1202,7 @@ static bool finish_notice(void *data, const xwork_event *event)
 
 static void test_finish_policy(void)
 {
-    for (unsigned i=0; i<11; ++i) {
+    for (unsigned i=0; i<15; ++i) {
         xllm_session_config sc;
         xllm_client_config client;
         xwork_agent_config config;
@@ -1199,7 +1213,7 @@ static void test_finish_policy(void)
         xworkAgentConfigInit(&config);
         config.pSession = xllmSessionCreate(&sc, NULL);
         config.sWorkspaceRoot = ".";
-        config.uModelRetries = i == 4 ? 0 : 3;
+        config.uModelRetries = (i == 4 || i == 14) ? 0 : 3;
         config.pOwnerUserData = config.pExtensionUserData = &f;
         config.OnOwnerRetain = recovery_owner_retain;
         config.OnOwnerRelease = recovery_owner_release;
@@ -1222,7 +1236,16 @@ static void test_finish_policy(void)
               "correction admissions and stream replacements match the retry budget");
         CHECK(f.prepares == 1 && f.finishes == 1 && r == f.outcome && error.eCode != XWORK_ERROR_TOOL,
               "run lifecycle is paired and observation cannot replace the result");
-        if (i >= 6) {
+        if (i >= 11) {
+            CHECK(!result.uToolCalls && result.uModelRetries == (i==14 ? 0u : 1u) &&
+                  f.attempts == 1u+result.uModelRetries, "empty response correction is bounded");
+            if (i==12 || i==14)
+                CHECK(r == XWORK_RESULT_ERROR && !strcmp(error.tModelError.sProviderCode,"empty_response"),
+                      "empty response cannot restart after budget or correction exhaustion");
+            else
+                CHECK(r == XWORK_RESULT_OK && result.sFinalText && !strcmp(result.sFinalText,"complete"),
+                      "an empty or reasoning-only generation is corrected once");
+        } else if (i >= 6) {
             CHECK(result.uToolCalls == 0 && f.attempts == (i < 8 ? 2u : 1u) &&
                   result.uModelRetries == (i < 8 ? 1u : 0u),
                   "repetition detector resets at channel, near-match and tool boundaries");

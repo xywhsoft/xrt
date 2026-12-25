@@ -26974,6 +26974,27 @@ retry_request_build:
             eResult = XWORK_RESULT_CANCELLED;
             goto cleanup;
         }
+        /* A finished but unusable generation has already settled its usage.
+         * Keep the private draft out of the session and give the model the
+         * same single correction opportunity as a truncated call. Never
+         * turn refusals, filtered content or unknown finish codes into retries. */
+        bool unusable = eModelResult == XLLM_RESULT_OK && pResponse &&
+            !pResponse->sRefusal && !xwork__usable_model_response(pResponse) &&
+            (pResponse->eFinish == XLLM_FINISH_STOP || pResponse->eFinish == XLLM_FINISH_LENGTH ||
+             pResponse->eFinish == XLLM_FINISH_TOOL_CALLS);
+        bool empty = unusable && pResponse->eFinish != XLLM_FINISH_TOOL_CALLS;
+        if (unusable)
+        {
+            xllmErrorInit(&tModelError);
+            tModelError.eCode = XLLM_ERROR_PROTOCOL;
+            tModelError.iHttpStatus = (int32_t)pResponse->uHttpStatus;
+            tModelError.tDiagnostics = pResponse->tDiagnostics;
+            strcpy(tModelError.sProviderCode, "empty_response");
+            strcpy(tModelError.sMessage, "model returned only reasoning or no usable text/tool calls");
+            xllmResponseDestroy(pResponse);
+            pResponse = NULL;
+            eModelResult = XLLM_RESULT_ERROR;
+        }
         if (eModelResult != XLLM_RESULT_OK || !pResponse)
         {
             xwork__copy_model_error(pError, &tModelError);
@@ -26986,7 +27007,7 @@ retry_request_build:
             }
             bool repeated = tModelError.eCode == XLLM_ERROR_HOOK &&
                 !strcmp(tModelError.sProviderCode, "repeated_output");
-            if (!pResponse && (tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT || repeated) && !bRepairedOutput &&
+            if (!pResponse && (empty || tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT || repeated) && !bRepairedOutput &&
                 tRun.uModelRetries < pAgent->uModelRetries &&
                 (!pAgent->uMaxAgentTurns || tRun.uAgentTurns < pAgent->uMaxAgentTurns))
             {
@@ -27002,6 +27023,8 @@ retry_request_build:
                 ++tRun.uModelRetries;
                 xworkErrorInit(pError);
                 if (!xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER,
+                        empty ? "The previous generation had no visible answer or tool call. "
+                        "Continue with a visible answer or one complete tool call." :
                         repeated ? "The previous draft repeated the same output continuously. "
                         "No tool ran. Continue briefly without repeating the same passage." :
                         "The previous tool generation reached the output token limit. "
@@ -27045,21 +27068,6 @@ retry_request_build:
         }
         if (!xwork__finished_generation(pResponse, &tModelError))
         {
-            xllmResponseDestroy(pResponse);
-            xwork__copy_model_error(pError, &tModelError);
-            eResult = XWORK_RESULT_ERROR;
-            goto cleanup;
-        }
-        if (!xwork__usable_model_response(pResponse))
-        {
-            xllmErrorInit(&tModelError);
-            tModelError.eCode = XLLM_ERROR_PROTOCOL;
-            tModelError.iHttpStatus = (int32_t)pResponse->uHttpStatus;
-            tModelError.tDiagnostics = pResponse->tDiagnostics;
-            snprintf(tModelError.sProviderCode, sizeof(tModelError.sProviderCode),
-                     "empty_response");
-            snprintf(tModelError.sMessage, sizeof(tModelError.sMessage),
-                     "model returned only reasoning or no usable text/tool calls");
             xllmResponseDestroy(pResponse);
             xwork__copy_model_error(pError, &tModelError);
             eResult = XWORK_RESULT_ERROR;
