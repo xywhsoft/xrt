@@ -232,18 +232,38 @@ static bool xllm_session__write_u64_array(xllm_session_buf *pJson, const char *s
 bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
 {
     xstrview Source;
+    xvalue *Assets;
     xvalue *Object = xrtValueObjectGet(Entry, xrtStrView("result_ref"));
     memset(Ref, 0, sizeof(*Ref));
     if (!Object)
         return true;
     if (!xrtValueIs(Object, XVALUE_OBJECT) ||
         !xrtValueGetString(xllm_session__json_get(Object, "source"), &Source) ||
-        Source.Size != 64u || memchr(Source.Data, 0, Source.Size) ||
+        (Source.Size && (Source.Size != 64u || memchr(Source.Data, 0, Source.Size))) ||
         !xllm_session__json_uint(Object, "base", &Ref->uBaseSequence) ||
         !xllm_session__json_uint(Object, "start", &Ref->uBodyStart) ||
         !xllm_session__json_uint(Object, "bytes", &Ref->uBodyBytes))
         return false;
-    memcpy(Ref->sSourceId, Source.Data, Source.Size);
+    if (Source.Size)
+        memcpy(Ref->sSourceId, Source.Data, Source.Size);
+    Assets = xllm_session__json_get(Object, "assets");
+    if (!Assets || !xrtValueIs(Assets, XVALUE_ARRAY) ||
+        (Ref->iAssetCount = xrtValueCount(Assets)) > XLLM_SESSION_MAX_RESULT_ASSETS ||
+        (!Ref->iAssetCount && !Source.Size))
+        return false;
+    for (size_t i = 0; i < Ref->iAssetCount; ++i)
+    {
+        xllm_session_asset *Asset = &Ref->tAssets[i];
+        xvalue *Item = xrtValueArrayGet(Assets, i);
+        xstrview Key, Digest;
+        if (!xrtValueGetString(xllm_session__json_get(Item, "key"), &Key) ||
+            !Key.Size || Key.Size >= sizeof(Asset->sKey) || memchr(Key.Data, 0, Key.Size) ||
+            !xrtValueGetString(xllm_session__json_get(Item, "sha256"), &Digest) ||
+            Digest.Size != 64u || !xllm_session__json_uint(Item, "bytes", &Asset->uBytes))
+            return false;
+        memcpy(Asset->sKey, Key.Data, Key.Size);
+        memcpy(Asset->sSha256, Digest.Data, Digest.Size);
+    }
     return true;
 }
 
@@ -296,7 +316,22 @@ bool xllm_session__write_entry(xllm_session_buf *pJson, const xllm_session_entry
             !xllm_session__buf_u64(pJson, Ref->uBodyStart) ||
             !xllm_session__buf_cstr(pJson, ",\"bytes\":") ||
             !xllm_session__buf_u64(pJson, Ref->uBodyBytes) ||
-            !xllm_session__buf_char(pJson, '}'))
+            !xllm_session__buf_cstr(pJson, ",\"assets\":["))
+            return false;
+        for (i = 0; i < Ref->iAssetCount; ++i)
+        {
+            const xllm_session_asset *Asset = &Ref->tAssets[i];
+            if ((i && !xllm_session__buf_char(pJson, ',')) ||
+                !xllm_session__buf_cstr(pJson, "{\"key\":") ||
+                !xllm_session__json_string(pJson, Asset->sKey) ||
+                !xllm_session__buf_cstr(pJson, ",\"sha256\":") ||
+                !xllm_session__json_string(pJson, Asset->sSha256) ||
+                !xllm_session__buf_cstr(pJson, ",\"bytes\":") ||
+                !xllm_session__buf_u64(pJson, Asset->uBytes) ||
+                !xllm_session__buf_char(pJson, '}'))
+                return false;
+        }
+        if (!xllm_session__buf_cstr(pJson, "]}"))
             return false;
     }
     if (pEntry->tMessage.iToolCallCount &&
@@ -825,7 +860,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
             (uSequence > uSavedCompacted && Ref.uBaseSequence && Ref.uBaseSequence <= uSavedCompacted) ||
             !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags,
                                           bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false, NULL,
-                                          Ref.sSourceId[0] ? &Ref : NULL))
+                                          (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
         {
             xllmMessageUnit(&tMessage);
             goto fail;

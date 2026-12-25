@@ -1500,7 +1500,7 @@ done:
 }
 
 /* ------------------------------------------------------------------ */
-/* SES-105: persistence v5 checksum/durability and legacy rejection.    */
+/* SES-105: persistence v6 checksum/durability and legacy rejection.    */
 /* ------------------------------------------------------------------ */
 
 static void test_assistant_usage_atomicity(void)
@@ -1570,8 +1570,8 @@ static void test_persistence_schema(void)
 {
     static const char sMissingSnapshot[] = "out/mdo-integration/fixtures/migration_missing.json";
     static const char sJournalCopy[] = "out/mdo-integration/fixtures/migration_legacy.jsonl";
-    static const char sSnapshotV5[] = "out/mdo-integration/fixtures/migration_v5.json";
-    static const char sJournalV5[] = "out/mdo-integration/fixtures/migration_v5.jsonl";
+    static const char sSnapshotV6[] = "out/mdo-integration/fixtures/migration_v6.json";
+    static const char sJournalV6[] = "out/mdo-integration/fixtures/migration_v6.jsonl";
     xllm_session_config tConfig;
     xllm_session_config tLoadedConfig;
     xllm_session *pSession = NULL;
@@ -1585,8 +1585,8 @@ static void test_persistence_schema(void)
 
     (void)xrtFileDelete((str)sMissingSnapshot);
     (void)xrtFileDelete((str)sJournalCopy);
-    (void)xrtFileDelete((str)sSnapshotV5);
-    (void)xrtFileDelete((str)sJournalV5);
+    (void)xrtFileDelete((str)sSnapshotV6);
+    (void)xrtFileDelete((str)sJournalV6);
 
     for (unsigned version = 1; version <= 2; ++version)
     {
@@ -1613,75 +1613,75 @@ static void test_persistence_schema(void)
     xllmSessionConfigInit(&tConfig);
     tConfig.eJournalDurability = XLLM_SESSION_DURABILITY_APPEND;
     pSession = xllmSessionCreate(&tConfig, &tError);
-    SESSION_CHECK(pSession && xllmSessionEnableJournal(pSession, sJournalV5, &tError),
-                  "v5 append-policy journal attaches");
+    SESSION_CHECK(pSession && xllmSessionEnableJournal(pSession, sJournalV6, &tError),
+                  "v6 append-policy journal attaches");
     uTurn = pSession ? xllmSessionBeginTurn(pSession) : 0u;
     SESSION_CHECK(uTurn && xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER,
-                                              "checksummed persistence v5", 0u),
-                  "v5 records append before publication");
+                                              "checksummed persistence v6", 0u),
+                  "v6 records append before publication");
     SESSION_CHECK(xllmSessionFlushJournal(pSession, &tError),
                   "append policy exposes an explicit durable flush barrier");
-    pData = (char *)xrtFileReadAll(sJournalV5, &iSize);
+    pData = (char *)xrtFileReadAll(sJournalV6, &iSize);
     pLineEnd = pData ? strchr(pData, '\n') : NULL;
-    SESSION_CHECK(pData && pLineEnd && strstr(pData, "\"version\":5") &&
+    SESSION_CHECK(pData && pLineEnd && strstr(pData, "\"version\":6") &&
                       strstr(pData, "\"sequence\":1") && strstr(pData, "\"type\":\"begin_turn\"") &&
                       xllm_session__checksum_verify(pData, (size_t)(pLineEnd - pData)),
-                  "v5 journal record carries version sequence type and valid checksum");
+                  "v6 journal record carries version sequence type and valid checksum");
     xrtFree(pData);
     pData = NULL;
 
-    SESSION_CHECK(xllmSessionSave(pSession, sSnapshotV5, &tError),
-                  "v5 snapshot writes through flushed atomic replacement");
-    pData = (char *)xrtFileReadAll(sSnapshotV5, &iSize);
-    SESSION_CHECK(pData && strstr(pData, "\"version\":5") &&
+    SESSION_CHECK(xllmSessionSave(pSession, sSnapshotV6, &tError),
+                  "v6 snapshot writes through flushed atomic replacement");
+    pData = (char *)xrtFileReadAll(sSnapshotV6, &iSize);
+    SESSION_CHECK(pData && strstr(pData, "\"version\":6") &&
                       strstr(pData, "\"checkpoint_sequence\":2") &&
                       strstr(pData, "\"journal_durability\":0") &&
                       xllm_session__checksum_verify(pData, iSize),
-                  "v5 snapshot carries checkpoint policy and valid checksum");
-    pLoaded = xllmSessionLoad(sSnapshotV5, &tError);
+                  "v6 snapshot carries checkpoint policy and valid checksum");
+    pLoaded = xllmSessionLoad(sSnapshotV6, &tError);
     SESSION_CHECK(pLoaded && xllmSessionGetConfig(pLoaded, &tLoadedConfig) &&
                       tLoadedConfig.eJournalDurability == XLLM_SESSION_DURABILITY_APPEND,
-                  "v5 snapshot restores the durability policy");
+                  "v6 snapshot restores the durability policy");
     xllmSessionDestroy(pLoaded);
     pLoaded = NULL;
 
-    pNeedle = pData ? strstr(pData, "checksummed persistence v5") : NULL;
+    pNeedle = pData ? strstr(pData, "checksummed persistence v6") : NULL;
     if (pNeedle)
     {
         pNeedle[0] = 'C';
     }
     SESSION_CHECK(pNeedle &&
-                      xrtFileWriteAll(sSnapshotV5, (xbytesview){(const uint8 *)pData, iSize}),
-                  "test corrupts one complete v5 snapshot byte");
+                      xrtFileWriteAll(sSnapshotV6, (xbytesview){(const uint8 *)pData, iSize}),
+                  "test corrupts one complete v6 snapshot byte");
     xrtFree(pData);
     pData = NULL;
-    pLoaded = xllmSessionLoad(sSnapshotV5, &tError);
+    pLoaded = xllmSessionLoad(sSnapshotV6, &tError);
     SESSION_CHECK(pLoaded == NULL && tError.eCode == XLLM_ERROR_PARSE,
-                  "v5 snapshot checksum damage is rejected");
+                  "v6 snapshot checksum damage is rejected");
     xllmSessionDestroy(pLoaded);
     pLoaded = NULL;
 
     xllmSessionDestroy(pSession);
     pSession = NULL;
-    pData = (char *)xrtFileReadAll(sJournalV5, &iSize);
+    pData = (char *)xrtFileReadAll(sJournalV6, &iSize);
     pNeedle = pData ? strstr(pData, "begin_turn") : NULL;
     if (pNeedle)
     {
         pNeedle[0] = 'B';
     }
-    SESSION_CHECK(pNeedle && xrtFileWriteAll(sJournalV5, (xbytesview){(const uint8 *)pData, iSize}),
-                  "test corrupts one complete v5 journal record");
+    SESSION_CHECK(pNeedle && xrtFileWriteAll(sJournalV6, (xbytesview){(const uint8 *)pData, iSize}),
+                  "test corrupts one complete v6 journal record");
     xrtFree(pData);
     pData = NULL;
-    pLoaded = xllmSessionRecover(sMissingSnapshot, sJournalV5, &tConfig, &tError);
+    pLoaded = xllmSessionRecover(sMissingSnapshot, sJournalV6, &tConfig, &tError);
     SESSION_CHECK(pLoaded == NULL && tError.eCode == XLLM_ERROR_PARSE,
-                  "v5 complete journal checksum damage is rejected");
+                  "v6 complete journal checksum damage is rejected");
 
     xllmSessionDestroy(pLoaded);
     xllmSessionDestroy(pSession);
     xrtFree(pData);
-    (void)xrtFileDelete((str)sJournalV5);
-    (void)xrtFileDelete((str)sSnapshotV5);
+    (void)xrtFileDelete((str)sJournalV6);
+    (void)xrtFileDelete((str)sSnapshotV6);
     (void)xrtFileDelete((str)sJournalCopy);
     (void)xrtFileDelete((str)sMissingSnapshot);
 }
@@ -3814,10 +3814,10 @@ static void test_multimodal_persistence(void)
     static const char sSnapshot[] = "out/mdo-integration/fixtures/parts_snapshot.json",
                       sJournal[] = "out/mdo-integration/fixtures/parts_journal.jsonl";
     static uint8_t tBytes[] = {0u, 255u, 65u, 0u};
-    static const char *const tFrom[] = {"\"version\":5", "\"kind\":0",  "\"data_bytes\":4",
-                                        "AP9BAA==",      "\"parts\":[", "\"version\":5"};
+    static const char *const tFrom[] = {"\"version\":6", "\"kind\":0",  "\"data_bytes\":4",
+                                        "AP9BAA==",      "\"parts\":[", "\"version\":6"};
     static const char *const tTo[] = {"\"version\":4", "\"kind\":9",  "\"data_bytes\":5",
-                                      "AP9BAB==",      "\"extra\":[", "\"version\":6"};
+                                      "AP9BAB==",      "\"extra\":[", "\"version\":7"};
     xllm_session *pSource = NULL, *pRestored = NULL;
     xllm_message tMessage;
     xllm_part tPart = {0};
@@ -4249,7 +4249,7 @@ static void test_tool_image_text(void)
                       xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
                       xllmSessionAddToolResultWithImage(pSession, uTurn, tCall.sId,
                                                         "read: source/image.png", tBytes,
-                                                        sizeof(tBytes), "image/png") &&
+                                                        sizeof(tBytes), "image/png", NULL) &&
                       xllmSessionBuildRequest(pSession, &tRequest, &tError) &&
                       tool_image_result_equal(&tRequest),
                   "tool image retains text and binary");
@@ -4261,7 +4261,7 @@ static void test_tool_image_text(void)
                   "tool image text survives restart");
     SESSION_CHECK(xllmSessionPendingToolCallCount(pSession) == 0u &&
                       !xllmSessionAddToolResultWithImage(pSession, uTurn, tCall.sId, "duplicate",
-                                                         tBytes, sizeof(tBytes), "image/png"),
+                                                         tBytes, sizeof(tBytes), "image/png", NULL),
                   "tool image keeps result pairing and rejects replay");
     xllmRequestUnit(&tRequest);
     xllmSessionDestroy(pLoaded);

@@ -1310,16 +1310,16 @@ static void test_journal_roundtrip_property(void)
     {
         size_t iSize = 0u;
         char* sSaved = (char*)xrtFileReadAll(sSnapshot, &iSize);
-        const char* sPrefix = "{\"format\":\"xllm-session\",\"version\":5,";
+        const char* sPrefix = "{\"format\":\"xllm-session\",\"version\":6,";
         SESSION_CHECK(sSaved && iSize >= strlen(sPrefix) &&
             memcmp(sSaved, sPrefix, strlen(sPrefix)) == 0,
-            "complete multimodal snapshots use format v5");
+            "complete multimodal snapshots use format v6");
         xrtFree(sSaved);
         sSaved = (char*)xrtFileReadAll(sJournal, &iSize);
-        sPrefix = "{\"format\":\"xllm-session-journal\",\"version\":5,";
+        sPrefix = "{\"format\":\"xllm-session-journal\",\"version\":6,";
         SESSION_CHECK(sSaved && iSize >= strlen(sPrefix) &&
             memcmp(sSaved, sPrefix, strlen(sPrefix)) == 0,
-            "new journal records use format v5");
+            "new journal records use format v6");
         xrtFree(sSaved);
     }
 
@@ -1384,7 +1384,7 @@ static void test_persistence_message_validation(void)
     size_t i;
     unsigned uVersion;
     (void)xrtFileDelete(sAbsent);
-    for ( uVersion = 1u; uVersion <= 4u; ++uVersion ) {
+    for ( uVersion = 1u; uVersion <= 5u; ++uVersion ) {
         xllm_session* pSession;
         int iSize = snprintf(sJson, sizeof(sJson),
             "{\"format\":\"xllm-session\",\"version\":%u,\"current_turn\":1,"
@@ -1420,7 +1420,7 @@ static void test_persistence_message_validation(void)
             strstr(aInvalidMessages[i], "\"native\":") ? "" : "\"native\":null,",
             aInvalidMessages[i]);
         int iSize = snprintf(sJson, sizeof(sJson),
-            "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":0,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":1,"
+            "{\"format\":\"xllm-session\",\"version\":6,\"window_generation\":0,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":1,"
             "\"next_sequence\":2,\"entries\":[{\"sequence\":1,\"turn\":1,"
             "\"role\":%u,%s}]}", (unsigned)XLLM_ROLE_USER, sEntry);
         SESSION_CHECK(iSize > 0 && (size_t)iSize < sizeof(sJson) &&
@@ -1431,9 +1431,9 @@ static void test_persistence_message_validation(void)
             "malformed persisted message cannot silently drop data");
         xllmSessionDestroy(pSession);
         iSize = snprintf(sJson, sizeof(sJson),
-            "{\"format\":\"xllm-session-journal\",\"version\":5,"
+            "{\"format\":\"xllm-session-journal\",\"version\":6,"
             "\"sequence\":1,\"type\":\"begin_turn\",\"turn\":1}\n"
-            "{\"format\":\"xllm-session-journal\",\"version\":5,"
+            "{\"format\":\"xllm-session-journal\",\"version\":6,"
             "\"sequence\":2,\"type\":\"add_message\","
             "\"entry\":{\"sequence\":1,\"turn\":1,\"role\":%u,%s}}\n",
             (unsigned)XLLM_ROLE_USER, sEntry);
@@ -1480,7 +1480,7 @@ static void test_snapshot_tool_turn_order(void)
 {
     static const char sPath[] = "out/xllm-session-tests/tool_turn_order.json";
     static const char sPrefix[] =
-        "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":1,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":2,\"entries\":["
+        "{\"format\":\"xllm-session\",\"version\":6,\"window_generation\":1,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":2,\"entries\":["
         "{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":2,\"issued_window\":0,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
         "{\"sequence\":2,\"turn\":0,\"parts\":[],\"native\":null,\"role\":0,\"flags\":1,\"content\":\"system\"},"
         "{\"sequence\":3,\"turn\":2,\"parts\":[],\"native\":null,\"role\":2,\"issued_window\":0,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
@@ -1993,7 +1993,7 @@ static void test_tool_image_text(void)
     response.pToolCalls = &call; response.iToolCallCount = 1u;
     SESSION_CHECK(xllmSessionAddAssistantResponse(session, turn, &response) &&
         xllmSessionAddToolResultWithImage(session, turn, call.sId,
-            "read: source/image.png", bytes, sizeof(bytes), "image/png") &&
+            "read: source/image.png", bytes, sizeof(bytes), "image/png", NULL) &&
         xllmSessionBuildRequest(session, &request, &error), "image result renders");
     if (request.iMessageCount) {
         const xllm_message* message = &request.pMessages[request.iMessageCount-1u];
@@ -2033,7 +2033,7 @@ static void test_compaction_parts(void)
     static const unsigned char binary[] = "BINARY_CONTENT_MUST_NOT_APPEAR";
     SESSION_CHECK(xllmSessionAddAssistantResponse(session, turn, &response) &&
         xllmSessionAddToolResultWithImage(session, turn, call.sId, "TOOL_IMAGE_TEXT_PATH",
-            binary, sizeof(binary), "image/png"), "parts tool image keeps its text");
+            binary, sizeof(binary), "image/png", NULL), "parts tool image keeps its text");
     char *serialized = xllm_session__serialize_candidates(session, 0u, xllmSessionLastSequence(session));
     SESSION_CHECK(serialized && strstr(serialized, "USER_REQUIREMENT_UTF8_中文") &&
         strstr(serialized, "ASSISTANT_STRUCTURED_ANSWER") && strstr(serialized, "TOOL_IMAGE_TEXT_PATH") &&
@@ -2270,12 +2270,17 @@ static void test_source_references(void)
                   !xllmSessionAddToolResult(Session, Turn, Call.sId, "ok:ABC", &Ref),
                   "out of range source span does not consume a pending operation");
     Ref.uBodyBytes = 3u;
+    Ref.iAssetCount = 1u;
+    strcpy(Ref.tAssets[0].sKey, "original/1");
+    memset(Ref.tAssets[0].sSha256, 'c', 64u);
+    Ref.tAssets[0].uBytes = 333u;
     SESSION_CHECK(xllmSessionAddToolResult(Session, Turn, Call.sId, "ok:ABC", &Ref) &&
                   xllmSessionSave(Session, Snapshot, &Error),
                   "complete source and byte range checkpoint together");
     Base = xllmSessionLastSequence(Session);
     Call.sId = "read-2";
     Ref.uBodyStart = Ref.uBodyBytes = 0u;
+    Ref.iAssetCount = 0u;
     Ref.uBaseSequence = Base;
     Ref.sSourceId[0] = 'f';
     SESSION_CHECK(xllmSessionAddAssistantResponse(Session, Turn, &Response) &&
@@ -2286,6 +2291,21 @@ static void test_source_references(void)
                   !xllm_session__plan_pair_safe(Session, Base) &&
                   xllm_session__plan_pair_safe(Session, xllmSessionLastSequence(Session)),
                   "compaction can remove both source and reference but cannot separate them");
+    Call.sId = "artifact";
+    memset(Ref.sSourceId, 0, sizeof(Ref.sSourceId));
+    Ref.uBaseSequence = 0;
+    Ref.iAssetCount = 2;
+    Ref.tAssets[1] = Ref.tAssets[0];
+    SESSION_CHECK(xllmSessionAddAssistantResponse(Session, Turn, &Response) &&
+                  !xllmSessionAddToolResult(Session, Turn, Call.sId, "preview", &Ref),
+                  "duplicate assets do not consume a pending call");
+    strcpy(Ref.tAssets[1].sKey, "original/2");
+    Ref.tAssets[1].sSha256[1] = 'g';
+    SESSION_CHECK(!xllmSessionAddToolResult(Session, Turn, Call.sId, "preview", &Ref),
+                  "invalid digest rejected before commit");
+    Ref.tAssets[1].sSha256[1] = 'e';
+    SESSION_CHECK(xllmSessionAddToolResult(Session, Turn, Call.sId, "preview", &Ref),
+                  "independent original references are not model text");
     xllmSessionDestroy(Session);
     Restored = xllmSessionRecover(Snapshot, Journal, NULL, &Error);
     Fork = xllmSessionFork(Restored, &Error);
@@ -2293,6 +2313,11 @@ static void test_source_references(void)
     View.iSize = sizeof(View);
     SESSION_CHECK(Fork && xllmSessionEntryAt(Fork, 1u, &View) && View.bActive &&
                   View.pResultRef && View.pResultRef->uBodyBytes == 3u &&
+                  View.pResultRef->iAssetCount == 1u && View.pResultRef->tAssets[0].uBytes == 333u &&
+                  xllmSessionEntryAt(Fork, 5u, &View) && View.pResultRef &&
+                  View.pResultRef->iAssetCount == 2u &&
+                  !strcmp(View.pResultRef->tAssets[1].sKey, "original/2") &&
+                  !strcmp(View.pMessage->sContent, "preview") &&
                   xllmSessionEntryAt(Fork, 3u, &View) && View.pResultRef &&
                   View.pResultRef->uBaseSequence == Base &&
                   !xllm_session__plan_pair_safe(Fork, Base),

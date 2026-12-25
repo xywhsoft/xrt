@@ -157,9 +157,9 @@ typedef struct xllm_session_snapshot xllm_session_snapshot;
 #define XLLM_SESSION_VERSION_MINOR 0
 #define XLLM_SESSION_VERSION_PATCH 0
 #define XLLM_SESSION_VERSION_PRERELEASE ""
-#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 5u
+#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 6u
 #define XLLM_SESSION_VERSION_STRING "4.0.0"
-#define XLLM_SESSION_ABI_VERSION 3u
+#define XLLM_SESSION_ABI_VERSION 4u
 #define XLLM_SESSION_BUDGET_ABI_VERSION 1u
 
 #define XLLM_SESSION_ENTRY_PINNED     0x00000001u
@@ -320,6 +320,16 @@ typedef struct xllm_session_tail {
     bool bHasMessage;
 } xllm_session_tail;
 
+/* Host-scoped immutable originals, independent of the model text. Keys
+ * are opaque to the ledger. Hosts must revalidate scope and permissions
+ * before resolving them. A result may own a preview file and two streams. */
+#define XLLM_SESSION_MAX_RESULT_ASSETS 3u
+typedef struct xllm_session_asset {
+    char sKey[256];
+    char sSha256[65];
+    uint64_t uBytes;
+} xllm_session_asset;
+
 /* Optional provenance for tool text, never sent as a provider field. A
  * complete source stores its byte span in sContent. A shorter reference
  * points directly to one active complete source and has an empty span. */
@@ -328,6 +338,8 @@ typedef struct xllm_session_result_ref {
     uint64_t uBaseSequence; /* zero identifies a complete source */
     uint64_t uBodyStart;
     uint64_t uBodyBytes;
+    size_t iAssetCount;
+    xllm_session_asset tAssets[XLLM_SESSION_MAX_RESULT_ASSETS];
 } xllm_session_result_ref;
 
 /* Raw retained ledger view, including entries hidden by compaction.
@@ -552,7 +564,8 @@ XRT_API bool xllmSessionAddToolResult(xllm_session* pSession, uint64_t uTurn, co
  * the tool message content, the image rides as an IMAGE part. */
 XRT_API bool xllmSessionAddToolResultWithImage(xllm_session* pSession, uint64_t uTurn,
     const char* sToolCallId, const char* sContent,
-    const unsigned char* pImageBytes, size_t iImageSize, const char* sImageMime);
+    const unsigned char* pImageBytes, size_t iImageSize, const char* sImageMime,
+    const xllm_session_result_ref* pResultRef);
 
 /* Append retrieved reference material (search results, notes, fetched docs)
  * as a synthetic user entry wrapped in the untrusted-reference frame, so
@@ -3159,20 +3172,39 @@ size_t xllm_session__reference_index(const xllm_session *Session, uint64_t Seque
            Lo : SIZE_MAX;
 }
 
+static bool xllm_session__digest_valid(const char Digest[65])
+{
+    size_t i;
+    for (i = 0; i < 64u; ++i)
+    {
+        char C = Digest[i];
+        if (!((C >= '0' && C <= '9') || (C >= 'a' && C <= 'f')))
+            return false;
+    }
+    return Digest[64] == 0;
+}
+
 static bool xllm_session__reference_valid(const xllm_session *Session,
                                           const xllm_message *Message,
                                           const xllm_session_result_ref *Ref)
 {
-    size_t Bytes, i;
-    if (Message->eRole != XLLM_ROLE_TOOL || !Message->sContent || Message->iPartCount ||
-        Ref->sSourceId[64] != 0)
+    size_t Bytes, i, j;
+    if (Message->eRole != XLLM_ROLE_TOOL || Ref->iAssetCount > XLLM_SESSION_MAX_RESULT_ASSETS)
         return false;
-    for (i = 0; i < 64u; ++i)
+    for (i = 0; i < Ref->iAssetCount; ++i)
     {
-        char C = Ref->sSourceId[i];
-        if (!((C >= '0' && C <= '9') || (C >= 'a' && C <= 'f')))
+        const xllm_session_asset *Asset = &Ref->tAssets[i];
+        if (!Asset->sKey[0] || !memchr(Asset->sKey, 0, sizeof(Asset->sKey)) ||
+            !xrtUtf8Valid(xrtStrView(Asset->sKey), NULL) || !xllm_session__digest_valid(Asset->sSha256))
             return false;
+        for (j = 0; j < i; ++j)
+            if (!strcmp(Ref->tAssets[j].sKey, Asset->sKey))
+                return false;
     }
+    if (!Ref->sSourceId[0])
+        return Ref->iAssetCount && !Ref->uBaseSequence && !Ref->uBodyStart && !Ref->uBodyBytes;
+    if (!Message->sContent || Message->iPartCount || !xllm_session__digest_valid(Ref->sSourceId))
+        return false;
     if (Ref->uBaseSequence)
     {
         const xllm_session_entry *Base;
@@ -3647,7 +3679,8 @@ bool xllmSessionAddToolResult(xllm_session *pSession, uint64_t uTurn, const char
 bool xllmSessionAddToolResultWithImage(xllm_session *pSession, uint64_t uTurn,
                                        const char *sToolCallId, const char *sContent,
                                        const unsigned char *pImageBytes, size_t iImageSize,
-                                       const char *sImageMime)
+                                       const char *sImageMime,
+                                       const xllm_session_result_ref *pResultRef)
 {
     xllm_message tMessage;
     xllm_part tPart, tText;
@@ -3672,7 +3705,7 @@ bool xllmSessionAddToolResultWithImage(xllm_session *pSession, uint64_t uTurn,
            * tool's description/path as a text part alongside the image. */
           xllmPartSetText(&tText, sContent ? sContent : "") &&
           xllmMessageAddPart(&tMessage, &tText) && xllmMessageAddPart(&tMessage, &tPart) &&
-          xllmSessionAddMessage(pSession, uTurn, &tMessage, 0u);
+          xllm_session__append_message(pSession, uTurn, &tMessage, 0u, 0u, true, NULL, pResultRef);
     xllmPartUnit(&tPart);
     xllmPartUnit(&tText);
     xllmMessageUnit(&tMessage);
@@ -6660,18 +6693,38 @@ static bool xllm_session__write_u64_array(xllm_session_buf *pJson, const char *s
 bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
 {
     xstrview Source;
+    xvalue *Assets;
     xvalue *Object = xrtValueObjectGet(Entry, xrtStrView("result_ref"));
     memset(Ref, 0, sizeof(*Ref));
     if (!Object)
         return true;
     if (!xrtValueIs(Object, XVALUE_OBJECT) ||
         !xrtValueGetString(xllm_session__json_get(Object, "source"), &Source) ||
-        Source.Size != 64u || memchr(Source.Data, 0, Source.Size) ||
+        (Source.Size && (Source.Size != 64u || memchr(Source.Data, 0, Source.Size))) ||
         !xllm_session__json_uint(Object, "base", &Ref->uBaseSequence) ||
         !xllm_session__json_uint(Object, "start", &Ref->uBodyStart) ||
         !xllm_session__json_uint(Object, "bytes", &Ref->uBodyBytes))
         return false;
-    memcpy(Ref->sSourceId, Source.Data, Source.Size);
+    if (Source.Size)
+        memcpy(Ref->sSourceId, Source.Data, Source.Size);
+    Assets = xllm_session__json_get(Object, "assets");
+    if (!Assets || !xrtValueIs(Assets, XVALUE_ARRAY) ||
+        (Ref->iAssetCount = xrtValueCount(Assets)) > XLLM_SESSION_MAX_RESULT_ASSETS ||
+        (!Ref->iAssetCount && !Source.Size))
+        return false;
+    for (size_t i = 0; i < Ref->iAssetCount; ++i)
+    {
+        xllm_session_asset *Asset = &Ref->tAssets[i];
+        xvalue *Item = xrtValueArrayGet(Assets, i);
+        xstrview Key, Digest;
+        if (!xrtValueGetString(xllm_session__json_get(Item, "key"), &Key) ||
+            !Key.Size || Key.Size >= sizeof(Asset->sKey) || memchr(Key.Data, 0, Key.Size) ||
+            !xrtValueGetString(xllm_session__json_get(Item, "sha256"), &Digest) ||
+            Digest.Size != 64u || !xllm_session__json_uint(Item, "bytes", &Asset->uBytes))
+            return false;
+        memcpy(Asset->sKey, Key.Data, Key.Size);
+        memcpy(Asset->sSha256, Digest.Data, Digest.Size);
+    }
     return true;
 }
 
@@ -6724,7 +6777,22 @@ bool xllm_session__write_entry(xllm_session_buf *pJson, const xllm_session_entry
             !xllm_session__buf_u64(pJson, Ref->uBodyStart) ||
             !xllm_session__buf_cstr(pJson, ",\"bytes\":") ||
             !xllm_session__buf_u64(pJson, Ref->uBodyBytes) ||
-            !xllm_session__buf_char(pJson, '}'))
+            !xllm_session__buf_cstr(pJson, ",\"assets\":["))
+            return false;
+        for (i = 0; i < Ref->iAssetCount; ++i)
+        {
+            const xllm_session_asset *Asset = &Ref->tAssets[i];
+            if ((i && !xllm_session__buf_char(pJson, ',')) ||
+                !xllm_session__buf_cstr(pJson, "{\"key\":") ||
+                !xllm_session__json_string(pJson, Asset->sKey) ||
+                !xllm_session__buf_cstr(pJson, ",\"sha256\":") ||
+                !xllm_session__json_string(pJson, Asset->sSha256) ||
+                !xllm_session__buf_cstr(pJson, ",\"bytes\":") ||
+                !xllm_session__buf_u64(pJson, Asset->uBytes) ||
+                !xllm_session__buf_char(pJson, '}'))
+                return false;
+        }
+        if (!xllm_session__buf_cstr(pJson, "]}"))
             return false;
     }
     if (pEntry->tMessage.iToolCallCount &&
@@ -7253,7 +7321,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
             (uSequence > uSavedCompacted && Ref.uBaseSequence && Ref.uBaseSequence <= uSavedCompacted) ||
             !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags,
                                           bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false, NULL,
-                                          Ref.sSourceId[0] ? &Ref : NULL))
+                                          (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
         {
             xllmMessageUnit(&tMessage);
             goto fail;
@@ -7767,7 +7835,7 @@ static bool xllm_session__replay_message(xllm_session *pSession, xvalue *pRoot,
          (!xllm_session__json_uint(pEntry, "issued_window", &issued) ||
           issued != pSession->uRenderGeneration)) ||
         !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags, 0u, true, NULL,
-                                      Ref.sSourceId[0] ? &Ref : NULL))
+                                      (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
     {
         xllmMessageUnit(&tMessage);
         return false;

@@ -1704,20 +1704,39 @@ size_t xllm_session__reference_index(const xllm_session *Session, uint64_t Seque
            Lo : SIZE_MAX;
 }
 
+static bool xllm_session__digest_valid(const char Digest[65])
+{
+    size_t i;
+    for (i = 0; i < 64u; ++i)
+    {
+        char C = Digest[i];
+        if (!((C >= '0' && C <= '9') || (C >= 'a' && C <= 'f')))
+            return false;
+    }
+    return Digest[64] == 0;
+}
+
 static bool xllm_session__reference_valid(const xllm_session *Session,
                                           const xllm_message *Message,
                                           const xllm_session_result_ref *Ref)
 {
-    size_t Bytes, i;
-    if (Message->eRole != XLLM_ROLE_TOOL || !Message->sContent || Message->iPartCount ||
-        Ref->sSourceId[64] != 0)
+    size_t Bytes, i, j;
+    if (Message->eRole != XLLM_ROLE_TOOL || Ref->iAssetCount > XLLM_SESSION_MAX_RESULT_ASSETS)
         return false;
-    for (i = 0; i < 64u; ++i)
+    for (i = 0; i < Ref->iAssetCount; ++i)
     {
-        char C = Ref->sSourceId[i];
-        if (!((C >= '0' && C <= '9') || (C >= 'a' && C <= 'f')))
+        const xllm_session_asset *Asset = &Ref->tAssets[i];
+        if (!Asset->sKey[0] || !memchr(Asset->sKey, 0, sizeof(Asset->sKey)) ||
+            !xrtUtf8Valid(xrtStrView(Asset->sKey), NULL) || !xllm_session__digest_valid(Asset->sSha256))
             return false;
+        for (j = 0; j < i; ++j)
+            if (!strcmp(Ref->tAssets[j].sKey, Asset->sKey))
+                return false;
     }
+    if (!Ref->sSourceId[0])
+        return Ref->iAssetCount && !Ref->uBaseSequence && !Ref->uBodyStart && !Ref->uBodyBytes;
+    if (!Message->sContent || Message->iPartCount || !xllm_session__digest_valid(Ref->sSourceId))
+        return false;
     if (Ref->uBaseSequence)
     {
         const xllm_session_entry *Base;
@@ -2192,7 +2211,8 @@ bool xllmSessionAddToolResult(xllm_session *pSession, uint64_t uTurn, const char
 bool xllmSessionAddToolResultWithImage(xllm_session *pSession, uint64_t uTurn,
                                        const char *sToolCallId, const char *sContent,
                                        const unsigned char *pImageBytes, size_t iImageSize,
-                                       const char *sImageMime)
+                                       const char *sImageMime,
+                                       const xllm_session_result_ref *pResultRef)
 {
     xllm_message tMessage;
     xllm_part tPart, tText;
@@ -2217,7 +2237,7 @@ bool xllmSessionAddToolResultWithImage(xllm_session *pSession, uint64_t uTurn,
            * tool's description/path as a text part alongside the image. */
           xllmPartSetText(&tText, sContent ? sContent : "") &&
           xllmMessageAddPart(&tMessage, &tText) && xllmMessageAddPart(&tMessage, &tPart) &&
-          xllmSessionAddMessage(pSession, uTurn, &tMessage, 0u);
+          xllm_session__append_message(pSession, uTurn, &tMessage, 0u, 0u, true, NULL, pResultRef);
     xllmPartUnit(&tPart);
     xllmPartUnit(&tText);
     xllmMessageUnit(&tMessage);

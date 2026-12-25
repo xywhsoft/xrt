@@ -56,9 +56,9 @@ typedef struct xllm_session_snapshot xllm_session_snapshot;
 #define XLLM_SESSION_VERSION_MINOR 0
 #define XLLM_SESSION_VERSION_PATCH 0
 #define XLLM_SESSION_VERSION_PRERELEASE ""
-#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 5u
+#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 6u
 #define XLLM_SESSION_VERSION_STRING "4.0.0"
-#define XLLM_SESSION_ABI_VERSION 3u
+#define XLLM_SESSION_ABI_VERSION 4u
 #define XLLM_SESSION_BUDGET_ABI_VERSION 1u
 
 #define XLLM_SESSION_ENTRY_PINNED     0x00000001u
@@ -219,6 +219,16 @@ typedef struct xllm_session_tail {
     bool bHasMessage;
 } xllm_session_tail;
 
+/* Host-scoped immutable originals, independent of the model text. Keys
+ * are opaque to the ledger. Hosts must revalidate scope and permissions
+ * before resolving them. A result may own a preview file and two streams. */
+#define XLLM_SESSION_MAX_RESULT_ASSETS 3u
+typedef struct xllm_session_asset {
+    char sKey[256];
+    char sSha256[65];
+    uint64_t uBytes;
+} xllm_session_asset;
+
 /* Optional provenance for tool text, never sent as a provider field. A
  * complete source stores its byte span in sContent. A shorter reference
  * points directly to one active complete source and has an empty span. */
@@ -227,6 +237,8 @@ typedef struct xllm_session_result_ref {
     uint64_t uBaseSequence; /* zero identifies a complete source */
     uint64_t uBodyStart;
     uint64_t uBodyBytes;
+    size_t iAssetCount;
+    xllm_session_asset tAssets[XLLM_SESSION_MAX_RESULT_ASSETS];
 } xllm_session_result_ref;
 
 /* Raw retained ledger view, including entries hidden by compaction.
@@ -451,7 +463,8 @@ XRT_API bool xllmSessionAddToolResult(xllm_session* pSession, uint64_t uTurn, co
  * the tool message content, the image rides as an IMAGE part. */
 XRT_API bool xllmSessionAddToolResultWithImage(xllm_session* pSession, uint64_t uTurn,
     const char* sToolCallId, const char* sContent,
-    const unsigned char* pImageBytes, size_t iImageSize, const char* sImageMime);
+    const unsigned char* pImageBytes, size_t iImageSize, const char* sImageMime,
+    const xllm_session_result_ref* pResultRef);
 
 /* Append retrieved reference material (search results, notes, fetched docs)
  * as a synthetic user entry wrapped in the untrusted-reference frame, so
