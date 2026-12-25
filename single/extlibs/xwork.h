@@ -194,7 +194,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 20u
+#define XWORK_ABI_VERSION 21u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -922,6 +922,14 @@ typedef struct xwork_model_view {
     uint64_t uRequestConditions;
 } xwork_model_view;
 
+/* Admission always precedes dispatch. An unavailable checkpoint must be
+ * safe to retry without duplicating a reservation or any external effect. */
+typedef enum xwork_model_admission {
+    XWORK_MODEL_REFUSE = 0,
+    XWORK_MODEL_ADMIT,
+    XWORK_MODEL_STORAGE_UNAVAILABLE
+} xwork_model_admission;
+
 typedef enum xwork_model_retry_mode {
     XWORK_MODEL_RETRY_DEFAULT = 0,
     XWORK_MODEL_RETRY_DENY,
@@ -960,7 +968,7 @@ typedef struct xwork_model_route {
     const char* sNamedTool;
     bool (*IncludeTool)(void* pLease, const char* sName);
     /* After binding the final catalog and budget, before dispatch. */
-    bool (*OnReady)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
+    xwork_model_admission (*Admit)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
     /* Called before Release on failed acquisition (bExchanged=false) or
      * a rejected model attempt without a reply. Not called on admission
      * errors. xwork alone enforces cancellation, deadlines and retry limits. */
@@ -9214,16 +9222,16 @@ const char *xworkAgentWorkspaceRoot(const xwork_agent *pAgent)
     return pAgent ? pAgent->sWorkspaceRoot : NULL;
 }
 
-static bool xwork__model_ready(const xwork_model_route *Route, const xllm_request *Request,
+static xwork_model_admission xwork__model_admit(const xwork_model_route *Route, const xllm_request *Request,
                                 const xllm_session_stats *Stats, uint64_t Demand, xllm_error *Error)
 {
-    if (!Route->OnReady) return true;
+    if (!Route->Admit) return XWORK_MODEL_ADMIT;
     xwork_model_view View = {0};
     xwork_model_message_view *Messages = Request->iMessageCount ?
         calloc(Request->iMessageCount, sizeof(*Messages)) : NULL;
     xwork_model_tool_view *Tools = Request->iToolCount ?
         calloc(Request->iToolCount, sizeof(*Tools)) : NULL;
-    bool Ok = false;
+    xwork_model_admission status = XWORK_MODEL_REFUSE;
     if ((Request->iMessageCount && !Messages) || (Request->iToolCount && !Tools))
     {
         Error->eCode = XLLM_ERROR_OUT_OF_MEMORY;
@@ -9262,12 +9270,12 @@ static bool xwork__model_ready(const xwork_model_route *Route, const xllm_reques
         Tools[i].sParametersJson = Item->sParametersJson;
         Tools[i].bStrict = Item->bStrict;
     }
-    Ok = Route->OnReady(Route->pLease, &View, Error);
-    if (!Ok && Error->eCode == XLLM_ERROR_NONE) Error->eCode = XLLM_ERROR_HOOK;
+    status = Route->Admit(Route->pLease, &View, Error);
+    if (status != XWORK_MODEL_ADMIT && Error->eCode == XLLM_ERROR_NONE) Error->eCode = XLLM_ERROR_HOOK;
 done:
     free(Messages);
     free(Tools);
-    return Ok;
+    return status;
 }
 
 /* Stop a stuck decoder before a repeated draft consumes the whole output
@@ -9331,7 +9339,8 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
                                   xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
-                                  xllm_response **ppResponse, xllm_error *pError, xwork_model_failure *failure)
+                                  xllm_response **ppResponse, xllm_error *pError, xwork_model_failure *failure,
+                                  xwork_model_admission *admission)
 {
     xwork_model_attempt attempt = {0};
     xwork_model_route route = {0};
@@ -9454,7 +9463,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
             }
             goto release;
         }
-        if (route.OnReady)
+        if (route.Admit)
         {
             xllm_session_stats stats;
             if (!xllmSessionGetStats(pAgent->pSession, &stats))
@@ -9462,7 +9471,8 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
                 pError->eCode = XLLM_ERROR_UPSTREAM;
                 goto release;
             }
-            if (!xwork__model_ready(&route, &request, &stats, 0, pError)) goto release;
+            *admission = xwork__model_admit(&route, &request, &stats, 0, pError);
+            if (*admission != XWORK_MODEL_ADMIT) goto release;
         }
         if (First)
         {
@@ -9486,8 +9496,11 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
             }
         }
     }
-    else if (!xwork__model_ready(&route, &request, NULL, attempt.uEstimatedInputTokens, pError))
-        goto release;
+    else
+    {
+        *admission = xwork__model_admit(&route, &request, NULL, attempt.uEstimatedInputTokens, pError);
+        if (*admission != XWORK_MODEL_ADMIT) goto release;
+    }
     ++run->uModelCalls;
     xwork_draft_guard guard;
     guard.next = pCallbacks;
@@ -9535,13 +9548,34 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
                                   xllm_response **reply, xllm_error *error)
 {
     bool First = true, replaced = false;
-    uint32_t attempts = 0;
+    uint32_t attempts = 0, checkpoints = 0;
     for (;;)
     {
         uint64_t before = run->uModelCalls;
         xwork_model_failure failure = {0};
+        xwork_model_admission admission = XWORK_MODEL_REFUSE;
         xllm_result result = xwork__model_attempt(agent, run, First, purpose, request, callbacks,
-                                                  reply, error, &failure);
+                                                  reply, error, &failure, &admission);
+        if (admission == XWORK_MODEL_STORAGE_UNAVAILABLE && result == XLLM_RESULT_ERROR)
+        {
+            /* No request was sent. Drop the lease before waiting, then bind
+             * afresh so credential and tool revocations still take effect. */
+            xwork_error storage;
+            xworkErrorInit(&storage);
+            xwork__set_error(&storage, XWORK_ERROR_IO, "model admission checkpoint unavailable");
+            storage.tModelError = *error;
+            if (checkpoints < UINT32_MAX &&
+                xwork__recover(agent, "storage", &storage, ++checkpoints, true)) continue;
+            if (storage.eCode == XWORK_ERROR_CANCELLED || storage.eCode == XWORK_ERROR_TIMEOUT)
+            {
+                bool expired = storage.eCode == XWORK_ERROR_TIMEOUT;
+                xllmErrorInit(error);
+                error->eCode = expired ? XLLM_ERROR_TIMEOUT : XLLM_ERROR_CANCELLED;
+                return expired ? XLLM_RESULT_TIMEOUT : XLLM_RESULT_CANCELLED;
+            }
+            return result;
+        }
+        checkpoints = 0;
         First = false;
         bool exchanged = before != run->uModelCalls;
         if (exchanged && attempts < UINT32_MAX) ++attempts;

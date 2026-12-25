@@ -961,7 +961,7 @@ typedef struct restart_fixture {
     bool repeat_refusal;
     uint64_t estimated;
     bool reject;
-    unsigned ready, released, retry;
+    unsigned ready, released, retry, storage, waits;
 } restart_fixture;
 
 static bool restart_include(void *data, const char *name)
@@ -970,7 +970,7 @@ static bool restart_include(void *data, const char *name)
     return !strcmp(name, "read");
 }
 
-static bool restart_ready(void *data, const xwork_model_view *view, xllm_error *error)
+static xwork_model_admission restart_admit(void *data, const xwork_model_view *view, xllm_error *error)
 {
     restart_fixture *fixture = data;
     ++fixture->ready;
@@ -981,7 +981,26 @@ static bool restart_ready(void *data, const xwork_model_view *view, xllm_error *
           !strcmp(view->pMessages[view->iMessageCount - 1].sContent, "Reply once"),
           "route receives the bound public input and final tool estimate");
     if (fixture->reject) error->eCode = XLLM_ERROR_LIMIT;
-    return !fixture->reject;
+    if (fixture->storage) {
+        --fixture->storage;
+        return XWORK_MODEL_STORAGE_UNAVAILABLE;
+    }
+    return fixture->reject ? XWORK_MODEL_REFUSE : XWORK_MODEL_ADMIT;
+}
+
+static xwork_result restart_storage(void *data, xwork_agent_extension_context *ctx, xwork_error *error)
+{
+    restart_fixture *fixture = data;
+    (void)error;
+    if (ctx->ePhase == XWORK_AGENT_EXTENSION_RECOVERY) {
+        CHECK(!strcmp(ctx->sRecoveryStage, "storage") && ctx->bRecoverySafe &&
+              fixture->ready == fixture->released && !fixture->attempts,
+              "admission waiting releases credentials before any exchange");
+        ++fixture->waits;
+        ctx->bRecoveryHandled = fixture->waits <= 2u;
+        ctx->uRecoveryDelayMs = 1;
+    }
+    return XWORK_RESULT_OK;
 }
 
 static void restart_release(void *data, xllm_result result, const xllm_usage *usage,
@@ -1018,7 +1037,7 @@ static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
     route->fTemperature = 0.5;
     route->bDisableParallel = true;
     route->IncludeTool = restart_include;
-    route->OnReady = restart_ready;
+    route->Admit = restart_admit;
     route->pLease = data;
     route->OnFailure = restart_failure;
     route->Release = restart_release;
@@ -1300,6 +1319,22 @@ static void test_stream_restart(void)
     CHECK(agent && xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_ERROR &&
           result.uModelCalls == 2 && result.uModelRetries == 1,
           "a replacement credential that is also denied never burns the remaining retries");
+    xworkRunResultUnit(&result);
+    xworkAgentDestroy(agent);
+    xllmSessionDestroy(config.pSession);
+    config.pSession = xllmSessionCreate(&sc, &model_error);
+    memset(&fixture, 0, sizeof(fixture));
+    fixture.storage = 2;
+    config.OnExtension = restart_storage;
+    config.pExtensionUserData = &fixture;
+    config.OnOwnerRetain = recovery_owner_retain;
+    config.OnOwnerRelease = recovery_owner_release;
+    config.uModelRetries = 1;
+    agent = xworkAgentCreate(&config, &error);
+    CHECK(agent && xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_OK &&
+          fixture.waits == 2 && fixture.ready == 4 && fixture.released == 4 &&
+          fixture.retry == 1 && result.uModelCalls == 2 && result.uModelRetries == 1,
+          "storage re-admission does not borrow from the transport retry budget");
     xworkRunResultUnit(&result);
     xworkAgentDestroy(agent);
     xllmClientDestroy(config.pClient);

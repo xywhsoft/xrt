@@ -83,7 +83,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 20u
+#define XWORK_ABI_VERSION 21u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -811,6 +811,14 @@ typedef struct xwork_model_view {
     uint64_t uRequestConditions;
 } xwork_model_view;
 
+/* Admission always precedes dispatch. An unavailable checkpoint must be
+ * safe to retry without duplicating a reservation or any external effect. */
+typedef enum xwork_model_admission {
+    XWORK_MODEL_REFUSE = 0,
+    XWORK_MODEL_ADMIT,
+    XWORK_MODEL_STORAGE_UNAVAILABLE
+} xwork_model_admission;
+
 typedef enum xwork_model_retry_mode {
     XWORK_MODEL_RETRY_DEFAULT = 0,
     XWORK_MODEL_RETRY_DENY,
@@ -849,7 +857,7 @@ typedef struct xwork_model_route {
     const char* sNamedTool;
     bool (*IncludeTool)(void* pLease, const char* sName);
     /* After binding the final catalog and budget, before dispatch. */
-    bool (*OnReady)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
+    xwork_model_admission (*Admit)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
     /* Called before Release on failed acquisition (bExchanged=false) or
      * a rejected model attempt without a reply. Not called on admission
      * errors. xwork alone enforces cancellation, deadlines and retry limits. */
