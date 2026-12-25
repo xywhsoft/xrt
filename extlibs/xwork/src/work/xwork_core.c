@@ -1490,6 +1490,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
         pConfig->uMaxConcurrentSubagents ? pConfig->uMaxConcurrentSubagents : 4u;
     pAgent->uCompletionVerificationRetries =
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
+    pAgent->bAsyncCompaction = pConfig->bAsyncCompaction;
     pAgent->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pAgent->uModelRetries = pConfig->uModelRetries;
     pAgent->ResultLimits = pConfig->ResultLimits;
@@ -1812,12 +1813,29 @@ static bool xwork__guard_draft(void *data, const xllm_event *event)
     return !guard->next || !guard->next->OnEvent || guard->next->OnEvent(guard->next->pUserData, event);
 }
 
+/* The owner holds the route lease and all request storage until join.
+ * No agent, session, callback bridge or persistence access on this thread. */
+typedef struct xwork_summary_job {
+    xllm_client *client;
+    const xllm_request *request;
+    xllm_response **response;
+    xllm_error *error;
+    xllm_result result;
+} xwork_summary_job;
+
+static int32 xwork__summary_worker(ptr data)
+{
+    xwork_summary_job *job=data;
+    job->result=xllmClientComplete(job->client,job->request,NULL,job->response,job->error);
+    return 0;
+}
+
 static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool firstExchange,
                                   xwork_model_attempt_kind kind, bool correction, xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError, xwork_model_failure *failure,
-                                  xwork_model_admission *admission)
+                                  xwork_model_admission *admission, xwork_compact_batch *batch)
 {
     xwork_model_attempt attempt = {0};
     xwork_model_route route = {0};
@@ -2007,7 +2025,23 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     guard.repeated = false;
     const xllm_stream_callbacks checked = { &guard, xwork__guard_draft };
     bool protect = purpose == XWORK_MODEL_AGENT && request.bStream;
-    result = xllmClientComplete(route.pClient, &request, protect ? &checked : pCallbacks, ppResponse, pError);
+    if (batch && !batch->started && purpose==XWORK_MODEL_SUMMARY) {
+        xwork_summary_job job={route.pClient,&request,ppResponse,pError,XLLM_RESULT_ERROR};
+        xthread *worker=xrtThreadCreate(xwork__summary_worker,&job,0);
+        if (worker) {
+            batch->started=true;
+            batch->ok=xwork__execute_tool_batch(pAgent,batch->calls,batch->count,batch->ctx,
+                                                  batch->outputs,batch->error);
+            (void)xrtThreadWait(worker);
+            xrtThreadDestroy(worker);
+        } else {
+            /* No side effect yet. The caller still runs the batch once. */
+            (void)xwork__summary_worker(&job);
+        }
+        result=job.result;
+    } else {
+        result = xllmClientComplete(route.pClient, &request, protect ? &checked : pCallbacks, ppResponse, pError);
+    }
     if (protect) xrtSecureZero(guard.bytes, sizeof(guard.bytes));
     if (guard.repeated && !xwork__is_cancelled(pAgent) &&
         (!request.pCancel || !xrtCancelRequested(request.pCancel))) {
@@ -2040,7 +2074,7 @@ release:
     return result;
 }
 
-xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uint32_t *remaining,
+xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uint32_t *remaining, xwork_compact_batch *batch,
                                   xwork_model_purpose purpose, bool correction, const xllm_request *request,
                                   const xllm_stream_callbacks *callbacks,
                                   xllm_response **reply, xllm_error *error)
@@ -2062,7 +2096,8 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         xwork_model_failure failure = {0};
         xwork_model_admission admission = XWORK_MODEL_REFUSE;
         xllm_result result = xwork__model_attempt(agent, run, attempts == 0, kind, correction,
-                                                  purpose, request, callbacks, reply, error, &failure, &admission);
+                                                  purpose, request, callbacks, reply, error, &failure, &admission, batch);
+        if (batch) return result; /* background work never waits for recovery */
         if (admission == XWORK_MODEL_STORAGE_UNAVAILABLE && result == XLLM_RESULT_ERROR)
         {
             /* No request was sent. Drop the lease before waiting, then bind

@@ -519,7 +519,7 @@ static void test_compaction_transaction_recovery(void)
                       xllm_session__journal_append_compaction(
                           pSession, uThrough, pSession->uSummaryGeneration + 1u,
                           tUsage.uInputTokens, tUsage.uOutputTokens,
-                          test_pi_summary("redo after commit record")) &&
+                          test_pi_summary("redo after commit record"),NULL) &&
                       xllmSessionGetStats(pSession, &tStats) && tStats.uCompactionCount == 0u,
                   "complete commit record precedes in-memory publication");
     xllmSessionDestroy(pSession);
@@ -582,7 +582,7 @@ static void test_compaction_transaction_recovery(void)
         (void)xllmSessionAddText(pSession, uTurn, XLLM_ROLE_ASSISTANT, "pair done", 0u);
         SESSION_CHECK(xllm_session__journal_append_compaction(
                           pSession, uThrough, pSession->uSummaryGeneration + 1u, 10u, 5u,
-                          test_pi_summary("invalid split redo")),
+                          test_pi_summary("invalid split redo"),NULL),
                       "test writes a complete compact record with a split pair");
     }
     xllmSessionDestroy(pSession);

@@ -438,6 +438,7 @@ xwork_agent_definition *xworkAgentDefinitionCreate(const xwork_agent_definition_
         pConfig->uMaxConcurrentSubagents ? pConfig->uMaxConcurrentSubagents : 4u;
     pDefinition->uCompletionVerificationRetries =
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
+    pDefinition->bAsyncCompaction = pConfig->bAsyncCompaction;
     pDefinition->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pDefinition->uModelRetries = pConfig->uModelRetries;
     pDefinition->ResultLimits = pConfig->ResultLimits;
@@ -535,6 +536,7 @@ static void xwork__definition_to_legacy(const xwork_agent_definition *pDefinitio
     pConfig->uMaxSubagentDepth = pDefinition->uMaxSubagentDepth;
     pConfig->uMaxConcurrentSubagents = pDefinition->uMaxConcurrentSubagents;
     pConfig->uCompletionVerificationRetries = pDefinition->uCompletionVerificationRetries;
+    pConfig->bAsyncCompaction = pDefinition->bAsyncCompaction;
     pConfig->uCompactionQualityRetries = pDefinition->uCompactionQualityRetries;
     pConfig->uModelRetries = pDefinition->uModelRetries;
     pConfig->ResultLimits = pDefinition->ResultLimits;
@@ -601,6 +603,7 @@ xwork_agent *xworkAgentCreate(const xwork_agent_config *pConfig, xwork_error *pE
     tDefinitionConfig.uMaxSubagentDepth = pConfig->uMaxSubagentDepth;
     tDefinitionConfig.uMaxConcurrentSubagents = pConfig->uMaxConcurrentSubagents;
     tDefinitionConfig.uCompletionVerificationRetries = pConfig->uCompletionVerificationRetries;
+    tDefinitionConfig.bAsyncCompaction = pConfig->bAsyncCompaction;
     tDefinitionConfig.uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     tDefinitionConfig.uModelRetries = pConfig->uModelRetries;
     tDefinitionConfig.ResultLimits = pConfig->ResultLimits;

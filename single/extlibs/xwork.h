@@ -194,7 +194,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 23u
+#define XWORK_ABI_VERSION 24u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -1125,6 +1125,7 @@ typedef struct xwork_agent_config {
     uint32_t uConsecutiveFailureLimit;
     uint32_t uMaxManagedProcesses;
     uint32_t uCompletionVerificationRetries; /* Premature final answers after a write; default 2. */
+    bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;       /* Retries after a structurally rejected summary. */
     uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
     xwork_result_limits ResultLimits;
@@ -1196,6 +1197,7 @@ typedef struct xwork_agent_definition_config {
     uint32_t uConsecutiveFailureLimit;
     uint32_t uMaxManagedTasks;
     uint32_t uCompletionVerificationRetries;
+    bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
     xwork_result_limits ResultLimits;
@@ -2825,6 +2827,7 @@ struct xwork_agent_definition
     uint32_t uMaxSubagentDepth;
     uint32_t uMaxConcurrentSubagents;
     uint32_t uCompletionVerificationRetries;
+    bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries;
     xwork_result_limits ResultLimits;
@@ -2918,6 +2921,7 @@ struct xwork_agent
     uint32_t uMaxSubagentDepth;
     uint32_t uMaxConcurrentSubagents;
     uint32_t uCompletionVerificationRetries;
+    bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries;
     xwork_result_limits ResultLimits;
@@ -3120,7 +3124,17 @@ xwork_result xwork__progress_batch(xwork_agent *agent, xwork_progress *state,
     bool *warn, xwork_run_result *run, xwork_error *error);
 void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iOutputCount);
 
+typedef struct xwork_compact_batch {
+    const xllm_tool_call *calls;
+    size_t count;
+    const xwork_executor_ctx *ctx;
+    xwork_tool_batch_output *outputs;
+    xwork_error *error;
+    bool started, ok;
+} xwork_compact_batch;
+
 xllm_result xwork__model_complete(xwork_agent *pAgent, xwork_run_result *run, uint32_t *remaining,
+                                  xwork_compact_batch *batch,
                                   xwork_model_purpose purpose, bool correction,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
@@ -9064,6 +9078,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
         pConfig->uMaxConcurrentSubagents ? pConfig->uMaxConcurrentSubagents : 4u;
     pAgent->uCompletionVerificationRetries =
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
+    pAgent->bAsyncCompaction = pConfig->bAsyncCompaction;
     pAgent->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pAgent->uModelRetries = pConfig->uModelRetries;
     pAgent->ResultLimits = pConfig->ResultLimits;
@@ -9386,12 +9401,29 @@ static bool xwork__guard_draft(void *data, const xllm_event *event)
     return !guard->next || !guard->next->OnEvent || guard->next->OnEvent(guard->next->pUserData, event);
 }
 
+/* The owner holds the route lease and all request storage until join.
+ * No agent, session, callback bridge or persistence access on this thread. */
+typedef struct xwork_summary_job {
+    xllm_client *client;
+    const xllm_request *request;
+    xllm_response **response;
+    xllm_error *error;
+    xllm_result result;
+} xwork_summary_job;
+
+static int32 xwork__summary_worker(ptr data)
+{
+    xwork_summary_job *job=data;
+    job->result=xllmClientComplete(job->client,job->request,NULL,job->response,job->error);
+    return 0;
+}
+
 static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool firstExchange,
                                   xwork_model_attempt_kind kind, bool correction, xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError, xwork_model_failure *failure,
-                                  xwork_model_admission *admission)
+                                  xwork_model_admission *admission, xwork_compact_batch *batch)
 {
     xwork_model_attempt attempt = {0};
     xwork_model_route route = {0};
@@ -9581,7 +9613,23 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     guard.repeated = false;
     const xllm_stream_callbacks checked = { &guard, xwork__guard_draft };
     bool protect = purpose == XWORK_MODEL_AGENT && request.bStream;
-    result = xllmClientComplete(route.pClient, &request, protect ? &checked : pCallbacks, ppResponse, pError);
+    if (batch && !batch->started && purpose==XWORK_MODEL_SUMMARY) {
+        xwork_summary_job job={route.pClient,&request,ppResponse,pError,XLLM_RESULT_ERROR};
+        xthread *worker=xrtThreadCreate(xwork__summary_worker,&job,0);
+        if (worker) {
+            batch->started=true;
+            batch->ok=xwork__execute_tool_batch(pAgent,batch->calls,batch->count,batch->ctx,
+                                                  batch->outputs,batch->error);
+            (void)xrtThreadWait(worker);
+            xrtThreadDestroy(worker);
+        } else {
+            /* No side effect yet. The caller still runs the batch once. */
+            (void)xwork__summary_worker(&job);
+        }
+        result=job.result;
+    } else {
+        result = xllmClientComplete(route.pClient, &request, protect ? &checked : pCallbacks, ppResponse, pError);
+    }
     if (protect) xrtSecureZero(guard.bytes, sizeof(guard.bytes));
     if (guard.repeated && !xwork__is_cancelled(pAgent) &&
         (!request.pCancel || !xrtCancelRequested(request.pCancel))) {
@@ -9614,7 +9662,7 @@ release:
     return result;
 }
 
-xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uint32_t *remaining,
+xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uint32_t *remaining, xwork_compact_batch *batch,
                                   xwork_model_purpose purpose, bool correction, const xllm_request *request,
                                   const xllm_stream_callbacks *callbacks,
                                   xllm_response **reply, xllm_error *error)
@@ -9636,7 +9684,8 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         xwork_model_failure failure = {0};
         xwork_model_admission admission = XWORK_MODEL_REFUSE;
         xllm_result result = xwork__model_attempt(agent, run, attempts == 0, kind, correction,
-                                                  purpose, request, callbacks, reply, error, &failure, &admission);
+                                                  purpose, request, callbacks, reply, error, &failure, &admission, batch);
+        if (batch) return result; /* background work never waits for recovery */
         if (admission == XWORK_MODEL_STORAGE_UNAVAILABLE && result == XLLM_RESULT_ERROR)
         {
             /* No request was sent. Drop the lease before waiting, then bind
@@ -26229,7 +26278,7 @@ static void xwork__retry_exhausted(xwork_agent *Agent, const char *Stage,
 }
 
 static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn,
-                                             xwork_run_result *pRun, bool bForce,
+                                             xwork_run_result *pRun, bool bForce, xwork_compact_batch *batch,
                                              xwork_error *pError)
 {
     xllm_session_stats tStats;
@@ -26251,6 +26300,7 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
     /* Transport, shortening, prompt shrinking and quality correction share
      * one allowance per checkpoint instead of multiplying retry loops. */
     uint32_t remaining = 4u;
+    bool pendingEvent=false;
     uint64_t uSummaryBudget=0u;
     bool Shorter = false;
     char ShortSystem[sizeof(xwork__summary_system) + 160];
@@ -26318,7 +26368,8 @@ retry_compaction_prepare:
         goto cleanup;
     }
     memset(&tQuality, 0, sizeof(tQuality));
-    uMaxAttempts = pAgent->uCompactionQualityRetries + 1u;
+    pendingEvent=true;
+    uMaxAttempts = batch ? 1u : pAgent->uCompactionQualityRetries + 1u;
     for (uAttempt = 1u; uAttempt <= uMaxAttempts; ++uAttempt)
     {
         xwork_buf tCorrection = {0};
@@ -26388,9 +26439,11 @@ retry_summary_request:
             goto cleanup;
         }
         xllmErrorInit(&tModelError);
+        pendingEvent=true;
         uint64_t uRejectedRequestTokens=xwork__request_input_tokens(&tRequest);
-        eModelResult = xwork__model_complete(pAgent, pRun, &remaining, XWORK_MODEL_SUMMARY, false, &tRequest, NULL, &pResponse, &tModelError);
+        eModelResult = xwork__model_complete(pAgent, pRun, &remaining, batch, XWORK_MODEL_SUMMARY, false, &tRequest, NULL, &pResponse, &tModelError);
         xllmRequestUnit(&tRequest);
+        if (batch && batch->started && !batch->ok) goto cleanup;
         if (eModelResult == XLLM_RESULT_TIMEOUT ||
             xwork__operation_status(pAgent) == XWORK_OPERATION_TIMED_OUT)
         {
@@ -26423,7 +26476,7 @@ retry_summary_request:
                 eResult = XWORK_RESULT_LIMIT;
                 goto cleanup;
             }
-            if (!pResponse && xllmErrorIsContextLimit(&tModelError))
+            if (!batch && !pResponse && xllmErrorIsContextLimit(&tModelError))
             {
                 xllmCompactionDestroy(pCompaction); pCompaction=NULL;
                 free(sRejectedSummary); sRejectedSummary=NULL;
@@ -26438,8 +26491,19 @@ retry_summary_request:
         {
             /* Never quote, normalize or commit a truncated draft. This is a
              * fresh prompt, separate from transport and quality retries. */
-            if (pResponse->eFinish == XLLM_FINISH_LENGTH && !pResponse->sRefusal && !Shorter)
+            if (pResponse->eFinish == XLLM_FINISH_LENGTH && !pResponse->sRefusal && !Shorter && !batch && !pResponse->sCheckpoint)
             {
+                xwork_event truncated={0};
+                truncated.eKind=XWORK_EVENT_COMPACTION_REJECTED;
+                truncated.tUsage=pResponse->tUsage;
+                truncated.uAgentTurn=uTurn;
+                truncated.sProviderCode="partial_length";
+                pendingEvent=false;
+                if (!xwork__emit(pAgent,&truncated)) {
+                    xwork__set_error(pError,XWORK_ERROR_CANCELLED,"cancelled after truncated compaction");
+                    eResult=XWORK_RESULT_CANCELLED;
+                    goto cleanup;
+                }
                 Shorter = true;
                 xllmResponseDestroy(pResponse);
                 pResponse = NULL;
@@ -26476,6 +26540,9 @@ retry_summary_request:
         tEvent.uAgentTurn = uTurn;
         tEvent.uCompactionAttempt = uAttempt;
         tEvent.tCompactionQuality = tQuality;
+        tEvent.tUsage=pResponse->tUsage;
+        tEvent.sProviderCode="compaction_quality";
+        pendingEvent=false;
         if (!xwork__emit(pAgent, &tEvent))
         {
             xwork__set_error(pError, XWORK_ERROR_CANCELLED,
@@ -26483,6 +26550,7 @@ retry_summary_request:
             eResult = XWORK_RESULT_CANCELLED;
             goto cleanup;
         }
+        if (batch) goto cleanup;
         free(sRejectedSummary);sRejectedSummary=NULL;
         while(!(sRejectedSummary=xwork__strdup(pResponse->sContent?pResponse->sContent:""))){
             xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
@@ -26511,6 +26579,7 @@ retry_compaction_commit:
             tEvent.eKind = XWORK_EVENT_COMPACTION_REJECTED;
             tEvent.uAgentTurn = uTurn;
             tEvent.tSessionStats = tStats;
+            pendingEvent=false;
             tEvent.sProviderCode = "compaction_no_gain";
             tEvent.tUsage = pResponse->tUsage;
             if (!xwork__emit(pAgent,&tEvent)) {
@@ -26535,6 +26604,7 @@ retry_compaction_commit:
     }
     if (!xwork__checkpoint(pAgent, pError))
         goto cleanup;
+    pendingEvent=false;
     ++pRun->uCompactions;
     uContextRecoveries=0u;
     uPrepareRecoveries=0u;
@@ -26565,6 +26635,17 @@ retry_compaction_commit:
         goto retry_compaction_prepare;
     }
 cleanup:
+    if (eResult!=XWORK_RESULT_OK && pCompaction && pendingEvent) {
+        memset(&tEvent,0,sizeof(tEvent));
+        tEvent.eKind=XWORK_EVENT_COMPACTION_REJECTED;
+        tEvent.uAgentTurn=uTurn;
+        tEvent.tSessionStats=tStats;
+        tEvent.sProviderCode=pError && pError->tModelError.sProviderCode[0] ?
+            pError->tModelError.sProviderCode : "compaction_failed";
+        if (pResponse) tEvent.tUsage=pResponse->tUsage;
+        (void)xwork__emit(pAgent,&tEvent);
+    }
+    if (batch && eResult!=XWORK_RESULT_OK) xllmCompactionDefer(pCompaction);
     free(sRejectedSummary);
     xllmResponseDestroy(pResponse);
     xllmCompactionDestroy(pCompaction);
@@ -27311,7 +27392,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
             if (eResult != XWORK_RESULT_OK) goto cleanup;
             if (Delivered) bNeedNewTurn = false;
         }
-        eResult = xwork__compact_if_needed(pAgent, uTurn, &tRun, false, pError);
+        eResult = xwork__compact_if_needed(pAgent, uTurn, &tRun, false, NULL, pError);
         if (eResult != XWORK_RESULT_OK)
             goto cleanup;
         if (bNeedNewTurn)
@@ -27370,7 +27451,7 @@ retry_request_build:
         tCallbacks.pUserData = &tBridge;
         tCallbacks.OnEvent = xwork__stream_event;
         eModelResult =
-            xwork__model_complete(pAgent, &tRun, NULL, XWORK_MODEL_AGENT, bCorrection, &tRequest, &tCallbacks, &pResponse, &tModelError);
+            xwork__model_complete(pAgent, &tRun, NULL, NULL, XWORK_MODEL_AGENT, bCorrection, &tRequest, &tCallbacks, &pResponse, &tModelError);
         bCorrection = false;
         xllmRequestUnit(&tRequest);
         ++tRun.uAgentTurns;
@@ -27481,7 +27562,7 @@ retry_request_build:
                     eResult = XWORK_RESULT_ERROR;
                     goto cleanup;
                 }
-                eResult=xwork__compact_if_needed(pAgent,uTurn,&tRun,true,pError);
+                eResult=xwork__compact_if_needed(pAgent,uTurn,&tRun,true,NULL,pError);
                 if(eResult!=XWORK_RESULT_OK)goto cleanup;
                 xworkErrorInit(pError);
                 continue;
@@ -27658,8 +27739,25 @@ retry_batch_allocation:
             tBatchContext.uTurn = uTurn;
             tBatchContext.pCancel = xwork__active_cancel(pAgent);
             tBatchContext.uDeadline = xwork__active_deadline(pAgent);
-            bool BatchOk = xwork__execute_tool_batch(pAgent, pResponse->pToolCalls, pResponse->iToolCallCount,
-                                                    &tBatchContext, pOutputs, pError);
+            xwork_compact_batch batch={pResponse->pToolCalls,pResponse->iToolCallCount,
+                                        &tBatchContext,pOutputs,pError,false,false};
+            xllm_session_stats pressure;
+            bool overlap=pAgent->bAsyncCompaction && pAgent->uAgentDepth==0 &&
+                xllmSessionGetStats(pAgent->pSession,&pressure) &&
+                pressure.ePressure==XLLM_SESSION_PRESSURE_COMPACT;
+            for (size_t j=0;overlap && j<batch.count;++j) {
+                const xwork_tool_entry *tool=xwork__find_tool(pAgent,batch.calls[j].sName);
+                overlap=tool && tool->uEffects==XWORK_TOOL_EFFECT_READ;
+            }
+            if (overlap) {
+                /* Results stay owned by the batch until the transaction is
+                 * closed. Even a rejected candidate cannot replay the tools. */
+                xwork_error background;
+                xworkErrorInit(&background);
+                (void)xwork__compact_if_needed(pAgent,uTurn,&tRun,false,&batch,&background);
+            }
+            bool BatchOk=batch.started ? batch.ok :
+                xwork__execute_tool_batch(pAgent,batch.calls,batch.count,batch.ctx,pOutputs,pError);
             if (!BatchOk)
             {
                 xwork__tool_batch_outputs_unit(pOutputs, pResponse->iToolCallCount);
@@ -27938,7 +28036,7 @@ xwork_result xworkAgentCompact(xwork_agent *pAgent, xwork_error *pError)
         return XWORK_RESULT_ERROR;
     xwork__atomic_store(&pAgent->iCancelled, 0);
     uTurn = xllmSessionCurrentTurn(pAgent->pSession);
-    eResult = xwork__compact_if_needed(pAgent, uTurn, &tRun, true, pError);
+    eResult = xwork__compact_if_needed(pAgent, uTurn, &tRun, true, NULL, pError);
     xwork__agent_run_release(pAgent, NULL);
     return eResult;
 }
@@ -29578,6 +29676,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     tDefinitionConfig.uMaxConcurrentSubagents = pArgs->pScope->uMaxActive;
     tDefinitionConfig.uCompletionVerificationRetries =
         pArgs->pParent->uCompletionVerificationRetries;
+    tDefinitionConfig.bAsyncCompaction = pArgs->pParent->bAsyncCompaction;
     tDefinitionConfig.uCompactionQualityRetries = pArgs->pParent->uCompactionQualityRetries;
     tDefinitionConfig.uModelRetries = pArgs->pParent->uModelRetries;
     tDefinitionConfig.ResultLimits = pArgs->pParent->ResultLimits;
@@ -29914,6 +30013,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     tAgentConfig.uConsecutiveFailureLimit = pParent->uConsecutiveFailureLimit;
     tAgentConfig.uMaxManagedProcesses = 1u;
     tAgentConfig.uCompletionVerificationRetries = 1u;
+    tAgentConfig.bAsyncCompaction = pParent->bAsyncCompaction;
     tAgentConfig.uCompactionQualityRetries = pParent->uCompactionQualityRetries;
     tAgentConfig.uModelRetries = pParent->uModelRetries;
     tAgentConfig.ResultLimits = pParent->ResultLimits;
@@ -30951,6 +31051,7 @@ xwork_agent_definition *xworkAgentDefinitionCreate(const xwork_agent_definition_
         pConfig->uMaxConcurrentSubagents ? pConfig->uMaxConcurrentSubagents : 4u;
     pDefinition->uCompletionVerificationRetries =
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
+    pDefinition->bAsyncCompaction = pConfig->bAsyncCompaction;
     pDefinition->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pDefinition->uModelRetries = pConfig->uModelRetries;
     pDefinition->ResultLimits = pConfig->ResultLimits;
@@ -31048,6 +31149,7 @@ static void xwork__definition_to_legacy(const xwork_agent_definition *pDefinitio
     pConfig->uMaxSubagentDepth = pDefinition->uMaxSubagentDepth;
     pConfig->uMaxConcurrentSubagents = pDefinition->uMaxConcurrentSubagents;
     pConfig->uCompletionVerificationRetries = pDefinition->uCompletionVerificationRetries;
+    pConfig->bAsyncCompaction = pDefinition->bAsyncCompaction;
     pConfig->uCompactionQualityRetries = pDefinition->uCompactionQualityRetries;
     pConfig->uModelRetries = pDefinition->uModelRetries;
     pConfig->ResultLimits = pDefinition->ResultLimits;
@@ -31114,6 +31216,7 @@ xwork_agent *xworkAgentCreate(const xwork_agent_config *pConfig, xwork_error *pE
     tDefinitionConfig.uMaxSubagentDepth = pConfig->uMaxSubagentDepth;
     tDefinitionConfig.uMaxConcurrentSubagents = pConfig->uMaxConcurrentSubagents;
     tDefinitionConfig.uCompletionVerificationRetries = pConfig->uCompletionVerificationRetries;
+    tDefinitionConfig.bAsyncCompaction = pConfig->bAsyncCompaction;
     tDefinitionConfig.uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     tDefinitionConfig.uModelRetries = pConfig->uModelRetries;
     tDefinitionConfig.ResultLimits = pConfig->ResultLimits;

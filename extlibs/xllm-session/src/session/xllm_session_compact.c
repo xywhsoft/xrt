@@ -1442,3 +1442,13 @@ void xllmCompactionDestroy(xllm_compaction *pCompaction)
     free(pCompaction->sPrompt);
     free(pCompaction);
 }
+
+void xllmCompactionDefer(xllm_compaction *plan)
+{
+    xllm_session *session=plan ? plan->pSession : NULL;
+    if (session && session->pActiveCompaction==plan &&
+        session->uRenderGeneration==plan->uBaseGeneration) {
+        session->bDeferredCompaction=true;
+        session->uDeferredWindow=session->uRenderGeneration;
+    }
+}

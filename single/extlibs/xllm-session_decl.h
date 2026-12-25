@@ -3180,6 +3180,8 @@ XRT_API bool xllmCompactionAbort(xllm_compaction* pCompaction, xllm_error* pErro
 /* Preserve original roles, scoped items and tool pairs. Budget excludes tool
  * definitions and the host instruction. Build produces an owned snapshot. */
 XRT_API xllm_compaction* xllmSessionPreparePrefixCompaction(xllm_session*, bool force, uint64_t budget, xllm_error*);
+/* Suppress soft retries on this window. Forced/hard recovery is still allowed. */
+XRT_API void xllmCompactionDefer(xllm_compaction*);
 XRT_API bool xllmCompactionUsesPrefix(const xllm_compaction*);
 XRT_API bool xllmCompactionBuildRequest(const xllm_compaction*, const char* instruction, xllm_request*, xllm_error*);
 XRT_API const char* xllmCompactionPrompt(const xllm_compaction* pCompaction);
