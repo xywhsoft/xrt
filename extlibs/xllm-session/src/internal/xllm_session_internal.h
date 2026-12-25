@@ -89,7 +89,6 @@ struct xllm_session
     char *sCheckpointPath; /* baseline for this journal */
     uint64_t uJournalBytes;
     char *sStyleStorage; /* owned config strings */
-    char *sSnapshotPathStorage;
     xllm_error tLastPersistenceError;
     bool bHasLastPersistenceError;
     /* --- asset ledger (survives compaction by design) --- */
@@ -109,9 +108,9 @@ struct xllm_session
     bool bFillExactValid; /* current fill_exact usable */
     uint64_t uFillExact;  /* last prompt+output tokens */
     uint64_t uCachedInputTokens;
+    bool bCacheReadReported;
     uint64_t uIncrementMax;       /* worst-case next-turn growth envelope */
     uint64_t uFillSequence;       /* last ledger sequence covered by usage */
-    uint64_t uFillEstimate;       /* prefix estimate at that sequence */
     uint64_t uProfileFingerprint; /* usage tokenizer/model identity */
     /* --- performance caches (尾账 #1/#3) ---
      * bStatsDirty: any mutation that stats reads (entries, watermarks,
@@ -182,7 +181,8 @@ bool xllm_session__state_require(xllm_session *pSession, xllm_session_state eExp
 void xllm_session__state_set(xllm_session *pSession, xllm_session_state eState);
 bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
                                    const xllm_message *pMessage, uint32_t uFlags,
-                                   size_t iFirstPairCandidate, bool bUpdateState);
+                                   size_t iFirstPairCandidate, bool bUpdateState,
+                                   const xllm_usage *pUsage);
 void xllm_session__finish_snapshot_entries(xllm_session *pSession);
 uint64_t xllm_session__input_budget(const xllm_session *pSession);
 bool xllm_session__entry_is_active(const xllm_session *pSession, const xllm_session_entry *pEntry);
@@ -192,9 +192,14 @@ bool xllm_session__entry_is_rendered(const xllm_session *pSession,
                                     const xllm_session_entry *pLatestSystem);
 uint32_t xllm_session__pending_tool_calls(const xllm_session *pSession);
 bool xllm_session__journal_append_turn(xllm_session *pSession, uint64_t uTurn);
-bool xllm_session__journal_append_entry(xllm_session *pSession, const xllm_session_entry *pEntry);
-bool xllm_session__journal_append_usage(xllm_session *pSession, uint64_t uFill, uint64_t uEstimate,
-                                        uint64_t uSequence, uint64_t uCached);
+bool xllm_session__journal_append_entry(xllm_session *pSession, const xllm_session_entry *pEntry,
+                                        const xllm_usage *pUsage);
+bool xllm_session__journal_append_usage(xllm_session *pSession, const xllm_usage *pUsage);
+bool xllm_session__journal_append_profile(xllm_session *pSession, uint64_t uProfile);
+void xllm_session__apply_profile_id(xllm_session *pSession, uint64_t uProfile);
+uint64_t xllm_session__usage_fill(const xllm_usage *pUsage);
+bool xllm_session__usage_cached(const xllm_usage *pUsage);
+void xllm_session__apply_usage(xllm_session *pSession, const xllm_usage *pUsage);
 bool xllm_session__restore_usage(xllm_session *pSession, xvalue *pUsage);
 bool xllm_session__journal_append_compaction(xllm_session *pSession, uint64_t uThroughSequence,
                                              uint32_t uGeneration, uint64_t uPromptTokens,
@@ -215,9 +220,9 @@ bool xllm_session__json_uint_valid(xvalue* pObject, const char* sKey, uint64_t u
 uint64_t xllm_session__json_u64(xvalue *pObject, const char *sKey, uint64_t uDefault);
 double xllm_session__json_double(xvalue *pObject, const char *sKey, double fDefault);
 bool xllm_session__write_parts(xllm_session_buf *pJson, const xllm_message *pMessage);
-bool xllm_session__load_parts(xllm_message *pMessage, xvalue *pEntry, uint64_t uVersion,
+bool xllm_session__load_parts(xllm_message *pMessage, xvalue *pEntry,
                               const xllm_session_restore_options *pOptions, xllm_error *pError);
-bool xllm_session__load_message(xllm_message *pMessage, xvalue *pEntry, uint64_t uVersion,
+bool xllm_session__load_message(xllm_message *pMessage, xvalue *pEntry,
                                 const xllm_session_restore_options *pOptions, xllm_error *pError);
 bool xllm_session__restore_check(const xllm_session_restore_options *pOptions, xllm_error *pError);
 bool xllm_session__restore_strings(const xvalue *pValue,
@@ -228,7 +233,6 @@ xllm_session *xllm_session__load_snapshot(const char *pData, size_t iBytes,
                                           xllm_error *pError);
 
 /* governance (govern.c) */
-bool xllm_session__record_usage(xllm_session *pSession, const xllm_usage *pUsage);
 uint64_t xllm_session__usage_growth(const xllm_session *pSession);
 uint64_t xllm_session__profile_fingerprint(const xllm_model_profile *pProfile);
 void xllm_session__invalidate_fill(xllm_session *pSession);

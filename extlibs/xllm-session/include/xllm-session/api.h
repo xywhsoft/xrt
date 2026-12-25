@@ -56,7 +56,7 @@ typedef struct xllm_session_snapshot xllm_session_snapshot;
 #define XLLM_SESSION_VERSION_MINOR 0
 #define XLLM_SESSION_VERSION_PATCH 0
 #define XLLM_SESSION_VERSION_PRERELEASE ""
-#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 4u
+#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 5u
 #define XLLM_SESSION_VERSION_STRING "4.0.0"
 #define XLLM_SESSION_ABI_VERSION 3u
 #define XLLM_SESSION_BUDGET_ABI_VERSION 1u
@@ -106,15 +106,11 @@ typedef struct xllm_session_config {
     uint32_t uSummaryMinTokens;
     uint32_t uCompactionRequiredSections;
     double fCompactTrigger;         /* NaN and infinity reject session creation */
-    /* --- v3 additions (appended; ConfigInit assigns defaults) --- */
     uint32_t uKeepRecentTokens;      /* tail-window cut budget; 0 = derived min(20000, window/4) */
     uint32_t uSummaryMaxBytes;       /* summary byte cap (quality gate); 0 = 32768, clamped to window */
     uint32_t uUserMessageCapBytes;   /* user message byte cap at Add time; 0 = unlimited */
-    uint32_t uToolResultCapBytes;    /* tool result byte cap at Add time; 0 = unlimited */
-    uint32_t uToolResultTotalCapBytes; /* per-turn cumulative tool result cap; 0 = unlimited */
     uint64_t uJournalMaxBytes;       /* journal replay budget; 0 = 64 MiB */
     const char* sSummaryStyle;       /* NULL/"coding" = Pi coding, "general", "durable"; copied by Create */
-    const char* sSnapshotPath;       /* optional easy-layer default; copied by Create */
     /* Provider window semantics. Zero/UNSPECIFIED preserve the legacy shared
      * context behavior and derive max input from the context window. */
     xllm_window_mode eWindowMode;
@@ -165,7 +161,9 @@ typedef struct xllm_session_stats {
     uint64_t uContextWindowTokens;
     uint64_t uInputBudgetTokens;
     uint64_t uOutputReserveTokens;
-    uint64_t uActiveTokens;
+    uint64_t uActiveTokens;       /* local estimate of the exact visible messages */
+    uint64_t uWindowGeneration;   /* stable across appends, snapshots and recovery */
+    bool bCacheReadReported;
     uint64_t uCompactThresholdTokens;
     uint64_t uCompactedThroughSequence;
     uint64_t uCurrentTurn;
@@ -176,7 +174,6 @@ typedef struct xllm_session_stats {
     uint32_t uPendingToolCalls;
     bool bJournalEnabled;
     xllm_session_pressure ePressure;
-    /* --- v3 additions --- */
     uint64_t uFillExact;            /* last observed prompt+output tokens; UINT64_MAX when unknown */
     uint64_t uIncrementMax;         /* estimated actual growth since last usage (tokens) */
     uint64_t uCachedInputTokens;    /* last observed provider cache hit (observation only) */
@@ -198,7 +195,6 @@ typedef struct xllm_compaction_quality {
     uint64_t uSourceTokens;
     uint64_t uSummaryTokens;
     bool bAccepted;
-    /* --- v3 additions (the decision fields; token figures stay informational) --- */
     size_t uSummaryBytes;
     size_t uMaximumSummaryBytes;
 } xllm_compaction_quality;
@@ -360,7 +356,7 @@ XRT_API xllm_session* xllmSessionCreateForProfile(const xllm_session_config* pOv
 /* Single-writer model switch on a stable session. Replaces model window/input/
  * output limits and reserves, retaining messages, summaries, tool pairs, paths,
  * journal attachment and other policies. Overrides follow CreateForProfile.
- * Failure leaves the session unchanged. No I/O or truncation is performed;
+ * The journal records profile changes before publication.
  * Save/Checkpoint persists the limits. Hosts owning model selection must apply
  * their committed profile after Recover, before rendering/dispatching requests.
  * Exact usage from the previous model is invalidated. A smaller window is
@@ -386,9 +382,7 @@ XRT_API bool xllmSessionGetBudget(const xllm_session* pSession, xllm_session_bud
 XRT_API xllm_session_state xllmSessionGetState(const xllm_session* pSession);
 XRT_API const char* xllmSessionStateName(xllm_session_state eState);
 
-/* BeginTurn also accepts USER_APPENDED for source compatibility with v2
- * ledgers that represented user and assistant work as adjacent turns. New
- * runtimes should complete a turn before opening the next one. */
+/* Multiple user inputs may precede the next assistant turn. */
 XRT_API uint64_t xllmSessionBeginTurn(xllm_session* pSession);
 XRT_API uint64_t xllmSessionCurrentTurn(const xllm_session* pSession);
 XRT_API uint64_t xllmSessionLastSequence(const xllm_session* pSession);
@@ -556,7 +550,7 @@ XRT_API void xllmSessionRestoreOptionsInit(xllm_session_restore_options* pOption
  * journal bytes is valid. Nonzero lengths require non-NULL buffers.
  * Success owns every restored string and has no hooks, cancel
  * state, snapshot path or journal attachment; restore does not invoke a model
- * or execute any tool. ConfigIfNew.sSnapshotPath is intentionally not inherited.
+ * or execute any tool. Storage paths belong to the caller.
  * Failure destroys all partially restored state. Options must have the current
  * Size/ABI and nonzero budgets; depth must be <= 256. NULL selects defaults. Cancellation/deadline
  * checks occur between bounded parsing/copy/replay steps, not inside arbitrary

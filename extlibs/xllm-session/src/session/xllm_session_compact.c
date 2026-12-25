@@ -548,7 +548,7 @@ char *xllm_session__serialize_candidates(const xllm_session *pSession, uint64_t 
                        : true) &&
                   xllm_session__buf_cstr(&tBuf, "]: ") &&
                   xllm_session__serialize_body(&tBuf, &pEntry->tMessage,
-                                                pSession->tConfig.uToolResultCapBytes) &&
+                                                0u) &&
                   xllm_session__buf_cstr(&tBuf, "\n");
             break;
         }
@@ -840,7 +840,8 @@ xllm_compaction *xllmSessionPrepareCompactionWithBudget(xllm_session *pSession, 
         xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "session is required");
         return NULL;
     }
-    if (pSession->uCompactionCount == UINT64_MAX || pSession->uSummaryGeneration == UINT32_MAX) {
+    if (pSession->uCompactionCount == UINT64_MAX || pSession->uSummaryGeneration == UINT32_MAX ||
+        pSession->uRenderGeneration == UINT64_MAX) {
         xllm_session__error(pError, XLLM_ERROR_LIMIT, "compaction counter is exhausted");
         return NULL;
     }
@@ -1232,7 +1233,8 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
                             "compaction summary failed the configured quality policy");
         return false;
     }
-    if (pSession->uCompactionCount == UINT64_MAX || pSession->uSummaryGeneration == UINT32_MAX)
+    if (pSession->uCompactionCount == UINT64_MAX || pSession->uSummaryGeneration == UINT32_MAX ||
+        pSession->uRenderGeneration == UINT64_MAX)
     {
         xllm_session__error(pError, XLLM_ERROR_LIMIT,
                             "compaction generation or count is exhausted");

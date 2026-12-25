@@ -14,7 +14,7 @@
 - 会话只生成请求视图和压缩计划。调用者在 xllm 上执行请求，再向会话提交响应或摘要。工具和重试循环由 xwork 调度
 - 未完成工具调用隔离，禁止压缩不完整轮次
 - 原子 JSON 快照、进程重启加载及摘要连续性
-- v3 快照/日志完整保留多模态 parts、二进制附件与 native 数据，读取兼容 v1/v2
+- 格式 5 的快照和日志保留多模态 parts、二进制附件与 native 数据。旧格式交给离线工具处理
 - 先写后确认的增量 NDJSON 日志、快照检查点和快照后重放恢复
 - 崩溃残尾自动截断、日志序号去重，以及完整损坏记录的显式拒绝
 - 会话深分叉，保留摘要、序号与压缩检查点，并隔离父子分支的后续状态
@@ -40,24 +40,13 @@ python tools/amalgamate.py --manifest extlibs/xllm-session/config/modules.json
 ```text
 xcode CLI
     -> xwork             Agent 循环、工具执行、审批、循环保护
-        -> xllm-session  本库：上下文账本、预算、裁剪、持久化、压缩
+        -> xllm-session  本库：上下文账本、预算、持久化、压缩
         -> xllm          一次模型调用、SSE、provider 适配
             -> xrt       核心 HTTP/1.1 wire、TLS、future、网络运行时
 ```
 
-## Current persistence and governance contract
+## 持久化与预算
 
-Persistence schema 4 preserves complete text/image/native parts, signed
-assistant responses, raw entries and bounded restored model context. Legacy
-v1/v2/v3 fixtures migrate through the same loading path. Image tool results
-store descriptive text as a text part alongside the exact image bytes.
+存储版本为 5。文件和内存入口都要求校验和、完整的消息结构和严格的数字类型。快照保留模型标识、窗口代次、已冻结的摘要资产及可用的服务端计数。上传内容和访问凭据由调用者隔离。快照、日志需要按会话私有数据保护。
 
-Local snapshot loading sizes its JSON budget to the bytes read from disk.
-Buffer restoration uses the caller's explicit or default restore budgets.
-
-Server usage anchors the retained prefix. Subsequent messages and system-prompt
-changes contribute their actual estimated growth; an unchanged fork can keep
-the same valid anchor. Legacy data without usable feedback falls back to the
-retained estimate. Setting model budgets must not silently discard the recent
-conversation tail. See the migrated snapshot/journal, adversarial transaction,
-model-context, image and allocator-fault fixtures in the product tests.
+有完整输入与输出计数时，按两者之和加新消息估算窗口占用。缓存读取已包含在输入中，缺失与零分别表示。助手和计数使用同一条日志记录。切换画像、插入置顶内容、整体压缩或回退后重新计数。只有仍然包含完整计数前缀的分支继承旧用量。

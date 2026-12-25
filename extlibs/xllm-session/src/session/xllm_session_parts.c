@@ -1,6 +1,6 @@
 #include "../internal/xllm_session_internal.h"
 
-/* v4 owns the complete message, not merely its text fast path. Binary data
+/* The ledger owns the complete message, not merely its text fast path. Binary data
  * stays inline so byte restore never fetches a URL or opens an external file.
  * Standard padded base64 is canonical; decoded size is validated before any
  * allocation and cannot exceed the encoded input's byte budget. */
@@ -116,19 +116,12 @@ static bool xllm_session__part_keys(xvalue *pObject)
 static xcancel *xllm_session__test_parts_cancel;
 #endif
 
-bool xllm_session__load_parts(xllm_message *pMessage, xvalue *pEntry, uint64_t uVersion,
+bool xllm_session__load_parts(xllm_message *pMessage, xvalue *pEntry,
                               const xllm_session_restore_options *pOptions, xllm_error *pError)
 {
     xvalue *pParts = xllm_session__part_field(pEntry, "parts");
-    xvalue *pNative = xllm_session__part_field(pEntry, "native");
     char *sNative;
     size_t i;
-    if (uVersion < 4u)
-    {
-        if (pParts || pNative)
-            goto invalid; /* no silent version downgrade */
-        return true;
-    }
     if (!xrtValueIs(pParts, XVALUE_ARRAY) || !xllm_session__part_text(pEntry, "native", &sNative) ||
         (xrtValueCount(pParts) != 0u && pMessage->sContent != NULL))
         goto invalid;

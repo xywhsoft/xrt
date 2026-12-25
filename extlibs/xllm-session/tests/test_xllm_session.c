@@ -756,12 +756,14 @@ static void test_budget_extremes(void)
     pSession = xllmSessionCreate(&tConfig, &tError);
     SESSION_CHECK(pSession != NULL, "extreme usage fixture creates");
     if ( !pSession ) return;
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
     tUsage.uInputTokens = UINT64_MAX - 64u;
     SESSION_CHECK(xllmSessionRecordUsage(pSession, &tUsage) &&
         xllmSessionGetStats(pSession, &tStats) && tStats.bFillExactValid &&
         tStats.uFillExact == tUsage.uInputTokens &&
         tStats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW,
         "fill plus increment cannot wrap into a low-pressure state");
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
     tUsage.uInputTokens = UINT64_MAX;
     tUsage.uOutputTokens = 1u;
     SESSION_CHECK(xllmSessionRecordUsage(pSession, &tUsage) &&
@@ -805,6 +807,7 @@ static void test_exact_governance(void)
         tStats.uFillExact == UINT64_MAX && tStats.ePressure == XLLM_SESSION_PRESSURE_NONE,
         "fresh session reports unknown fill and no pressure");
     memset(&tUsage, 0, sizeof(tUsage));
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT | XLLM_USAGE_CACHE_READ;
     tUsage.uInputTokens = 100u;
     tUsage.uOutputTokens = 50u;
     tUsage.uCachedInputTokens = 60u;
@@ -814,18 +817,21 @@ static void test_exact_governance(void)
         tStats.uIncrementMax == 0u && tStats.ePressure == XLLM_SESSION_PRESSURE_NONE,
         "exact fill recorded with a bounded increment envelope");
     /* budget = 8000 - 1000 - 500 = 6500; soft = 0.95 * 6500 = 6175 */
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
     tUsage.uInputTokens = 6200u;
     tUsage.uOutputTokens = 10u;
     SESSION_CHECK(xllmSessionRecordUsage(pSession, &tUsage) &&
         xllmSessionGetStats(pSession, &tStats) &&
         tStats.ePressure == XLLM_SESSION_PRESSURE_COMPACT,
         "soft threshold crosses into compact pressure");
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
     tUsage.uInputTokens = 6500u;
     tUsage.uOutputTokens = 100u;
     SESSION_CHECK(xllmSessionRecordUsage(pSession, &tUsage) &&
         xllmSessionGetStats(pSession, &tStats) &&
         tStats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW,
         "fill plus increment beyond the input budget is overflow");
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT | XLLM_USAGE_CACHE_READ;
     tUsage.uInputTokens = 100u;
     tUsage.uOutputTokens = 50u;
     SESSION_CHECK(xllmSessionRecordUsage(pSession, &tUsage), "usage back to sparse");
@@ -1295,16 +1301,16 @@ static void test_journal_roundtrip_property(void)
     {
         size_t iSize = 0u;
         char* sSaved = (char*)xrtFileReadAll(sSnapshot, &iSize);
-        const char* sPrefix = "{\"format\":\"xllm-session\",\"version\":4,";
+        const char* sPrefix = "{\"format\":\"xllm-session\",\"version\":5,";
         SESSION_CHECK(sSaved && iSize >= strlen(sPrefix) &&
             memcmp(sSaved, sPrefix, strlen(sPrefix)) == 0,
-            "complete multimodal snapshots use format v4");
+            "complete multimodal snapshots use format v5");
         xrtFree(sSaved);
         sSaved = (char*)xrtFileReadAll(sJournal, &iSize);
-        sPrefix = "{\"format\":\"xllm-session-journal\",\"version\":4,";
+        sPrefix = "{\"format\":\"xllm-session-journal\",\"version\":5,";
         SESSION_CHECK(sSaved && iSize >= strlen(sPrefix) &&
             memcmp(sSaved, sPrefix, strlen(sPrefix)) == 0,
-            "new journal records use format v4");
+            "new journal records use format v5");
         xrtFree(sSaved);
     }
 
@@ -1320,6 +1326,26 @@ static void test_journal_roundtrip_property(void)
 /* Asset ledger: note/dedup, compaction prompt + summary render,        */
 /* persistence (snapshot + journal replay), fork.                       */
 /* ------------------------------------------------------------------ */
+
+/* Feed the production parser real checksummed envelopes. Invalid field tests
+ * must reach the field under test, never just hit the version/checksum gate. */
+static bool test_write_records(const char *path, const char *json)
+{
+    xllm_session_buf data = {0};
+    bool ok = true;
+    while (ok && *json)
+    {
+        const char *nl = strchr(json, '\n');
+        size_t n = nl ? (size_t)(nl - json) : strlen(json);
+        ok = n && json[n - 1] == '}' && xllm_session__buf_append(&data, json, n - 1) &&
+             xllm_session__checksum_append(&data) && (!nl || xllm_session__buf_char(&data, '\n'));
+        if (!nl) break;
+        json = nl + 1;
+    }
+    ok = ok && xrtFileWriteAll(path, (xbytesview){(const uint8 *)data.pData, data.iLen});
+    xllm_session__buf_unit(&data);
+    return ok;
+}
 
 static void test_persistence_message_validation(void)
 {
@@ -1348,9 +1374,8 @@ static void test_persistence_message_validation(void)
     size_t i;
     unsigned uVersion;
     (void)xrtFileDelete(sAbsent);
-    for ( uVersion = 1u; uVersion <= 2u; ++uVersion ) {
+    for ( uVersion = 1u; uVersion <= 4u; ++uVersion ) {
         xllm_session* pSession;
-        xllm_request tRequest;
         int iSize = snprintf(sJson, sizeof(sJson),
             "{\"format\":\"xllm-session\",\"version\":%u,\"current_turn\":1,"
             "\"next_sequence\":2,\"entries\":[{\"sequence\":1,\"turn\":1,"
@@ -1359,12 +1384,8 @@ static void test_persistence_message_validation(void)
             xrtFileWriteAll(sPath, (xbytesview){ (const uint8*)sJson, (size_t)iSize }),
             "legacy snapshot fixture is written");
         pSession = xllmSessionLoad(sPath, &tError);
-        xllmRequestInit(&tRequest);
-        SESSION_CHECK(pSession && xllmSessionBuildRequest(pSession, &tRequest, &tError) &&
-            tRequest.iMessageCount == 1u && tRequest.pMessages[0].iPartCount == 0u &&
-            round_trip_text_equal(tRequest.pMessages[0].sContent, "legacy text"),
-            "v1 and v2 text-only snapshots remain readable");
-        xllmRequestUnit(&tRequest);
+        SESSION_CHECK(!pSession && tError.eCode == XLLM_ERROR_PARSE,
+            "old snapshot is rejected without implicit migration");
         xllmSessionDestroy(pSession);
         iSize = snprintf(sJson, sizeof(sJson),
             "{\"format\":\"xllm-session-journal\",\"version\":%u,"
@@ -1377,36 +1398,37 @@ static void test_persistence_message_validation(void)
             xrtFileWriteAll(sJournal, (xbytesview){ (const uint8*)sJson, (size_t)iSize }),
             "legacy journal fixture is written");
         pSession = xllmSessionRecover(sAbsent, sJournal, NULL, &tError);
-        xllmRequestInit(&tRequest);
-        SESSION_CHECK(pSession && xllmSessionBuildRequest(pSession, &tRequest, &tError) &&
-            tRequest.iMessageCount == 1u &&
-            round_trip_text_equal(tRequest.pMessages[0].sContent, "legacy text"),
-            "v1 and v2 text-only journals remain readable");
-        xllmRequestUnit(&tRequest);
+        SESSION_CHECK(!pSession && tError.eCode == XLLM_ERROR_PARSE,
+            "old journal is rejected without implicit migration");
         xllmSessionDestroy(pSession);
     }
     for ( i = 0u; i < sizeof(aInvalidMessages) / sizeof(aInvalidMessages[0]); ++i ) {
         xllm_session* pSession;
+        char sEntry[512];
+        snprintf(sEntry, sizeof(sEntry), "%s%s%s",
+            strstr(aInvalidMessages[i], "\"parts\":") ? "" : "\"parts\":[],",
+            strstr(aInvalidMessages[i], "\"native\":") ? "" : "\"native\":null,",
+            aInvalidMessages[i]);
         int iSize = snprintf(sJson, sizeof(sJson),
-            "{\"format\":\"xllm-session\",\"version\":2,\"current_turn\":1,"
+            "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":0,\"model_profile\":0,\"current_turn\":1,"
             "\"next_sequence\":2,\"entries\":[{\"sequence\":1,\"turn\":1,"
-            "\"role\":%u,%s}]}", (unsigned)XLLM_ROLE_USER, aInvalidMessages[i]);
+            "\"role\":%u,%s}]}", (unsigned)XLLM_ROLE_USER, sEntry);
         SESSION_CHECK(iSize > 0 && (size_t)iSize < sizeof(sJson) &&
-            xrtFileWriteAll(sPath, (xbytesview){ (const uint8*)sJson, (size_t)iSize }),
+            test_write_records(sPath, sJson),
             "malformed message fixture is written");
         pSession = xllmSessionLoad(sPath, &tError);
         SESSION_CHECK(!pSession && tError.eCode == XLLM_ERROR_PARSE,
             "malformed persisted message cannot silently drop data");
         xllmSessionDestroy(pSession);
         iSize = snprintf(sJson, sizeof(sJson),
-            "{\"format\":\"xllm-session-journal\",\"version\":2,"
-            "\"journal_sequence\":1,\"operation\":\"begin_turn\",\"turn\":1}\n"
-            "{\"format\":\"xllm-session-journal\",\"version\":2,"
-            "\"journal_sequence\":2,\"operation\":\"add_message\","
+            "{\"format\":\"xllm-session-journal\",\"version\":5,"
+            "\"sequence\":1,\"type\":\"begin_turn\",\"turn\":1}\n"
+            "{\"format\":\"xllm-session-journal\",\"version\":5,"
+            "\"sequence\":2,\"type\":\"add_message\","
             "\"entry\":{\"sequence\":1,\"turn\":1,\"role\":%u,%s}}\n",
-            (unsigned)XLLM_ROLE_USER, aInvalidMessages[i]);
+            (unsigned)XLLM_ROLE_USER, sEntry);
         SESSION_CHECK(iSize > 0 && (size_t)iSize < sizeof(sJson) &&
-            xrtFileWriteAll(sJournal, (xbytesview){ (const uint8*)sJson, (size_t)iSize }),
+            test_write_records(sJournal, sJson),
             "malformed journal message fixture is written");
         pSession = xllmSessionRecover(sAbsent, sJournal, NULL, &tError);
         SESSION_CHECK(!pSession && tError.eCode == XLLM_ERROR_PARSE,
@@ -1421,11 +1443,11 @@ static void test_snapshot_tool_turn_order(void)
 {
     static const char sPath[] = "out/xllm-session-tests/tool_turn_order.json";
     static const char sPrefix[] =
-        "{\"format\":\"xllm-session\",\"version\":2,\"current_turn\":2,\"entries\":["
-        "{\"sequence\":1,\"turn\":1,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
-        "{\"sequence\":2,\"turn\":0,\"role\":0,\"flags\":1,\"content\":\"system\"},"
-        "{\"sequence\":3,\"turn\":2,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
-        "{\"sequence\":4,\"turn\":2,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"second\"}";
+        "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":1,\"model_profile\":0,\"current_turn\":2,\"entries\":["
+        "{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
+        "{\"sequence\":2,\"turn\":0,\"parts\":[],\"native\":null,\"role\":0,\"flags\":1,\"content\":\"system\"},"
+        "{\"sequence\":3,\"turn\":2,\"parts\":[],\"native\":null,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
+        "{\"sequence\":4,\"turn\":2,\"parts\":[],\"native\":null,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"second\"}";
     static const struct
     {
         const char *sTail;
@@ -1433,11 +1455,11 @@ static void test_snapshot_tool_turn_order(void)
         xllm_session_state eState;
     } aCases[] = {
         {"]}", 1, XLLM_SESSION_STATE_TOOLS_PARTIAL},
-        {",{\"sequence\":5,\"turn\":1,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"first\"}]}",
+        {",{\"sequence\":5,\"turn\":1,\"parts\":[],\"native\":null,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"first\"}]}",
          0, XLLM_SESSION_STATE_USER_APPENDED},
-        {",{\"sequence\":5,\"turn\":2,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"duplicate\"}]}",
+        {",{\"sequence\":5,\"turn\":2,\"parts\":[],\"native\":null,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"duplicate\"}]}",
          -1, XLLM_SESSION_STATE_IDLE},
-        {",{\"sequence\":5,\"turn\":1,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]}]}",
+        {",{\"sequence\":5,\"turn\":1,\"parts\":[],\"native\":null,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]}]}",
          -1, XLLM_SESSION_STATE_IDLE}
     };
     for (size_t i = 0u; i < sizeof(aCases) / sizeof(aCases[0]); ++i)
@@ -1446,7 +1468,7 @@ static void test_snapshot_tool_turn_order(void)
         xllm_error tError;
         int iSize = snprintf(sJson, sizeof(sJson), "%s%s", sPrefix, aCases[i].sTail);
         SESSION_CHECK(iSize > 0 && (size_t)iSize < sizeof(sJson) &&
-            xrtFileWriteAll(sPath, (xbytesview){ (const uint8*)sJson, (size_t)iSize }),
+            test_write_records(sPath, sJson),
             "tool turn order fixture is written");
         xllm_session *pSession = xllmSessionLoad(sPath, &tError);
         SESSION_CHECK(aCases[i].iPending < 0 ? !pSession && tError.eCode == XLLM_ERROR_PARSE :
@@ -2023,7 +2045,7 @@ static void test_compaction_prompt_budget(void)
     turn=xllmSessionBeginTurn(s);
     SESSION_CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,"old request",0u) &&
         xllmSessionAddText(s,turn,XLLM_ROLE_ASSISTANT,"old completed answer",0u),"short completed prefix exists");
-    xllm_usage anchored={0};anchored.uInputTokens=8030u;
+    xllm_usage anchored={0};anchored.uReported=XLLM_USAGE_INPUT|XLLM_USAGE_OUTPUT;anchored.uInputTokens=8030u;
     SESSION_CHECK(xllmSessionRecordUsage(s,&anchored),"short history carries an authoritative high token anchor");
     turn=xllmSessionBeginTurn(s);
     SESSION_CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,"new request must remain verbatim",0u),"current short request retained");
@@ -2040,7 +2062,7 @@ done:
     free(original); free(reply); xllmSessionDestroy(s);
 }
 
-static void test_anthropic_legacy_usage_anchor(void)
+static void test_profile_usage_anchor(void)
 {
     const char *path="out/xllm-session-tests/anthropic-usage.json";
     xllm_model_profile p;xllmModelProfileInit(&p);p.sId=p.sModel="anthropic-fixture";
@@ -2053,21 +2075,44 @@ static void test_anthropic_legacy_usage_anchor(void)
     if(!s){SESSION_CHECK(false,"Anthropic usage session creates");return;}
     uint64_t turn=xllmSessionBeginTurn(s);
     xllm_usage usage={0};usage.uInputTokens=8100u;usage.uOutputTokens=100u;
-    usage.uCachedInputTokens=7000u;usage.uCacheWriteTokens=1000u;
+    xllm_session_stats stats;
+    usage.uReported=XLLM_USAGE_INPUT;
     SESSION_CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,"preserved history",0u)&&
-        xllmSessionRecordUsage(s,&usage),"inclusive Anthropic usage is recorded");
-    /* Exact fingerprint and undercount emitted by the pre-fix implementation. */
-    s->uProfileFingerprint=7693727401428158253ull;s->uFillExact=200u;s->bStatsDirty=true;
-    SESSION_CHECK(xllmSessionSave(s,path,&e),"legacy cached anchor checkpoint saved");
-    loaded=xllmSessionLoad(path,&e);xllm_session_stats stats;
+        xllmSessionRecordUsage(s,&usage)&&xllmSessionGetStats(s,&stats)&&!stats.bFillExactValid,
+        "missing output count cannot establish exact usage");
+    usage.uReported|=XLLM_USAGE_OUTPUT;
+    SESSION_CHECK(xllmSessionRecordUsage(s,&usage)&&xllmSessionSave(s,path,&e),
+        "usage without cache observation can be saved");
+    loaded=xllmSessionLoad(path,&e);
+    SESSION_CHECK(loaded&&xllmSessionGetStats(loaded,&stats)&&!stats.bCacheReadReported&&
+        stats.bFillExactValid&&stats.uFillExact==8200u,"omitted cache count stays unknown");
+    xllmSessionDestroy(loaded);
+    usage.uReported|=XLLM_USAGE_CACHE_READ;
+    SESSION_CHECK(xllmSessionRecordUsage(s,&usage)&&xllmSessionSave(s,path,&e),
+        "explicit cache miss can be saved");
+    loaded=xllmSessionLoad(path,&e);
+    SESSION_CHECK(loaded&&xllmSessionGetStats(loaded,&stats)&&stats.bCacheReadReported&&
+        stats.uCachedInputTokens==0u,"explicit cache miss survives restart");
+    xllmSessionDestroy(loaded);
+    usage.uCachedInputTokens=7000u;usage.uCacheWriteTokens=1000u;
+    usage.uReported|=XLLM_USAGE_CACHE_WRITE;
+    SESSION_CHECK(xllmSessionRecordUsage(s,&usage)&&xllmSessionSave(s,path,&e),
+        "inclusive Anthropic usage is recorded");
+    uint64_t generation=stats.uWindowGeneration;
+    loaded=xllmSessionLoad(path,&e);
     SESSION_CHECK(loaded&&xllmSessionApplyProfile(loaded,&c,&p,&e)&&
-        xllmSessionGetStats(loaded,&stats)&&!stats.bFillExactValid,
-        "legacy Anthropic cached undercount is invalidated after checkpoint restore");
-    SESSION_CHECK(loaded&&xllmSessionRecordUsage(loaded,&usage)&&xllmSessionSave(loaded,path,&e),
-        "new inclusive checkpoint persists");
+        xllmSessionGetStats(loaded,&stats)&&stats.uWindowGeneration==generation&&
+        stats.bFillExactValid&&stats.uFillExact==8200u&&stats.uCachedInputTokens==7000u,
+        "same profile preserves window and inclusive usage after restart");
+    p.sId="different-route";
+    SESSION_CHECK(loaded&&xllmSessionApplyProfile(loaded,&c,&p,&e)&&
+        xllmSessionGetStats(loaded,&stats)&&stats.uWindowGeneration==generation+1&&
+        !stats.bFillExactValid&&!stats.bCacheReadReported&&xllmSessionSave(loaded,path,&e),
+        "route change starts a fresh window without stale usage");
     xllmSessionDestroy(loaded);loaded=xllmSessionLoad(path,&e);
     SESSION_CHECK(loaded&&xllmSessionApplyProfile(loaded,&c,&p,&e)&&xllmSessionGetStats(loaded,&stats)&&
-        stats.bFillExactValid&&stats.uFillExact==8200u,"new inclusive anchor survives checkpoint/profile restore");
+        stats.uWindowGeneration==generation+1&&!stats.bFillExactValid,
+        "new window persists even without a usage observation");
     xllmSessionDestroy(loaded);xllmSessionDestroy(s);(void)xrtFileDelete(path);
 }
 
@@ -2166,7 +2211,7 @@ int main(void)
     test_compaction_prompt_budget();
     test_superseded_system_prompt_budget();
     test_large_local_snapshot();
-    test_anthropic_legacy_usage_anchor();
+    test_profile_usage_anchor();
     test_default_profile();
     test_compaction_user_bridge();
     test_add_reference();

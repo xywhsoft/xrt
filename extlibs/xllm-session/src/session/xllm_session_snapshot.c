@@ -5,7 +5,6 @@ struct xllm_session_snapshot
     xatomic32 tReferences;
     xllm_session_config tConfig;
     char *sSummaryStyle;
-    char *sSnapshotPath;
     xllm_session_budget tBudget;
     xllm_session_state eState;
     uint64_t uCurrentTurn;
@@ -175,7 +174,6 @@ static void xllm_session__snapshot_destroy(xllm_session_snapshot *pSnapshot)
         return;
     }
     free(pSnapshot->sSummaryStyle);
-    free(pSnapshot->sSnapshotPath);
     free(pSnapshot->sSummary);
     xllm_session__snapshot_pending_unit(pSnapshot->pPendingCalls, pSnapshot->iPendingCallCount);
     xllm_session__snapshot_string_list_unit(pSnapshot->psReadFiles, pSnapshot->iReadFileCount);
@@ -231,15 +229,6 @@ xllm_session_snapshot *xllmSessionSnapshotCreate(const xllm_session *pSession, x
             goto oom;
         }
         pSnapshot->tConfig.sSummaryStyle = pSnapshot->sSummaryStyle;
-    }
-    if (pSession->tConfig.sSnapshotPath)
-    {
-        pSnapshot->sSnapshotPath = xllm_session__strdup(pSession->tConfig.sSnapshotPath);
-        if (!pSnapshot->sSnapshotPath)
-        {
-            goto oom;
-        }
-        pSnapshot->tConfig.sSnapshotPath = pSnapshot->sSnapshotPath;
     }
     pSnapshot->eState = pSession->eState;
     pSnapshot->uCurrentTurn = pSession->uCurrentTurn;

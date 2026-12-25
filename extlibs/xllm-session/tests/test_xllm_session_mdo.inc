@@ -512,6 +512,7 @@ static void test_compaction_transaction_recovery(void)
     (void)(pCompaction && xllmCompactionBegin(pCompaction, &tError));
     uThrough = xllmCompactionThroughSequence(pCompaction);
     memset(&tUsage, 0, sizeof(tUsage));
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
     tUsage.uInputTokens = 321u;
     tUsage.uOutputTokens = 45u;
     SESSION_CHECK(pCompaction && xllmCompactionSetUsage(pCompaction, &tUsage) &&
@@ -914,6 +915,7 @@ static void test_budget_and_profile(void)
     tConfig.uSafetyReserveTokens = 32000u;
     pSession = xllmSessionCreate(&tConfig, &tError);
     memset(&tUsage, 0, sizeof(tUsage));
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
     tUsage.uInputTokens = UINT64_MAX;
     tUsage.uOutputTokens = 1u;
     SESSION_CHECK(xllmSessionComputeSafetyReserve(UINT64_MAX) == 32000u && pSession &&
@@ -1498,20 +1500,82 @@ done:
 }
 
 /* ------------------------------------------------------------------ */
-/* SES-105: persistence v3 checksum/durability and v1/v2 migration.    */
+/* SES-105: persistence v5 checksum/durability and legacy rejection.    */
 /* ------------------------------------------------------------------ */
 
-static void test_persistence_v3_migration(void)
+static void test_assistant_usage_atomicity(void)
+{
+    const char *journal = "out/mdo-integration/fixtures/assistant-atomic.jsonl";
+    const char *snapshot = "out/mdo-integration/fixtures/assistant-atomic.json";
+    xllm_error error;
+    xllm_session_stats stats;
+    xllm_response response = {0};
+    xllm_model_profile profile;
+    xllmModelProfileInit(&profile);
+    profile.sId = "original";
+    profile.sModel = "test";
+    profile.eProvider = XLLM_PROVIDER_OPENAI_COMPAT;
+    profile.uCapabilities = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT | XLLM_CAP_STREAM;
+    profile.uMaxInputTokens = profile.uContextWindowTokens = 100000u;
+    profile.uMaxOutputTokens = profile.uRecommendedOutputReserveTokens =
+        profile.uRecommendedSummaryTokens = 1024u;
+    (void)xrtFileDelete(journal);
+    (void)xrtFileDelete(snapshot);
+    xllm_session *session = xllmSessionCreateForProfile(NULL, &profile, &error);
+    SESSION_CHECK(session && xllmSessionEnableJournal(session, journal, &error) &&
+                  xllmSessionBeginTurn(session) == 1u &&
+                  xllmSessionAddText(session, 1u, XLLM_ROLE_USER, "hello", 0u),
+                  "journaled usage fixture starts");
+    response.sContent = "reply";
+    response.tUsage.uInputTokens = 84u;
+    response.tUsage.uOutputTokens = 6u;
+    response.tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT | XLLM_USAGE_CACHE_READ;
+    xllm_session__test_storage_fail(XLLM_SESSION_TEST_STORAGE_WRITE,
+                                    XLLM_SESSION_TEST_STORAGE_MODE_SHORT_WRITE, 1u);
+    SESSION_CHECK(!xllmSessionAddAssistantResponse(session, 1u, &response) &&
+                  xllmSessionGetStats(session, &stats) && stats.uEntryCount == 1u &&
+                  !stats.bFillExactValid && stats.uJournalSequence == 2u,
+                  "failed assistant append publishes neither entry nor usage");
+    xllm_session__test_storage_reset();
+    SESSION_CHECK(xllmSessionAddAssistantResponse(session, 1u, &response) &&
+                  xllmSessionGetStats(session, &stats) && stats.uJournalSequence == 3u,
+                  "assistant and usage occupy exactly one journal record");
+    xllmSessionDestroy(session);
+    session = xllmSessionRecover(snapshot, journal, NULL, &error);
+    SESSION_CHECK(session && xllmSessionApplyProfile(session, NULL, &profile, &error) &&
+                  xllmSessionGetStats(session, &stats) && stats.uJournalSequence == 3u &&
+                  stats.uEntryCount == 2u && stats.bFillExactValid && stats.uFillExact == 90u &&
+                  stats.bCacheReadReported && stats.uCachedInputTokens == 0u,
+                  "journal-only restart restores assistant and explicit miss once");
+    profile.sId = "other";
+    xllm_session__test_storage_fail(XLLM_SESSION_TEST_STORAGE_WRITE,
+                                    XLLM_SESSION_TEST_STORAGE_MODE_SHORT_WRITE, 1u);
+    SESSION_CHECK(!xllmSessionApplyProfile(session, NULL, &profile, &error) &&
+                  xllmSessionGetStats(session, &stats) && !stats.uWindowGeneration &&
+                  stats.bFillExactValid, "failed profile change preserves window and usage");
+    xllm_session__test_storage_reset();
+    SESSION_CHECK(xllmSessionApplyProfile(session, NULL, &profile, &error),
+                  "profile change succeeds on retry");
+    xllmSessionDestroy(session);
+    session = xllmSessionRecover(snapshot, journal, NULL, &error);
+    SESSION_CHECK(session && xllmSessionApplyProfile(session, NULL, &profile, &error) &&
+                  xllmSessionGetStats(session, &stats) && stats.uJournalSequence == 4u &&
+                  stats.uWindowGeneration == 1u && !stats.bFillExactValid && !stats.bCacheReadReported,
+                  "journal restores changed profile without stale usage or second switch");
+    xllmSessionDestroy(session);
+    (void)xrtFileDelete(journal);
+}
+
+static void test_persistence_schema(void)
 {
     static const char sMissingSnapshot[] = "out/mdo-integration/fixtures/migration_missing.json";
     static const char sJournalCopy[] = "out/mdo-integration/fixtures/migration_legacy.jsonl";
-    static const char sSnapshotV3[] = "out/mdo-integration/fixtures/migration_v3.json";
-    static const char sJournalV3[] = "out/mdo-integration/fixtures/migration_v3.jsonl";
+    static const char sSnapshotV5[] = "out/mdo-integration/fixtures/migration_v5.json";
+    static const char sJournalV5[] = "out/mdo-integration/fixtures/migration_v5.jsonl";
     xllm_session_config tConfig;
     xllm_session_config tLoadedConfig;
     xllm_session *pSession = NULL;
     xllm_session *pLoaded = NULL;
-    xllm_request tRequest;
     xllm_error tError;
     char *pData = NULL;
     size_t iSize = 0u;
@@ -1521,138 +1585,103 @@ static void test_persistence_v3_migration(void)
 
     (void)xrtFileDelete((str)sMissingSnapshot);
     (void)xrtFileDelete((str)sJournalCopy);
-    (void)xrtFileDelete((str)sSnapshotV3);
-    (void)xrtFileDelete((str)sJournalV3);
+    (void)xrtFileDelete((str)sSnapshotV5);
+    (void)xrtFileDelete((str)sJournalV5);
 
-    pLoaded = xllmSessionLoad("extlibs/xllm-session/tests/fixtures/snapshot-v1.json", &tError);
-    xllmRequestInit(&tRequest);
-    SESSION_CHECK(pLoaded && xllmSessionBuildRequest(pLoaded, &tRequest, &tError) &&
-                      request_has_text(&tRequest, "legacy snapshot v1") &&
-                      xllmSessionGetConfig(pLoaded, &tLoadedConfig) &&
-                      tLoadedConfig.eJournalDurability == XLLM_SESSION_DURABILITY_FLUSH,
-                  "v1 snapshot fixture migrates to v3 defaults");
-    xllmRequestUnit(&tRequest);
-    xllmSessionDestroy(pLoaded);
-    pLoaded = NULL;
-
-    pLoaded = xllmSessionLoad("extlibs/xllm-session/tests/fixtures/snapshot-v2.json", &tError);
-    xllmRequestInit(&tRequest);
-    SESSION_CHECK(pLoaded && xllmSessionBuildRequest(pLoaded, &tRequest, &tError) &&
-                      request_has_text(&tRequest, "legacy snapshot v2"),
-                  "v2 snapshot fixture migrates without data loss");
-    xllmRequestUnit(&tRequest);
-    xllmSessionDestroy(pLoaded);
-    pLoaded = NULL;
-
-    SESSION_CHECK(test_copy_file("extlibs/xllm-session/tests/fixtures/journal-v1.jsonl", sJournalCopy),
-                  "v1 journal fixture copied for replay");
-    pLoaded = xllmSessionRecover(sMissingSnapshot, sJournalCopy, NULL, &tError);
-    xllmRequestInit(&tRequest);
-    SESSION_CHECK(pLoaded && xllmSessionBuildRequest(pLoaded, &tRequest, &tError) &&
-                      request_has_text(&tRequest, "legacy journal v1"),
-                  "v1 journal fixture replays through migration path");
-    xllmRequestUnit(&tRequest);
-    xllmSessionDestroy(pLoaded);
-    pLoaded = NULL;
-    (void)xrtFileDelete((str)sJournalCopy);
-
-    SESSION_CHECK(test_copy_file("extlibs/xllm-session/tests/fixtures/journal-v2.jsonl", sJournalCopy),
-                  "v2 journal fixture copied for replay");
-    pLoaded = xllmSessionRecover(sMissingSnapshot, sJournalCopy, NULL, &tError);
-    xllmRequestInit(&tRequest);
-    SESSION_CHECK(pLoaded && xllmSessionBuildRequest(pLoaded, &tRequest, &tError) &&
-                      request_has_text(&tRequest, "legacy journal v2"),
-                  "v2 journal fixture replays through migration path");
-    xllmRequestUnit(&tRequest);
-    uTurn = pLoaded ? xllmSessionBeginTurn(pLoaded) : 0u;
-    SESSION_CHECK(
-        uTurn && xllmSessionAddText(pLoaded, uTurn, XLLM_ROLE_USER, "v3 continuation after v2", 0u),
-        "recovered v2 journal accepts a v3 continuation");
-    xllmSessionDestroy(pLoaded);
-    pLoaded = NULL;
-    pLoaded = xllmSessionRecover(sMissingSnapshot, sJournalCopy, NULL, &tError);
-    xllmRequestInit(&tRequest);
-    SESSION_CHECK(pLoaded && xllmSessionBuildRequest(pLoaded, &tRequest, &tError) &&
-                      request_has_text(&tRequest, "legacy journal v2") &&
-                      request_has_text(&tRequest, "v3 continuation after v2"),
-                  "mixed v2 and v3 journal prefix replays exactly once");
-    xllmRequestUnit(&tRequest);
-    xllmSessionDestroy(pLoaded);
-    pLoaded = NULL;
-    (void)xrtFileDelete((str)sJournalCopy);
+    for (unsigned version = 1; version <= 2; ++version)
+    {
+        char path[128];
+        size_t bytes = 0, after = 0;
+        snprintf(path, sizeof(path), "extlibs/xllm-session/tests/fixtures/snapshot-v%u.json", version);
+        pLoaded = xllmSessionLoad(path, &tError);
+        SESSION_CHECK(!pLoaded && tError.eCode == XLLM_ERROR_PARSE, "old snapshot requires offline export");
+        xllmSessionDestroy(pLoaded);
+        snprintf(path, sizeof(path), "extlibs/xllm-session/tests/fixtures/journal-v%u.jsonl", version);
+        SESSION_CHECK(test_copy_file(path, sJournalCopy), "legacy journal fixture copied for recovery");
+        char *before = (char *)xrtFileReadAll(path, &bytes);
+        pLoaded = xllmSessionRecover(sMissingSnapshot, sJournalCopy, NULL, &tError);
+        char *actual = (char *)xrtFileReadAll(sJournalCopy, &after);
+        SESSION_CHECK(!pLoaded && tError.eCode == XLLM_ERROR_PARSE && before && actual &&
+                      after == bytes && !memcmp(before, actual, bytes),
+                      "old journal is rejected without truncation or upgrade");
+        xrtFree(before);
+        xrtFree(actual);
+        xllmSessionDestroy(pLoaded);
+        (void)xrtFileDelete((str)sJournalCopy);
+    }
 
     xllmSessionConfigInit(&tConfig);
     tConfig.eJournalDurability = XLLM_SESSION_DURABILITY_APPEND;
     pSession = xllmSessionCreate(&tConfig, &tError);
-    SESSION_CHECK(pSession && xllmSessionEnableJournal(pSession, sJournalV3, &tError),
-                  "v3 append-policy journal attaches");
+    SESSION_CHECK(pSession && xllmSessionEnableJournal(pSession, sJournalV5, &tError),
+                  "v5 append-policy journal attaches");
     uTurn = pSession ? xllmSessionBeginTurn(pSession) : 0u;
     SESSION_CHECK(uTurn && xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER,
-                                              "checksummed persistence v3", 0u),
-                  "v3 records append before publication");
+                                              "checksummed persistence v5", 0u),
+                  "v5 records append before publication");
     SESSION_CHECK(xllmSessionFlushJournal(pSession, &tError),
                   "append policy exposes an explicit durable flush barrier");
-    pData = (char *)xrtFileReadAll(sJournalV3, &iSize);
+    pData = (char *)xrtFileReadAll(sJournalV5, &iSize);
     pLineEnd = pData ? strchr(pData, '\n') : NULL;
-    SESSION_CHECK(pData && pLineEnd && strstr(pData, "\"version\":4") &&
+    SESSION_CHECK(pData && pLineEnd && strstr(pData, "\"version\":5") &&
                       strstr(pData, "\"sequence\":1") && strstr(pData, "\"type\":\"begin_turn\"") &&
                       xllm_session__checksum_verify(pData, (size_t)(pLineEnd - pData)),
-                  "v3 journal record carries version sequence type and valid checksum");
+                  "v5 journal record carries version sequence type and valid checksum");
     xrtFree(pData);
     pData = NULL;
 
-    SESSION_CHECK(xllmSessionSave(pSession, sSnapshotV3, &tError),
-                  "v3 snapshot writes through flushed atomic replacement");
-    pData = (char *)xrtFileReadAll(sSnapshotV3, &iSize);
-    SESSION_CHECK(pData && strstr(pData, "\"version\":4") &&
+    SESSION_CHECK(xllmSessionSave(pSession, sSnapshotV5, &tError),
+                  "v5 snapshot writes through flushed atomic replacement");
+    pData = (char *)xrtFileReadAll(sSnapshotV5, &iSize);
+    SESSION_CHECK(pData && strstr(pData, "\"version\":5") &&
                       strstr(pData, "\"checkpoint_sequence\":2") &&
                       strstr(pData, "\"journal_durability\":0") &&
                       xllm_session__checksum_verify(pData, iSize),
-                  "v3 snapshot carries checkpoint policy and valid checksum");
-    pLoaded = xllmSessionLoad(sSnapshotV3, &tError);
+                  "v5 snapshot carries checkpoint policy and valid checksum");
+    pLoaded = xllmSessionLoad(sSnapshotV5, &tError);
     SESSION_CHECK(pLoaded && xllmSessionGetConfig(pLoaded, &tLoadedConfig) &&
                       tLoadedConfig.eJournalDurability == XLLM_SESSION_DURABILITY_APPEND,
-                  "v3 snapshot restores the durability policy");
+                  "v5 snapshot restores the durability policy");
     xllmSessionDestroy(pLoaded);
     pLoaded = NULL;
 
-    pNeedle = pData ? strstr(pData, "checksummed persistence v3") : NULL;
+    pNeedle = pData ? strstr(pData, "checksummed persistence v5") : NULL;
     if (pNeedle)
     {
         pNeedle[0] = 'C';
     }
     SESSION_CHECK(pNeedle &&
-                      xrtFileWriteAll(sSnapshotV3, (xbytesview){(const uint8 *)pData, iSize}),
-                  "test corrupts one complete v3 snapshot byte");
+                      xrtFileWriteAll(sSnapshotV5, (xbytesview){(const uint8 *)pData, iSize}),
+                  "test corrupts one complete v5 snapshot byte");
     xrtFree(pData);
     pData = NULL;
-    pLoaded = xllmSessionLoad(sSnapshotV3, &tError);
+    pLoaded = xllmSessionLoad(sSnapshotV5, &tError);
     SESSION_CHECK(pLoaded == NULL && tError.eCode == XLLM_ERROR_PARSE,
-                  "v3 snapshot checksum damage is rejected");
+                  "v5 snapshot checksum damage is rejected");
     xllmSessionDestroy(pLoaded);
     pLoaded = NULL;
 
     xllmSessionDestroy(pSession);
     pSession = NULL;
-    pData = (char *)xrtFileReadAll(sJournalV3, &iSize);
+    pData = (char *)xrtFileReadAll(sJournalV5, &iSize);
     pNeedle = pData ? strstr(pData, "begin_turn") : NULL;
     if (pNeedle)
     {
         pNeedle[0] = 'B';
     }
-    SESSION_CHECK(pNeedle && xrtFileWriteAll(sJournalV3, (xbytesview){(const uint8 *)pData, iSize}),
-                  "test corrupts one complete v3 journal record");
+    SESSION_CHECK(pNeedle && xrtFileWriteAll(sJournalV5, (xbytesview){(const uint8 *)pData, iSize}),
+                  "test corrupts one complete v5 journal record");
     xrtFree(pData);
     pData = NULL;
-    pLoaded = xllmSessionRecover(sMissingSnapshot, sJournalV3, &tConfig, &tError);
+    pLoaded = xllmSessionRecover(sMissingSnapshot, sJournalV5, &tConfig, &tError);
     SESSION_CHECK(pLoaded == NULL && tError.eCode == XLLM_ERROR_PARSE,
-                  "v3 complete journal checksum damage is rejected");
+                  "v5 complete journal checksum damage is rejected");
 
     xllmSessionDestroy(pLoaded);
     xllmSessionDestroy(pSession);
     xrtFree(pData);
-    (void)xrtFileDelete((str)sJournalV3);
-    (void)xrtFileDelete((str)sSnapshotV3);
+    (void)xrtFileDelete((str)sJournalV5);
+    (void)xrtFileDelete((str)sSnapshotV5);
     (void)xrtFileDelete((str)sJournalCopy);
     (void)xrtFileDelete((str)sMissingSnapshot);
 }
@@ -1849,6 +1878,7 @@ static void test_exact_governance(void)
                       tStats.ePressure == XLLM_SESSION_PRESSURE_NONE,
                   "fresh session reports unknown fill and no pressure");
     memset(&tUsage, 0, sizeof(tUsage));
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT | XLLM_USAGE_CACHE_READ;
     tUsage.uInputTokens = 100u;
     tUsage.uOutputTokens = 50u;
     tUsage.uCachedInputTokens = 60u;
@@ -1859,18 +1889,21 @@ static void test_exact_governance(void)
                       tStats.ePressure == XLLM_SESSION_PRESSURE_NONE,
                   "exact fill recorded with a bounded increment envelope");
     /* budget = 8000 - 1000 - 500 = 6500; soft = 0.95 * 6500 = 6175 */
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
     tUsage.uInputTokens = 6200u;
     tUsage.uOutputTokens = 10u;
     SESSION_CHECK(xllmSessionRecordUsage(pSession, &tUsage) &&
                       xllmSessionGetStats(pSession, &tStats) &&
                       tStats.ePressure == XLLM_SESSION_PRESSURE_COMPACT,
                   "soft threshold crosses into compact pressure");
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
     tUsage.uInputTokens = 6500u;
     tUsage.uOutputTokens = 100u;
     SESSION_CHECK(xllmSessionRecordUsage(pSession, &tUsage) &&
                       xllmSessionGetStats(pSession, &tStats) &&
                       tStats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW,
                   "fill plus increment beyond the input budget is overflow");
+    tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT | XLLM_USAGE_CACHE_READ;
     tUsage.uInputTokens = 100u;
     tUsage.uOutputTokens = 50u;
     SESSION_CHECK(xllmSessionRecordUsage(pSession, &tUsage), "usage back to sparse");
@@ -2727,8 +2760,7 @@ static bool test_snapshot_read_once(const test_snapshot_worker *pWorker)
     xllmSessionBudgetInit(&tBudget);
     xllmRequestInit(&tRequest);
     bOk = xllmSessionSnapshotGetConfig(pWorker->pSnapshot, &tConfig) && tConfig.sSummaryStyle &&
-          strcmp(tConfig.sSummaryStyle, "coding") == 0 && tConfig.sSnapshotPath &&
-          strcmp(tConfig.sSnapshotPath, "snapshot-state.json") == 0 &&
+          strcmp(tConfig.sSummaryStyle, "coding") == 0 &&
           xllmSessionSnapshotGetBudget(pWorker->pSnapshot, &tBudget) &&
           tBudget.uAbiVersion == XLLM_SESSION_BUDGET_ABI_VERSION &&
           xllmSessionSnapshotGetState(pWorker->pSnapshot) == XLLM_SESSION_STATE_TOOLS_PENDING &&
@@ -2809,7 +2841,6 @@ static void test_immutable_snapshot(void)
     xatomic32 tContinue;
     xatomic32 tFailures;
     char sStyle[] = "coding";
-    char sSnapshotPath[] = "snapshot-state.json";
     uint64_t uTurn = 0u;
     size_t i;
     size_t iCreated = 0u;
@@ -2821,7 +2852,6 @@ static void test_immutable_snapshot(void)
     tConfig.uSafetyReserveTokens = 1000u;
     tConfig.uKeepRecentTokens = 16u;
     tConfig.sSummaryStyle = sStyle;
-    tConfig.sSnapshotPath = sSnapshotPath;
     pSession = xllmSessionCreate(&tConfig, &tError);
     SESSION_CHECK(pSession != NULL, "snapshot source session creates");
     if (!pSession)
@@ -2876,7 +2906,6 @@ static void test_immutable_snapshot(void)
         return;
     }
     sStyle[0] = 'x';
-    sSnapshotPath[0] = 'x';
 
     xrtAtomic32Init(&tStart, 0u);
     xrtAtomic32Init(&tReady, 0u);
@@ -3010,7 +3039,6 @@ static void test_branch_rewrite_contract(void)
     xllm_file_ledger tLedger;
     xllm_request tRequest;
     char sStyle[] = "coding";
-    char sDefaultSnapshot[] = "branch-default.json";
     uint64_t uTurn1;
     uint64_t uTurn2;
     uint64_t uBeforeTool;
@@ -3022,7 +3050,6 @@ static void test_branch_rewrite_contract(void)
     (void)xrtFileDelete((str)sMissingSnapshot);
     xllmSessionConfigInit(&tConfig);
     tConfig.sSummaryStyle = sStyle;
-    tConfig.sSnapshotPath = sDefaultSnapshot;
     pSession = xllmSessionCreate(&tConfig, &tError);
     SESSION_CHECK(pSession != NULL, "branch source session creates");
     if (!pSession)
@@ -3030,10 +3057,8 @@ static void test_branch_rewrite_contract(void)
         return;
     }
     sStyle[0] = 'x';
-    sDefaultSnapshot[0] = 'x';
     SESSION_CHECK(xllmSessionGetConfig(pSession, &tView) && tView.sSummaryStyle &&
-                      strcmp(tView.sSummaryStyle, "coding") == 0 && tView.sSnapshotPath &&
-                      strcmp(tView.sSnapshotPath, "branch-default.json") == 0,
+                      strcmp(tView.sSummaryStyle, "coding") == 0,
                   "session owns copied config strings");
     memset(&tHooks, 0, sizeof(tHooks));
     tHooks.pOnEvent = test_on_event;
@@ -3196,8 +3221,7 @@ static void test_branch_rewrite_contract(void)
     xllmSessionDestroy(pSession);
     pSession = NULL;
     SESSION_CHECK(pFullFork && xllmSessionGetConfig(pFullFork, &tView) && tView.sSummaryStyle &&
-                      strcmp(tView.sSummaryStyle, "coding") == 0 && tView.sSnapshotPath &&
-                      strcmp(tView.sSnapshotPath, "branch-default.json") == 0 &&
+                      strcmp(tView.sSummaryStyle, "coding") == 0 &&
                       xllmSessionBeginTurn(pFullFork) == 3u,
                   "fork owns config and ledger after parent destruction");
 
@@ -3548,7 +3572,7 @@ static void test_memory_restore(void)
     pRestored = xllmSessionRestore(pSnapshot, iSnapshot, pJournal, iJournal, NULL, &tError);
     SESSION_CHECK(pRestored &&
                       !xllmSessionJournalPath(pRestored) &&
-                      xllmSessionGetConfig(pRestored, &tConfig) && !tConfig.sSnapshotPath &&
+                      xllmSessionGetConfig(pRestored, &tConfig) &&
                       xllmSessionGetSystemPrompt(pRestored) &&
                       strcmp(xllmSessionGetSystemPrompt(pRestored), "Pinned identity") == 0 &&
                       xllmSessionBuildRequest(pRestored, &tGot, &tError) &&
@@ -3608,11 +3632,10 @@ static void test_memory_restore(void)
                       "memory restoration rejects embedded NUL values");
     }
     xllmSessionConfigInit(&tConfig);
-    tConfig.sSnapshotPath = "must-not-be-used.json";
     xllmSessionRestoreOptionsInit(&tOptions);
     tOptions.pConfigIfNew = &tConfig;
     pRestored = xllmSessionRestore(NULL, 0u, NULL, 0u, &tOptions, &tError);
-    SESSION_CHECK(pRestored && xllmSessionGetConfig(pRestored, &tConfig) && !tConfig.sSnapshotPath,
+    SESSION_CHECK(pRestored && xllmSessionGetConfig(pRestored, &tConfig),
                   "empty byte restore never inherits a configured persistence path");
     xllmSessionDestroy(pRestored);
     pRestored = NULL;
@@ -3682,9 +3705,8 @@ static void test_memory_restore(void)
         pFixture = (char *)xrtFileReadAll(sFixture, &iFixture);
         pRestored =
             pFixture ? xllmSessionRestore(pFixture, iFixture, NULL, 0u, NULL, &tError) : NULL;
-        SESSION_CHECK(pRestored && xllmSessionBuildRequest(pRestored, &tGot, &tError) &&
-                          tGot.iMessageCount,
-                      "legacy snapshot bytes restore through the same migration core");
+        SESSION_CHECK(pFixture && !pRestored && tError.eCode == XLLM_ERROR_PARSE,
+                      "legacy snapshot bytes require offline export");
         xrtFree(pFixture);
         xllmRequestUnit(&tGot);
         xllmSessionDestroy(pRestored);
@@ -3693,9 +3715,8 @@ static void test_memory_restore(void)
         pFixture = (char *)xrtFileReadAll(sFixture, &iFixture);
         pRestored =
             pFixture ? xllmSessionRestore(NULL, 0u, pFixture, iFixture, NULL, &tError) : NULL;
-        SESSION_CHECK(pRestored && xllmSessionBuildRequest(pRestored, &tGot, &tError) &&
-                          tGot.iMessageCount,
-                      "legacy journal bytes restore through the same migration core");
+        SESSION_CHECK(pFixture && !pRestored && tError.eCode == XLLM_ERROR_PARSE,
+                      "legacy journal bytes require offline export");
         xrtFree(pFixture);
         xllmRequestUnit(&tGot);
         xllmSessionDestroy(pRestored);
@@ -3793,10 +3814,10 @@ static void test_multimodal_persistence(void)
     static const char sSnapshot[] = "out/mdo-integration/fixtures/parts_snapshot.json",
                       sJournal[] = "out/mdo-integration/fixtures/parts_journal.jsonl";
     static uint8_t tBytes[] = {0u, 255u, 65u, 0u};
-    static const char *const tFrom[] = {"\"version\":4", "\"kind\":0",  "\"data_bytes\":4",
-                                        "AP9BAA==",      "\"parts\":[", "\"version\":4"};
-    static const char *const tTo[] = {"\"version\":3", "\"kind\":9",  "\"data_bytes\":5",
-                                      "AP9BAB==",      "\"extra\":[", "\"version\":5"};
+    static const char *const tFrom[] = {"\"version\":5", "\"kind\":0",  "\"data_bytes\":4",
+                                        "AP9BAA==",      "\"parts\":[", "\"version\":5"};
+    static const char *const tTo[] = {"\"version\":4", "\"kind\":9",  "\"data_bytes\":5",
+                                      "AP9BAB==",      "\"extra\":[", "\"version\":6"};
     xllm_session *pSource = NULL, *pRestored = NULL;
     xllm_message tMessage;
     xllm_part tPart = {0};
@@ -3989,6 +4010,7 @@ static void test_signed_assistant_persistence(void)
     tResponse.iBlockCount = 3u;
     tResponse.pToolCalls = &tTool;
     tResponse.iToolCallCount = 1u;
+    tResponse.tUsage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
     tResponse.tUsage.uInputTokens = 19u;
     tResponse.tUsage.uOutputTokens = 7u;
     tResponse.tUsage.uTotalTokens = 26u;
@@ -4332,7 +4354,8 @@ int main(int argc, char **argv)
     }
     if (!bSnapshotOnly && !bBranchOnly && !bFaultsOnly)
     {
-        test_persistence_v3_migration();
+        test_persistence_schema();
+        test_assistant_usage_atomicity();
     }
     if (bPersistenceOnly)
     {

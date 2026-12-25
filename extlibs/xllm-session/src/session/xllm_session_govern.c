@@ -24,32 +24,19 @@ static uint64_t xllm_session__govern_ratio(uint64_t uValue, double fRatio)
 /* Exact-feedback governance (design §4)                                */
 /* ------------------------------------------------------------------ */
 
-/* Keep the server's prompt+output as the anchor. Only newly appended entries
- * and positive changes to its retained prefix are estimates. Tool byte caps
- * are storage limits, not the growth of an actual request. */
+/* A valid observation covers an immutable prefix. Only the suffix can
+ * grow. Pinned insertions, rewind, profile changes and compaction invalidate
+ * the observation before a request can use it again. */
 uint64_t xllm_session__usage_growth(const xllm_session *pSession)
 {
-    uint64_t uPrefix =
-        pSession->sSummary
-            ? xllmEstimateMessageTokens(&pSession->tSummaryMessage)
-            : 0u;
-    uint64_t uGrowth = 0u;
-    const xllm_session_entry *pLatestSystem = xllm_session__latest_pinned_system(pSession);
-    size_t i;
-    for (i = 0u; i < pSession->iEntryCount; ++i)
+    uint64_t growth = 0;
+    for (size_t i = pSession->iEntryCount; i > 0; --i)
     {
-        const xllm_session_entry *pEntry = &pSession->pEntries[i];
-        if (!xllm_session__entry_is_rendered(pSession, pEntry, pLatestSystem))
-            continue;
-        if (pEntry->uSequence > pSession->uFillSequence &&
-            !(pEntry->uFlags & XLLM_SESSION_ENTRY_PINNED))
-            uGrowth = xllm_session__govern_sat_add(uGrowth, pEntry->uEstimatedTokens);
-        else
-            uPrefix = xllm_session__govern_sat_add(uPrefix, pEntry->uEstimatedTokens);
+        const xllm_session_entry *entry = &pSession->pEntries[i - 1];
+        if (entry->uSequence <= pSession->uFillSequence) break;
+        growth = xllm_session__govern_sat_add(growth, entry->uEstimatedTokens);
     }
-    if (uPrefix > pSession->uFillEstimate)
-        uGrowth = xllm_session__govern_sat_add(uGrowth, uPrefix - pSession->uFillEstimate);
-    return uGrowth;
+    return growth;
 }
 
 uint64_t xllm_session__profile_fingerprint(const xllm_model_profile *pProfile)
@@ -67,36 +54,33 @@ uint64_t xllm_session__profile_fingerprint(const xllm_model_profile *pProfile)
         uHash = (uHash ^ 0xffu) * 1099511628211ull;
     }
     uHash = (uHash ^ (uint64_t)pProfile->eProvider) * 1099511628211ull;
-    /* Older Anthropic checkpoints excluded cached input. A tokenizer/profile
-     * match must not bless that undercount as exact after the usage contract
-     * changes. Invalidate only that dialect's legacy anchor on profile apply. */
-    if (pProfile->eProvider == XLLM_PROVIDER_ANTHROPIC)
-        uHash = (uHash ^ 0x63616368652d7631ull) * 1099511628211ull;
     return (uHash & INT64_MAX) | 1u; /* persistence's nonnegative integer range */
 }
 
 bool xllm_session__restore_usage(xllm_session *pSession, xvalue *pUsage)
 {
-    uint64_t uFill, uEstimate, uSequence, uCached, uProfile;
+    uint64_t uFill, uGeneration, uSequence, uCached, uProfile;
     if (!pUsage)
-        return true; /* legacy snapshot */
+        return true; /* no usable observation yet */
     if (!xrtValueIs(pUsage, XVALUE_OBJECT))
         return false;
-    uFill = xllm_session__json_u64(pUsage, "fill_tokens", UINT64_MAX);
-    uEstimate = xllm_session__json_u64(pUsage, "prefix_estimate", UINT64_MAX);
-    uSequence = xllm_session__json_u64(pUsage, "through_sequence", UINT64_MAX);
-    uCached = xllm_session__json_u64(pUsage, "cached_input_tokens", UINT64_MAX);
-    uProfile = xllm_session__json_u64(pUsage, "profile_fingerprint", UINT64_MAX);
-    if (uFill == UINT64_MAX || !uFill || uEstimate == UINT64_MAX ||
-        uSequence >= pSession->uNextSequence || uCached == UINT64_MAX || uProfile == UINT64_MAX)
-        return false;
+    if (!xllm_session__json_uint(pUsage, "fill_tokens", &uFill) || !uFill ||
+        !xllm_session__json_uint(pUsage, "window_generation", &uGeneration) ||
+        uGeneration != pSession->uRenderGeneration ||
+        !xllm_session__json_uint(pUsage, "through_sequence", &uSequence) ||
+        uSequence < pSession->uCompactedThrough || uSequence >= pSession->uNextSequence ||
+        !xllm_session__json_uint(pUsage, "profile_fingerprint", &uProfile) ||
+        uProfile != pSession->uProfileFingerprint) return false;
+    uCached = 0u;
+    pSession->bCacheReadReported = xrtValueObjectHas(pUsage, XRT_STR_LITERAL("cached_input_tokens"));
+    if (pSession->bCacheReadReported &&
+        !xllm_session__json_uint(pUsage, "cached_input_tokens", &uCached)) return false;
+    if (uCached > uFill) return false;
     pSession->bFillSeen = true;
     pSession->bFillExactValid = true;
     pSession->uFillExact = uFill;
-    pSession->uFillEstimate = uEstimate;
     pSession->uFillSequence = uSequence;
     pSession->uCachedInputTokens = uCached;
-    pSession->uProfileFingerprint = uProfile;
     pSession->bStatsDirty = true;
     return true;
 }
@@ -127,36 +111,31 @@ xllm_session_pressure xllm_session__pressure_exact(const xllm_session *pSession)
     return XLLM_SESSION_PRESSURE_NONE;
 }
 
-bool xllm_session__record_usage(xllm_session *pSession, const xllm_usage *pUsage)
+uint64_t xllm_session__usage_fill(const xllm_usage *usage)
 {
-    xllm_session_stats tStats;
-    uint64_t uFill, uSequence;
-    if (!pSession || !pUsage)
-    {
-        return false;
-    }
-    if (pUsage->uInputTokens == 0u && pUsage->uOutputTokens == 0u)
-    {
-        return true; /* no feedback channel (offline fixtures); keep current state */
-    }
-    if (!xllmSessionGetStats(pSession, &tStats))
-        return false;
-    uFill = xllm_session__govern_sat_add(pUsage->uInputTokens, pUsage->uOutputTokens);
-    uSequence = xllmSessionLastSequence(pSession);
-    if (!xllm_session__journal_append_usage(pSession, uFill, tStats.uActiveTokens, uSequence,
-                                            pUsage->uCachedInputTokens))
-        return false;
+    const uint32_t required = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT;
+    if (!usage || !usage->uInputTokens || (usage->uReported & required) != required) return 0;
+    return xllm_session__govern_sat_add(usage->uInputTokens, usage->uOutputTokens);
+}
+
+bool xllm_session__usage_cached(const xllm_usage *usage)
+{
+    return (usage->uReported & XLLM_USAGE_CACHE_READ) &&
+           usage->uCachedInputTokens <= usage->uInputTokens;
+}
+
+void xllm_session__apply_usage(xllm_session *pSession, const xllm_usage *pUsage)
+{
     pSession->bFillSeen = true;
     pSession->bFillExactValid = true;
-    pSession->uFillExact = uFill;
-    pSession->uFillSequence = uSequence;
-    pSession->uFillEstimate = tStats.uActiveTokens;
-    pSession->uCachedInputTokens = pUsage->uCachedInputTokens;
+    pSession->uFillExact = xllm_session__usage_fill(pUsage);
+    pSession->uFillSequence = xllmSessionLastSequence(pSession);
+    pSession->bCacheReadReported = xllm_session__usage_cached(pUsage);
+    pSession->uCachedInputTokens = pSession->bCacheReadReported ? pUsage->uCachedInputTokens : 0u;
     pSession->uIncrementMax = 0u;
     pSession->bStatsDirty = true;
     xllm_session__event(pSession, XLLM_SESSION_EVENT_FILL_UPDATED, 0u, pSession->uFillExact, NULL);
     xllm_session__pressure_event(pSession);
-    return true;
 }
 
 void xllm_session__invalidate_fill(xllm_session *pSession)
@@ -166,6 +145,8 @@ void xllm_session__invalidate_fill(xllm_session *pSession)
         return;
     }
     pSession->bFillExactValid = false;
+    pSession->bCacheReadReported = false;
+    pSession->uCachedInputTokens = 0u;
     pSession->bStatsDirty = true;
     xllm_session__pressure_event(pSession);
 }
@@ -176,7 +157,13 @@ bool xllmSessionRecordUsage(xllm_session *pSession, const xllm_usage *pUsage)
     {
         return false;
     }
-    return xllm_session__record_usage(pSession, pUsage);
+    if (pSession->eState == XLLM_SESSION_STATE_CORRUPT ||
+        pSession->eState == XLLM_SESSION_STATE_RECOVERY_REQUIRED ||
+        pSession->pActiveCompaction) return false;
+    if (!xllm_session__usage_fill(pUsage)) return true;
+    if (!xllm_session__journal_append_usage(pSession, pUsage)) return false;
+    xllm_session__apply_usage(pSession, pUsage);
+    return true;
 }
 
 /* ------------------------------------------------------------------ */

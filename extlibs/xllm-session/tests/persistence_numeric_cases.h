@@ -8,10 +8,10 @@ static xllm_session* test_numeric_load(const char* sFields, xllm_error* pError)
 {
     char sJson[8192];
     int iSize = snprintf(sJson, sizeof(sJson),
-        "{\"format\":\"xllm-session\",\"version\":2,%s}", sFields);
+        "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":0,\"model_profile\":0,%s}", sFields);
     xllmErrorInit(pError);
     if ( iSize < 0 || (size_t)iSize >= sizeof(sJson) ||
-         !xrtFileWriteAll(sNumericSnapshot, (xbytesview){ (const uint8*)sJson, (size_t)iSize }) ) {
+         !test_write_records(sNumericSnapshot, sJson) ) {
         SESSION_CHECK(false, "numeric snapshot fixture is written");
         return NULL;
     }
@@ -22,10 +22,10 @@ static bool test_numeric_journal(const char* sSequence, const char* sOperation, 
 {
     char sJson[8192];
     int iSize = snprintf(sJson, sizeof(sJson),
-        "{\"format\":\"xllm-session-journal\",\"version\":2,\"journal_sequence\":%s,"
-        "\"operation\":\"%s\",%s}\n", sSequence, sOperation, sFields);
+        "{\"format\":\"xllm-session-journal\",\"version\":5,\"sequence\":%s,"
+        "\"type\":\"%s\",%s}\n", sSequence, sOperation, sFields);
     bool bOk = iSize > 0 && (size_t)iSize < sizeof(sJson) &&
-        xrtFileWriteAll(sNumericJournal, (xbytesview){ (const uint8*)sJson, (size_t)iSize });
+        test_write_records(sNumericJournal, sJson);
     SESSION_CHECK(bOk, "numeric journal fixture is written");
     return bOk;
 }
@@ -36,15 +36,15 @@ static void test_persistence_numeric_types(void)
         "max_output_tokens", "output_reserve_tokens", "safety_reserve_tokens",
         "recent_turns_to_keep", "summary_max_tokens", "summary_min_tokens",
         "compaction_required_sections", "keep_recent_tokens", "summary_max_bytes",
-        "user_message_cap_bytes", "tool_result_cap_bytes", "tool_result_total_cap_bytes"
+        "user_message_cap_bytes"
     };
     static const char* aInvalid[] = {
         "\"config\":[],\"entries\":[]",
-        "\"config\":{\"tool_result_cap_bytes\":\"7\"},\"entries\":[]",
-        "\"config\":{\"tool_result_cap_bytes\":-1},\"entries\":[]",
-        "\"config\":{\"tool_result_cap_bytes\":null},\"entries\":[]",
-        "\"config\":{\"tool_result_cap_bytes\":true},\"entries\":[]",
-        "\"config\":{\"tool_result_cap_bytes\":1.5},\"entries\":[]",
+        "\"config\":{\"user_message_cap_bytes\":\"7\"},\"entries\":[]",
+        "\"config\":{\"user_message_cap_bytes\":-1},\"entries\":[]",
+        "\"config\":{\"user_message_cap_bytes\":null},\"entries\":[]",
+        "\"config\":{\"user_message_cap_bytes\":true},\"entries\":[]",
+        "\"config\":{\"user_message_cap_bytes\":1.5},\"entries\":[]",
         "\"config\":{\"compact_trigger\":\"0.5\"},\"entries\":[]",
         "\"config\":{\"max_output_tokens\":4294967295},\"entries\":[]",
         "\"config\":{\"summary_style\":123},\"entries\":[]",
@@ -58,17 +58,17 @@ static void test_persistence_numeric_types(void)
         "\"next_sequence\":0,\"entries\":[]",
         "\"summary_generation\":4294967296,\"entries\":[]",
         "\"fill_seen\":2,\"entries\":[]",
-        "\"journal_sequence\":\"1\",\"entries\":[]",
+        "\"checkpoint_sequence\":\"1\",\"entries\":[]",
         "\"compaction_count\":true,\"entries\":[]",
-        "\"current_turn\":1,\"next_sequence\":1,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1}]",
-        "\"current_turn\":1,\"next_sequence\":2,\"compacted_through\":2,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1}]",
-        "\"current_turn\":1,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1},{\"sequence\":1,\"turn\":1,\"role\":1}]",
-        "\"current_turn\":1,\"entries\":[{\"sequence\":2,\"turn\":1,\"role\":1},{\"sequence\":1,\"turn\":1,\"role\":1}]",
-        "\"current_turn\":1,\"entries\":[{\"sequence\":0,\"turn\":1,\"role\":1}]",
-        "\"current_turn\":1,\"entries\":[{\"sequence\":18446744073709551615,\"turn\":1,\"role\":1}]",
-        "\"current_turn\":1,\"entries\":[{\"sequence\":\"1\",\"turn\":1,\"role\":1}]",
-        "\"current_turn\":1,\"entries\":[{\"sequence\":1,\"turn\":\"1\",\"role\":1}]",
-        "\"current_turn\":1,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1,\"flags\":4294967297}]"
+        "\"current_turn\":1,\"next_sequence\":1,\"entries\":[{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1}]",
+        "\"current_turn\":1,\"next_sequence\":2,\"compacted_through\":2,\"entries\":[{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1}]",
+        "\"current_turn\":1,\"entries\":[{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1},{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1}]",
+        "\"current_turn\":1,\"entries\":[{\"sequence\":2,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1},{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1}]",
+        "\"current_turn\":1,\"entries\":[{\"sequence\":0,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1}]",
+        "\"current_turn\":1,\"entries\":[{\"sequence\":18446744073709551615,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1}]",
+        "\"current_turn\":1,\"entries\":[{\"sequence\":\"1\",\"turn\":1,\"parts\":[],\"native\":null,\"role\":1}]",
+        "\"current_turn\":1,\"entries\":[{\"sequence\":1,\"turn\":\"1\",\"parts\":[],\"native\":null,\"role\":1}]",
+        "\"current_turn\":1,\"entries\":[{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1,\"flags\":4294967297}]"
     };
     static const uint64_t aWindows[] = { INT64_MAX, (uint64_t)INT64_MAX + 1u, UINT64_MAX };
     xllm_error tError;
@@ -108,7 +108,7 @@ static void test_persistence_numeric_types(void)
             "invalid numeric snapshot fields and sequence relations fail explicitly");
         xllmSessionDestroy(pSession);
     }
-    pSession = test_numeric_load("\"current_turn\":1,\"next_sequence\":9,\"entries\":[{\"sequence\":3,\"turn\":1,\"role\":1}]", &tError);
+    pSession = test_numeric_load("\"current_turn\":1,\"next_sequence\":9,\"entries\":[{\"sequence\":3,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1}]", &tError);
     SESSION_CHECK(pSession && xllmSessionAddText(pSession, 1u, XLLM_ROLE_USER, "after a valid gap", 0u),
         "strict recovery keeps valid gaps in increasing sequence numbers");
     xllmSessionDestroy(pSession);
@@ -131,7 +131,7 @@ static void test_persistence_numeric_endpoints(void)
     xllm_session* pRecovered;
     xllm_session_stats tStats;
     uint64_t uSize;
-    pSession = test_numeric_load("\"current_turn\":0,\"next_sequence\":1,\"journal_sequence\":18446744073709551614,\"entries\":[]", &tError);
+    pSession = test_numeric_load("\"current_turn\":0,\"next_sequence\":1,\"checkpoint_sequence\":18446744073709551614,\"entries\":[]", &tError);
     xllmSessionDestroy(pSession);
     test_numeric_journal("18446744073709551615", "begin_turn", "\"turn\":1");
     pRecovered = xllmSessionRecover(sNumericSnapshot, sNumericJournal, NULL, &tError);
@@ -164,7 +164,7 @@ static void test_persistence_numeric_endpoints(void)
 
     pSession = test_numeric_load("\"current_turn\":1,\"next_sequence\":18446744073709551614,\"entries\":[]", &tError);
     xllmSessionDestroy(pSession);
-    test_numeric_journal("1", "add_message", "\"entry\":{\"sequence\":18446744073709551614,\"turn\":1,\"role\":1,\"content\":\"last message\"}");
+    test_numeric_journal("1", "add_message", "\"entry\":{\"sequence\":18446744073709551614,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1,\"content\":\"last message\"}");
     pRecovered = xllmSessionRecover(sNumericSnapshot, sNumericJournal, NULL, &tError);
     SESSION_CHECK(pRecovered && !xllmSessionAddText(pRecovered, 1u, XLLM_ROLE_USER, "cannot append", 0u) &&
         xllmSessionSave(pRecovered, sNumericSnapshot, &tError),
@@ -183,8 +183,8 @@ static void test_numeric_journal_fields(void)
     static const char* aFlags[] = { "4294967297", "-1", "null", "true", "\"1\"", "1.5" };
     static const char* aGeneration[] = { "4294967296", "0", "5", "-1", "null", "\"6\"", "6.5" };
     static const char sBase[] = "\"current_turn\":2,\"next_sequence\":3,\"summary_generation\":5,"
-        "\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1,\"content\":\"old\"},"
-        "{\"sequence\":2,\"turn\":2,\"role\":1,\"content\":\"recent\"}]";
+        "\"entries\":[{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1,\"content\":\"old\"},"
+        "{\"sequence\":2,\"turn\":2,\"parts\":[],\"native\":null,\"role\":1,\"content\":\"recent\"}]";
     xllm_error tError;
     xllm_session* pSession;
     xllm_session_stats tStats;
@@ -196,7 +196,7 @@ static void test_numeric_journal_fields(void)
     for ( i = 0u; i < sizeof(aFlags) / sizeof(aFlags[0]); ++i ) {
         pSession = test_numeric_load(sBase, &tError);
         xllmSessionDestroy(pSession);
-        snprintf(sFields, sizeof(sFields), "\"entry\":{\"sequence\":3,\"turn\":2,\"role\":1,\"flags\":%s}", aFlags[i]);
+        snprintf(sFields, sizeof(sFields), "\"entry\":{\"sequence\":3,\"turn\":2,\"parts\":[],\"native\":null,\"role\":1,\"flags\":%s}", aFlags[i]);
         test_numeric_journal("1", "add_message", sFields);
         pSession = xllmSessionRecover(sNumericSnapshot, sNumericJournal, NULL, &tError);
         SESSION_CHECK(!pSession && tError.eCode == XLLM_ERROR_PARSE,
@@ -219,12 +219,18 @@ static void test_numeric_journal_fields(void)
     snprintf(sFields, sizeof(sFields), "\"through_sequence\":1,\"compaction_count\":1,\"summary\":%s", tSummary.pData);
     test_numeric_journal("1", "compact", sFields);
     pSession = xllmSessionRecover(sNumericSnapshot, sNumericJournal, NULL, &tError);
+    SESSION_CHECK(!pSession && tError.eCode == XLLM_ERROR_PARSE, "generation must be explicit");
+    xllmSessionDestroy(pSession);
+    snprintf(sFields, sizeof(sFields), "\"through_sequence\":1,\"compaction_count\":1,"
+        "\"generation\":6,\"summary\":%s", tSummary.pData);
+    test_numeric_journal("1", "compact", sFields);
+    pSession = xllmSessionRecover(sNumericSnapshot, sNumericJournal, NULL, &tError);
     SESSION_CHECK(pSession && xllmSessionGetStats(pSession, &tStats) && tStats.uSummaryGeneration == 6u,
-        "legacy records without generation advance the current epoch");
+        "only a complete next generation advances the window");
     xllmSessionDestroy(pSession);
 
     pSession = test_numeric_load("\"current_turn\":2,\"next_sequence\":3,\"summary_generation\":4294967295,\"tail_floor\":1,"
-        "\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1},{\"sequence\":2,\"turn\":2,\"role\":1}]", &tError);
+        "\"entries\":[{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1},{\"sequence\":2,\"turn\":2,\"parts\":[],\"native\":null,\"role\":1}]", &tError);
     xllmSessionDestroy(pSession);
     test_numeric_journal("1", "truncate", "\"from_sequence\":1,\"to_sequence\":2");
     pSession = xllmSessionRecover(sNumericSnapshot, sNumericJournal, NULL, &tError);
@@ -232,7 +238,7 @@ static void test_numeric_journal_fields(void)
         "replayed truncation cannot wrap an exhausted generation");
     xllmSessionDestroy(pSession);
 
-    pSession = test_numeric_load("\"journal_sequence\":1,\"entries\":[]", &tError);
+    pSession = test_numeric_load("\"checkpoint_sequence\":1,\"entries\":[]", &tError);
     xllmSessionDestroy(pSession);
     test_numeric_journal("1", "unknown_operation", "\"turn\":1");
     pSession = xllmSessionRecover(sNumericSnapshot, sNumericJournal, NULL, &tError);
@@ -281,8 +287,8 @@ static void test_numeric_compaction_endpoints(void)
     uint64_t uBytes;
     if ( !sLarge ) { SESSION_CHECK(false, "counter endpoint fixture allocates"); return; }
     snprintf(sFields, sizeof(sFields), "\"config\":{\"keep_recent_tokens\":1},\"current_turn\":2,\"next_sequence\":3,"
-        "\"summary_generation\":4294967294,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1,\"content\":\"%s\"},"
-        "{\"sequence\":2,\"turn\":2,\"role\":1,\"content\":\"recent\"}]", sLarge);
+        "\"summary_generation\":4294967294,\"entries\":[{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1,\"content\":\"%s\"},"
+        "{\"sequence\":2,\"turn\":2,\"parts\":[],\"native\":null,\"role\":1,\"content\":\"recent\"}]", sLarge);
     pSession = test_numeric_load(sFields, &tError);
     tHooks.pOnEvent = test_numeric_counter_event;
     tHooks.pUserData = &tProbe;
@@ -313,8 +319,8 @@ static void test_numeric_compaction_endpoints(void)
     xllmSessionDestroy(pRecovered);
 
     snprintf(sFields, sizeof(sFields), "\"config\":{\"keep_recent_tokens\":1},\"current_turn\":2,\"next_sequence\":3,"
-        "\"compaction_count\":18446744073709551615,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1,\"content\":\"%s\"},"
-        "{\"sequence\":2,\"turn\":2,\"role\":1,\"content\":\"recent\"}]", sLarge);
+        "\"compaction_count\":18446744073709551615,\"entries\":[{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":1,\"content\":\"%s\"},"
+        "{\"sequence\":2,\"turn\":2,\"parts\":[],\"native\":null,\"role\":1,\"content\":\"recent\"}]", sLarge);
     pSession = test_numeric_load(sFields, &tError);
     pPending = pSession ? xllmSessionPrepareCompaction(pSession, true, &tError) : NULL;
     SESSION_CHECK(pSession && !pPending && tError.eCode == XLLM_ERROR_LIMIT,
