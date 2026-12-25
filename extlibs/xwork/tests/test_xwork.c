@@ -1079,7 +1079,7 @@ static bool restart_exchange(void *data, const xllm_exchange_request *request,
 }
 
 typedef struct finish_fixture {
-    unsigned mode, attempts, prepares, finishes;
+    unsigned mode, attempts, prepares, finishes, retries, restarts;
     xwork_result outcome;
 } finish_fixture;
 
@@ -1160,6 +1160,21 @@ static bool finish_exchange(void *data, const xllm_exchange_request *request,
     return reply->sBody != NULL;
 }
 
+static bool finish_acquire(void *data, const xwork_model_attempt *attempt,
+                           xwork_model_route *route, xllm_error *error)
+{
+    (void)route; (void)error;
+    if (attempt->bRetry) ++((finish_fixture *)data)->retries;
+    return true;
+}
+
+static bool finish_notice(void *data, const xwork_event *event)
+{
+    if (event->eKind == XWORK_EVENT_MODEL_START && event->sText &&
+        !strcmp(event->sText, "stream_restart")) ++((finish_fixture *)data)->restarts;
+    return true;
+}
+
 static void test_finish_policy(void)
 {
     for (unsigned i=0; i<11; ++i) {
@@ -1178,6 +1193,10 @@ static void test_finish_policy(void)
         config.OnOwnerRetain = recovery_owner_retain;
         config.OnOwnerRelease = recovery_owner_release;
         config.OnExtension = finish_lifecycle;
+        config.OnAcquireModel = finish_acquire;
+        config.pModelUserData = &f;
+        config.OnEvent = finish_notice;
+        config.pEventUserData = &f;
         xllmClientConfigInit(&client);
         client.sBaseUrl = "http://127.0.0.1:1/v1";
         client.sModel = "finish";
@@ -1188,6 +1207,8 @@ static void test_finish_policy(void)
         config.pClient = xllmClientCreate(&client, NULL);
         xwork_agent *agent = xworkAgentCreate(&config, &error);
         xwork_result r = xworkAgentRun(agent, "Run once", &result, &error);
+        CHECK(f.retries == result.uModelRetries && f.restarts == f.retries,
+              "correction admissions and stream replacements match the retry budget");
         CHECK(f.prepares == 1 && f.finishes == 1 && r == f.outcome && error.eCode != XWORK_ERROR_TOOL,
               "run lifecycle is paired and observation cannot replace the result");
         if (i >= 6) {

@@ -734,7 +734,7 @@ bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls
 void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iOutputCount);
 
 xllm_result xwork__model_complete(xwork_agent *pAgent, xwork_run_result *run,
-                                  xwork_model_purpose purpose,
+                                  xwork_model_purpose purpose, bool correction,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError);

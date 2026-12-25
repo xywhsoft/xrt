@@ -1339,7 +1339,7 @@ retry_summary_request:
         }
         xllmErrorInit(&tModelError);
         uint64_t uRejectedRequestTokens=xwork__request_input_tokens(&tRequest);
-        eModelResult = xwork__model_complete(pAgent, pRun, XWORK_MODEL_SUMMARY, &tRequest, NULL, &pResponse, &tModelError);
+        eModelResult = xwork__model_complete(pAgent, pRun, XWORK_MODEL_SUMMARY, false, &tRequest, NULL, &pResponse, &tModelError);
         xllmRequestUnit(&tRequest);
         if (eModelResult == XLLM_RESULT_TIMEOUT ||
             xwork__operation_status(pAgent) == XWORK_OPERATION_TIMED_OUT)
@@ -1840,7 +1840,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
     uint32_t uUnchangedObservations = 0u;
     uint32_t uConsecutiveToolFailures = 0u;
     bool bModelClaimed = false;
-    bool bRepairedOutput = false;
+    bool bRepairedOutput = false, bCorrection = false;
     uint32_t uVerificationPrompts = 0u;
     bool bNeedNewTurn = false;
     bool bRecoverPendingTools = false;
@@ -2270,7 +2270,8 @@ retry_request_build:
         tCallbacks.pUserData = &tBridge;
         tCallbacks.OnEvent = xwork__stream_event;
         eModelResult =
-            xwork__model_complete(pAgent, &tRun, XWORK_MODEL_AGENT, &tRequest, &tCallbacks, &pResponse, &tModelError);
+            xwork__model_complete(pAgent, &tRun, XWORK_MODEL_AGENT, bCorrection, &tRequest, &tCallbacks, &pResponse, &tModelError);
+        bCorrection = false;
         xllmRequestUnit(&tRequest);
         ++tRun.uAgentTurns;
         if (eModelResult == XLLM_RESULT_TIMEOUT ||
@@ -2321,7 +2322,7 @@ retry_request_build:
                     goto cleanup;
                 }
                 bModelClaimed = false;
-                bRepairedOutput = true;
+                bRepairedOutput = bCorrection = true;
                 ++tRun.uModelRetries;
                 xworkErrorInit(pError);
                 if (!xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER,

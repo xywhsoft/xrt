@@ -1812,8 +1812,8 @@ static bool xwork__guard_draft(void *data, const xllm_event *event)
     return !guard->next || !guard->next->OnEvent || guard->next->OnEvent(guard->next->pUserData, event);
 }
 
-static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool First,
-                                  xwork_model_purpose purpose,
+static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool firstExchange,
+                                  bool retry, bool correction, xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError, xwork_model_failure *failure,
@@ -1830,7 +1830,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     route.pClient = pAgent->pClient;
     attempt.pAgent = pAgent;
     attempt.ePurpose = purpose;
-    attempt.bRetry = !First;
+    attempt.bRetry = retry;
     attempt.uAgentId = pAgent->uAgentId;
     attempt.sModel = pRequest->sModel;
     attempt.sReasoningEffort = pRequest->sReasoningEffort;
@@ -1951,7 +1951,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
             *admission = xwork__model_admit(&route, &request, &stats, 0, pError);
             if (*admission != XWORK_MODEL_ADMIT) goto release;
         }
-        if (First)
+        if (firstExchange)
         {
             char Fingerprint[17];
             xwork_event Event = {0};
@@ -1961,6 +1961,11 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
             Event.uAgentTurn = xllmSessionCurrentTurn(pAgent->pSession);
             Event.sModel = request.sModel;
             Event.sRequestFingerprint = Fingerprint;
+            if (correction)
+            {
+                Event.sText = "stream_restart";
+                Event.iTextLength = sizeof("stream_restart") - 1u;
+            }
             Event.iMessageCount = request.iMessageCount;
             Event.iToolDefinitionCount = request.iToolCount;
             Event.uMaxOutputTokens = request.uMaxOutputTokens;
@@ -2020,19 +2025,19 @@ release:
 }
 
 xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
-                                  xwork_model_purpose purpose, const xllm_request *request,
+                                  xwork_model_purpose purpose, bool correction, const xllm_request *request,
                                   const xllm_stream_callbacks *callbacks,
                                   xllm_response **reply, xllm_error *error)
 {
-    bool First = true, replaced = false;
+    bool retry = correction, replaced = false;
     uint32_t attempts = 0, checkpoints = 0;
     for (;;)
     {
         uint64_t before = run->uModelCalls;
         xwork_model_failure failure = {0};
         xwork_model_admission admission = XWORK_MODEL_REFUSE;
-        xllm_result result = xwork__model_attempt(agent, run, First, purpose, request, callbacks,
-                                                  reply, error, &failure, &admission);
+        xllm_result result = xwork__model_attempt(agent, run, attempts == 0, retry, correction,
+                                                  purpose, request, callbacks, reply, error, &failure, &admission);
         if (admission == XWORK_MODEL_STORAGE_UNAVAILABLE && result == XLLM_RESULT_ERROR)
         {
             /* No request was sent. Drop the lease before waiting, then bind
@@ -2053,7 +2058,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
             return result;
         }
         checkpoints = 0;
-        First = false;
+        retry = true;
         bool exchanged = before != run->uModelCalls;
         if (exchanged && attempts < UINT32_MAX) ++attempts;
         if (result != XLLM_RESULT_ERROR || *reply || xwork__is_cancelled(agent) ||
