@@ -367,6 +367,7 @@ struct xwork_recovery_snapshot
 typedef struct xwork_recovery_plan_entry
 {
     xwork_recovery_call_entry tCall;
+    size_t iInlineBytes;
     xwork_recovery_action eAction;
     bool bAutomatic;
 } xwork_recovery_plan_entry;
@@ -430,7 +431,7 @@ struct xwork_agent_definition
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries;
-    size_t iMaxInlineToolBytes;
+    xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
     size_t iMaxCapturedCommandBytes;
@@ -520,10 +521,9 @@ struct xwork_agent
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries;
-    size_t iMaxInlineToolBytes;
+    xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
-    size_t ProcessBatchWidth;
     size_t iMaxCapturedCommandBytes;
     bool bAutoSaveSession;
     bool bAllowArtifactWrites;
@@ -703,9 +703,11 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
 void xwork__runtime_mcp_unit(xwork_runtime *pRuntime);
 size_t xwork__runtime_mcp_enabled_count(xwork_runtime *pRuntime);
 void xwork__runtime_scheduler_unit(xwork_runtime *pRuntime);
+size_t xwork__result_budget(const xwork_agent *Agent, const char *Name,
+                            size_t Index, size_t Count);
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
-    uint64_t uOperationDeadline, const xwork_permission_resource_writer *pPreparedResources,
+    uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
     xwork_recovery_plan_entry *pRecovery,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied, unsigned char **ppImageBytes,
     size_t *piImageSize, char *psImageMime, xwork_error *pError);

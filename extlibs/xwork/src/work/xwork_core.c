@@ -1107,7 +1107,6 @@ void xworkAgentConfigInit(xwork_agent_config *pConfig)
     pConfig->uCompletionVerificationRetries = 2u;
     pConfig->uCompactionQualityRetries = 1u;
     pConfig->uModelRetries = 2u;
-    pConfig->iMaxInlineToolBytes = 64u * 1024u;
     pConfig->iMaxCapturedCommandBytes = 8u * 1024u * 1024u;
     pConfig->bRegisterBuiltinTools = true;
     pConfig->bAutoSaveSession = true;
@@ -1465,8 +1464,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
     pAgent->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pAgent->uModelRetries = pConfig->uModelRetries;
-    pAgent->iMaxInlineToolBytes =
-        pConfig->iMaxInlineToolBytes ? pConfig->iMaxInlineToolBytes : 64u * 1024u;
+    pAgent->ResultLimits = pConfig->ResultLimits;
     pAgent->ProcessLimits = pConfig->ProcessLimits;
     pAgent->ReadRecovery = pConfig->ReadRecovery;
     pAgent->iMaxCapturedCommandBytes =

@@ -207,7 +207,7 @@ static void test_write_delivery(void)
     xworkRunResultUnit(&Run);
     xworkAgentDestroy(Agent);
     Config.eApprovalMode = XWORK_APPROVAL_AUTO;
-    Config.iMaxInlineToolBytes = 32u;
+    Config.ResultLimits.MaxBytes = 32u;
     Agent = xworkAgentCreate(&Config, &Error);
     Bytes[0] ^= 1u;
     CHECK(xrtFileWriteAtomic(Path, (xbytesview){Bytes, Count}) &&

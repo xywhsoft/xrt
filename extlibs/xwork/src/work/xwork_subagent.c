@@ -800,7 +800,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
         pArgs->pParent->uCompletionVerificationRetries;
     tDefinitionConfig.uCompactionQualityRetries = pArgs->pParent->uCompactionQualityRetries;
     tDefinitionConfig.uModelRetries = pArgs->pParent->uModelRetries;
-    tDefinitionConfig.iMaxInlineToolBytes = pArgs->pParent->iMaxInlineToolBytes;
+    tDefinitionConfig.ResultLimits = pArgs->pParent->ResultLimits;
     tDefinitionConfig.ProcessLimits = pArgs->pParent->ProcessLimits;
     tDefinitionConfig.ReadRecovery = pArgs->pParent->ReadRecovery;
     tDefinitionConfig.iMaxCapturedCommandBytes = pArgs->pParent->iMaxCapturedCommandBytes;
@@ -1133,7 +1133,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     tAgentConfig.uCompletionVerificationRetries = 1u;
     tAgentConfig.uCompactionQualityRetries = pParent->uCompactionQualityRetries;
     tAgentConfig.uModelRetries = pParent->uModelRetries;
-    tAgentConfig.iMaxInlineToolBytes = pParent->iMaxInlineToolBytes;
+    tAgentConfig.ResultLimits = pParent->ResultLimits;
     tAgentConfig.ProcessLimits = pParent->ProcessLimits;
     tAgentConfig.ReadRecovery = pParent->ReadRecovery;
     tAgentConfig.iMaxCapturedCommandBytes = pParent->iMaxCapturedCommandBytes;

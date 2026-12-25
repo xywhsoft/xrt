@@ -387,7 +387,6 @@ void xworkAgentDefinitionConfigInit(xwork_agent_definition_config *pConfig)
     pConfig->uCompletionVerificationRetries = 2u;
     pConfig->uCompactionQualityRetries = 1u;
     pConfig->uModelRetries = 2u;
-    pConfig->iMaxInlineToolBytes = 64u * 1024u;
     pConfig->iMaxCapturedCommandBytes = 8u * 1024u * 1024u;
     pConfig->bRegisterBuiltinTools = true;
     pConfig->bAutoSaveSession = true;
@@ -441,8 +440,7 @@ xwork_agent_definition *xworkAgentDefinitionCreate(const xwork_agent_definition_
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
     pDefinition->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pDefinition->uModelRetries = pConfig->uModelRetries;
-    pDefinition->iMaxInlineToolBytes =
-        pConfig->iMaxInlineToolBytes ? pConfig->iMaxInlineToolBytes : 64u * 1024u;
+    pDefinition->ResultLimits = pConfig->ResultLimits;
     pDefinition->ProcessLimits = pConfig->ProcessLimits;
     pDefinition->ReadRecovery = pConfig->ReadRecovery;
     pDefinition->iMaxCapturedCommandBytes =
@@ -539,7 +537,7 @@ static void xwork__definition_to_legacy(const xwork_agent_definition *pDefinitio
     pConfig->uCompletionVerificationRetries = pDefinition->uCompletionVerificationRetries;
     pConfig->uCompactionQualityRetries = pDefinition->uCompactionQualityRetries;
     pConfig->uModelRetries = pDefinition->uModelRetries;
-    pConfig->iMaxInlineToolBytes = pDefinition->iMaxInlineToolBytes;
+    pConfig->ResultLimits = pDefinition->ResultLimits;
     pConfig->ProcessLimits = pDefinition->ProcessLimits;
     pConfig->ReadRecovery = pDefinition->ReadRecovery;
     pConfig->iMaxCapturedCommandBytes = pDefinition->iMaxCapturedCommandBytes;
@@ -605,7 +603,7 @@ xwork_agent *xworkAgentCreate(const xwork_agent_config *pConfig, xwork_error *pE
     tDefinitionConfig.uCompletionVerificationRetries = pConfig->uCompletionVerificationRetries;
     tDefinitionConfig.uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     tDefinitionConfig.uModelRetries = pConfig->uModelRetries;
-    tDefinitionConfig.iMaxInlineToolBytes = pConfig->iMaxInlineToolBytes;
+    tDefinitionConfig.ResultLimits = pConfig->ResultLimits;
     tDefinitionConfig.ProcessLimits = pConfig->ProcessLimits;
     tDefinitionConfig.ReadRecovery = pConfig->ReadRecovery;
     tDefinitionConfig.iMaxCapturedCommandBytes = pConfig->iMaxCapturedCommandBytes;

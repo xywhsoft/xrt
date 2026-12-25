@@ -352,6 +352,7 @@ typedef struct xwork_tool_context {
     uint64_t uDeadline;    /* absolute monotonic deadline; zero means none */
     char sExecutionId[65]; /* stable across recovery of this ledger operation */
     bool bDurableCall;
+    size_t iInlineBytes; /* available body bytes, excluding the status/tool envelope */
 } xwork_tool_context;
 
 typedef struct xwork_tool_output {
@@ -458,6 +459,7 @@ typedef struct xwork_tool_batch_item_info {
     uint32_t uAbiVersion;
     size_t iSequence;
     uint32_t uWave;
+    size_t iInlineBytes;
     const char* sToolName;
     xwork_tool_effects uEffects;
     bool bParallelSafe;
@@ -756,8 +758,21 @@ typedef xwork_result (*xwork_agent_extension_fn)(void*,xwork_agent_extension_con
 
 /* Zero-valued limits select the library defaults. The host owns storage
  * policy. Tool arguments can only narrow the returned preview. */
+typedef struct xwork_result_limits {
+    /* Per-result text limits include the status/tool envelope. BatchBytes
+     * is divided by original call order, independent of worker timing. */
+    size_t BatchBytes;
+    size_t MaxBytes;
+    size_t ReadBytes;
+    size_t SearchBytes;
+    size_t ProcessBytes;
+    size_t MutationBytes;
+    size_t AgentBytes;
+    size_t OtherBytes;
+} xwork_result_limits;
+
 typedef struct xwork_process_limits {
-    size_t PreviewBytes, TurnBytes;
+    size_t PreviewBytes;
     uint64_t CaptureBytes, StoreBytes, MaxAgeSeconds;
     bool DisableAutoSave, DisableFolding;
 } xwork_process_limits;
@@ -810,7 +825,7 @@ typedef struct xwork_agent_config {
     uint32_t uCompletionVerificationRetries; /* Premature final answers after a write; default 2. */
     uint32_t uCompactionQualityRetries;       /* Retries after a structurally rejected summary. */
     uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
-    size_t iMaxInlineToolBytes;
+    xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
     size_t iMaxCapturedCommandBytes;
@@ -880,7 +895,7 @@ typedef struct xwork_agent_definition_config {
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
-    size_t iMaxInlineToolBytes;
+    xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
     size_t iMaxCapturedCommandBytes;

@@ -5,7 +5,7 @@
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
 当前登记 `199` 个函数、`153` 个常量或宏、
-`119` 个公共类型。
+`120` 个公共类型。
 
 ## `extlibs/xwork/include/xwork/api.h`
 
@@ -369,7 +369,7 @@
 - `XWORK_VERSION_PATCH`
 - `XWORK_VERSION_TEXT`
 
-### 类型 (119)
+### 类型 (120)
 
 - `xwork_agent`
 - `xwork_agent_config`
@@ -440,6 +440,7 @@
 - `xwork_resource_access_flag`
 - `xwork_resource_kind`
 - `xwork_result`
+- `xwork_result_limits`
 - `xwork_resume_options`
 - `xwork_risk_level`
 - `xwork_run`

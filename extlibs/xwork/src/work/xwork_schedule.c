@@ -142,6 +142,41 @@ static void xwork__plan_entry_unit(xwork_tool_batch_plan_entry *pEntry)
     memset(pEntry, 0, sizeof(*pEntry));
 }
 
+/* A tool can spend only its own share. The final status envelope is included,
+ * even when the callback returns a failure. No mutable batch counters. */
+size_t xwork__result_budget(const xwork_agent *Agent, const char *Name,
+                            size_t Index, size_t Count)
+{
+    const xwork_result_limits *Limits = &Agent->ResultLimits;
+    const size_t Batch = Limits->BatchBytes ? Limits->BatchBytes : 48u * 1024u;
+    size_t Cap, Share, Header;
+    if (!Count || Index >= Count)
+        return 0u;
+    if (!Name)
+        Name = "";
+    if (!strcmp(Name, "read"))
+        Cap = Limits->ReadBytes ? Limits->ReadBytes : 12288u + 64u;
+    else if (!strcmp(Name, "ls") || !strcmp(Name, "glob") || !strcmp(Name, "grep"))
+        Cap = Limits->SearchBytes ? Limits->SearchBytes : 8192u;
+    else if (!strcmp(Name, "exec") || !strcmp(Name, "spawn") ||
+             !strcmp(Name, "status") || !strcmp(Name, "wait") ||
+             !strcmp(Name, "stdin") || !strcmp(Name, "stop"))
+        Cap = Limits->ProcessBytes ? Limits->ProcessBytes : 8192u;
+    else if (!strcmp(Name, "write") || !strcmp(Name, "edit") || !strcmp(Name, "patch"))
+        Cap = Limits->MutationBytes ? Limits->MutationBytes : 3072u;
+    else if (!strcmp(Name, "agent"))
+        Cap = Limits->AgentBytes ? Limits->AgentBytes : 8192u;
+    else
+        Cap = Limits->OtherBytes ? Limits->OtherBytes : 12288u;
+    if (Limits->MaxBytes && Limits->MaxBytes < Cap)
+        Cap = Limits->MaxBytes;
+    Share = Batch / Count + (Index < Batch % Count);
+    if (Cap > Share)
+        Cap = Share;
+    Header = sizeof("status: success\ntool: \n") - 1u + strlen(Name);
+    return Cap > Header ? Cap - Header : 0u;
+}
+
 static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
                                       xwork_tool_batch_plan_entry *pEntry,
                                       const xllm_tool_call *pCall, size_t iSequence,
@@ -157,6 +192,8 @@ static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
     pEntry->pTool = xwork__catalog_find_tool(pPlan->pCatalog, pEntry->sToolName);
     memset(&pEntry->tContext, 0, sizeof(pEntry->tContext));
     pEntry->tContext.pAgent = pPlan->pAgent;
+    pEntry->tContext.iInlineBytes =
+        xwork__result_budget(pPlan->pAgent, pCall->sName, iSequence, pPlan->iEntryCount);
     pEntry->tContext.sWorkspaceRoot = pPlan->pAgent->sWorkspaceRoot;
     pEntry->tContext.sToolName = pEntry->sToolName;
     pEntry->tContext.sToolCallId = pCall->sId;
@@ -265,6 +302,16 @@ xwork_tool_batch_plan *xworkAgentPlanToolBatch(xwork_agent *pAgent, const xllm_t
     }
     if (!pPlan->pAgent || !pPlan->pCatalog || (iCallCount && !pPlan->pEntries))
         goto oom;
+    for (i = 0u; i < iCallCount; ++i)
+    {
+        if (!xwork__result_budget(pAgent, pCalls[i].sName, i, iCallCount))
+        {
+            xworkToolBatchPlanRelease(pPlan);
+            xwork__set_error(pError, XWORK_ERROR_LIMIT,
+                             "tool batch cannot fit its required result envelopes");
+            return NULL;
+        }
+    }
     /* Release visits every counted entry, including partially prepared rows. */
     pPlan->iEntryCount = iCallCount;
     for (i = 0u; i < iCallCount; ++i)
@@ -354,6 +401,7 @@ bool xworkToolBatchPlanItemAt(const xwork_tool_batch_plan *pPlan, size_t iIndex,
     pInfo->uSize = uSize;
     pInfo->uAbiVersion = uVersion;
     pInfo->iSequence = pEntry->iSequence;
+    pInfo->iInlineBytes = pEntry->tContext.iInlineBytes;
     pInfo->uWave = pEntry->uWave;
     pInfo->sToolName = pEntry->sToolName;
     pInfo->uEffects = pEntry->pTool ? pEntry->pTool->uEffects : 0u;
@@ -372,7 +420,7 @@ static int32 xwork__batch_worker_proc(ptr pData)
         pWorker->pAgent, pWorker->pCall, pWorker->pContext ? pWorker->pContext->uTurn : 0u,
         pWorker->pContext ? pWorker->pContext->pCancel : NULL,
         pWorker->pContext ? pWorker->pContext->uDeadline : XLLM_DEADLINE_NEVER,
-        &pWorker->pPlan->tResources, NULL, &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
+        pWorker->pPlan, NULL, &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
         &pWorker->pOutput->bEffectApplied, &pWorker->pOutput->pImageBytes,
         &pWorker->pOutput->iImageSize, pWorker->pOutput->sImageMime, &pWorker->tError);
     return 0;

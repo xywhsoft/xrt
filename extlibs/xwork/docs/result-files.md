@@ -10,10 +10,26 @@ existing tool completion event without putting the full file in model history.
 `read` accepts a read-only `@results/run-<20 digits>/<artifact filename>` path
 within the current agent's store. It cannot mount another session's store or
 write results. Text pages default to 4096 bytes including display metadata;
-`max_bytes` accepts 256 through 8192. `start_line`/`max_lines` select ranges;
+`max_bytes` accepts 256 through 12288. `start_line`/`max_lines` select ranges;
 `offset` is an exclusive alternative to `start_line`, in original file bytes.
 The next offset always ends at a complete UTF-8 scalar, including long lines.
 Image passthrough retains its separate image size limit.
+
+### Planning text before dispatch
+
+The agent takes `xwork_result_limits` by value. BatchBytes defaults to 48 KiB.
+Each call gets an equal share in model order, with remaining bytes assigned
+from the start. MaxBytes and the tool class cap can narrow the share.
+The default class limits are 12 KiB plus 64 bytes for read, 8 KiB for
+search, process and delegation, 3 KiB for mutation and 12 KiB for other tools.
+Limits cover the model's text including status and tool name. Image bytes and
+captured files have separate bounds. A batch that cannot fit the required
+envelopes is rejected before any tool starts.
+
+The plan and execution context expose the resulting body allowance through
+`iInlineBytes`. Process previews account for JSON escaping. Capture and storage
+limits stay independent, and a tool argument cannot widen the preview.
+A new attempt uses the original batch position even after partial delivery.
 
 ### Claiming an operation and delivering a result
 

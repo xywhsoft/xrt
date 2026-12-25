@@ -540,7 +540,7 @@ static void test_agent_loop(void)
     tAgentConfig.pPermissionUserData = &tMock;
     tAgentConfig.OnHook = on_hook;
     tAgentConfig.pHookUserData = &tMock;
-    tAgentConfig.iMaxInlineToolBytes = 300u;
+    tAgentConfig.ResultLimits.MaxBytes = 300u;
     pAgent = xworkAgentCreate(&tAgentConfig, &tError);
     CHECK(pAgent != NULL, "agent creates with injected model boundary");
     CHECK(pAgent && xworkAgentToolCount(pAgent) == 12u, "eleven practical builtin tools registered");
@@ -894,7 +894,7 @@ static void test_readonly_subagent(void)
     tAgentConfig.OnAcquireModel = acquire_subagent_complete;
     tAgentConfig.pModelUserData = &tMock;
     tAgentConfig.bRegisterBuiltinTools = false;
-    tAgentConfig.iMaxInlineToolBytes = 128u;
+    tAgentConfig.ResultLimits.MaxBytes = 128u;
     pParent = xworkAgentCreate(&tAgentConfig, &tError);
     CHECK(pSession && pParent && xworkAgentToolCount(pParent) == 0u,
         "parent fixture creates without exposing tools to the child implicitly");
@@ -2134,6 +2134,7 @@ static void test_compaction_styles(void)
 
 #include "path_boundary_cases.h"
 #include "delivery_cases.h"
+#include "result_budget_cases.h"
 static unsigned recovery_policy_calls,recovery_notices;
 static bool recovery_opt_in,recovery_needs_change,recovery_repair_storage;
 static unsigned recovery_probes;
@@ -2399,6 +2400,7 @@ int main(int argc, char** argv)
     test_agent_tool_chain();
     test_run_window_and_durable_recovery();
     test_write_delivery();
+    test_result_budget();
     printf("xwork agent: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
     return g_iFailures ? 1 : 0;
 }

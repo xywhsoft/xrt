@@ -119,20 +119,14 @@ static bool xwork__stream_event(void *pUserData, const xllm_event *pModelEvent)
 }
 
 static bool xwork__spill_tool_output(xwork_agent *pAgent, const char *sToolName,
-                                     const char *sContent, char **ppInline, char **ppArtifact,
+                                     const char *sContent, size_t Inline, char **ppInline,
+                                     char **ppArtifact,
                                      uint64_t *puArtifactId, xwork_error *pError)
 {
     size_t iLength = strlen(sContent);
     *ppInline = NULL;
     *ppArtifact = NULL;
     *puArtifactId = 0u;
-    /* Process receipts already bound their preview and point to retained raw logs. */
-    size_t Inline = pAgent->iMaxInlineToolBytes;
-    if (pAgent->ProcessLimits.PreviewBytes &&
-        (!strcmp(sToolName,"exec") || !strcmp(sToolName,"status"))) {
-        size_t Receipt = pAgent->ProcessLimits.PreviewBytes * 2u + 4096u;
-        if (Inline < Receipt) Inline = Receipt;
-    }
     if (iLength <= Inline)
     {
         *ppInline = xwork__strdup(sContent);
@@ -454,7 +448,7 @@ static bool xwork__tool_allowed(xwork_agent *pAgent, const xwork_tool_entry *pTo
 
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
-    uint64_t uOperationDeadline, const xwork_permission_resource_writer *pPreparedResources,
+    uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
     xwork_recovery_plan_entry *pRecovery,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied,
     unsigned char **ppImageBytes,           /* optional out: ownership moves to caller */
@@ -520,6 +514,13 @@ xwork_result xwork__execute_tool_prepared(
     }
     memcpy(tContext.sExecutionId, Delivery.Key, sizeof(Delivery.Key));
     tContext.bDurableCall = Delivery.Durable;
+    tContext.iInlineBytes = pPrepared ? pPrepared->tContext.iInlineBytes :
+        pRecovery ? pRecovery->iInlineBytes : xwork__result_budget(pAgent, pCall->sName, 0u, 1u);
+    if (!tContext.iInlineBytes && !bRestoreOnly)
+    {
+        xwork__set_error(pError, XWORK_ERROR_LIMIT, "insufficient tool result budget");
+        goto cleanup;
+    }
     tContext.pAgent = pAgent;
     tContext.sWorkspaceRoot = pAgent->sWorkspaceRoot;
     tContext.sToolName = pTool ? pTool->sName : pCall->sName;
@@ -564,7 +565,7 @@ xwork_result xwork__execute_tool_prepared(
     }
     else if (!xwork__tool_allowed(pAgent, pTool, &tContext,
                                   pCall->sArgumentsJson ? pCall->sArgumentsJson : "{}", uTurn,
-                                  pPreparedResources, &tPermissionError))
+                                  pPrepared ? &pPrepared->tResources : NULL, &tPermissionError))
     {
         if (tPermissionError.eCode != XWORK_ERROR_NONE)
         {
@@ -690,9 +691,9 @@ xwork_result xwork__execute_tool_prepared(
                     uArtifactId=tResultWriter.uArtifactId;
                     char *Index=sArtifact ?
                         xwork__artifact_preview(pAgent,sArtifact,uArtifactId,tResultWriter.tText.pData,
-                            Bytes,pAgent->iMaxInlineToolBytes,false) :
+                            Bytes,tContext.iInlineBytes,false) :
                         xwork__retained_preview(pAgent,pCall->sName,tResultWriter.tText.pData,
-                            Bytes,tResultWriter.tText.pData,Bytes,pAgent->iMaxInlineToolBytes,true,
+                            Bytes,tResultWriter.tText.pData,Bytes,tContext.iInlineBytes,true,
                             &sArtifact,&uArtifactId);
                     /* An explicitly failed callback must not become successful merely
                      * because it set the status before writing the oversized body. */
@@ -797,7 +798,7 @@ xwork_result xwork__execute_tool_prepared(
                 while (Kept && ((unsigned char)tOutput.sContent[Kept]&0xc0u)==0x80u) --Kept;
             }
             char *Notice=xwork__retained_preview(pAgent,pCall->sName,tOutput.sContent,Kept,
-                tOutput.sContent,Kept,pAgent->iMaxInlineToolBytes,true,NULL,NULL);
+                tOutput.sContent,Kept,tContext.iInlineBytes,true,NULL,NULL);
             bool Success=tOutput.bSuccess;
             xworkToolOutputUnit(&tOutput);
             if (!Notice || !xworkToolOutputSet(&tOutput,Success,Notice)) { free(Notice); goto oom; }
@@ -884,16 +885,16 @@ tool_ready:
         if (!Path) goto oom;
         bool Located=Length && strstr(tOutput.sContent,*Path ? Path : sArtifact);
         free(Path);
-        if (Length > pAgent->iMaxInlineToolBytes || !Located)
+        if (Length > tContext.iInlineBytes || !Located)
             sInline=xwork__artifact_preview(pAgent,sArtifact,uArtifactId,tOutput.sContent,
-                                             Length,pAgent->iMaxInlineToolBytes,false);
+                                             Length,tContext.iInlineBytes,false);
         else
             sInline = xwork__strdup(tOutput.sContent ? tOutput.sContent : "");
         if (!sInline)
             goto oom;
     }
     else if (!xwork__spill_tool_output(pAgent, pCall->sName ? pCall->sName : "tool",
-                                       tOutput.sContent ? tOutput.sContent : "", &sInline,
+                                       tOutput.sContent ? tOutput.sContent : "", tContext.iInlineBytes, &sInline,
                                        &sArtifact, &uArtifactId, pError))
         goto cleanup;
     if (!xwork__buf_appendf(&tSession, "status: %s\ntool: %s\n",
@@ -2136,11 +2137,8 @@ retry_batch_allocation:
             tBatchContext.uTurn = uTurn;
             tBatchContext.pCancel = xwork__active_cancel(pAgent);
             tBatchContext.uDeadline = xwork__active_deadline(pAgent);
-            /* Workers in this batch share the model-facing preview budget. */
-            pAgent->ProcessBatchWidth = pResponse->iToolCallCount;
             bool BatchOk = xwork__execute_tool_batch(pAgent, pResponse->pToolCalls, pResponse->iToolCallCount,
                                                     &tBatchContext, pOutputs, pError);
-            pAgent->ProcessBatchWidth = 0;
             if (!BatchOk)
             {
                 xwork__tool_batch_outputs_unit(pOutputs, pResponse->iToolCallCount);

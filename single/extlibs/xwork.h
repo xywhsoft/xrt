@@ -463,6 +463,7 @@ typedef struct xwork_tool_context {
     uint64_t uDeadline;    /* absolute monotonic deadline; zero means none */
     char sExecutionId[65]; /* stable across recovery of this ledger operation */
     bool bDurableCall;
+    size_t iInlineBytes; /* available body bytes, excluding the status/tool envelope */
 } xwork_tool_context;
 
 typedef struct xwork_tool_output {
@@ -569,6 +570,7 @@ typedef struct xwork_tool_batch_item_info {
     uint32_t uAbiVersion;
     size_t iSequence;
     uint32_t uWave;
+    size_t iInlineBytes;
     const char* sToolName;
     xwork_tool_effects uEffects;
     bool bParallelSafe;
@@ -867,8 +869,21 @@ typedef xwork_result (*xwork_agent_extension_fn)(void*,xwork_agent_extension_con
 
 /* Zero-valued limits select the library defaults. The host owns storage
  * policy. Tool arguments can only narrow the returned preview. */
+typedef struct xwork_result_limits {
+    /* Per-result text limits include the status/tool envelope. BatchBytes
+     * is divided by original call order, independent of worker timing. */
+    size_t BatchBytes;
+    size_t MaxBytes;
+    size_t ReadBytes;
+    size_t SearchBytes;
+    size_t ProcessBytes;
+    size_t MutationBytes;
+    size_t AgentBytes;
+    size_t OtherBytes;
+} xwork_result_limits;
+
 typedef struct xwork_process_limits {
-    size_t PreviewBytes, TurnBytes;
+    size_t PreviewBytes;
     uint64_t CaptureBytes, StoreBytes, MaxAgeSeconds;
     bool DisableAutoSave, DisableFolding;
 } xwork_process_limits;
@@ -921,7 +936,7 @@ typedef struct xwork_agent_config {
     uint32_t uCompletionVerificationRetries; /* Premature final answers after a write; default 2. */
     uint32_t uCompactionQualityRetries;       /* Retries after a structurally rejected summary. */
     uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
-    size_t iMaxInlineToolBytes;
+    xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
     size_t iMaxCapturedCommandBytes;
@@ -991,7 +1006,7 @@ typedef struct xwork_agent_definition_config {
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
-    size_t iMaxInlineToolBytes;
+    xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
     size_t iMaxCapturedCommandBytes;
@@ -2478,6 +2493,7 @@ struct xwork_recovery_snapshot
 typedef struct xwork_recovery_plan_entry
 {
     xwork_recovery_call_entry tCall;
+    size_t iInlineBytes;
     xwork_recovery_action eAction;
     bool bAutomatic;
 } xwork_recovery_plan_entry;
@@ -2541,7 +2557,7 @@ struct xwork_agent_definition
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries;
-    size_t iMaxInlineToolBytes;
+    xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
     size_t iMaxCapturedCommandBytes;
@@ -2631,10 +2647,9 @@ struct xwork_agent
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries;
-    size_t iMaxInlineToolBytes;
+    xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
-    size_t ProcessBatchWidth;
     size_t iMaxCapturedCommandBytes;
     bool bAutoSaveSession;
     bool bAllowArtifactWrites;
@@ -2814,9 +2829,11 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
 void xwork__runtime_mcp_unit(xwork_runtime *pRuntime);
 size_t xwork__runtime_mcp_enabled_count(xwork_runtime *pRuntime);
 void xwork__runtime_scheduler_unit(xwork_runtime *pRuntime);
+size_t xwork__result_budget(const xwork_agent *Agent, const char *Name,
+                            size_t Index, size_t Count);
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
-    uint64_t uOperationDeadline, const xwork_permission_resource_writer *pPreparedResources,
+    uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
     xwork_recovery_plan_entry *pRecovery,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied, unsigned char **ppImageBytes,
     size_t *piImageSize, char *psImageMime, xwork_error *pError);
@@ -8371,7 +8388,6 @@ void xworkAgentConfigInit(xwork_agent_config *pConfig)
     pConfig->uCompletionVerificationRetries = 2u;
     pConfig->uCompactionQualityRetries = 1u;
     pConfig->uModelRetries = 2u;
-    pConfig->iMaxInlineToolBytes = 64u * 1024u;
     pConfig->iMaxCapturedCommandBytes = 8u * 1024u * 1024u;
     pConfig->bRegisterBuiltinTools = true;
     pConfig->bAutoSaveSession = true;
@@ -8729,8 +8745,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
     pAgent->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pAgent->uModelRetries = pConfig->uModelRetries;
-    pAgent->iMaxInlineToolBytes =
-        pConfig->iMaxInlineToolBytes ? pConfig->iMaxInlineToolBytes : 64u * 1024u;
+    pAgent->ResultLimits = pConfig->ResultLimits;
     pAgent->ProcessLimits = pConfig->ProcessLimits;
     pAgent->ReadRecovery = pConfig->ReadRecovery;
     pAgent->iMaxCapturedCommandBytes =
@@ -10668,7 +10683,14 @@ bool xwork__list_directory(const char *sDirectory, bool bLong, bool bAll, xwork_
     return true;
 }
 
-static bool xwork__listing_output(xwork_agent *Agent, const char *Tool,
+static size_t xwork__explore_budget(const xwork_agent *Agent, const xwork_tool_context *Context)
+{
+    return Context && Context->iInlineBytes ? Context->iInlineBytes :
+           xwork__result_budget(Agent, "grep", 0u, 1u);
+}
+
+static bool xwork__listing_output(xwork_agent *Agent, const xwork_tool_context *Context,
+                                    const char *Tool,
                                     xwork_tool_output *Output, xwork_buf *Text,
                                     size_t Preview, size_t Footer, bool Partial)
 {
@@ -10681,7 +10703,7 @@ static bool xwork__listing_output(xwork_agent *Agent, const char *Tool,
         return false;
     }
     char *Index=xwork__retained_preview(Agent,Tool,Text->pData,Footer,Page.pData,Page.iLen,
-                                         Agent->iMaxInlineToolBytes,Partial,NULL,NULL);
+                                         xwork__explore_budget(Agent,Context),Partial,NULL,NULL);
     xwork__buf_unit(&Page);
     bool Ok=Index && xworkToolOutputSet(Output,true,Index);
     free(Index);
@@ -10821,7 +10843,7 @@ static xwork_result xwork__tool_ls(void *pUserData, const xwork_tool_context *pC
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
-    if (!xwork__listing_output(pAgent,"ls",pOutput,&tOutput,Preview,Footer,
+    if (!xwork__listing_output(pAgent,pContext,"ls",pOutput,&tOutput,Preview,Footer,
                                 i<tEntries.iCount || tEntries.iInvalidUtf8))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
@@ -11180,7 +11202,7 @@ static xwork_result xwork__tool_glob(void *pUserData, const xwork_tool_context *
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
     }
-    if (!xwork__listing_output(pAgent,"glob",pOutput,&tOutput,Preview,Footer,Partial))
+    if (!xwork__listing_output(pAgent,pContext,"glob",pOutput,&tOutput,Preview,Footer,Partial))
     {
         eResult = xwork__explore_status_result(XWORK_EXPLORE_OUT_OF_MEMORY, NULL, pError);
         goto cleanup;
@@ -11674,9 +11696,9 @@ static xwork_result xwork__tool_grep(void *pUserData, const xwork_tool_context *
     }
     char *Index=NULL;
     if (tGrep.Retained.iLen && (Partial || tGrep.bClippedLine || tGrep.bTruncated ||
-                               tOutput.iLen>pAgent->iMaxInlineToolBytes)) {
+                               tOutput.iLen>xwork__explore_budget(pAgent,pContext))) {
         Index=xwork__retained_preview(pAgent,"grep",tGrep.Retained.pData,tGrep.Retained.iLen,
-                                       tOutput.pData,tOutput.iLen,pAgent->iMaxInlineToolBytes,
+                                       tOutput.pData,tOutput.iLen,xwork__explore_budget(pAgent,pContext),
                                        Partial,NULL,NULL);
         if (!Index) goto cleanup;
     }
@@ -12399,16 +12421,30 @@ static bool xwork__fold_warnings(const char* P,size_t N,xwork_buf* B,size_t* Fol
 /* A preview is always a prefix unless warnings were summarized. Limit the
  * JSON-escaped payload as well, so a binary command cannot spill the receipt
  * itself and hide the paths. Never end in the middle of a UTF-8 scalar. */
-static size_t xwork__preview_prefix(const char* P,size_t N,size_t Limit)
+/* Charge serialized JSON bytes for model output. Public process previews
+ * have a separate raw byte limit. Never split a multi-byte scalar. */
+static size_t xwork__preview_prefix(const char *P, size_t N, size_t Limit, bool Json,
+                                    size_t *CostOut)
 {
-    size_t Cut=0,Used=0;
-    while(Cut<N) {
-        unsigned char C=(unsigned char)P[Cut];
-        size_t Cost=C=='"'||C=='\\'||C=='\n'||C=='\r'||C=='\t'?2u:C<32u?6u:1u;
-        if(Cut==Limit||Cost>Limit*2u-Used)break;
-        Used+=Cost;Cut++;
+    size_t Cut = 0, Used = 0;
+    while (Cut < N)
+    {
+        unsigned char C = (unsigned char)P[Cut];
+        size_t Cost = !Json ? 1u :
+            C == '"' || C == '\\' || C == '\n' || C == '\r' || C == '\t' ? 2u :
+            C < 32u ? 6u : 1u;
+        if (Cost > Limit - Used)
+            break;
+        Used += Cost;
+        ++Cut;
     }
-    while(Cut&&Cut<N&&((unsigned char)P[Cut]&0xc0)==0x80)Cut--;
+    while (Cut && Cut < N && ((unsigned char)P[Cut] & 0xc0u) == 0x80u)
+    {
+        --Cut;
+        --Used;
+    }
+    if (CostOut)
+        *CostOut = Used;
     return Cut;
 }
 
@@ -12462,7 +12498,7 @@ static bool xwork__prepare_preview(xwork_process_output* O,size_t Index,xwork_pr
 }
 
 static xvalue* xwork__output_stream_value(xwork_process_output* O,size_t Index,
-    bool IncludeText,xwork_preview* Preview)
+    bool IncludeText,xwork_preview* Preview,bool ForModel)
 {
     xwork_output_stream* S=&O->Streams[Index];xvalue* V=xrtValueObject();if(!V)return NULL;
     uint64_t Saved=S->Path?S->FileBytes:S->Stored;
@@ -12475,7 +12511,8 @@ static xvalue* xwork__output_stream_value(xwork_process_output* O,size_t Index,
     if(Preview->Text.pData)Preview->Text.pData[Visible]=0;
     bool Ok=xwork__output_uint(V,"bytes",S->Received)&&xwork__output_uint(V,"saved_bytes",Saved)&&
         xwork__output_bool(V,"complete",O->Finished&&!S->Lost)&&xwork__output_bool(V,"preview_omitted",Omitted)&&
-        xwork__output_put(V,"path",S->Locator?S->Locator:S->Path)&&xwork__output_put(V,"native_path",S->Path)&&
+        xwork__output_put(V,"path",S->Locator?S->Locator:S->Path)&&
+        (ForModel||xwork__output_put(V,"native_path",S->Path))&&
         xwork__output_uint(V,"preview_bytes",Visible)&&
         xwork__output_uint(V,"omitted_bytes",Saved>Visible?Saved-Visible:0)&&
         xwork__output_uint(V,"lost_bytes",S->Received>Saved?S->Received-Saved:0)&&
@@ -12490,15 +12527,19 @@ static xvalue* xwork__output_stream_value(xwork_process_output* O,size_t Index,
 static xvalue* xwork__output_snapshot(xwork_process_output* O,bool IncludeText,bool PreferStderr,size_t Budget)
 {
     if(!O||!xrtMutexLock(O->Lock))return NULL;
+    bool ForModel=Budget!=0u;
     xwork_preview Views[2]={0};
     bool Ok=!IncludeText||(xwork__prepare_preview(O,0,&Views[0])&&xwork__prepare_preview(O,1,&Views[1]));
     if(Ok&&IncludeText) {
         xwork_preview* First=&Views[PreferStderr?1:0];
         xwork_preview* Second=&Views[PreferStderr?0:1];
         if(!Budget||Budget>O->InlineBytes)Budget=O->InlineBytes;
-        size_t Reserve=Second->Text.iLen<Budget/4?Second->Text.iLen:Budget/4;
-        First->Visible=xwork__preview_prefix(First->Text.pData,First->Text.iLen,Budget-Reserve);
-        Second->Visible=xwork__preview_prefix(Second->Text.pData,Second->Text.iLen,Budget-First->Visible);
+        size_t Reserve, Used;
+        (void)xwork__preview_prefix(Second->Text.pData,Second->Text.iLen,Budget/4u,ForModel,&Reserve);
+        First->Visible=xwork__preview_prefix(First->Text.pData,First->Text.iLen,
+                                             Budget-Reserve,ForModel,&Used);
+        Second->Visible=xwork__preview_prefix(Second->Text.pData,Second->Text.iLen,
+                                              Budget-Used,ForModel,NULL);
         for(size_t I=0;I<2;I++) {
             xwork_output_stream* S=&O->Streams[I];
             if(!S->Path&&Views[I].Visible<Views[I].Text.iLen) {
@@ -12512,7 +12553,7 @@ static xvalue* xwork__output_snapshot(xwork_process_output* O,bool IncludeText,b
         xwork_output_stream* S=&O->Streams[I];
         if(S->Path&&(S->FileBytes>Views[I].Visible||Views[I].Folded||Views[I].Transformed))More=true;
         if(V&&Ok) {
-            xvalue* Stream=xwork__output_stream_value(O,I,IncludeText,&Views[I]);
+            xvalue* Stream=xwork__output_stream_value(O,I,IncludeText,&Views[I],ForModel);
             Ok=Stream&&xrtValueObjectSetNew(V,I?XRT_STR_LITERAL("stderr"):XRT_STR_LITERAL("stdout"),Stream);
         }
         xwork__buf_unit(&Views[I].Text);
@@ -13026,6 +13067,8 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
         (StartLine == 1u || HasOffset) && strncmp(Path, "@results/", 9u) &&
         Size <= 256u * 1024u)
         MaxBytes = Size <= 12288u ? 12288u : 8192u;
+    if (Context && Context->iInlineBytes >= 512u && MaxBytes > Context->iInlineBytes)
+        MaxBytes = Context->iInlineBytes;
     Reader.File = File;
     Reader.Size = Size;
     if (!xwork__text_fill(&Reader)) goto io;
@@ -15048,24 +15091,19 @@ char* xwork__process_destination(xwork_agent* Agent,xvalue* Args,const char* Key
     (void)Agent;return Result;
 }
 
-static size_t xwork__process_preview_budget(const xwork_agent* Agent)
+static size_t xwork__process_preview_budget(const xwork_agent *Agent,
+                                            const xwork_tool_context *Context)
 {
-    const xwork_process_limits* Policy=&Agent->ProcessLimits;
-    /* A model may narrow its preview, never the retained bytes. Allow room
-     * for the receipt, paths and JSON escaping before xwork's generic spill. */
-    size_t Budget=Policy->PreviewBytes;
-    if(!Budget) {
-        Budget=Agent->iMaxInlineToolBytes>4096u?(Agent->iMaxInlineToolBytes-4096u)/2u:256u;
-        if(Budget>XWORK_OUTPUT_INLINE)Budget=XWORK_OUTPUT_INLINE;
-    }
-    if(Agent->ProcessBatchWidth&&Policy->TurnBytes) {
-        size_t Share=Policy->TurnBytes/Agent->ProcessBatchWidth;
-        if(Budget>Share)Budget=Share?Share:1u;
-    }
-    return Budget;
+    size_t Inline = Context && Context->iInlineBytes ? Context->iInlineBytes :
+                    xwork__result_budget(Agent, "exec", 0u, 1u);
+    size_t Budget = Inline > 1536u ? Inline - 1536u : 128u;
+    size_t Limit = Agent->ProcessLimits.PreviewBytes ?
+                   Agent->ProcessLimits.PreviewBytes : XWORK_OUTPUT_INLINE;
+    return Budget < Limit ? Budget : Limit;
 }
 
 static xwork_process_output* xwork__process_output_create(xwork_agent* Agent,xvalue* Args,
+    const xwork_tool_context* Context,
     bool Background,bool Merge,xwork_error* Error)
 {
     xwork_process_output_options Opt;xworkProcessOutputOptionsInit(&Opt);
@@ -15077,7 +15115,7 @@ static xwork_process_output* xwork__process_output_create(xwork_agent* Agent,xva
     if(Policy->MaxAgeSeconds)Opt.MaxAgeSeconds=Policy->MaxAgeSeconds;
     Opt.FoldWarnings=!Policy->DisableFolding;
     Opt.DisableAutoSave=Policy->DisableAutoSave||!Agent->bAllowArtifactWrites;
-    size_t Budget=xwork__process_preview_budget(Agent);
+    size_t Budget=xwork__process_preview_budget(Agent,Context);
     uint64_t Requested=xwork__json_u64(Args,"max_output_bytes",Budget,&Valid);
     if(!Valid||!Requested||Requested>XWORK_OUTPUT_STORE_MAX)goto invalid;
     Opt.InlineBytes=Requested<Budget?(size_t)Requested:Budget;
@@ -15167,14 +15205,15 @@ bool xwork__process_output_read(xwork_process_output* O,bool Err,uint64_t Offset
 done:if(!Ok){free(*Bytes);*Bytes=NULL;}xrtMutexUnlock(O->Lock);return Ok;
 }
 
-static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_entry* Entry,bool Preview)
+static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_entry* Entry,bool Preview,
+                                              const xwork_tool_context* Context)
 {
     if(!xrtMutexLock(Entry->pStateLock))return NULL;
     xwork__task_refresh_locked(Entry);bool Complete=Entry->eState>=XWORK_TASK_SUCCEEDED;
     xvalue* V=!Entry->Output?xrtValueObject():
         Preview&&Complete&&Entry->eKind==XWORK_TASK_PROCESS?
-        xwork__output_snapshot(Entry->Output,true,!Entry->bSuccess,xwork__process_preview_budget(Agent)):
-        xworkProcessOutputSnapshot(Entry->Output,false);
+        xwork__output_snapshot(Entry->Output,true,!Entry->bSuccess,xwork__process_preview_budget(Agent,Context)):
+        xwork__output_snapshot(Entry->Output,false,false,Context?1u:0u);
     bool Ok=V&&xwork__output_uint(V,"task_id",Entry->uId)&&xwork__output_put(V,"state",xwork__task_state_name(Entry->eState))&&
         xwork__output_put(V,"kind",Entry->eKind==XWORK_TASK_PROCESS?"process":Entry->eKind==XWORK_TASK_AGENT?"agent":"scheduled")&&
         xwork__output_bool(V,"finished",Complete);
@@ -15185,12 +15224,14 @@ static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_e
         Ok=xwork__output_bool(V,"result_truncated",Entry->bResultDropped)&&
             xwork__output_uint(V,"result_offset",Entry->uResultBaseOffset);
         size_t Len=strlen(Entry->sResult);
-        if(Len>Agent->iMaxInlineToolBytes&&Agent->bAllowArtifactWrites&&!Entry->Output) {
-            xvalue* Args=xrtValueObject();Entry->Output=xwork__process_output_create(Agent,Args,true,false,NULL);xrtValueRelease(Args);
+        size_t Limit=Context&&Context->iInlineBytes?Context->iInlineBytes:
+            xwork__result_budget(Agent,"status",0u,1u);
+        if(Len>Limit&&Agent->bAllowArtifactWrites&&!Entry->Output) {
+            xvalue* Args=xrtValueObject();Entry->Output=xwork__process_output_create(Agent,Args,Context,true,false,NULL);xrtValueRelease(Args);
             if(Entry->Output){xworkProcessOutputWrite(Entry->Output,false,Entry->sResult,Len);xworkProcessOutputFinish(Entry->Output);}
         }
         if(Entry->Output) {
-            xvalue* Output=xworkProcessOutputSnapshot(Entry->Output,false);
+            xvalue* Output=xwork__output_snapshot(Entry->Output,false,false,Context?1u:0u);
             if(Output)Ok=xrtValueObjectSetNew(V,XRT_STR_LITERAL("result"),Output);else Ok=false;
         } else Ok=xwork__output_put(V,"result",Entry->sResult);
     }
@@ -15218,7 +15259,7 @@ static void xwork__ack_report(xwork_agent* Agent,xwork_process_entry* Entry)
 }
 
 static xvalue* xwork__process_status_value(xwork_agent* Agent,xwork_process_entry* Entry)
-{return xwork__process_status_snapshot(Agent,Entry,false);}
+{return xwork__process_status_snapshot(Agent,Entry,false,NULL);}
 
 static bool xwork__informational_exit(char** Argv,size_t Argc);
 
@@ -15267,7 +15308,7 @@ xwork_result xwork__tool_spawn(void* User,const xwork_tool_context* Context,
     if(!xwork__build_env(Args,&Env,&EnvCount,&EnvStorage,&EnvStorageCount))goto done;
     Entry=xwork__process_add(Agent,Context,XWORK_TASK_PROCESS);if(!Entry){Result=xwork__tool_fail(Output,"managed task limit reached");goto done;}
     Entry->bInformationalExitOne=xwork__informational_exit(Argv,Argc);
-    Entry->Output=xwork__process_output_create(Agent,Args,true,Merge,Error);if(!Entry->Output)goto fail;
+    Entry->Output=xwork__process_output_create(Agent,Args,Context,true,Merge,Error);if(!Entry->Output)goto fail;
     if(Agent->OnProcessAcquire) {
         if(!Agent->OnProcessAcquire(Agent->pProcessOwnerData,&Entry->pProcessOwnerLease)){Result=xwork__tool_process_fail(Output,"spawn/resources",Argv[0],Cwd,xrtGetError());goto done;}
         Entry->OnProcessRelease=Agent->OnProcessRelease;Entry->pProcessOwnerData=Agent->pProcessOwnerData;Entry->bProcessOwnerHeld=true;
@@ -15276,7 +15317,7 @@ xwork_result xwork__tool_spawn(void* User,const xwork_tool_context* Context,
     Entry->sNotify=Notify?xwork__strdup(Notify):NULL;Entry->uRemindAfterMs=Remind;
     if(!Entry->sCommand||!Entry->sLabel||(Notify&&!Entry->sNotify))goto done;
     /* Allocate the complete response before starting a process with effects. */
-    xvalue* V=xwork__process_status_value(Agent,Entry);char* Json=NULL;
+    xvalue* V=xwork__process_status_snapshot(Agent,Entry,false,Context);char* Json=NULL;
     if(V){xwork__output_put(V,"state","running");Json=xrtJsonStringify(V,false,NULL);}
     bool Prepared=Json&&xworkToolOutputSet(Output,true,Json);if(Json)xrtFree(Json);xrtValueRelease(V);if(!Prepared)goto done;
     xprocessconfig Config;xrtProcessConfigInit(&Config);xwork__apply_argv_config(&Config,Argv,Argc);
@@ -15307,7 +15348,7 @@ static xwork_result xwork__tool_poll(void* User,const xwork_tool_context* Contex
     if(!Valid){xrtValueRelease(Args);return xwork__tool_fail(Output,"include_preview must be boolean");}
     xwork_process_entry* Entry=xwork__process_find(Agent,Id,NULL);xrtValueRelease(Args);
     if(!Entry)return xwork__tool_fail(Output,"unknown task_id");
-    xvalue* V=xwork__process_status_snapshot(Agent,Entry,Preview);char* Json=V?xrtJsonStringify(V,false,NULL):NULL;
+    xvalue* V=xwork__process_status_snapshot(Agent,Entry,Preview,Context);char* Json=V?xrtJsonStringify(V,false,NULL):NULL;
     bool Ok=Json&&xworkToolOutputSet(Output,true,Json);
     if(Ok&&xwork__json_bool(V,"finished",false,NULL))xwork__ack_report(Agent,Entry);
     if(Json)xrtFree(Json);
@@ -15368,7 +15409,7 @@ static xwork_result xwork__tool_exec(void* User,const xwork_tool_context* Contex
     Cwd=xwork__resolve_path(Agent,Logical,Error);if(!Cwd)goto storage_error;
     xrtClearError();if(!xrtDirExists(Cwd)){if(!xrtGetError())xrtSetErrorInfo(XERR_NOT_FOUND,"xwork.process",0,"working directory does not exist");Result=xwork__tool_process_fail(Output,"exec/cwd",Argv[0],Cwd,xrtGetError());goto done;}
     if(!xwork__build_env(Args,&Env,&EnvCount,&EnvStorage,&EnvStorageCount))goto done;
-    Capture=xwork__process_output_create(Agent,Args,false,Merge,Error);if(!Capture)goto storage_error;
+    Capture=xwork__process_output_create(Agent,Args,Context,false,Merge,Error);if(!Capture)goto storage_error;
     xprocessconfig Config;xrtProcessConfigInit(&Config);xwork__apply_argv_config(&Config,Argv,Argc);
     Config.WorkDir=Cwd;Config.InheritEnv=true;Config.Env=Env;Config.EnvCount=EnvCount;Config.NewGroup=true;Config.HideWindow=true;
     Config.Stdin.Mode=XPROCESS_IO_NULL;Config.Stdout.Mode=XPROCESS_IO_PIPE;Config.Stderr.Mode=Merge?XPROCESS_IO_MERGE:XPROCESS_IO_PIPE;
@@ -15398,7 +15439,9 @@ static xwork_result xwork__tool_exec(void* User,const xwork_tool_context* Contex
     if(Expected&&Codes) {Expected=false;for(size_t i=0;i<xrtValueCount(Codes);i++){int64_t Code=0;xrtValueGetInt(xrtValueArrayGet(Codes,i),&Code);if(Code==Process.Status.Code)Expected=true;}}
     else if(Expected)Expected=Process.Status.Code==0||
         (Process.Status.Code==1&&xwork__informational_exit(Argv,Argc));
-    xvalue* V=xworkProcessOutputPreview(Capture,!Expected);char* Json=NULL;
+    xvalue* V=xwork__output_snapshot(Capture,true,!Expected,
+                                    xwork__process_preview_budget(Agent,Context));
+    char* Json=NULL;
     bool Built=V&&xrtValueObjectSetNew(V,XRT_STR_LITERAL("exit_code"),xrtValueInt(Process.Status.Code))&&
         xrtValueObjectSetNew(V,XRT_STR_LITERAL("signal"),xrtValueInt(Process.Status.Signal))&&
         xwork__output_uint(V,"duration_ms",Process.Duration)&&xwork__output_bool(V,"exit_expected",Expected)&&
@@ -15741,7 +15784,7 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
     for (i = 0; i < iIdCount; i++)
     {
         xwork_process_entry *Entry = xwork__process_find(pAgent, puIds[i], NULL);
-        xvalue *Item = Entry ? xwork__process_status_value(pAgent, Entry) : NULL;
+        xvalue *Item = Entry ? xwork__process_status_snapshot(pAgent, Entry, false, pContext) : NULL;
         xwork__task_entry_release(Entry);
         Finished[i] = Item && xwork__json_bool(Item, "finished", false, NULL);
         if (!Item || !xrtValueArrayAppendNew(Items, Item))
@@ -22460,6 +22503,33 @@ static xwork_recovery_action xwork__recovery_decision_for(const xwork_resume_opt
     return XWORK_RECOVERY_DEFAULT;
 }
 
+/* A partially committed batch keeps its original width and order. Already
+ * sealed results are never re-budgeted, even after a host policy change. */
+static size_t xwork__recovery_budget(const xwork_agent *Agent,
+                                     const xwork_recovery_call_info *Info)
+{
+    size_t i = xllmSessionEntryCount(Agent->pSession);
+    while (i)
+    {
+        xllm_session_entry_view View = {0};
+        size_t j;
+        View.iSize = sizeof(View);
+        if (!xllmSessionEntryAt(Agent->pSession, --i, &View))
+            return 0u;
+        if (View.uSequence != Info->uAssistantSequence || !View.pMessage)
+            continue;
+        for (j = 0; j < View.pMessage->iToolCallCount; ++j)
+        {
+            const char *Id = View.pMessage->pToolCalls[j].sId;
+            if (Id && !strcmp(Id, Info->sToolCallId))
+                return xwork__result_budget(Agent, Info->sToolName, j,
+                                            View.pMessage->iToolCallCount);
+        }
+        break;
+    }
+    return 0u;
+}
+
 xwork_recovery_plan *xwork__recovery_plan_create(xwork_agent *pAgent,
                                                  const xwork_resume_options *pOptions,
                                                  xwork_error *pError)
@@ -22526,6 +22596,17 @@ xwork_recovery_plan *xwork__recovery_plan_create(xwork_agent *pAgent,
             pEntry->bAutomatic = true;
         }
         pEntry->eAction = eAction;
+        if (eAction == XWORK_RECOVERY_RETRY)
+        {
+            pEntry->iInlineBytes = xwork__recovery_budget(pAgent, &pEntry->tCall.tInfo);
+            if (!pEntry->iInlineBytes)
+            {
+                xwork__set_error(pError, XWORK_ERROR_LIMIT, "insufficient recovery result budget");
+                xworkRecoverySnapshotRelease(pSnapshot);
+                xwork__recovery_plan_destroy(pPlan);
+                return NULL;
+            }
+        }
         if (eAction == XWORK_RECOVERY_DEFAULT)
         {
             xwork_event tEvent;
@@ -22702,20 +22783,14 @@ static bool xwork__stream_event(void *pUserData, const xllm_event *pModelEvent)
 }
 
 static bool xwork__spill_tool_output(xwork_agent *pAgent, const char *sToolName,
-                                     const char *sContent, char **ppInline, char **ppArtifact,
+                                     const char *sContent, size_t Inline, char **ppInline,
+                                     char **ppArtifact,
                                      uint64_t *puArtifactId, xwork_error *pError)
 {
     size_t iLength = strlen(sContent);
     *ppInline = NULL;
     *ppArtifact = NULL;
     *puArtifactId = 0u;
-    /* Process receipts already bound their preview and point to retained raw logs. */
-    size_t Inline = pAgent->iMaxInlineToolBytes;
-    if (pAgent->ProcessLimits.PreviewBytes &&
-        (!strcmp(sToolName,"exec") || !strcmp(sToolName,"status"))) {
-        size_t Receipt = pAgent->ProcessLimits.PreviewBytes * 2u + 4096u;
-        if (Inline < Receipt) Inline = Receipt;
-    }
     if (iLength <= Inline)
     {
         *ppInline = xwork__strdup(sContent);
@@ -23037,7 +23112,7 @@ static bool xwork__tool_allowed(xwork_agent *pAgent, const xwork_tool_entry *pTo
 
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
-    uint64_t uOperationDeadline, const xwork_permission_resource_writer *pPreparedResources,
+    uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
     xwork_recovery_plan_entry *pRecovery,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied,
     unsigned char **ppImageBytes,           /* optional out: ownership moves to caller */
@@ -23103,6 +23178,13 @@ xwork_result xwork__execute_tool_prepared(
     }
     memcpy(tContext.sExecutionId, Delivery.Key, sizeof(Delivery.Key));
     tContext.bDurableCall = Delivery.Durable;
+    tContext.iInlineBytes = pPrepared ? pPrepared->tContext.iInlineBytes :
+        pRecovery ? pRecovery->iInlineBytes : xwork__result_budget(pAgent, pCall->sName, 0u, 1u);
+    if (!tContext.iInlineBytes && !bRestoreOnly)
+    {
+        xwork__set_error(pError, XWORK_ERROR_LIMIT, "insufficient tool result budget");
+        goto cleanup;
+    }
     tContext.pAgent = pAgent;
     tContext.sWorkspaceRoot = pAgent->sWorkspaceRoot;
     tContext.sToolName = pTool ? pTool->sName : pCall->sName;
@@ -23147,7 +23229,7 @@ xwork_result xwork__execute_tool_prepared(
     }
     else if (!xwork__tool_allowed(pAgent, pTool, &tContext,
                                   pCall->sArgumentsJson ? pCall->sArgumentsJson : "{}", uTurn,
-                                  pPreparedResources, &tPermissionError))
+                                  pPrepared ? &pPrepared->tResources : NULL, &tPermissionError))
     {
         if (tPermissionError.eCode != XWORK_ERROR_NONE)
         {
@@ -23273,9 +23355,9 @@ xwork_result xwork__execute_tool_prepared(
                     uArtifactId=tResultWriter.uArtifactId;
                     char *Index=sArtifact ?
                         xwork__artifact_preview(pAgent,sArtifact,uArtifactId,tResultWriter.tText.pData,
-                            Bytes,pAgent->iMaxInlineToolBytes,false) :
+                            Bytes,tContext.iInlineBytes,false) :
                         xwork__retained_preview(pAgent,pCall->sName,tResultWriter.tText.pData,
-                            Bytes,tResultWriter.tText.pData,Bytes,pAgent->iMaxInlineToolBytes,true,
+                            Bytes,tResultWriter.tText.pData,Bytes,tContext.iInlineBytes,true,
                             &sArtifact,&uArtifactId);
                     /* An explicitly failed callback must not become successful merely
                      * because it set the status before writing the oversized body. */
@@ -23380,7 +23462,7 @@ xwork_result xwork__execute_tool_prepared(
                 while (Kept && ((unsigned char)tOutput.sContent[Kept]&0xc0u)==0x80u) --Kept;
             }
             char *Notice=xwork__retained_preview(pAgent,pCall->sName,tOutput.sContent,Kept,
-                tOutput.sContent,Kept,pAgent->iMaxInlineToolBytes,true,NULL,NULL);
+                tOutput.sContent,Kept,tContext.iInlineBytes,true,NULL,NULL);
             bool Success=tOutput.bSuccess;
             xworkToolOutputUnit(&tOutput);
             if (!Notice || !xworkToolOutputSet(&tOutput,Success,Notice)) { free(Notice); goto oom; }
@@ -23467,16 +23549,16 @@ tool_ready:
         if (!Path) goto oom;
         bool Located=Length && strstr(tOutput.sContent,*Path ? Path : sArtifact);
         free(Path);
-        if (Length > pAgent->iMaxInlineToolBytes || !Located)
+        if (Length > tContext.iInlineBytes || !Located)
             sInline=xwork__artifact_preview(pAgent,sArtifact,uArtifactId,tOutput.sContent,
-                                             Length,pAgent->iMaxInlineToolBytes,false);
+                                             Length,tContext.iInlineBytes,false);
         else
             sInline = xwork__strdup(tOutput.sContent ? tOutput.sContent : "");
         if (!sInline)
             goto oom;
     }
     else if (!xwork__spill_tool_output(pAgent, pCall->sName ? pCall->sName : "tool",
-                                       tOutput.sContent ? tOutput.sContent : "", &sInline,
+                                       tOutput.sContent ? tOutput.sContent : "", tContext.iInlineBytes, &sInline,
                                        &sArtifact, &uArtifactId, pError))
         goto cleanup;
     if (!xwork__buf_appendf(&tSession, "status: %s\ntool: %s\n",
@@ -24719,11 +24801,8 @@ retry_batch_allocation:
             tBatchContext.uTurn = uTurn;
             tBatchContext.pCancel = xwork__active_cancel(pAgent);
             tBatchContext.uDeadline = xwork__active_deadline(pAgent);
-            /* Workers in this batch share the model-facing preview budget. */
-            pAgent->ProcessBatchWidth = pResponse->iToolCallCount;
             bool BatchOk = xwork__execute_tool_batch(pAgent, pResponse->pToolCalls, pResponse->iToolCallCount,
                                                     &tBatchContext, pOutputs, pError);
-            pAgent->ProcessBatchWidth = 0;
             if (!BatchOk)
             {
                 xwork__tool_batch_outputs_unit(pOutputs, pResponse->iToolCallCount);
@@ -25171,6 +25250,41 @@ static void xwork__plan_entry_unit(xwork_tool_batch_plan_entry *pEntry)
     memset(pEntry, 0, sizeof(*pEntry));
 }
 
+/* A tool can spend only its own share. The final status envelope is included,
+ * even when the callback returns a failure. No mutable batch counters. */
+size_t xwork__result_budget(const xwork_agent *Agent, const char *Name,
+                            size_t Index, size_t Count)
+{
+    const xwork_result_limits *Limits = &Agent->ResultLimits;
+    const size_t Batch = Limits->BatchBytes ? Limits->BatchBytes : 48u * 1024u;
+    size_t Cap, Share, Header;
+    if (!Count || Index >= Count)
+        return 0u;
+    if (!Name)
+        Name = "";
+    if (!strcmp(Name, "read"))
+        Cap = Limits->ReadBytes ? Limits->ReadBytes : 12288u + 64u;
+    else if (!strcmp(Name, "ls") || !strcmp(Name, "glob") || !strcmp(Name, "grep"))
+        Cap = Limits->SearchBytes ? Limits->SearchBytes : 8192u;
+    else if (!strcmp(Name, "exec") || !strcmp(Name, "spawn") ||
+             !strcmp(Name, "status") || !strcmp(Name, "wait") ||
+             !strcmp(Name, "stdin") || !strcmp(Name, "stop"))
+        Cap = Limits->ProcessBytes ? Limits->ProcessBytes : 8192u;
+    else if (!strcmp(Name, "write") || !strcmp(Name, "edit") || !strcmp(Name, "patch"))
+        Cap = Limits->MutationBytes ? Limits->MutationBytes : 3072u;
+    else if (!strcmp(Name, "agent"))
+        Cap = Limits->AgentBytes ? Limits->AgentBytes : 8192u;
+    else
+        Cap = Limits->OtherBytes ? Limits->OtherBytes : 12288u;
+    if (Limits->MaxBytes && Limits->MaxBytes < Cap)
+        Cap = Limits->MaxBytes;
+    Share = Batch / Count + (Index < Batch % Count);
+    if (Cap > Share)
+        Cap = Share;
+    Header = sizeof("status: success\ntool: \n") - 1u + strlen(Name);
+    return Cap > Header ? Cap - Header : 0u;
+}
+
 static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
                                       xwork_tool_batch_plan_entry *pEntry,
                                       const xllm_tool_call *pCall, size_t iSequence,
@@ -25186,6 +25300,8 @@ static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
     pEntry->pTool = xwork__catalog_find_tool(pPlan->pCatalog, pEntry->sToolName);
     memset(&pEntry->tContext, 0, sizeof(pEntry->tContext));
     pEntry->tContext.pAgent = pPlan->pAgent;
+    pEntry->tContext.iInlineBytes =
+        xwork__result_budget(pPlan->pAgent, pCall->sName, iSequence, pPlan->iEntryCount);
     pEntry->tContext.sWorkspaceRoot = pPlan->pAgent->sWorkspaceRoot;
     pEntry->tContext.sToolName = pEntry->sToolName;
     pEntry->tContext.sToolCallId = pCall->sId;
@@ -25294,6 +25410,16 @@ xwork_tool_batch_plan *xworkAgentPlanToolBatch(xwork_agent *pAgent, const xllm_t
     }
     if (!pPlan->pAgent || !pPlan->pCatalog || (iCallCount && !pPlan->pEntries))
         goto oom;
+    for (i = 0u; i < iCallCount; ++i)
+    {
+        if (!xwork__result_budget(pAgent, pCalls[i].sName, i, iCallCount))
+        {
+            xworkToolBatchPlanRelease(pPlan);
+            xwork__set_error(pError, XWORK_ERROR_LIMIT,
+                             "tool batch cannot fit its required result envelopes");
+            return NULL;
+        }
+    }
     /* Release visits every counted entry, including partially prepared rows. */
     pPlan->iEntryCount = iCallCount;
     for (i = 0u; i < iCallCount; ++i)
@@ -25383,6 +25509,7 @@ bool xworkToolBatchPlanItemAt(const xwork_tool_batch_plan *pPlan, size_t iIndex,
     pInfo->uSize = uSize;
     pInfo->uAbiVersion = uVersion;
     pInfo->iSequence = pEntry->iSequence;
+    pInfo->iInlineBytes = pEntry->tContext.iInlineBytes;
     pInfo->uWave = pEntry->uWave;
     pInfo->sToolName = pEntry->sToolName;
     pInfo->uEffects = pEntry->pTool ? pEntry->pTool->uEffects : 0u;
@@ -25401,7 +25528,7 @@ static int32 xwork__batch_worker_proc(ptr pData)
         pWorker->pAgent, pWorker->pCall, pWorker->pContext ? pWorker->pContext->uTurn : 0u,
         pWorker->pContext ? pWorker->pContext->pCancel : NULL,
         pWorker->pContext ? pWorker->pContext->uDeadline : XLLM_DEADLINE_NEVER,
-        &pWorker->pPlan->tResources, NULL, &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
+        pWorker->pPlan, NULL, &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
         &pWorker->pOutput->bEffectApplied, &pWorker->pOutput->pImageBytes,
         &pWorker->pOutput->iImageSize, pWorker->pOutput->sImageMime, &pWorker->tError);
     return 0;
@@ -26585,7 +26712,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
         pArgs->pParent->uCompletionVerificationRetries;
     tDefinitionConfig.uCompactionQualityRetries = pArgs->pParent->uCompactionQualityRetries;
     tDefinitionConfig.uModelRetries = pArgs->pParent->uModelRetries;
-    tDefinitionConfig.iMaxInlineToolBytes = pArgs->pParent->iMaxInlineToolBytes;
+    tDefinitionConfig.ResultLimits = pArgs->pParent->ResultLimits;
     tDefinitionConfig.ProcessLimits = pArgs->pParent->ProcessLimits;
     tDefinitionConfig.ReadRecovery = pArgs->pParent->ReadRecovery;
     tDefinitionConfig.iMaxCapturedCommandBytes = pArgs->pParent->iMaxCapturedCommandBytes;
@@ -26918,7 +27045,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     tAgentConfig.uCompletionVerificationRetries = 1u;
     tAgentConfig.uCompactionQualityRetries = pParent->uCompactionQualityRetries;
     tAgentConfig.uModelRetries = pParent->uModelRetries;
-    tAgentConfig.iMaxInlineToolBytes = pParent->iMaxInlineToolBytes;
+    tAgentConfig.ResultLimits = pParent->ResultLimits;
     tAgentConfig.ProcessLimits = pParent->ProcessLimits;
     tAgentConfig.ReadRecovery = pParent->ReadRecovery;
     tAgentConfig.iMaxCapturedCommandBytes = pParent->iMaxCapturedCommandBytes;
@@ -27849,7 +27976,6 @@ void xworkAgentDefinitionConfigInit(xwork_agent_definition_config *pConfig)
     pConfig->uCompletionVerificationRetries = 2u;
     pConfig->uCompactionQualityRetries = 1u;
     pConfig->uModelRetries = 2u;
-    pConfig->iMaxInlineToolBytes = 64u * 1024u;
     pConfig->iMaxCapturedCommandBytes = 8u * 1024u * 1024u;
     pConfig->bRegisterBuiltinTools = true;
     pConfig->bAutoSaveSession = true;
@@ -27903,8 +28029,7 @@ xwork_agent_definition *xworkAgentDefinitionCreate(const xwork_agent_definition_
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
     pDefinition->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pDefinition->uModelRetries = pConfig->uModelRetries;
-    pDefinition->iMaxInlineToolBytes =
-        pConfig->iMaxInlineToolBytes ? pConfig->iMaxInlineToolBytes : 64u * 1024u;
+    pDefinition->ResultLimits = pConfig->ResultLimits;
     pDefinition->ProcessLimits = pConfig->ProcessLimits;
     pDefinition->ReadRecovery = pConfig->ReadRecovery;
     pDefinition->iMaxCapturedCommandBytes =
@@ -28001,7 +28126,7 @@ static void xwork__definition_to_legacy(const xwork_agent_definition *pDefinitio
     pConfig->uCompletionVerificationRetries = pDefinition->uCompletionVerificationRetries;
     pConfig->uCompactionQualityRetries = pDefinition->uCompactionQualityRetries;
     pConfig->uModelRetries = pDefinition->uModelRetries;
-    pConfig->iMaxInlineToolBytes = pDefinition->iMaxInlineToolBytes;
+    pConfig->ResultLimits = pDefinition->ResultLimits;
     pConfig->ProcessLimits = pDefinition->ProcessLimits;
     pConfig->ReadRecovery = pDefinition->ReadRecovery;
     pConfig->iMaxCapturedCommandBytes = pDefinition->iMaxCapturedCommandBytes;
@@ -28067,7 +28192,7 @@ xwork_agent *xworkAgentCreate(const xwork_agent_config *pConfig, xwork_error *pE
     tDefinitionConfig.uCompletionVerificationRetries = pConfig->uCompletionVerificationRetries;
     tDefinitionConfig.uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     tDefinitionConfig.uModelRetries = pConfig->uModelRetries;
-    tDefinitionConfig.iMaxInlineToolBytes = pConfig->iMaxInlineToolBytes;
+    tDefinitionConfig.ResultLimits = pConfig->ResultLimits;
     tDefinitionConfig.ProcessLimits = pConfig->ProcessLimits;
     tDefinitionConfig.ReadRecovery = pConfig->ReadRecovery;
     tDefinitionConfig.iMaxCapturedCommandBytes = pConfig->iMaxCapturedCommandBytes;

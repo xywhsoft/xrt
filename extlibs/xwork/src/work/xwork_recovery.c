@@ -351,6 +351,33 @@ static xwork_recovery_action xwork__recovery_decision_for(const xwork_resume_opt
     return XWORK_RECOVERY_DEFAULT;
 }
 
+/* A partially committed batch keeps its original width and order. Already
+ * sealed results are never re-budgeted, even after a host policy change. */
+static size_t xwork__recovery_budget(const xwork_agent *Agent,
+                                     const xwork_recovery_call_info *Info)
+{
+    size_t i = xllmSessionEntryCount(Agent->pSession);
+    while (i)
+    {
+        xllm_session_entry_view View = {0};
+        size_t j;
+        View.iSize = sizeof(View);
+        if (!xllmSessionEntryAt(Agent->pSession, --i, &View))
+            return 0u;
+        if (View.uSequence != Info->uAssistantSequence || !View.pMessage)
+            continue;
+        for (j = 0; j < View.pMessage->iToolCallCount; ++j)
+        {
+            const char *Id = View.pMessage->pToolCalls[j].sId;
+            if (Id && !strcmp(Id, Info->sToolCallId))
+                return xwork__result_budget(Agent, Info->sToolName, j,
+                                            View.pMessage->iToolCallCount);
+        }
+        break;
+    }
+    return 0u;
+}
+
 xwork_recovery_plan *xwork__recovery_plan_create(xwork_agent *pAgent,
                                                  const xwork_resume_options *pOptions,
                                                  xwork_error *pError)
@@ -417,6 +444,17 @@ xwork_recovery_plan *xwork__recovery_plan_create(xwork_agent *pAgent,
             pEntry->bAutomatic = true;
         }
         pEntry->eAction = eAction;
+        if (eAction == XWORK_RECOVERY_RETRY)
+        {
+            pEntry->iInlineBytes = xwork__recovery_budget(pAgent, &pEntry->tCall.tInfo);
+            if (!pEntry->iInlineBytes)
+            {
+                xwork__set_error(pError, XWORK_ERROR_LIMIT, "insufficient recovery result budget");
+                xworkRecoverySnapshotRelease(pSnapshot);
+                xwork__recovery_plan_destroy(pPlan);
+                return NULL;
+            }
+        }
         if (eAction == XWORK_RECOVERY_DEFAULT)
         {
             xwork_event tEvent;
