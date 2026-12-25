@@ -1356,6 +1356,13 @@ retry_summary_request:
         if (eModelResult != XLLM_RESULT_OK || !pResponse)
         {
             xwork__copy_model_error(pError, &tModelError);
+            if (tModelError.eCode == XLLM_ERROR_LIMIT && !xllmErrorIsContextLimit(&tModelError) &&
+                strcmp(tModelError.sProviderCode, "tool_catalog_too_large"))
+            {
+                if (pError) pError->eCode = XWORK_ERROR_LIMIT;
+                eResult = XWORK_RESULT_LIMIT;
+                goto cleanup;
+            }
             if (!pResponse && xllmErrorIsContextLimit(&tModelError))
             {
                 xllmCompactionDestroy(pCompaction); pCompaction=NULL;
@@ -2145,6 +2152,13 @@ retry_request_build:
         if (eModelResult != XLLM_RESULT_OK || !pResponse)
         {
             xwork__copy_model_error(pError, &tModelError);
+            if (tModelError.eCode == XLLM_ERROR_LIMIT && !xllmErrorIsContextLimit(&tModelError) &&
+                strcmp(tModelError.sProviderCode, "tool_catalog_too_large"))
+            {
+                if (pError) pError->eCode = XWORK_ERROR_LIMIT;
+                eResult = XWORK_RESULT_LIMIT;
+                goto cleanup;
+            }
             if (!pResponse && tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT && !bRepairedOutput &&
                 tRun.uModelRetries < pAgent->uModelRetries &&
                 (!pAgent->uMaxAgentTurns || tRun.uAgentTurns < pAgent->uMaxAgentTurns))

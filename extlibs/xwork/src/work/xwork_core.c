@@ -1737,7 +1737,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
                                   xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
-                                  xllm_response **ppResponse, xllm_error *pError)
+                                  xllm_response **ppResponse, xllm_error *pError, bool *pMayRetry)
 {
     xwork_model_attempt attempt = {0};
     xwork_model_route route = {0};
@@ -1894,6 +1894,8 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         goto release;
     ++run->uModelCalls;
     result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
+    if (result == XLLM_RESULT_ERROR && !*ppResponse && route.AllowRetry)
+        *pMayRetry = route.AllowRetry(route.pLease, pError);
     if (result == XLLM_RESULT_OK && purpose == XWORK_MODEL_AGENT && *ppResponse)
     {
         xllm_model_profile Profile;
@@ -1905,7 +1907,12 @@ release:
     if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_CANCELLED) result = XLLM_RESULT_CANCELLED;
     if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_TIMEOUT) result = XLLM_RESULT_TIMEOUT;
     if (route.Release)
-        route.Release(route.pLease, result, *ppResponse ? &(*ppResponse)->tUsage : NULL, pError);
+    {
+        const xllm_usage *usage = *ppResponse ? &(*ppResponse)->tUsage : NULL;
+        uint64_t estimate = usage && !(usage->uReported & (XLLM_USAGE_TOTAL | XLLM_USAGE_OUTPUT))
+            ? xllmEstimateOutputTokens(*ppResponse) : 0u;
+        route.Release(route.pLease, result, usage, estimate, pError);
+    }
     return result;
 }
 
@@ -1918,10 +1925,11 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
     for (;;)
     {
         uint64_t before = run->uModelCalls;
+        bool mayRetry = true;
         xllm_result result = xwork__model_attempt(agent, run, First, purpose, request, callbacks,
-                                                  reply, error);
+                                                  reply, error, &mayRetry);
         First = false;
-        if (result != XLLM_RESULT_ERROR || *reply || before == run->uModelCalls ||
+        if (!mayRetry || result != XLLM_RESULT_ERROR || *reply || before == run->uModelCalls ||
             run->uModelRetries >= agent->uModelRetries || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;
         /* Only an unfinished draft can be replaced. No tool has been dispatched.

@@ -194,7 +194,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 15u
+#define XWORK_ABI_VERSION 16u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -946,9 +946,14 @@ typedef struct xwork_model_route {
     bool (*IncludeTool)(void* pLease, const char* sName);
     /* After binding the final catalog and budget, before dispatch. */
     bool (*OnReady)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
+    /* A host may veto repeating a failed exchange. Returning true never
+     * authorizes a retry by itself. Called before releasing this lease. */
+    bool (*AllowRetry)(void* pLease, const xllm_error* pError);
     void* pLease;
-    void (*Release)(void* pLease, xllm_result eResult,
-        const xllm_usage* pUsage, const xllm_error* pError);
+    /* NULL usage means no final reply. The estimate is only computed when
+     * the reply lacks both reported total and output counters. */
+    void (*Release)(void* pLease, xllm_result eResult, const xllm_usage* pUsage,
+        uint64_t uEstimatedOutputTokens, const xllm_error* pError);
 } xwork_model_route;
 
 typedef bool (*xwork_model_acquire_fn)(void* pUserData, const xwork_model_attempt* pAttempt,
@@ -9203,7 +9208,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
                                   xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
-                                  xllm_response **ppResponse, xllm_error *pError)
+                                  xllm_response **ppResponse, xllm_error *pError, bool *pMayRetry)
 {
     xwork_model_attempt attempt = {0};
     xwork_model_route route = {0};
@@ -9360,6 +9365,8 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         goto release;
     ++run->uModelCalls;
     result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
+    if (result == XLLM_RESULT_ERROR && !*ppResponse && route.AllowRetry)
+        *pMayRetry = route.AllowRetry(route.pLease, pError);
     if (result == XLLM_RESULT_OK && purpose == XWORK_MODEL_AGENT && *ppResponse)
     {
         xllm_model_profile Profile;
@@ -9371,7 +9378,12 @@ release:
     if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_CANCELLED) result = XLLM_RESULT_CANCELLED;
     if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_TIMEOUT) result = XLLM_RESULT_TIMEOUT;
     if (route.Release)
-        route.Release(route.pLease, result, *ppResponse ? &(*ppResponse)->tUsage : NULL, pError);
+    {
+        const xllm_usage *usage = *ppResponse ? &(*ppResponse)->tUsage : NULL;
+        uint64_t estimate = usage && !(usage->uReported & (XLLM_USAGE_TOTAL | XLLM_USAGE_OUTPUT))
+            ? xllmEstimateOutputTokens(*ppResponse) : 0u;
+        route.Release(route.pLease, result, usage, estimate, pError);
+    }
     return result;
 }
 
@@ -9384,10 +9396,11 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
     for (;;)
     {
         uint64_t before = run->uModelCalls;
+        bool mayRetry = true;
         xllm_result result = xwork__model_attempt(agent, run, First, purpose, request, callbacks,
-                                                  reply, error);
+                                                  reply, error, &mayRetry);
         First = false;
-        if (result != XLLM_RESULT_ERROR || *reply || before == run->uModelCalls ||
+        if (!mayRetry || result != XLLM_RESULT_ERROR || *reply || before == run->uModelCalls ||
             run->uModelRetries >= agent->uModelRetries || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;
         /* Only an unfinished draft can be replaced. No tool has been dispatched.
@@ -25636,6 +25649,13 @@ retry_summary_request:
         if (eModelResult != XLLM_RESULT_OK || !pResponse)
         {
             xwork__copy_model_error(pError, &tModelError);
+            if (tModelError.eCode == XLLM_ERROR_LIMIT && !xllmErrorIsContextLimit(&tModelError) &&
+                strcmp(tModelError.sProviderCode, "tool_catalog_too_large"))
+            {
+                if (pError) pError->eCode = XWORK_ERROR_LIMIT;
+                eResult = XWORK_RESULT_LIMIT;
+                goto cleanup;
+            }
             if (!pResponse && xllmErrorIsContextLimit(&tModelError))
             {
                 xllmCompactionDestroy(pCompaction); pCompaction=NULL;
@@ -26425,6 +26445,13 @@ retry_request_build:
         if (eModelResult != XLLM_RESULT_OK || !pResponse)
         {
             xwork__copy_model_error(pError, &tModelError);
+            if (tModelError.eCode == XLLM_ERROR_LIMIT && !xllmErrorIsContextLimit(&tModelError) &&
+                strcmp(tModelError.sProviderCode, "tool_catalog_too_large"))
+            {
+                if (pError) pError->eCode = XWORK_ERROR_LIMIT;
+                eResult = XWORK_RESULT_LIMIT;
+                goto cleanup;
+            }
             if (!pResponse && tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT && !bRepairedOutput &&
                 tRun.uModelRetries < pAgent->uModelRetries &&
                 (!pAgent->uMaxAgentTurns || tRun.uAgentTurns < pAgent->uMaxAgentTurns))

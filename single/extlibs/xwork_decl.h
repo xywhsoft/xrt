@@ -3623,7 +3623,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 15u
+#define XWORK_ABI_VERSION 16u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -4375,9 +4375,14 @@ typedef struct xwork_model_route {
     bool (*IncludeTool)(void* pLease, const char* sName);
     /* After binding the final catalog and budget, before dispatch. */
     bool (*OnReady)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
+    /* A host may veto repeating a failed exchange. Returning true never
+     * authorizes a retry by itself. Called before releasing this lease. */
+    bool (*AllowRetry)(void* pLease, const xllm_error* pError);
     void* pLease;
-    void (*Release)(void* pLease, xllm_result eResult,
-        const xllm_usage* pUsage, const xllm_error* pError);
+    /* NULL usage means no final reply. The estimate is only computed when
+     * the reply lacks both reported total and output counters. */
+    void (*Release)(void* pLease, xllm_result eResult, const xllm_usage* pUsage,
+        uint64_t uEstimatedOutputTokens, const xllm_error* pError);
 } xwork_model_route;
 
 typedef bool (*xwork_model_acquire_fn)(void* pUserData, const xwork_model_attempt* pAttempt,

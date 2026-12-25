@@ -121,10 +121,10 @@ static bool test_peer_exchange(void *data, const xllm_exchange_request *wire,
     return ok;
 }
 
-static void test_peer_release(void *lease, xllm_result result, const xllm_usage *usage, const xllm_error *error)
+static void test_peer_release(void *lease, xllm_result result, const xllm_usage *usage, uint64_t estimate, const xllm_error *error)
 {
     test_peer *peer = (test_peer *)lease;
-    (void)result; (void)usage; (void)error;
+    (void)result; (void)usage; (void)estimate; (void)error;
     xllmClientDestroy(peer->client);
     free(peer);
 }

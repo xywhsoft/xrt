@@ -956,7 +956,8 @@ static void test_readonly_subagent(void)
 
 typedef struct restart_fixture {
     unsigned attempts;
-    bool always_interrupt;
+    bool always_interrupt, veto;
+    uint64_t estimated;
     bool reject;
     unsigned ready, released, retry;
 } restart_fixture;
@@ -982,10 +983,21 @@ static bool restart_ready(void *data, const xwork_model_view *view, xllm_error *
 }
 
 static void restart_release(void *data, xllm_result result, const xllm_usage *usage,
-                            const xllm_error *error)
+                            uint64_t estimate, const xllm_error *error)
 {
-    (void)result; (void)usage; (void)error;
+    (void)result; (void)error;
+    if (usage) {
+        CHECK(!usage->uReported, "offline peer reports no usage");
+        ((restart_fixture *)data)->estimated = estimate;
+    } else CHECK(!estimate, "no final reply has no output estimate");
     ++((restart_fixture *)data)->released;
+}
+
+static bool restart_retry(void *data, const xllm_error *error)
+{
+    restart_fixture *fixture = data;
+    CHECK(error && fixture->ready == fixture->released + 1, "retry policy runs inside lease lifetime");
+    return !fixture->veto;
 }
 
 static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
@@ -1002,6 +1014,7 @@ static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
     route->IncludeTool = restart_include;
     route->OnReady = restart_ready;
     route->pLease = data;
+    route->AllowRetry = restart_retry;
     route->Release = restart_release;
     return true;
 }
@@ -1162,6 +1175,7 @@ static void test_stream_restart(void)
     if (agent) {
         CHECK(xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_OK &&
             result.uModelCalls == 2 && result.uAgentTurns == 1 && result.uModelRetries == 1 &&
+            fixture.estimated == xllmEstimateTextTokens("replacement") &&
             result.uToolCalls == 0 && fixture.attempts == 2 && result.sFinalText &&
             !strcmp(result.sFinalText, "replacement") && !xllmSessionPendingToolCallCount(session) &&
             events.uModelStarts == 2 && events.uModelDone == 1 &&
@@ -1175,10 +1189,18 @@ static void test_stream_restart(void)
               "a second interrupted attempt stops without executing partial tools");
         xworkRunResultUnit(&result);
         fixture.reject = true;
-        CHECK(xworkAgentResume(agent, &result, &error) == XWORK_RESULT_ERROR &&
+        CHECK(xworkAgentResume(agent, &result, &error) == XWORK_RESULT_LIMIT &&
+              error.eCode == XWORK_ERROR_LIMIT && error.tModelError.eCode == XLLM_ERROR_LIMIT &&
               fixture.attempts == 4 && fixture.ready == 5 && fixture.released == 5 &&
               fixture.retry == 2 && result.uModelCalls == 0,
               "rejected admission releases exactly once and never contacts the model");
+        xworkRunResultUnit(&result);
+        fixture.reject = false;
+        fixture.veto = true;
+        CHECK(xworkAgentResume(agent, &result, &error) == XWORK_RESULT_ERROR &&
+              fixture.attempts == 5 && fixture.ready == 6 && fixture.released == 6 &&
+              fixture.retry == 2 && result.uModelCalls == 1 && result.uModelRetries == 0,
+              "host veto suppresses draft retries without another admission");
     }
     xworkRunResultUnit(&result);
     xworkAgentDestroy(agent);
