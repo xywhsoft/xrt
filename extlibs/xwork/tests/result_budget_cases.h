@@ -1,3 +1,68 @@
+static void test_terminal_result_batch(xwork_agent *Agent)
+{
+    const xwork_tool_entry *spawn = xwork__find_tool(Agent, "spawn");
+    xwork_tool_context ctx = {0};
+    xwork_error error;
+    xwork_tool_output out = {0};
+    xwork_executor_ctx batch = {0};
+    xllm_tool_call wait = {0};
+    xllm_response response = {0};
+    xwork_tool_batch_output results[2] = {0};
+    uint64_t ids[2] = {0};
+    char args[192];
+    ctx.pAgent = Agent;
+    ctx.sWorkspaceRoot = Agent->sWorkspaceRoot;
+#if defined(_WIN32)
+    const char *command = "{\"argv\":[\"cmd\",\"/d\",\"/c\",\"echo result & echo details 1>&2\"]}";
+#else
+    const char *command = "{\"argv\":[\"sh\",\"-c\",\"echo result; echo details >&2\"]}";
+#endif
+    for (size_t i = 0; i < 2; ++i) {
+        CHECK(spawn && test_entry_execute(spawn, spawn->pUserData, &ctx, command, &out, &error) ==
+              XWORK_RESULT_OK && out.bSuccess && out.sContent && test_task_id(out.sContent, &ids[i]),
+              "start a two-stream task for the terminal wait");
+        xworkToolOutputUnit(&out);
+        if (!ids[i]) return;
+    }
+    snprintf(args, sizeof(args), "{\"task_ids\":[%llu,%llu],\"mode\":\"all\",\"timeout_ms\":15000}",
+             (unsigned long long)ids[0], (unsigned long long)ids[1]);
+    wait.sName = "wait";
+    wait.sId = "wait-for-both";
+    wait.sArgumentsJson = args;
+    response.pToolCalls = &wait;
+    response.iToolCallCount = 1;
+    batch.uTurn = xllmSessionBeginTurn(Agent->pSession);
+    batch.uDeadline = XLLM_DEADLINE_NEVER;
+    CHECK(xllmSessionAddAssistantResponse(Agent->pSession, batch.uTurn, &response),
+          "wait enters the ledger as a real pending operation");
+    CHECK(xwork__execute_tool_batch(Agent, &wait, 1u, &batch, results, &error) &&
+          results[0].bSuccess && results[0].tSource.iAssetCount == 4u,
+          "a single wait binds both immutable streams of both tasks");
+    for (size_t i = 0; i < 2; ++i)
+        CHECK(xworkRuntimeReleaseTask(Agent->pRuntime, ids[i], &error),
+              "finished task metadata can be released after delivery");
+    CHECK(!xwork__execute_tool_batch(Agent, &wait, 1u, &batch, results + 1, &error) &&
+          error.eCode == XWORK_ERROR_RECOVERY_REQUIRED,
+          "ordinary redispatch cannot take over a claimed wait");
+    xwork_delivery delivery = {0};
+    xwork_recovery_plan_entry restore = {0};
+    restore.eAction = XWORK_RECOVERY_RESTORE;
+    CHECK(xwork__delivery_init(Agent, xwork__find_tool(Agent, "wait"), &wait, batch.uTurn,
+                               NULL, &delivery) && delivery.Durable,
+          "restore uses the same durable execution identity");
+    memcpy(restore.tCall.tInfo.sExecutionId, delivery.Key, sizeof(delivery.Key));
+    xworkErrorInit(&error);
+    CHECK(xwork__execute_tool_prepared(Agent, &wait, batch.uTurn, NULL, XLLM_DEADLINE_NEVER,
+          NULL, &restore, &results[1].tSource, &results[1].sContent, &results[1].bSuccess,
+          NULL, NULL, NULL, NULL, &error) == XWORK_RESULT_OK &&
+          results[0].tSource.iAssetCount == 4u &&
+          results[1].bSuccess && results[1].tSource.iAssetCount == 4u &&
+          !memcmp(results[0].tSource.pAssets, results[1].tSource.pAssets, 4 * sizeof(xllm_session_asset)) &&
+          !strcmp(results[0].sContent, results[1].sContent),
+          "receipt replay survives task release without invoking wait a second time");
+    xwork__tool_batch_outputs_unit(results, 2u);
+}
+
 static void test_result_budget(void)
 {
     static const char Base[] = "tests/tmp_xwork_budget";
@@ -92,9 +157,9 @@ static void test_result_budget(void)
           "all 128 KiB of raw process output are available by range");
     if (File) (void)xrtClose(File);
     CHECK(Results[1].tSource.iAssetCount >= 1u && Locator &&
-          !strcmp(Results[1].tSource.tAssets[0].sKey, Locator + 9u) &&
-          Results[1].tSource.tAssets[0].uBytes == RawSize &&
-          strlen(Results[1].tSource.tAssets[0].sSha256) == 64u,
+          !strcmp(Results[1].tSource.pAssets[0].sKey, Locator + 9u) &&
+          Results[1].tSource.pAssets[0].uBytes == RawSize &&
+          strlen(Results[1].tSource.pAssets[0].sSha256) == 64u,
           "the ledger receives the exact process original independently of preview text");
     Root = xrtRootOpen(Storage);
     CHECK(Root && !xworkProcessOutputCollect(Root, 1u, 0),
@@ -104,6 +169,12 @@ static void test_result_budget(void)
     CHECK(File && xrtFileSize(File, &Size) && Size == RawSize,
           "quota pressure does not invalidate a finalized process locator");
     if (File) (void)xrtClose(File);
+    for (size_t i = 0; i < 2u; ++i)
+        CHECK(Results[i].sContent && xllmSessionAddToolResult(Agent->pSession, Context.uTurn,
+              Calls[i].sId, Results[i].sContent,
+              Results[i].tSource.iAssetCount || Results[i].tSource.sSourceId[0] ? &Results[i].tSource : NULL),
+              "commit the baseline batch before background work");
+    test_terminal_result_batch(Agent);
     Agent->ResultLimits.BatchBytes = 16u;
     Plan = xworkAgentPlanToolBatch(Agent, Calls, 2u, &Context, &Error);
     CHECK(!Plan && Error.eCode == XWORK_ERROR_LIMIT,

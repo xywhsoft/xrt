@@ -216,6 +216,24 @@ static bool xwork__inspect_asset(xwork_agent *Agent, xllm_session_asset *Asset)
     return xrtClose(File) && Ok;
 }
 
+/* Only xwork allocates the writable storage. Session views borrow immutable
+ * copies. Most calls have no assets, including ordinary inline reads. */
+bool xwork__track_asset(xllm_session_result_ref *Ref, const char *Key)
+{
+    if (!Key || !*Key || strlen(Key) >= sizeof(Ref->pAssets[0].sKey)) return false;
+    for (size_t i = 0; i < Ref->iAssetCount; ++i)
+        if (!strcmp(Key, Ref->pAssets[i].sKey)) return true;
+    if (Ref->iAssetCount >= XLLM_SESSION_MAX_RESULT_ASSETS) return false;
+    size_t count = Ref->iAssetCount;
+    xllm_session_asset *assets = realloc((void *)Ref->pAssets, (count + 1u) * sizeof(*assets));
+    if (!assets) return false;
+    memset(&assets[count], 0, sizeof(*assets));
+    strcpy(assets[count].sKey, Key);
+    Ref->pAssets = assets;
+    Ref->iAssetCount = count + 1u;
+    return true;
+}
+
 bool xwork__seal_assets(xwork_agent *Agent, xllm_session_result_ref *Ref,
                          const char *Artifact, xwork_error *Error)
 {
@@ -225,19 +243,15 @@ bool xwork__seal_assets(xwork_agent *Agent, xllm_session_result_ref *Ref,
     {
         char *Path = xwork__result_locator(Agent, Artifact);
         const char *Key = xwork__result_file_relative(Path);
-        if (!Key || Ref->iAssetCount == XLLM_SESSION_MAX_RESULT_ASSETS)
-        {
-            free(Path);
-            goto fail;
-        }
-        strcpy(Ref->tAssets[Ref->iAssetCount++].sKey, Key);
+        bool ok = xwork__track_asset(Ref, Key);
         free(Path);
+        if (!ok) goto fail;
     }
     for (i = 0; i < Ref->iAssetCount; ++i)
     {
-        if (!xwork__inspect_asset(Agent, &Ref->tAssets[i])) goto fail;
+        if (!xwork__inspect_asset(Agent, &((xllm_session_asset *)Ref->pAssets)[i])) goto fail;
         for (size_t j = 0; j < i; ++j)
-            if (!strcmp(Ref->tAssets[i].sKey, Ref->tAssets[j].sKey)) goto fail;
+            if (!strcmp(Ref->pAssets[i].sKey, Ref->pAssets[j].sKey)) goto fail;
     }
     return true;
 fail:
@@ -251,7 +265,7 @@ static bool xwork__save_assets(xvalue *Object, const xllm_session_result_ref *Re
     bool Ok = Assets && Ref->iAssetCount <= XLLM_SESSION_MAX_RESULT_ASSETS;
     for (size_t i = 0; Ok && i < Ref->iAssetCount; ++i)
     {
-        const xllm_session_asset *Asset = &Ref->tAssets[i];
+        const xllm_session_asset *Asset = &Ref->pAssets[i];
         xvalue *Item = xrtValueObject();
         Ok = Item && xwork__receipt_value(Item, "key", xrtValueString(xrtStrView(Asset->sKey))) &&
              xwork__receipt_value(Item, "bytes", xrtValueUInt(Asset->uBytes)) &&
@@ -273,9 +287,15 @@ static bool xwork__load_assets(xwork_agent *Agent, xvalue *Object,
     if (!Assets || !xrtValueIs(Assets, XVALUE_ARRAY) ||
         (Ref->iAssetCount = xrtValueCount(Assets)) > XLLM_SESSION_MAX_RESULT_ASSETS)
         return false;
+    xllm_session_asset *storage = NULL;
+    if (Ref->iAssetCount) {
+        storage = calloc(Ref->iAssetCount, sizeof(*storage));
+        if (!storage) return false;
+        Ref->pAssets = storage;
+    }
     for (size_t i = 0; i < Ref->iAssetCount; ++i)
     {
-        xllm_session_asset *Asset = &Ref->tAssets[i];
+        xllm_session_asset *Asset = &storage[i];
         xvalue *Item = xrtValueArrayGet(Assets, i);
         const char *Key = xwork__json_text(Item, "key");
         const char *Digest = xwork__json_text(Item, "sha256");
@@ -287,7 +307,7 @@ static bool xwork__load_assets(xwork_agent *Agent, xvalue *Object,
             strcmp(Asset->sSha256, Digest)) return false;
         if (Primary && !strcmp(Key, Primary)) Found = true;
         for (size_t j = 0; j < i; ++j)
-            if (!strcmp(Key, Ref->tAssets[j].sKey)) return false;
+            if (!strcmp(Key, Ref->pAssets[j].sKey)) return false;
     }
     return Found;
 }
@@ -338,7 +358,7 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = XWORK_RECEIPT_LIMIT;
     Config.MaxDepth = 5u;
-    Config.MaxValues = 64u;
+    Config.MaxValues = 64u + 4u * XLLM_SESSION_MAX_RESULT_ASSETS;
     Object = xrtJsonRead(xrtStrViewN(Text, (size_t)Size), &Config);
     StoredKey = xwork__json_text(Object, "key");
     StoredText = xwork__json_text(Object, "text");

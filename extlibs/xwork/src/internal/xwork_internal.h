@@ -201,6 +201,7 @@ typedef struct xwork_process_entry
     xcancel *pChildCancel;
     xthread *pThread;
     xmutex *pStateLock; /* guards state, result, cursors and flags */
+    char *sReportArtifact; /* retained child output, immutable once terminal */
     char *sResult;      /* final report text (locked by pStateLock) */
     uint64_t uResultBaseOffset;
     bool bResultDropped;
@@ -898,6 +899,7 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
                         xwork_tool_output *Output, bool *Effect, char **Artifact,
                         uint64_t *ArtifactId, xwork_error *Error);
 bool xwork__finalize_image(const xwork_agent *Agent, xwork_tool_output *Output, bool *Attach);
+bool xwork__track_asset(xllm_session_result_ref *Ref, const char *Key);
 bool xwork__seal_assets(xwork_agent *Agent, xllm_session_result_ref *Ref, const char *Artifact,
                          xwork_error *Error);
 bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, const char *Text,

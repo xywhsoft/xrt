@@ -2594,6 +2594,7 @@ static void xwork__process_entry_close(xwork_process_entry *pEntry)
     }
     xworkProcessOutputDestroy(pEntry->Output);
     free(pEntry->OutputNotice);
+    free(pEntry->sReportArtifact);
     if (pEntry->pStateLock)
     {
         (void)xrtMutexLock(pEntry->pStateLock);
@@ -3465,7 +3466,7 @@ static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_e
         size_t Len=strlen(Entry->sResult);
         size_t Limit=Context&&Context->iInlineBytes?Context->iInlineBytes:
             xwork__result_budget(Agent,"status",0u,1u);
-        if(Len>Limit&&Agent->bAllowArtifactWrites&&!Entry->Output) {
+        if(Len>Limit&&Agent->bAllowArtifactWrites&&!Entry->Output&&!Entry->sReportArtifact) {
             xvalue* Args=xrtValueObject();Entry->Output=xwork__process_output_create(Agent,Args,Context,true,false,NULL);xrtValueRelease(Args);
             if(Entry->Output){xworkProcessOutputWrite(Entry->Output,false,Entry->sResult,Len);xworkProcessOutputFinish(Entry->Output);}
         }
@@ -3475,6 +3476,30 @@ static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_e
         } else Ok=xwork__output_put(V,"result",Entry->sResult);
     }
     xrtMutexUnlock(Entry->pStateLock);if(!Ok){xrtValueRelease(V);V=NULL;}return V;
+}
+
+/* A running stream can still grow. Capture only terminal, owner-scoped
+ * paths, never paths inferred from arbitrary text in an agent response.
+ * The normal result finalizer verifies and hashes them outside task locks. */
+static bool xwork__terminal_assets(xwork_agent *Agent, xwork_process_entry *Entry,
+                                    xllm_session_result_ref *Ref)
+{
+    if (!Agent->pArtifactStore || Entry->uOwnerAgentId != Agent->uAgentId) return true;
+    if (!xrtMutexLock(Entry->pStateLock)) return false;
+    bool ok = Entry->eState >= XWORK_TASK_SUCCEEDED;
+    if (ok && Entry->sReportArtifact) {
+        char *path = xwork__result_locator(Agent, Entry->sReportArtifact);
+        ok = xwork__track_asset(Ref, xwork__result_file_relative(path));
+        free(path);
+    }
+    if (ok && Entry->Output && Entry->Output->Finished) {
+        for (size_t i = 0; ok && i < 2u; ++i) {
+            const char *locator = Entry->Output->Streams[i].Locator;
+            if (locator) ok = xwork__track_asset(Ref, xwork__result_file_relative(locator));
+        }
+    }
+    xrtMutexUnlock(Entry->pStateLock);
+    return ok;
 }
 
 /* Acknowledge only a terminal snapshot actually returned to its owner.
@@ -3589,7 +3614,10 @@ static xwork_result xwork__tool_poll(void* User,const xwork_tool_context* Contex
     if(!Entry)return xwork__tool_fail(Output,"unknown task_id");
     xvalue* V=xwork__process_status_snapshot(Agent,Entry,Preview,Context);char* Json=V?xrtJsonStringify(V,false,NULL):NULL;
     bool Ok=Json&&xworkToolOutputSet(Output,true,Json);
-    if(Ok&&xwork__json_bool(V,"finished",false,NULL))xwork__ack_report(Agent,Entry);
+    if(Ok&&xwork__json_bool(V,"finished",false,NULL)) {
+        Ok=xwork__terminal_assets(Agent,Entry,&Output->tSource);
+        if(Ok)xwork__ack_report(Agent,Entry);
+    }
     if(Json)xrtFree(Json);
     xrtValueRelease(V);
     xwork__task_entry_release(Entry);
@@ -3718,8 +3746,11 @@ done:
         for (size_t i = 0; i < 2u; ++i) {
             const char *Locator = Capture->Streams[i].Locator;
             const char *Key = xwork__result_file_relative(Locator);
-            if (Key && strstr(Output->sContent, Locator))
-                strcpy(Output->tSource.tAssets[Output->tSource.iAssetCount++].sKey, Key);
+            if (Key && strstr(Output->sContent, Locator) && !xwork__track_asset(&Output->tSource, Key)) {
+                xwork__set_error(Error,XWORK_ERROR_OUT_OF_MEMORY,"cannot bind process output");
+                Result=XWORK_RESULT_ERROR;
+                break;
+            }
         }
     }
     if(Held)Agent->OnProcessRelease(Agent->pProcessOwnerData,Lease);
@@ -3939,6 +3970,8 @@ static xwork_result xwork__tool_stop(void *pUserData, const xwork_tool_context *
         goto oom;
     if (!xworkToolOutputSet(pOutput, !bRunning, tOutput.pData))
         goto oom;
+    if (!bRunning && !xwork__terminal_assets(pAgent, pEntry, &pOutput->tSource))
+        goto oom;
     if (!bRunning)
         xwork__ack_report(pAgent, pEntry);
     if (bRelease && !bRunning)
@@ -3968,6 +4001,7 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
     bool bAll;
     uint64_t uTimeoutMs;
     uint64_t *puIds = NULL;
+    xllm_session_result_ref assets = {0};
     size_t iIdCount = 0u;
     size_t i;
     xwork_buf tOutput = {0};
@@ -4047,8 +4081,12 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
     {
         xwork_process_entry *Entry = xwork__process_find(pAgent, puIds[i], NULL);
         xvalue *Item = Entry ? xwork__process_status_snapshot(pAgent, Entry, false, pContext) : NULL;
-        xwork__task_entry_release(Entry);
         Finished[i] = Item && xwork__json_bool(Item, "finished", false, NULL);
+        if (Finished[i] && !xwork__terminal_assets(pAgent, Entry, &assets)) {
+            xrtValueRelease(Item);
+            Item = NULL;
+        }
+        xwork__task_entry_release(Entry);
         if (!Item || !xrtValueArrayAppendNew(Items, Item))
         {
             Built = false;
@@ -4070,6 +4108,8 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
     xrtValueRelease(Envelope);
     if (!Written)
         goto oom;
+    pOutput->tSource = assets;
+    assets.pAssets = NULL;
     for (i = 0; i < iIdCount; ++i)
     {
         if (!Finished[i]) continue;
@@ -4082,6 +4122,7 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
 oom:
     xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to build wait output");
 cleanup:
+    free((void *)assets.pAssets);
     free(puIds);
     if (tArgs)
         xrtValueRelease(tArgs);

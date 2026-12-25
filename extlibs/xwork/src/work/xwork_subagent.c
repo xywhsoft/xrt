@@ -953,6 +953,9 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     size_t FinalLimit=pType->iMaxFinalBytes;
     if (pArgs->pEntry && FinalLimit>pArgs->pParent->pRuntime->iMaxRetainedTaskBytes)
         FinalLimit=pArgs->pParent->pRuntime->iMaxRetainedTaskBytes;
+    /* Finalize once against the automatic delivery limit too. The task and
+     * an explicit wait must see the same preview, including its locator. */
+    if (pArgs->pEntry && FinalLimit > 8192u) FinalLimit = 8192u;
     if (!xwork__delegate_preview(pArgs->pParent,&pArgs->sFinal,FinalLimit,pArgs->pRetention))
         goto oom;
     bOk = true;
@@ -1211,7 +1214,16 @@ static int32_t xwork__delegate_threadProc(ptr pData)
     xwork_error tError;
     xworkErrorInit(&tError);
     /* The entry outlives the thread: the closer cancels + waits first. */
-    (void)xwork__delegate_compose(pArgs, &tError);
+    char *artifact = NULL;
+    uint64_t artifactId = 0;
+    xwork_retention retention = { &artifact, &artifactId };
+    pArgs->pRetention = &retention;
+    if (!xwork__delegate_compose(pArgs, &tError)) {
+        free(pArgs->sFinal);
+        pArgs->sFinal = NULL;
+        pArgs->bSuccess = false;
+        if (pArgs->eResult == XWORK_RESULT_OK) pArgs->eResult = XWORK_RESULT_ERROR;
+    }
     if (!pArgs->sFinal && tError.sMessage[0])
     {
         pArgs->sFinal = xwork__strdup(tError.sMessage);
@@ -1232,6 +1244,8 @@ static int32_t xwork__delegate_threadProc(ptr pData)
     {
         (void)xrtMutexLock(pArgs->pEntry->pStateLock);
         free(pArgs->pEntry->sResult);
+        pArgs->pEntry->sReportArtifact = artifact;
+        artifact = NULL;
         pArgs->pEntry->sResult = pArgs->sFinal;
         pArgs->sFinal = NULL;
         pArgs->pEntry->uResultBaseOffset = uResultBaseOffset;
@@ -1271,6 +1285,7 @@ static int32_t xwork__delegate_threadProc(ptr pData)
         xrtCondBroadcast(pEntry->pRuntime->pDelegateReady);
         xrtMutexUnlock(pEntry->pRuntime->pLock);
     }
+    free(artifact);
     /* The entry owns the cancel token and destroys it after joining this
      * thread; the foreground path destroys it in tool_agent cleanup. */
     xwork__delegate_args_unit(pArgs);
