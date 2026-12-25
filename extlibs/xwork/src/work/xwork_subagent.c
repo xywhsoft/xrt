@@ -768,7 +768,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     {
         tSessionConfig.uSummaryMaxTokens = tSessionConfig.uMaxOutputTokens;
     }
-    if (tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
+    if (tSessionConfig.uSummaryMaxTokens && tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
     {
         tSessionConfig.uSummaryMinTokens = tSessionConfig.uSummaryMaxTokens;
     }
@@ -1085,7 +1085,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     {
         tSessionConfig.uSummaryMaxTokens = uMaxOutput;
     }
-    if (tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
+    if (tSessionConfig.uSummaryMaxTokens && tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
     {
         tSessionConfig.uSummaryMinTokens = tSessionConfig.uSummaryMaxTokens;
     }

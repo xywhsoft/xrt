@@ -477,7 +477,8 @@ static char *xllm__responses_build_request(xllm_client *pClient, const xllm_requ
             goto oom;
     }
     uMaxTokens =
-        pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens;
+        pRequest->bOmitOutputLimit ? 0u :
+        (pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens);
     if (uMaxTokens)
     {
         (void)snprintf(sValue, sizeof(sValue), "%u", (unsigned)uMaxTokens);

@@ -543,6 +543,12 @@ static void test_build_json(void)
         CHECK(sJson && strstr(sJson, "\"role\":\"developer\"") && strstr(sJson, "\"role\":\"system\"") == NULL, "new-model dialect maps system to the developer role");
         CHECK(sJson && strstr(sJson, "reasoning_content") == NULL && strstr(sJson, "tool_stream") == NULL, "new-model dialect omits GLM-only history and tool fields");
         xllmFree(sJson);
+        tRequest.bOmitOutputLimit = true;
+        sJson = xllmClientBuildRequestJson(pNewApiClient, &tRequest, &tError);
+        CHECK(sJson && !strstr(sJson, "max_completion_tokens") && !strstr(sJson, "max_tokens"),
+              "provider-managed Chat output omits both optional controls");
+        xllmFree(sJson);
+        tRequest.bOmitOutputLimit = false;
         xllmClientDestroy(pNewApiClient);
     }
     xllmErrorInit(&tError);
@@ -780,6 +786,12 @@ static void test_dialect_responses(void)
         strstr(sJson, "\"include\":[\"reasoning.encrypted_content\"]") &&
         strstr(sJson, "{\"type\":\"function\",\"name\":\"read_file\"") && strstr(sJson, "\"strict\":true"),
         "responses reasoning effort and function tools");
+    xllmFree(sJson);
+    tRequest.bOmitOutputLimit = true;
+    tRequest.uMaxOutputTokens = 4096;
+    sJson = xllmClientBuildRequestJson(pClient, &tRequest, &tError);
+    CHECK(sJson && !strstr(sJson, "max_output_tokens") && strstr(sJson, "\"effort\":\"low\""),
+          "provider-managed Responses output preserves effort without inheriting a client cap");
     xllmFree(sJson);
     xllmRequestUnit(&tRequest);
     {

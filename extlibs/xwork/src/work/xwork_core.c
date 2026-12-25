@@ -1884,6 +1884,8 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     if (route.sReasoningEffort) request.sReasoningEffort = (char *)route.sReasoningEffort;
     if (route.uOutputLimit && (!request.uMaxOutputTokens || route.uOutputLimit < request.uMaxOutputTokens))
         request.uMaxOutputTokens = route.uOutputLimit;
+    /* An explicit task allowance is still binding. */
+    if (route.uOutputLimit) request.bOmitOutputLimit = false;
     if (purpose == XWORK_MODEL_AGENT)
     {
         if (route.bHasTemperature) { request.bHasTemperature = true; request.fTemperature = route.fTemperature; }

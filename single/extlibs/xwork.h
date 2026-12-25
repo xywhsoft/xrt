@@ -9458,6 +9458,8 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     if (route.sReasoningEffort) request.sReasoningEffort = (char *)route.sReasoningEffort;
     if (route.uOutputLimit && (!request.uMaxOutputTokens || route.uOutputLimit < request.uMaxOutputTokens))
         request.uMaxOutputTokens = route.uOutputLimit;
+    /* An explicit task allowance is still binding. */
+    if (route.uOutputLimit) request.bOmitOutputLimit = false;
     if (purpose == XWORK_MODEL_AGENT)
     {
         if (route.bHasTemperature) { request.bHasTemperature = true; request.fTemperature = route.fTemperature; }
@@ -26319,7 +26321,15 @@ retry_summary_request:
         xwork__buf_unit(&tCorrection);
         if (xllmSessionGetConfig(pAgent->pSession, &tConfig))
         {
-            tRequest.uMaxOutputTokens = tConfig.uSummaryMaxTokens;
+            uint64_t input = xwork__request_input_tokens(&tRequest);
+            uint64_t available = tConfig.uContextWindowTokens;
+            if (tConfig.eWindowMode == XLLM_WINDOW_SHARED_CONTEXT) {
+                uint64_t reserve = tConfig.uSafetyReserveTokens;
+                available = input < available && reserve < available - input ? available - input - reserve : 1u;
+            }
+            tRequest.uMaxOutputTokens = available < tConfig.uMaxOutputTokens
+                ? (uint32_t)available : tConfig.uMaxOutputTokens;
+            tRequest.bOmitOutputLimit = true;
         }
         tRequest.eToolChoice = XLLM_TOOL_CHOICE_NONE;
         if (xwork__request_input_tokens(&tRequest)>uSummaryBudget)
@@ -29493,7 +29503,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     {
         tSessionConfig.uSummaryMaxTokens = tSessionConfig.uMaxOutputTokens;
     }
-    if (tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
+    if (tSessionConfig.uSummaryMaxTokens && tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
     {
         tSessionConfig.uSummaryMinTokens = tSessionConfig.uSummaryMaxTokens;
     }
@@ -29810,7 +29820,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     {
         tSessionConfig.uSummaryMaxTokens = uMaxOutput;
     }
-    if (tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
+    if (tSessionConfig.uSummaryMaxTokens && tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
     {
         tSessionConfig.uSummaryMinTokens = tSessionConfig.uSummaryMaxTokens;
     }

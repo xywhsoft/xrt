@@ -694,7 +694,7 @@ static void xllm_session__quality_of(xllm_session *pSession, const char *sSummar
     pQuality->uPresentSections = uPresent;
     pQuality->uMissingSections = uRequired & ~uPresent;
     pQuality->bAccepted = sSummary != NULL && sSummary[0] != '\0' &&
-                          pQuality->uSummaryBytes <= pQuality->uMaximumSummaryBytes &&
+                          (!pQuality->uMaximumSummaryBytes || pQuality->uSummaryBytes <= pQuality->uMaximumSummaryBytes) &&
                           pQuality->uMissingSections == 0u;
 }
 
@@ -1188,7 +1188,8 @@ bool xllmCompactionNormalizeSummary(const xllm_compaction *C,const char *Candida
     if(Output)*Output=NULL;
     if(!Output||!xllmCompactionEvaluateSummary(C,Candidate,&Q,Error)||
         Q.bAccepted||!Q.uMissingSections||Q.uSummaryTokens<Q.uMinimumSummaryTokens||
-        Q.uSummaryTokens>Q.uMaximumSummaryTokens||Q.uSummaryBytes>Q.uMaximumSummaryBytes)return false;
+        (Q.uMaximumSummaryTokens&&Q.uSummaryTokens>Q.uMaximumSummaryTokens)||
+        (Q.uMaximumSummaryBytes&&Q.uSummaryBytes>Q.uMaximumSummaryBytes))return false;
     const xllm_session_style *Style=xllm_session__style(C->pSession);
     for(size_t I=0;I<Style->iSectionCount;I++){
         if(!(Q.uMissingSections&Style->pSections[I].uFlag))continue;

@@ -3378,6 +3378,9 @@ typedef struct xllm_request {
     char* sNamedTool;
     uint32_t uReasoningBudgetTokens;   /* thinking budget for dialects that take one */
     uint32_t uMaxOutputTokens;
+    /* Retain the physical budget for admission and required fields (Messages).
+     * Skip optional output fields rather than inheriting the client default. */
+    bool bOmitOutputLimit;
     double fTemperature;
     bool bHasTemperature;
     double fTopP;

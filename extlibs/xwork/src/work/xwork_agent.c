@@ -1354,7 +1354,15 @@ retry_summary_request:
         xwork__buf_unit(&tCorrection);
         if (xllmSessionGetConfig(pAgent->pSession, &tConfig))
         {
-            tRequest.uMaxOutputTokens = tConfig.uSummaryMaxTokens;
+            uint64_t input = xwork__request_input_tokens(&tRequest);
+            uint64_t available = tConfig.uContextWindowTokens;
+            if (tConfig.eWindowMode == XLLM_WINDOW_SHARED_CONTEXT) {
+                uint64_t reserve = tConfig.uSafetyReserveTokens;
+                available = input < available && reserve < available - input ? available - input - reserve : 1u;
+            }
+            tRequest.uMaxOutputTokens = available < tConfig.uMaxOutputTokens
+                ? (uint32_t)available : tConfig.uMaxOutputTokens;
+            tRequest.bOmitOutputLimit = true;
         }
         tRequest.eToolChoice = XLLM_TOOL_CHOICE_NONE;
         if (xwork__request_input_tokens(&tRequest)>uSummaryBudget)

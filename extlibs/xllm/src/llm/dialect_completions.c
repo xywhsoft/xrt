@@ -562,7 +562,8 @@ static char *xllm__completions_build_request_cached(xllm_client *pClient,
     }
 
     uMaxTokens =
-        pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens;
+        pRequest->bOmitOutputLimit ? 0u :
+        (pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens);
     sMaxTokensField =
         tFlags.bMaxCompletionTokens ? ",\"max_completion_tokens\":" : ",\"max_tokens\":";
     if (uMaxTokens &&

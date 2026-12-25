@@ -437,14 +437,12 @@ void xllmSessionConfigInit(xllm_session_config *pConfig)
     pConfig->uContextWindowTokens = XLLM_SESSION_DEFAULT_CONTEXT_WINDOW_TOKENS;
     pConfig->uMaxOutputTokens = XLLM_SESSION_DEFAULT_MAX_OUTPUT_TOKENS;
     pConfig->uRecentTurnsToKeep = 4u;
-    pConfig->uSummaryMaxTokens = 32768u;
     pConfig->uSummaryMinTokens = 64u;
     pConfig->uCompactionRequiredSections = 0u; /* 0 = all sections of the active style */
     pConfig->fCompactTrigger = 0.95;
     /* v3 defaults; Create clamps keep-recent and the summary cap to the
      * window so small-window sessions stay structurally compactable (D6). */
     pConfig->uKeepRecentTokens = 20000u;
-    pConfig->uSummaryMaxBytes = 32768u;
     pConfig->uJournalMaxBytes = 64u * 1024u * 1024u;
     pConfig->eJournalDurability = XLLM_SESSION_DURABILITY_FLUSH;
     pConfig->sSummaryStyle = NULL; /* "coding" (Pi) */
@@ -573,10 +571,6 @@ static bool xllm_session__normalize_config(xllm_session_config *pConfig, xllm_er
     {
         pConfig->uRecentTurnsToKeep = 1u;
     }
-    if (pConfig->uSummaryMaxTokens == 0u)
-    {
-        pConfig->uSummaryMaxTokens = 32768u;
-    }
     if (pConfig->uSummaryMaxTokens > pConfig->uMaxOutputTokens)
     {
         pConfig->uSummaryMaxTokens = pConfig->uMaxOutputTokens;
@@ -585,7 +579,7 @@ static bool xllm_session__normalize_config(xllm_session_config *pConfig, xllm_er
     {
         pConfig->uSummaryMinTokens = 64u;
     }
-    if (pConfig->uSummaryMinTokens > pConfig->uSummaryMaxTokens ||
+    if ((pConfig->uSummaryMaxTokens && pConfig->uSummaryMinTokens > pConfig->uSummaryMaxTokens) ||
         (pConfig->uCompactionRequiredSections &
          ~(XLLM_COMPACTION_SECTION_ALL | XLLM_COMPACTION_SECTION_PI_ALL)) != 0u)
     {
@@ -608,10 +602,6 @@ static bool xllm_session__normalize_config(xllm_session_config *pConfig, xllm_er
     {
         pConfig->uKeepRecentTokens =
             uBudgetQuarter > UINT32_MAX ? UINT32_MAX : (uint32_t)uBudgetQuarter;
-    }
-    if (pConfig->uSummaryMaxBytes == 0u)
-    {
-        pConfig->uSummaryMaxBytes = 32768u;
     }
     uSummaryTokenCap = ((uint64_t)pConfig->uSummaryMaxBytes + 3u) / 4u;
     if (uSummaryTokenCap > uBudgetQuarter)

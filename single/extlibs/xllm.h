@@ -819,6 +819,9 @@ typedef struct xllm_request {
     char* sNamedTool;
     uint32_t uReasoningBudgetTokens;   /* thinking budget for dialects that take one */
     uint32_t uMaxOutputTokens;
+    /* Retain the physical budget for admission and required fields (Messages).
+     * Skip optional output fields rather than inheriting the client default. */
+    bool bOmitOutputLimit;
     double fTemperature;
     bool bHasTemperature;
     double fTopP;
@@ -6089,7 +6092,8 @@ static char *xllm__completions_build_request_cached(xllm_client *pClient,
     }
 
     uMaxTokens =
-        pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens;
+        pRequest->bOmitOutputLimit ? 0u :
+        (pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens);
     sMaxTokensField =
         tFlags.bMaxCompletionTokens ? ",\"max_completion_tokens\":" : ",\"max_tokens\":";
     if (uMaxTokens &&
@@ -8277,7 +8281,8 @@ static char *xllm__responses_build_request(xllm_client *pClient, const xllm_requ
             goto oom;
     }
     uMaxTokens =
-        pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens;
+        pRequest->bOmitOutputLimit ? 0u :
+        (pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens);
     if (uMaxTokens)
     {
         (void)snprintf(sValue, sizeof(sValue), "%u", (unsigned)uMaxTokens);
@@ -11563,6 +11568,7 @@ bool xllm__request_clone(xllm_request *pDst, const xllm_request *pSrc)
     pDst->uAttemptLimit = pSrc->uAttemptLimit;
     pDst->uReasoningBudgetTokens = pSrc->uReasoningBudgetTokens;
     pDst->uMaxOutputTokens = pSrc->uMaxOutputTokens;
+    pDst->bOmitOutputLimit = pSrc->bOmitOutputLimit;
     pDst->fTemperature = pSrc->fTemperature;
     pDst->bHasTemperature = pSrc->bHasTemperature;
     pDst->fTopP = pSrc->fTopP;
@@ -11744,6 +11750,7 @@ static uint64_t xllm__request_stamp(const xllm_client *Client, const xllm_reques
     if (!xllm__stamp_u64(&Hash, Request->uReasoningBudgetTokens) ||
         !xllm__stamp_u64(&Hash, Request->bParallelToolCalls) ||
         !xllm__stamp_u64(&Hash, Request->bRequireStrictTools) ||
+        !xllm__stamp_u64(&Hash, Request->bOmitOutputLimit) ||
         !xllm__stamp_u64(&Hash, Request->bAllowOptionalControls) ||
         !xllm__stamp_u64(&Hash, Request->eToolChoice) ||
         !xllm__stamp_text(&Hash, Request->sNamedTool) ||

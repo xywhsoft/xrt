@@ -1920,14 +1920,12 @@ void xllmSessionConfigInit(xllm_session_config *pConfig)
     pConfig->uContextWindowTokens = XLLM_SESSION_DEFAULT_CONTEXT_WINDOW_TOKENS;
     pConfig->uMaxOutputTokens = XLLM_SESSION_DEFAULT_MAX_OUTPUT_TOKENS;
     pConfig->uRecentTurnsToKeep = 4u;
-    pConfig->uSummaryMaxTokens = 32768u;
     pConfig->uSummaryMinTokens = 64u;
     pConfig->uCompactionRequiredSections = 0u; /* 0 = all sections of the active style */
     pConfig->fCompactTrigger = 0.95;
     /* v3 defaults; Create clamps keep-recent and the summary cap to the
      * window so small-window sessions stay structurally compactable (D6). */
     pConfig->uKeepRecentTokens = 20000u;
-    pConfig->uSummaryMaxBytes = 32768u;
     pConfig->uJournalMaxBytes = 64u * 1024u * 1024u;
     pConfig->eJournalDurability = XLLM_SESSION_DURABILITY_FLUSH;
     pConfig->sSummaryStyle = NULL; /* "coding" (Pi) */
@@ -2056,10 +2054,6 @@ static bool xllm_session__normalize_config(xllm_session_config *pConfig, xllm_er
     {
         pConfig->uRecentTurnsToKeep = 1u;
     }
-    if (pConfig->uSummaryMaxTokens == 0u)
-    {
-        pConfig->uSummaryMaxTokens = 32768u;
-    }
     if (pConfig->uSummaryMaxTokens > pConfig->uMaxOutputTokens)
     {
         pConfig->uSummaryMaxTokens = pConfig->uMaxOutputTokens;
@@ -2068,7 +2062,7 @@ static bool xllm_session__normalize_config(xllm_session_config *pConfig, xllm_er
     {
         pConfig->uSummaryMinTokens = 64u;
     }
-    if (pConfig->uSummaryMinTokens > pConfig->uSummaryMaxTokens ||
+    if ((pConfig->uSummaryMaxTokens && pConfig->uSummaryMinTokens > pConfig->uSummaryMaxTokens) ||
         (pConfig->uCompactionRequiredSections &
          ~(XLLM_COMPACTION_SECTION_ALL | XLLM_COMPACTION_SECTION_PI_ALL)) != 0u)
     {
@@ -2091,10 +2085,6 @@ static bool xllm_session__normalize_config(xllm_session_config *pConfig, xllm_er
     {
         pConfig->uKeepRecentTokens =
             uBudgetQuarter > UINT32_MAX ? UINT32_MAX : (uint32_t)uBudgetQuarter;
-    }
-    if (pConfig->uSummaryMaxBytes == 0u)
-    {
-        pConfig->uSummaryMaxBytes = 32768u;
     }
     uSummaryTokenCap = ((uint64_t)pConfig->uSummaryMaxBytes + 3u) / 4u;
     if (uSummaryTokenCap > uBudgetQuarter)
@@ -5086,7 +5076,7 @@ static void xllm_session__quality_of(xllm_session *pSession, const char *sSummar
     pQuality->uPresentSections = uPresent;
     pQuality->uMissingSections = uRequired & ~uPresent;
     pQuality->bAccepted = sSummary != NULL && sSummary[0] != '\0' &&
-                          pQuality->uSummaryBytes <= pQuality->uMaximumSummaryBytes &&
+                          (!pQuality->uMaximumSummaryBytes || pQuality->uSummaryBytes <= pQuality->uMaximumSummaryBytes) &&
                           pQuality->uMissingSections == 0u;
 }
 
@@ -5580,7 +5570,8 @@ bool xllmCompactionNormalizeSummary(const xllm_compaction *C,const char *Candida
     if(Output)*Output=NULL;
     if(!Output||!xllmCompactionEvaluateSummary(C,Candidate,&Q,Error)||
         Q.bAccepted||!Q.uMissingSections||Q.uSummaryTokens<Q.uMinimumSummaryTokens||
-        Q.uSummaryTokens>Q.uMaximumSummaryTokens||Q.uSummaryBytes>Q.uMaximumSummaryBytes)return false;
+        (Q.uMaximumSummaryTokens&&Q.uSummaryTokens>Q.uMaximumSummaryTokens)||
+        (Q.uMaximumSummaryBytes&&Q.uSummaryBytes>Q.uMaximumSummaryBytes))return false;
     const xllm_session_style *Style=xllm_session__style(C->pSession);
     for(size_t I=0;I<Style->iSectionCount;I++){
         if(!(Q.uMissingSections&Style->pSections[I].uFlag))continue;

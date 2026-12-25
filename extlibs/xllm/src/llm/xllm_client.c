@@ -987,6 +987,7 @@ bool xllm__request_clone(xllm_request *pDst, const xllm_request *pSrc)
     pDst->uAttemptLimit = pSrc->uAttemptLimit;
     pDst->uReasoningBudgetTokens = pSrc->uReasoningBudgetTokens;
     pDst->uMaxOutputTokens = pSrc->uMaxOutputTokens;
+    pDst->bOmitOutputLimit = pSrc->bOmitOutputLimit;
     pDst->fTemperature = pSrc->fTemperature;
     pDst->bHasTemperature = pSrc->bHasTemperature;
     pDst->fTopP = pSrc->fTopP;
@@ -1168,6 +1169,7 @@ static uint64_t xllm__request_stamp(const xllm_client *Client, const xllm_reques
     if (!xllm__stamp_u64(&Hash, Request->uReasoningBudgetTokens) ||
         !xllm__stamp_u64(&Hash, Request->bParallelToolCalls) ||
         !xllm__stamp_u64(&Hash, Request->bRequireStrictTools) ||
+        !xllm__stamp_u64(&Hash, Request->bOmitOutputLimit) ||
         !xllm__stamp_u64(&Hash, Request->bAllowOptionalControls) ||
         !xllm__stamp_u64(&Hash, Request->eToolChoice) ||
         !xllm__stamp_text(&Hash, Request->sNamedTool) ||
