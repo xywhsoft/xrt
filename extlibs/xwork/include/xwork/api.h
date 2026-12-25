@@ -83,7 +83,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 19u
+#define XWORK_ABI_VERSION 20u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -811,6 +811,19 @@ typedef struct xwork_model_view {
     uint64_t uRequestConditions;
 } xwork_model_view;
 
+typedef enum xwork_model_retry_mode {
+    XWORK_MODEL_RETRY_DEFAULT = 0,
+    XWORK_MODEL_RETRY_DENY,
+    /* A lease is temporarily unavailable or an explicitly rejected credential
+     * can be replaced once for this model step. Never overrides partial delivery. */
+    XWORK_MODEL_RETRY_REACQUIRE
+} xwork_model_retry_mode;
+
+typedef struct xwork_model_failure {
+    xwork_model_retry_mode eMode;
+    char sCategory[64]; /* optional public diagnostic code, never raw provider text */
+} xwork_model_failure;
+
 typedef struct xwork_model_route {
     xllm_client* pClient;
     const xllm_header* pHeaders;
@@ -837,9 +850,11 @@ typedef struct xwork_model_route {
     bool (*IncludeTool)(void* pLease, const char* sName);
     /* After binding the final catalog and budget, before dispatch. */
     bool (*OnReady)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
-    /* A host may veto repeating a failed exchange. Returning true never
-     * authorizes a retry by itself. Called before releasing this lease. */
-    bool (*AllowRetry)(void* pLease, const xllm_error* pError);
+    /* Called before Release on failed acquisition (bExchanged=false) or
+     * a rejected model attempt without a reply. Not called on admission
+     * errors. xwork alone enforces cancellation, deadlines and retry limits. */
+    void (*OnFailure)(void* pLease, const xllm_error* pError, bool bExchanged,
+        xwork_model_failure* pFailure);
     void* pLease;
     /* NULL usage means no final reply. The estimate is only computed when
      * the reply lacks both reported total and output counters. */

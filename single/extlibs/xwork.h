@@ -194,7 +194,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 19u
+#define XWORK_ABI_VERSION 20u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -922,6 +922,19 @@ typedef struct xwork_model_view {
     uint64_t uRequestConditions;
 } xwork_model_view;
 
+typedef enum xwork_model_retry_mode {
+    XWORK_MODEL_RETRY_DEFAULT = 0,
+    XWORK_MODEL_RETRY_DENY,
+    /* A lease is temporarily unavailable or an explicitly rejected credential
+     * can be replaced once for this model step. Never overrides partial delivery. */
+    XWORK_MODEL_RETRY_REACQUIRE
+} xwork_model_retry_mode;
+
+typedef struct xwork_model_failure {
+    xwork_model_retry_mode eMode;
+    char sCategory[64]; /* optional public diagnostic code, never raw provider text */
+} xwork_model_failure;
+
 typedef struct xwork_model_route {
     xllm_client* pClient;
     const xllm_header* pHeaders;
@@ -948,9 +961,11 @@ typedef struct xwork_model_route {
     bool (*IncludeTool)(void* pLease, const char* sName);
     /* After binding the final catalog and budget, before dispatch. */
     bool (*OnReady)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
-    /* A host may veto repeating a failed exchange. Returning true never
-     * authorizes a retry by itself. Called before releasing this lease. */
-    bool (*AllowRetry)(void* pLease, const xllm_error* pError);
+    /* Called before Release on failed acquisition (bExchanged=false) or
+     * a rejected model attempt without a reply. Not called on admission
+     * errors. xwork alone enforces cancellation, deadlines and retry limits. */
+    void (*OnFailure)(void* pLease, const xllm_error* pError, bool bExchanged,
+        xwork_model_failure* pFailure);
     void* pLease;
     /* NULL usage means no final reply. The estimate is only computed when
      * the reply lacks both reported total and output counters. */
@@ -9259,7 +9274,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
                                   xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
-                                  xllm_response **ppResponse, xllm_error *pError, bool *pMayRetry)
+                                  xllm_response **ppResponse, xllm_error *pError, xwork_model_failure *failure)
 {
     xwork_model_attempt attempt = {0};
     xwork_model_route route = {0};
@@ -9310,6 +9325,8 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         if (pError->eCode == XLLM_ERROR_NONE) pError->eCode = XLLM_ERROR_AUTH;
         if (pError->eCode == XLLM_ERROR_CANCELLED) result = XLLM_RESULT_CANCELLED;
         if (pError->eCode == XLLM_ERROR_TIMEOUT) result = XLLM_RESULT_TIMEOUT;
+        if (result == XLLM_RESULT_ERROR && route.OnFailure)
+            route.OnFailure(route.pLease, pError, false, failure);
         goto release;
     }
     if (!route.pClient || (route.iHeaderCount && !route.pHeaders) ||
@@ -9416,8 +9433,8 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         goto release;
     ++run->uModelCalls;
     result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
-    if (result == XLLM_RESULT_ERROR && !*ppResponse && route.AllowRetry)
-        *pMayRetry = route.AllowRetry(route.pLease, pError);
+    if (result == XLLM_RESULT_ERROR && !*ppResponse && route.OnFailure)
+        route.OnFailure(route.pLease, pError, true, failure);
     if (result == XLLM_RESULT_OK && purpose == XWORK_MODEL_AGENT && *ppResponse)
     {
         xllm_model_profile Profile;
@@ -9443,22 +9460,32 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
                                   const xllm_stream_callbacks *callbacks,
                                   xllm_response **reply, xllm_error *error)
 {
-    bool First = true;
+    bool First = true, replaced = false;
+    uint32_t attempts = 0;
     for (;;)
     {
         uint64_t before = run->uModelCalls;
-        bool mayRetry = true;
+        xwork_model_failure failure = {0};
         xllm_result result = xwork__model_attempt(agent, run, First, purpose, request, callbacks,
-                                                  reply, error, &mayRetry);
+                                                  reply, error, &failure);
         First = false;
-        if (!mayRetry || result != XLLM_RESULT_ERROR || *reply || before == run->uModelCalls ||
-            run->uModelRetries >= agent->uModelRetries || xwork__is_cancelled(agent) ||
+        bool exchanged = before != run->uModelCalls;
+        if (exchanged && attempts < UINT32_MAX) ++attempts;
+        if (result != XLLM_RESULT_ERROR || *reply || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;
+        bool renew = failure.eMode == XWORK_MODEL_RETRY_REACQUIRE;
+        if (renew) {
+            if (error->tDiagnostics.bModelDataDelivered ||
+                (exchanged && (replaced || (error->iHttpStatus != 401 && error->iHttpStatus != 403))))
+                return result;
+            if (exchanged) replaced = true;
+        } else if (!exchanged || failure.eMode != XWORK_MODEL_RETRY_DEFAULT) return result;
         /* Only an unfinished draft can be replaced. No tool has been dispatched.
          * A refused, malformed or length-limited generation requires a decision. */
         bool draft = error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
             (error->eCode == XLLM_ERROR_NETWORK && error->tDiagnostics.bModelDataDelivered);
-        if (!draft && !xllmErrorRetryable(error)) return result;
+        if (!renew && !draft && !xllmErrorRetryable(error)) return result;
+        if (run->uModelRetries >= agent->uModelRetries) return result;
         uint64_t wait = error->tDiagnostics.uRetryAfterMs;
         if (!wait) wait = 100u << (run->uModelRetries < 5 ? run->uModelRetries : 5);
         if (wait > 60000u) return result;
@@ -9470,7 +9497,14 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
         event.sText = purpose == XWORK_MODEL_SUMMARY ? "summary" : "model";
         event.iTextLength = strlen(event.sText);
         event.tDiagnostics = error->tDiagnostics;
+        event.tDiagnostics.uAttemptCount = attempts;
         event.tDiagnostics.uRetryAfterMs = (uint32_t)wait;
+        event.uHttpStatus = error->iHttpStatus > 0 ? (uint32_t)error->iHttpStatus : 0u;
+        failure.sCategory[sizeof(failure.sCategory)-1u] = 0;
+        if (failure.sCategory[0] && strspn(failure.sCategory,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == strlen(failure.sCategory))
+            event.sProviderCode = failure.sCategory;
+        if (renew) event.sFinishReason = "reacquire";
         if (!xwork__emit(agent, &event)) return XLLM_RESULT_CANCELLED;
         while (xllmClockUs() < until && !xwork__is_cancelled(agent)) xrtSleep(10);
         if (xwork__operation_status(agent) == XWORK_OPERATION_TIMED_OUT) return XLLM_RESULT_TIMEOUT;

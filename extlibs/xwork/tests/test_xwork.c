@@ -956,7 +956,9 @@ static void test_readonly_subagent(void)
 
 typedef struct restart_fixture {
     unsigned attempts;
-    bool always_interrupt, veto;
+    bool always_interrupt, veto, renew;
+    unsigned unavailable, refused, failures;
+    bool repeat_refusal;
     uint64_t estimated;
     bool reject;
     unsigned ready, released, retry;
@@ -993,11 +995,15 @@ static void restart_release(void *data, xllm_result result, const xllm_usage *us
     ++((restart_fixture *)data)->released;
 }
 
-static bool restart_retry(void *data, const xllm_error *error)
+static void restart_failure(void *data, const xllm_error *error, bool exchanged,
+                            xwork_model_failure *failure)
 {
     restart_fixture *fixture = data;
-    CHECK(error && fixture->ready == fixture->released + 1, "retry policy runs inside lease lifetime");
-    return !fixture->veto;
+    CHECK(error && fixture->ready + fixture->failures == fixture->released + (exchanged ? 1u : 0u),
+          "failure policy runs inside lease lifetime");
+    if (!exchanged) ++fixture->failures;
+    if (fixture->veto) failure->eMode = XWORK_MODEL_RETRY_DENY;
+    if (fixture->renew) failure->eMode = XWORK_MODEL_RETRY_REACQUIRE;
 }
 
 static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
@@ -1014,8 +1020,14 @@ static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
     route->IncludeTool = restart_include;
     route->OnReady = restart_ready;
     route->pLease = data;
-    route->AllowRetry = restart_retry;
+    route->OnFailure = restart_failure;
     route->Release = restart_release;
+    restart_fixture *fixture = data;
+    if (fixture->unavailable) {
+        --fixture->unavailable;
+        error->eCode = XLLM_ERROR_AUTH;
+        return false;
+    }
     return true;
 }
 
@@ -1037,6 +1049,11 @@ static bool restart_exchange(void *data, const xllm_exchange_request *request,
         : "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"replacement\"},"
           "\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     reply->uHttpStatus = 200;
+    if (fixture->refused) {
+        reply->uHttpStatus = fixture->refused;
+        if (!fixture->repeat_refusal) fixture->refused = 0;
+        body = "{\"error\":{\"code\":\"invalid_token\",\"message\":\"denied\"}}";
+    }
     reply->sBody = test_strdup(body);
     reply->iBodySize = strlen(body);
     return reply->sBody != NULL;
@@ -1201,11 +1218,52 @@ static void test_stream_restart(void)
               fixture.attempts == 5 && fixture.ready == 6 && fixture.released == 6 &&
               fixture.retry == 2 && result.uModelCalls == 1 && result.uModelRetries == 0,
               "host veto suppresses draft retries without another admission");
+        xworkRunResultUnit(&result);
+        fixture.veto = false;
+        fixture.renew = true;
+        CHECK(xworkAgentResume(agent, &result, &error) == XWORK_RESULT_ERROR &&
+              result.uModelCalls == 1 && result.uModelRetries == 0,
+              "credential refresh cannot replay a partially delivered draft");
+        xworkRunResultUnit(&result);
+        fixture.always_interrupt = false;
+        fixture.unavailable = 2;
+        CHECK(xworkAgentResume(agent, &result, &error) == XWORK_RESULT_ERROR &&
+              fixture.failures == 2 && fixture.released == 9 &&
+              !result.uModelCalls && result.uModelRetries == 1,
+              "failed route acquisitions consume the shared budget but no paid calls");
+        xworkRunResultUnit(&result);
+        fixture.unavailable = 1;
+        fixture.refused = 401;
+        CHECK(xworkAgentResume(agent, &result, &error) == XWORK_RESULT_ERROR &&
+              result.uModelCalls == 1 && result.uModelRetries == 1 && fixture.failures == 3,
+              "credential acquisition and provider rejections share one budget");
+        xworkRunResultUnit(&result);
+        fixture.refused = 429;
+        CHECK(xworkAgentResume(agent, &result, &error) == XWORK_RESULT_ERROR &&
+              result.uModelCalls == 1 && result.uModelRetries == 0,
+              "lease renewal cannot override quota refusals");
+        xworkRunResultUnit(&result);
+        fixture.refused = 401;
+        CHECK(xworkAgentResume(agent, &result, &error) == XWORK_RESULT_OK &&
+              result.uModelCalls == 2 && result.uModelRetries == 1 &&
+              fixture.ready + fixture.failures == fixture.released,
+              "explicit authentication refusal can reacquire a fresh lease once");
     }
     xworkRunResultUnit(&result);
     xworkAgentDestroy(agent);
-    xllmClientDestroy(config.pClient);
     xllmSessionDestroy(session);
+    config.pSession = xllmSessionCreate(&sc, &model_error);
+    config.uModelRetries = 8;
+    fixture.refused = 403;
+    fixture.repeat_refusal = true;
+    agent = xworkAgentCreate(&config, &error);
+    CHECK(agent && xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_ERROR &&
+          result.uModelCalls == 2 && result.uModelRetries == 1,
+          "a replacement credential that is also denied never burns the remaining retries");
+    xworkRunResultUnit(&result);
+    xworkAgentDestroy(agent);
+    xllmClientDestroy(config.pClient);
+    xllmSessionDestroy(config.pSession);
 }
 
 static void test_agent_context_deadline(void)
