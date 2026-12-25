@@ -110,7 +110,9 @@
 				"extlibs/xwork/tests/single/test_single_xwork.c",
 				"extlibs/xwork/tests/single/test_single_xwork_mdo.c"
 			],
-			"examples": [],
+			"examples": [
+				"extlibs/xwork/examples/skill_mcp.c"
+			],
 			"benchmarks": [
 				"extlibs/xwork/bench/bench_xwork.c"
 			],

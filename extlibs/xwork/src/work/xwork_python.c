@@ -148,7 +148,7 @@ static bool xwork__py_spawn_locked(xwork_agent *pAgent, xwork_error *pError)
     }
     /* 引导：python 级 stderr → stdout（traceback 也走哨兵通道） */
     if (!xwork__py_write_line(pAgent, "import sys; sys.stderr = sys.stdout") ||
-        !xwork__py_write_line(pAgent, "print(\"MDODONE0\\x02\")"))
+        !xwork__py_write_line(pAgent, "print(\"XWORKDONE0\\x02\")"))
     {
         xwork__py_kill_locked(pAgent);
         xwork__set_error(pError, XWORK_ERROR_CONTEXT,
@@ -159,7 +159,7 @@ static bool xwork__py_spawn_locked(xwork_agent *pAgent, xwork_error *pError)
         double uBootDeadline = xrtTimer() + 10.0;
         for (;;)
         {
-            if (pAgent->pPyBuf != NULL && strstr(pAgent->pPyBuf, "MDODONE0") != NULL)
+            if (pAgent->pPyBuf != NULL && strstr(pAgent->pPyBuf, "XWORKDONE0") != NULL)
             {
                 xwork__py_buf_reset(pAgent);
                 break;
@@ -369,7 +369,7 @@ static xwork_result xwork__tool_python(void *pUserData, const xwork_tool_context
         char *pHit = NULL;
         double uDeadline;
 
-        snprintf(aSentinel, sizeof(aSentinel), "MDODONE%u", (unsigned)uSeq);
+        snprintf(aSentinel, sizeof(aSentinel), "XWORKDONE%u", (unsigned)uSeq);
         if (!sB64)
         {
             xrtMutexUnlock(pAgent->pPyLock);
@@ -388,7 +388,7 @@ static xwork_result xwork__tool_python(void *pUserData, const xwork_tool_context
         }
         snprintf(sLineA, strlen(sB64) + 96u,
                  "import base64 as _b; exec(compile(_b.b64decode(\"%s\").decode(\"utf-8\"), "
-                 "\"<mdo>\", \"exec\"))",
+                 "\"<xwork>\", \"exec\"))",
                  sB64);
         snprintf(sLineB, sizeof(sLineB), "print(\"%s\\x02\")", aSentinel);
 
