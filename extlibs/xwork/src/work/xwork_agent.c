@@ -2307,7 +2307,9 @@ retry_request_build:
                 eResult = XWORK_RESULT_LIMIT;
                 goto cleanup;
             }
-            if (!pResponse && tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT && !bRepairedOutput &&
+            bool repeated = tModelError.eCode == XLLM_ERROR_HOOK &&
+                !strcmp(tModelError.sProviderCode, "repeated_output");
+            if (!pResponse && (tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT || repeated) && !bRepairedOutput &&
                 tRun.uModelRetries < pAgent->uModelRetries &&
                 (!pAgent->uMaxAgentTurns || tRun.uAgentTurns < pAgent->uMaxAgentTurns))
             {
@@ -2323,6 +2325,8 @@ retry_request_build:
                 ++tRun.uModelRetries;
                 xworkErrorInit(pError);
                 if (!xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER,
+                        repeated ? "The previous draft repeated the same output continuously. "
+                        "No tool ran. Continue briefly without repeating the same passage." :
                         "The previous tool generation reached the output token limit. "
                         "No tool ran. Split the work into smaller steps and issue one short call.",
                         XLLM_SESSION_ENTRY_SYNTHETIC))

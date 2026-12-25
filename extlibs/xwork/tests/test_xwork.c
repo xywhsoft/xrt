@@ -1093,6 +1093,36 @@ static bool finish_exchange(void *data, const xllm_exchange_request *request,
     const char *body;
     (void)error;
     ++f->attempts;
+    if (f->mode >= 6) {
+        bool retry = f->attempts == 2;
+        CHECK(!strstr(request->sBody, "loop-") &&
+              (strstr(request->sBody, "repeated the same output continuously") != NULL) == retry,
+              "repetition correction excludes partial reasoning and text");
+        const char *end = "data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\n";
+        if (retry && f->mode == 6) {
+            reply->sBody = test_strdup(end);
+        } else {
+            char *text = malloc(32768);
+            if (!text) return false;
+            char *out = text;
+            for (unsigned i=0; i<20; ++i) {
+                const char *key = f->mode == 8 && i >= 10 ? "content" :
+                                  f->mode == 7 ? "content" : "reasoning_content";
+                if (i==10 && f->mode==10)
+                    out += sprintf(out,"data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+                        "\"function\":{\"arguments\":\"{}\"}}]}}]}\n\n");
+                out += sprintf(out, "data: {\"choices\":[{\"delta\":{\"%s\":\"", key);
+                for (unsigned j=0; j<100; ++j) { memcpy(out,"loop-",5); out+=5; }
+                if (f->mode == 9 && i == 8) out[-1]='!';
+                out+=sprintf(out,"\"}}]}\n\n");
+            }
+            strcpy(out,end);
+            reply->sBody = text;
+        }
+        reply->uHttpStatus = 200;
+        reply->iBodySize = strlen(reply->sBody);
+        return true;
+    }
     CHECK(!strstr(request->sBody, "private_draft") &&
           (strstr(request->sBody, "output token limit") != NULL) == (f->attempts == 2),
           "correction is append-only and excludes the aborted batch");
@@ -1113,7 +1143,7 @@ static bool finish_exchange(void *data, const xllm_exchange_request *request,
 
 static void test_finish_policy(void)
 {
-    for (unsigned i=0; i<6; ++i) {
+    for (unsigned i=0; i<11; ++i) {
         xllm_session_config sc;
         xllm_client_config client;
         xwork_agent_config config;
@@ -1141,7 +1171,17 @@ static void test_finish_policy(void)
         xwork_result r = xworkAgentRun(agent, "Run once", &result, &error);
         CHECK(f.prepares == 1 && f.finishes == 1 && r == f.outcome && error.eCode != XWORK_ERROR_TOOL,
               "run lifecycle is paired and observation cannot replace the result");
-        if (i == 5)
+        if (i >= 6) {
+            CHECK(result.uToolCalls == 0 && f.attempts == (i < 8 ? 2u : 1u) &&
+                  result.uModelRetries == (i < 8 ? 1u : 0u),
+                  "repetition detector resets at channel, near-match and tool boundaries");
+            if (i == 7)
+                CHECK(r == XWORK_RESULT_ERROR && !strcmp(error.tModelError.sProviderCode,"repeated_output"),
+                      "a second looping response cannot trigger another repair");
+            else if (i != 10)
+                CHECK(r == XWORK_RESULT_OK && result.sFinalText && strstr(result.sFinalText,"complete"),
+                      "bounded draft recovery and valid split streams complete");
+        } else if (i == 5)
             CHECK(!f.attempts && r == XWORK_RESULT_CANCELLED && !xllmSessionEntryCount(config.pSession),
                   "prepare veto runs no model and appends no message");
         else CHECK(r == (i == 2 ? XWORK_RESULT_OK : XWORK_RESULT_ERROR) &&

@@ -1755,6 +1755,63 @@ done:
     return Ok;
 }
 
+/* Stop a stuck decoder before a repeated draft consumes the whole output
+ * budget. Compare decoded bytes across transport chunks, never tool arguments
+ * or a mixture of visible text and reasoning. Each exchange starts afresh. */
+typedef struct xwork_draft_guard {
+    const xllm_stream_callbacks *next;
+    char bytes[8192];
+    size_t used;
+    xllm_event_kind kind;
+    bool repeated;
+} xwork_draft_guard;
+
+static bool xwork__draft_repeats(const char bytes[8192])
+{
+    /* The longest proper border gives the shortest period, even when the
+     * block begins or ends in the middle of a phrase. Two maximum periods
+     * suffice to identify the minimal one, then verify it over all bytes. */
+    uint16_t prefix[2048];
+    prefix[0] = 0;
+    size_t match = 0;
+    for (size_t i = 1; i < 2048; ++i) {
+        while (match && bytes[match] != bytes[i]) match = prefix[match - 1];
+        if (bytes[match] == bytes[i]) ++match;
+        prefix[i] = (uint16_t)match;
+    }
+    size_t period = 2048u - match;
+    return period <= 1024u && !memcmp(bytes, bytes + period, 8192u - period);
+}
+
+static bool xwork__guard_draft(void *data, const xllm_event *event)
+{
+    xwork_draft_guard *guard = data;
+    if (guard->repeated) return false;
+    if (event->eKind == XLLM_EVENT_TOOL_CALL_DELTA) guard->used = 0;
+    if (event->eKind == XLLM_EVENT_TEXT_DELTA || event->eKind == XLLM_EVENT_REASONING_DELTA) {
+        if (event->eKind != guard->kind) guard->used = 0;
+        guard->kind = event->eKind;
+        size_t left = event->as.tText.iLen;
+        const char *p = event->as.tText.sData;
+        while (p && left) {
+            size_t n = sizeof(guard->bytes) - guard->used;
+            if (n > left) n = left;
+            memcpy(guard->bytes + guard->used, p, n);
+            guard->used += n;
+            p += n;
+            left -= n;
+            if (guard->used == sizeof(guard->bytes)) {
+                guard->used = 0;
+                if (xwork__draft_repeats(guard->bytes)) {
+                    guard->repeated = true;
+                    return false;
+                }
+            }
+        }
+    }
+    return !guard->next || !guard->next->OnEvent || guard->next->OnEvent(guard->next->pUserData, event);
+}
+
 static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool First,
                                   xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
@@ -1917,7 +1974,24 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     else if (!xwork__model_ready(&route, &request, NULL, attempt.uEstimatedInputTokens, pError))
         goto release;
     ++run->uModelCalls;
-    result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
+    xwork_draft_guard guard;
+    guard.next = pCallbacks;
+    guard.used = 0;
+    guard.kind = XLLM_EVENT_RESPONSE_START;
+    guard.repeated = false;
+    const xllm_stream_callbacks checked = { &guard, xwork__guard_draft };
+    bool protect = purpose == XWORK_MODEL_AGENT && request.bStream;
+    result = xllmClientComplete(route.pClient, &request, protect ? &checked : pCallbacks, ppResponse, pError);
+    if (protect) xrtSecureZero(guard.bytes, sizeof(guard.bytes));
+    if (guard.repeated && !xwork__is_cancelled(pAgent) &&
+        (!request.pCancel || !xrtCancelRequested(request.pCancel))) {
+        xllmResponseDestroy(*ppResponse);
+        *ppResponse = NULL;
+        result = XLLM_RESULT_ERROR;
+        pError->eCode = XLLM_ERROR_HOOK;
+        strcpy(pError->sProviderCode, "repeated_output");
+        strcpy(pError->sMessage, "the model repeated the same output continuously");
+    }
     if (result == XLLM_RESULT_ERROR && !*ppResponse && route.OnFailure)
         route.OnFailure(route.pLease, pError, true, failure);
     if (result == XLLM_RESULT_OK && purpose == XWORK_MODEL_AGENT && *ppResponse)
