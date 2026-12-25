@@ -830,6 +830,7 @@ static void test_agent_loop(void)
         xworkResumeOptionsInit(&options);
         CHECK(recovery && xworkRecoverySnapshotAt(recovery, 0u, &call), "pending command has a recovery identity");
         decision.sToolCallId = call.sToolCallId;
+        memcpy(decision.sExecutionId, call.sExecutionId, sizeof(decision.sExecutionId));
         decision.eAction = XWORK_RECOVERY_RETRY;
         options.pDecisions = &decision;
         options.iDecisionCount = 1u;
@@ -1997,6 +1998,13 @@ static void test_run_window_and_durable_recovery(void)
     xwork_resume_options options;
     xworkRecoveryDecisionInit(&decision);
     decision.sToolCallId = "t1-call-1";
+    xwork_recovery_snapshot *pending = xworkAgentRecoverySnapshot(pAgent, &tError);
+    xwork_recovery_call_info info;
+    xworkRecoveryCallInfoInit(&info);
+    CHECK(pending && xworkRecoverySnapshotAt(pending, 0u, &info) && !info.bResultSaved,
+          "unstarted write has no completion receipt");
+    memcpy(decision.sExecutionId, info.sExecutionId, sizeof(decision.sExecutionId));
+    xworkRecoverySnapshotRelease(pending);
     decision.eAction = XWORK_RECOVERY_RETRY;
     xworkResumeOptionsInit(&options);
     options.pDecisions = &decision;
@@ -2125,6 +2133,7 @@ static void test_compaction_styles(void)
 }
 
 #include "path_boundary_cases.h"
+#include "delivery_cases.h"
 static unsigned recovery_policy_calls,recovery_notices;
 static bool recovery_opt_in,recovery_needs_change,recovery_repair_storage;
 static unsigned recovery_probes;
@@ -2389,6 +2398,7 @@ int main(int argc, char** argv)
     test_compaction_styles();
     test_agent_tool_chain();
     test_run_window_and_durable_recovery();
+    test_write_delivery();
     printf("xwork agent: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
     return g_iFailures ? 1 : 0;
 }

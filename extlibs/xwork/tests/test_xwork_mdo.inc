@@ -2113,6 +2113,7 @@ static void test_agent_loop(void)
               "safe-default resume blocks the complete pending batch before execution");
         xworkRecoveryDecisionInit(&tDecision);
         tDecision.sToolCallId = "call_recovered_verify";
+        memcpy(tDecision.sExecutionId, tRecoveryCall.sExecutionId, sizeof(tDecision.sExecutionId));
         tDecision.eAction = XWORK_RECOVERY_RETRY;
         xworkResumeOptionsInit(&tResumeOptions);
         tResumeOptions.pDecisions = &tDecision;
@@ -4521,6 +4522,7 @@ static void test_run_window_and_durable_recovery(void)
           "default recovery does not repeat an ambiguous workspace write");
     xworkRecoveryDecisionInit(&tDecision);
     tDecision.sToolCallId = "t1-call-1";
+    memcpy(tDecision.sExecutionId, tRecoveryCall.sExecutionId, sizeof(tDecision.sExecutionId));
     tDecision.eAction = XWORK_RECOVERY_RECORD_UNCERTAIN;
     xworkResumeOptionsInit(&tResumeOptions);
     tResumeOptions.pDecisions = &tDecision;
@@ -4591,6 +4593,12 @@ static void test_run_window_and_durable_recovery(void)
               "mixed recovery preflights all calls before retrying the safe prefix");
         xworkRecoveryDecisionInit(&tDecision);
         tDecision.sToolCallId = sDecisionId;
+        pRecoverySnapshot = xworkAgentRecoverySnapshot(pAgent, &tError);
+        CHECK(pRecoverySnapshot && xworkRecoverySnapshotAt(pRecoverySnapshot, 1u, &tRecoveryCall),
+              "mixed batch snapshot exposes the write execution identity");
+        xworkRecoverySnapshotRelease(pRecoverySnapshot);
+        pRecoverySnapshot = NULL;
+        memcpy(tDecision.sExecutionId, tRecoveryCall.sExecutionId, sizeof(tDecision.sExecutionId));
         tDecision.eAction = XWORK_RECOVERY_RECORD_UNCERTAIN;
         xworkResumeOptionsInit(&tResumeOptions);
         tResumeOptions.pDecisions = &tDecision;
@@ -7159,8 +7167,10 @@ static void test_request_tokens(void)
     CHECK(g_RequestPrepared && !g_RequestToken.bRecovered && strcmp(Original, g_RequestToken.sId),
           "same model call ID in another turn creates a distinct operation");
     const xwork_tool_entry *Entry = xwork__find_tool(Agent, Call.sName);
-    CHECK(Entry && xwork__receipt_key(Entry, &Call, 1u, Key),
+    xwork_delivery Delivery;
+    CHECK(Entry && xwork__delivery_init(Agent, Entry, &Call, 1u, NULL, &Delivery),
           "request fixture resolves its persisted record");
+    memcpy(Key, Delivery.Key, sizeof(Key));
     snprintf(Path, sizeof(Path), "%s/storage/requests/%s.json", Base, Key);
     CHECK(xrtFileWriteAtomic(Path, (xbytesview){(const uint8 *)"damaged", 7u}),
           "fixture damages only the known request record");

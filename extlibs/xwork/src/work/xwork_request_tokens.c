@@ -127,12 +127,13 @@ bool xworkToolResultWriterPrepareRequest(xwork_tool_result_writer *Writer,
                          "invalid callback request identity preparation");
         return false;
     }
-    Persistent = Writer->pTool->bRetrySafeRead && Writer->pAgent->pArtifactStore &&
-                 Writer->pAgent->bAllowArtifactWrites && !Writer->pAgent->uParentTaskId;
+    Persistent = (Writer->pTool->bRetrySafeRead || Context->bDurableCall) &&
+                 Writer->pAgent->pArtifactStore && Writer->pAgent->bAllowArtifactWrites;
     if (Persistent)
     {
-        if (!xwork__receipt_key(Writer->pTool, Writer->pCall, Context->uAgentTurn, Key))
+        if (!Context->sExecutionId[0])
             goto io;
+        memcpy(Key, Context->sExecutionId, sizeof(Key));
         Loaded = xwork__request_load(Writer->pAgent, Key, Scope, &Prepared, Error);
         if (Loaded < 0)
             goto done;

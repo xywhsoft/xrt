@@ -461,6 +461,8 @@ typedef struct xwork_tool_context {
     uint64_t uCatalogGeneration;
     xcancel* pCancel;       /* borrowed for the callback */
     uint64_t uDeadline;    /* absolute monotonic deadline; zero means none */
+    char sExecutionId[65]; /* stable across recovery of this ledger operation */
+    bool bDurableCall;
 } xwork_tool_context;
 
 typedef struct xwork_tool_output {
@@ -530,6 +532,8 @@ typedef struct xwork_tool_definition {
     /* NULL selects the source for serial tools and no group for parallel-safe
      * tools. Supplying a group keeps matching tools mutually exclusive. */
     const char* sSerialGroup;
+    /* Change when callback semantics change without a schema/source change. */
+    uint64_t uImplementationVersion;
 } xwork_tool_definition;
 
 typedef struct xwork_tool_info {
@@ -545,6 +549,8 @@ typedef struct xwork_tool_info {
     size_t iMaxResultBytes;
     bool bParallelSafe;
     const char* sSerialGroup;
+    /* Change when callback semantics change without a schema/source change. */
+    uint64_t uImplementationVersion;
 } xwork_tool_info;
 
 /* Scheduling metadata is separate from the legacy tool descriptor so its
@@ -599,7 +605,9 @@ typedef enum xwork_recovery_action {
     XWORK_RECOVERY_RETRY,
     /* Do not execute the tool. Append a durable uncertainty result so the
      * model can continue and ask the user to inspect external state. */
-    XWORK_RECOVERY_RECORD_UNCERTAIN
+    XWORK_RECOVERY_RECORD_UNCERTAIN,
+    /* Output only. Restore a sealed result, never invoke the callback. */
+    XWORK_RECOVERY_RESTORE
 } xwork_recovery_action;
 
 typedef struct xwork_event {
@@ -657,6 +665,9 @@ typedef struct xwork_event {
      * resumed runs and all other event kinds. This is a ledger boundary,
      * distinct from the agent turn and event IDs. */
     uint64_t uUserMessageSequence;
+    char sExecutionId[65];
+    bool bResultSaved;
+    bool bRestored;
 } xwork_event;
 
 /* Immutable view of one unresolved durable tool call. Strings are owned by
@@ -674,12 +685,18 @@ typedef struct xwork_recovery_call_info {
     xwork_tool_effects uEffects;
     bool bToolAvailable;
     bool bAutomaticRetrySafe;
+    uint64_t uAssistantSequence;
+    uint64_t uIssuedWindow;
+    char sExecutionId[65];
+    bool bResultSaved; /* Candidate only. Recheck permission and integrity before use. */
 } xwork_recovery_call_info;
 
 typedef struct xwork_recovery_decision {
     uint32_t uSize;
     uint32_t uAbiVersion;
     const char* sToolCallId;
+    /* Both IDs must match the inspected snapshot. */
+    char sExecutionId[65];
     xwork_recovery_action eAction;
 } xwork_recovery_decision;
 
@@ -869,6 +886,8 @@ typedef struct xwork_agent_config {
     xllm_session* pSession;
 
     const char* sWorkspaceRoot;
+    /* Stable, non-secret authority identifier within the workspace. */
+    const char* sExecutionScope;
     const char* sSystemPrompt;
     const char* sSessionPath;
     const char* sArtifactDirectory;
@@ -995,6 +1014,8 @@ typedef struct xwork_agent_options {
     xllm_client* pClient;
     xllm_session* pSession;
     const char* sWorkspaceRoot;
+    /* Stable, non-secret authority identifier within the workspace. */
+    const char* sExecutionScope;
     const char* sSessionPath;
     const char* sArtifactDirectory;
     xcancel* pCancel;
@@ -2173,6 +2194,7 @@ typedef struct xwork_tool_entry
     size_t iMaxResultBytes;
     bool bParallelSafe;
     char *sSerialGroup;
+    uint64_t uImplementationVersion;
 } xwork_tool_entry;
 
 struct xwork_tool_catalog
@@ -2556,6 +2578,7 @@ struct xwork_agent
     xllm_client *pClient;
     xllm_session *pSession;
     char *sWorkspaceRoot;
+    char *sExecutionScope;
     bool bMcpServerScope;
     char **psMcpServerScope;
     size_t iMcpServerScopeCount;
@@ -2794,6 +2817,7 @@ void xwork__runtime_scheduler_unit(xwork_runtime *pRuntime);
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_permission_resource_writer *pPreparedResources,
+    xwork_recovery_plan_entry *pRecovery,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied, unsigned char **ppImageBytes,
     size_t *piImageSize, char *psImageMime, xwork_error *pError);
 bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls, size_t iCallCount,
@@ -2940,20 +2964,34 @@ bool xwork__process_output_read(xwork_process_output *O, bool Err, uint64_t Offs
 xwork_result xwork__tool_spawn(void *User, const xwork_tool_context *Context, const char *Arguments,
                                xwork_tool_output *Output, xwork_error *Error);
 bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value);
-bool xwork__receipt_key(const xwork_tool_entry *Tool, const xllm_tool_call *Call, uint64_t Turn,
-                        char Key[65]);
+typedef struct xwork_delivery
+{
+    char Key[65];
+    char Slot[65];
+    bool Durable;
+    bool Enabled;
+    xfile Lease;
+} xwork_delivery;
+
+bool xwork__delivery_init(const xwork_agent *Agent, const xwork_tool_entry *Tool,
+                          const xllm_tool_call *Call, uint64_t Turn,
+                          const xllm_pending_tool_call *Pending, xwork_delivery *Delivery);
+bool xwork__receipt_present(const xwork_agent *Agent, const xwork_delivery *Delivery,
+                            bool *Present, xwork_error *Error);
+bool xwork__delivery_claim(xwork_agent *Agent, xwork_delivery *Delivery, bool AllowRetry,
+                           xwork_error *Error);
 char *xwork__result_locator(xwork_agent *Agent, const char *Path);
 char *xwork__artifact_preview(xwork_agent *Agent, const char *Relative, uint64_t Id,
                                const char *Preview, size_t Visible, size_t Limit, bool Partial);
 char *xwork__retained_preview(xwork_agent *Agent, const char *Tool, const char *Full, size_t Bytes,
                                 const char *Preview, size_t Visible, size_t Limit, bool Partial,
                                 char **PathOut, uint64_t *IdOut);
-int xwork__receipt_load(xwork_agent *Agent, const xwork_tool_entry *Tool,
-                        const xllm_tool_call *Call, uint64_t Turn, xwork_tool_output *Output,
-                        char **Artifact, xwork_error *Error);
-bool xwork__receipt_save(xwork_agent *Agent, const xwork_tool_entry *Tool,
-                         const xllm_tool_call *Call, uint64_t Turn, const char *Text, bool Success,
-                         const char *Artifact, xwork_error *Error);
+int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
+                        xwork_tool_output *Output, bool *Effect, char **Artifact,
+                        uint64_t *ArtifactId, xwork_error *Error);
+bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, const char *Text,
+                         const xwork_tool_output *Output, bool Effect, const char *Artifact,
+                         uint64_t ArtifactId, xwork_error *Error);
 
 #endif
 
@@ -8613,6 +8651,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
     pAgent->pClient = pConfig->pClient;
     pAgent->pSession = pConfig->pSession;
     pAgent->sWorkspaceRoot = xwork__strdup(sRoot);
+    pAgent->sExecutionScope = xwork__strdup(pConfig->sExecutionScope ? pConfig->sExecutionScope : "");
     pAgent->sSystemPrompt = xwork__strdup(
         pConfig->sSystemPrompt
             ? pConfig->sSystemPrompt
@@ -8637,7 +8676,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
     pAgent->pCancel = xrtCancelChild(pConfig->pCancel);
     pAgent->uDeadline = pConfig->uDeadline;
     xrtFree(sRoot);
-    if (!pAgent->sWorkspaceRoot || !pAgent->sSystemPrompt || !pAgent->sArtifactDirectory ||
+    if (!pAgent->sWorkspaceRoot || !pAgent->sExecutionScope || !pAgent->sSystemPrompt || !pAgent->sArtifactDirectory ||
         !pAgent->sProcessOutputDirectory || (pConfig->sSessionPath && !pAgent->sSessionPath) ||
         (pConfig->sModel && !pAgent->sModel) ||
         (pConfig->sReasoningEffort && !pAgent->sReasoningEffort) || !pAgent->pCancel)
@@ -8748,6 +8787,7 @@ static void xwork__agent_free(xwork_agent *pAgent)
     xworkSubagentCatalogRelease(pAgent->pSubagentCatalog);
     xwork__delegation_scope_release(pAgent->pDelegationScope);
     free(pAgent->sWorkspaceRoot);
+    free(pAgent->sExecutionScope);
     for (size_t iScope = 0u; iScope < pAgent->iMcpServerScopeCount; ++iScope)
         free(pAgent->psMcpServerScope[iScope]);
     free(pAgent->psMcpServerScope);
@@ -8810,6 +8850,7 @@ bool xworkAgentToolAt(const xwork_agent *pAgent, size_t iIndex, xwork_tool_info 
     pInfo->sDescription = pTool->sDescription;
     pInfo->sParametersJson = pTool->sParametersJson;
     pInfo->sSource = pTool->sSource;
+    pInfo->uImplementationVersion = pTool->uImplementationVersion;
     pInfo->bStrict = pTool->bStrict;
     pInfo->uEffects = pTool->uEffects;
     pInfo->uCatalogGeneration = pAgent->uToolRegistryGeneration;
@@ -9445,6 +9486,7 @@ bool xwork__tool_entry_copy(xwork_tool_entry *pTarget, const xwork_tool_entry *p
     }
     pTarget->bStrict = pSource->bStrict;
     pTarget->uEffects = pSource->uEffects;
+    pTarget->uImplementationVersion = pSource->uImplementationVersion;
     pTarget->bRetrySafeRead = pSource->bRetrySafeRead;
     pTarget->OnExecute = pSource->OnExecute;
     pTarget->OnDescribePermissions = pSource->OnDescribePermissions;
@@ -9490,6 +9532,7 @@ static bool xwork__tool_entry_from_definition(xwork_tool_entry *pTarget,
     }
     pTarget->bStrict = pDefinition->bStrict;
     pTarget->uEffects = pDefinition->uEffects;
+    pTarget->uImplementationVersion = pDefinition->uImplementationVersion;
     pTarget->OnExecute = pDefinition->OnExecute;
     pTarget->OnDescribePermissions = pDefinition->OnDescribePermissions;
     pTarget->OnExecuteV2 = pDefinition->OnExecuteV2;
@@ -9684,6 +9727,7 @@ bool xworkToolCatalogToolAt(const xwork_tool_catalog *pCatalog, size_t iIndex,
     pInfo->sDescription = pTool->sDescription;
     pInfo->sParametersJson = pTool->sParametersJson;
     pInfo->sSource = pTool->sSource;
+    pInfo->uImplementationVersion = pTool->uImplementationVersion;
     pInfo->bStrict = pTool->bStrict;
     pInfo->uEffects = pTool->uEffects;
     pInfo->uCatalogGeneration = pCatalog->uGeneration;
@@ -11674,7 +11718,7 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
          "\"max_results\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2000}},"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_ls, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL},
+         false, NULL, 1u},
         {"glob",
          "Find regular workspace files with deterministic native globbing. "
          "'*' and '?' stay within one path segment; a complete '**' segment "
@@ -11687,7 +11731,7 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
          "\"max_results\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000}},"
          "\"required\":[\"pattern\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_glob, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL},
+         NULL, false, NULL, 1u},
         {"grep",
          "Search text in regular workspace files without external "
          "programs. Results are deterministic workspace-relative "
@@ -11703,7 +11747,7 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
          "\"minimum\":1,\"maximum\":500}},\"required\":[\"pattern\"],"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_grep, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL}};
+         NULL, false, NULL, 1u}};
     xwork_tool_definition arrBound[sizeof(arrTools) / sizeof(arrTools[0])];
     size_t i;
     size_t iRemoved = 0u;
@@ -15762,7 +15806,7 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
          "\"offset\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"path\"],"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_read, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL},
+         NULL, false, NULL, 1u},
     };
     size_t i;
     xwork_tool_definition tTool;
@@ -15802,7 +15846,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"overwrite\",\"create\","
          "\"append\"]}},\"required\":[\"path\",\"content\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_WORKSPACE_WRITE, xwork__tool_write, NULL, NULL, NULL, NULL, 0u,
-         NULL, NULL, false, NULL},
+         NULL, NULL, false, NULL, 1u},
         {"edit",
          "Apply exact text edits to one file in a single atomic pass. Each old_text must match the "
          "original file uniquely (or set replace_all); 0 or multiple matches return candidate "
@@ -15814,7 +15858,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "\"type\":\"boolean\"}},\"required\":[\"old_text\",\"new_text\"],\"additionalProperties\":"
          "false}}},\"required\":[\"path\",\"edits\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_WORKSPACE_WRITE, xwork__tool_edit, NULL, NULL, NULL, NULL, 0u,
-         NULL, NULL, false, NULL},
+         NULL, NULL, false, NULL, 1u},
         {"spawn",
          "Start a background process. Returns task_id and complete stdout/stderr log paths "
          "immediately. Use status/wait for completion and read/grep for output; resources are "
@@ -15828,14 +15872,14 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "\"integer\",\"minimum\":1,\"maximum\":1073741824}},\"required\":[\"argv\"],"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_spawn, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL},
+         false, NULL, 1u},
         {"status",
          "Get task status and output paths. Set include_preview for a final preview. Read/grep the files; output reads do not consume "
          "it.",
          "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"integer\",\"minimum\":1},\"include_preview\":{\"type\":\"boolean\"}},"
          "\"required\":[\"task_id\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_poll, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL},
+         NULL, false, NULL, 1u},
         {"wait",
          "Block until any (default) or all of the given tasks exit, returning their new output and "
          "exit status. An expired timeout returns early with still-running states.",
@@ -15844,7 +15888,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "\"string\",\"enum\":[\"any\",\"all\"]},\"timeout_ms\":{\"type\":\"integer\",\"minimum\":"
          "0,\"maximum\":600000}},\"required\":[\"task_ids\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_wait, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL},
+         NULL, false, NULL, 1u},
         {"stdin",
          "Write text to a process task's stdin, optionally appending a newline and/or closing "
          "stdin.",
@@ -15853,7 +15897,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "stdin\":{\"type\":\"boolean\"}},\"required\":[\"task_id\"],\"additionalProperties\":"
          "false}",
          true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_stdin, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL},
+         false, NULL, 1u},
         {"stop",
          "Stop a task. Modes interrupt/terminate/kill/kill_tree apply to processes; a subagent is "
          "cancelled cooperatively. Success means the task actually stopped.",
@@ -15862,7 +15906,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "tree\"]},\"wait_ms\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":30000}},"
          "\"required\":[\"task_id\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_stop, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL},
+         false, NULL, 1u},
         {"exec",
          "Run argv directly to completion. Returns exit status and short stdout/stderr; long "
          "output is saved to files for read/grep. Omit max_output_bytes normally: it only reduces "
@@ -15879,7 +15923,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1073741824}},\"required\":["
          "\"argv\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_exec, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL}};
+         false, NULL, 1u}};
     size_t i;
     xwork_tool_definition tTool;
     if (!pAgent)
@@ -15920,10 +15964,11 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
 
 #if defined(XWORK_FEATURE_XWORK)
 
-/* Small immutable completion receipts for explicitly recoverable read tools.
- * They bridge the window between callback completion and model-ledger append.
- * A receipt is scoped to a host-selected session store and exact call inputs;
- * ordinary workspace files and arbitrary orphan artifacts are never trusted. */
+/* The host owns the store. Never read a result before the current permission
+ * check. A slot names a ledger operation, while the full identity also binds
+ * its authority and implementation. No argument text goes into a file name. */
+#define XWORK_RECEIPT_LIMIT (16u * 1024u * 1024u)
+
 bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value)
 {
     bool Ok = Value && xrtValueObjectSetTake(Object, xrtStrView(Key), &Value);
@@ -15931,32 +15976,137 @@ bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value)
     return Ok;
 }
 
-bool xwork__receipt_key(const xwork_tool_entry *Tool, const xllm_tool_call *Call, uint64_t Turn,
-                        char Key[65])
+static bool xwork__delivery_hash(const xwork_buf *Input, char Key[65])
 {
-    xwork_buf Input = {0};
+    static const char Hex[] = "0123456789abcdef";
     uint8 Digest[32];
     size_t i;
-    bool Ok = xwork__buf_appendf(&Input, "xwork-read-receipt-1\n%llu\n", (unsigned long long)Turn);
-    const char *Fields[4] = {Tool->sSource, Call->sName, Call->sId, Call->sArgumentsJson};
-    for (i = 0u; Ok && i < 4u; ++i)
-    {
-        const char *Field = Fields[i] ? Fields[i] : "";
-        Ok = xwork__buf_appendf(&Input, "%zu:", strlen(Field)) &&
-             xwork__buf_append_cstr(&Input, Field);
-    }
-    Ok = Ok && xrtSha256(Input.pData, Input.iLen, Digest);
-    xwork__buf_unit(&Input);
-    if (!Ok)
+    if (!xrtSha256(Input->pData, Input->iLen, Digest))
         return false;
     for (i = 0u; i < 32u; ++i)
     {
-        static const char Hex[] = "0123456789abcdef";
         Key[2u * i] = Hex[Digest[i] >> 4];
         Key[2u * i + 1u] = Hex[Digest[i] & 15u];
     }
     Key[64] = 0;
     return true;
+}
+
+bool xwork__delivery_init(const xwork_agent *Agent, const xwork_tool_entry *Tool,
+                          const xllm_tool_call *Call, uint64_t Turn,
+                          const xllm_pending_tool_call *Pending, xwork_delivery *Delivery)
+{
+    xllm_pending_tool_call Current;
+    xwork_buf Input = {0};
+    const char *Branch = xllmSessionBranchId(Agent->pSession);
+    const char *Fields[] = {Agent->sWorkspaceRoot, Agent->sExecutionScope,
+        Tool ? Tool->sSource : NULL, Tool ? Tool->sParametersJson : NULL,
+        Call->sName, Call->sArgumentsJson ? Call->sArgumentsJson : "{}"};
+    const char *Id = Call->sId ? Call->sId : "";
+    size_t i;
+    bool Ok;
+    memset(Delivery, 0, sizeof(*Delivery));
+    if (!Pending && xllmSessionFindPendingToolCall(Agent->pSession, Turn, Id, &Current))
+        Pending = &Current;
+    if (!Branch || (Pending && (!Call->sName || !Pending->sName ||
+        strcmp(Call->sName, Pending->sName) ||
+        strcmp(Pending->sArgumentsJson ? Pending->sArgumentsJson : "{}", Fields[5]))))
+        return false;
+    Delivery->Durable = Pending != NULL;
+    Delivery->Enabled = Agent->pArtifactStore && Tool && (Pending || Tool->bRetrySafeRead);
+    Ok = xwork__buf_appendf(&Input, "xwork-operation-2\n%s\n%llu:%llu:%llu:%zu:%s",
+        Branch, (unsigned long long)Turn,
+        (unsigned long long)(Pending ? Pending->uAssistantSequence : 0u),
+        (unsigned long long)(Pending ? Pending->uIssuedWindow : 0u), strlen(Id), Id) &&
+        xwork__delivery_hash(&Input, Delivery->Slot) &&
+        xwork__buf_appendf(&Input, "\n%s:%llu:%llu:%u\n", XWORK_VERSION_TEXT,
+            (unsigned long long)(Tool ? Tool->uImplementationVersion : 0u),
+            (unsigned long long)(Tool ? Tool->uEffects : XWORK_TOOL_EFFECT_ALL),
+            Tool && Tool->bStrict ? 1u : 0u);
+    for (i = 0u; Ok && i < sizeof(Fields) / sizeof(Fields[0]); ++i)
+    {
+        const char *Field = Fields[i] ? Fields[i] : "";
+        Ok = xwork__buf_appendf(&Input, "%zu:", strlen(Field)) &&
+             xwork__buf_append_cstr(&Input, Field);
+    }
+    Ok = Ok && xwork__delivery_hash(&Input, Delivery->Key);
+    xwork__buf_unit(&Input);
+    if (!Pending)
+        memcpy(Delivery->Slot, Delivery->Key, sizeof(Delivery->Slot));
+    return Ok;
+}
+
+/* Only presence, never the saved body, is visible during recovery preflight. */
+bool xwork__receipt_present(const xwork_agent *Agent, const xwork_delivery *Delivery,
+                            bool *Present, xwork_error *Error)
+{
+    xfileinfo Info;
+    char Name[96];
+    *Present = false;
+    if (!Delivery->Enabled)
+        return true;
+    snprintf(Name, sizeof(Name), "completed/%s.receipt", Delivery->Slot);
+    if (xrtRootStat(Agent->pArtifactStore->pDirectory, Name, false, &Info))
+    {
+        *Present = true;
+        return true;
+    }
+    if (xrtErrorKind(xrtGetError()) == XERR_NOT_FOUND)
+    {
+        xrtClearError();
+        return true;
+    }
+    xwork__set_error(Error, XWORK_ERROR_IO, "cannot check saved tool result");
+    return false;
+}
+
+/* Hold this lock through receipt publication. A crashed owner releases the
+ * OS lock but leaves the attempted identity for the next recovery decision. */
+bool xwork__delivery_claim(xwork_agent *Agent, xwork_delivery *Delivery, bool AllowRetry,
+                           xwork_error *Error)
+{
+    char Name[80], Key[64];
+    uint64_t Size;
+    xroot Directory;
+    xfileoptions Options;
+    if (!Delivery->Enabled || !Delivery->Durable || !Agent->bAllowArtifactWrites)
+        return true;
+    Directory = xwork__artifact_open_directory(Agent, "completed", "completed", Error);
+    if (!Directory)
+        return false;
+    snprintf(Name, sizeof(Name), "%s.claim", Delivery->Slot);
+    xrtFileOptionsInit(&Options);
+    Options.Flags = XFILE_READ | XFILE_WRITE | XFILE_CREATE | XFILE_NOFOLLOW;
+    Delivery->Lease = xrtRootFileOpen(Directory, Name, &Options);
+    (void)xrtRootClose(Directory);
+    if (!Delivery->Lease)
+        goto io;
+    if (!xrtFileTryLockExclusiveUntilClose(Delivery->Lease))
+    {
+        xwork__set_error(Error, XWORK_ERROR_RECOVERY_REQUIRED,
+                         "cannot acquire exclusive ownership of the tool operation");
+        return false;
+    }
+    if (!xrtFileSize(Delivery->Lease, &Size))
+        goto io;
+    if (!Size)
+    {
+        if (!xrtWriteFull(Delivery->Lease, Delivery->Key, 64u, NULL) || !xrtFlush(Delivery->Lease))
+            goto io;
+        return true;
+    }
+    if (Size != 64u || !xrtReadFull(Delivery->Lease, Key, 64u, NULL))
+        goto io;
+    if (memcmp(Key, Delivery->Key, sizeof(Key)) || !AllowRetry)
+    {
+        xwork__set_error(Error, XWORK_ERROR_RECOVERY_REQUIRED,
+                         "tool execution was claimed or its authorization or definition changed");
+        return false;
+    }
+    return true;
+io:
+    xwork__set_error(Error, XWORK_ERROR_IO, "cannot persist or verify the tool execution claim");
+    return false;
 }
 
 char *xwork__result_locator(xwork_agent *Agent, const char *Path)
@@ -16017,11 +16167,12 @@ static bool xwork__receipt_file_digest(xfile File, char Hex[65], uint64_t *Size)
 }
 
 /* 0: no committed result; 1: reusable result; -1: damaged receipt. */
-int xwork__receipt_load(xwork_agent *Agent, const xwork_tool_entry *Tool,
-                        const xllm_tool_call *Call, uint64_t Turn, xwork_tool_output *Output,
-                        char **Artifact, xwork_error *Error)
+int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
+                        xwork_tool_output *Output, bool *Effect, char **Artifact,
+                        uint64_t *ArtifactId, xwork_error *Error)
 {
-    char Key[65], Name[96];
+    char Name[96];
+    uint8 Expected[32], DigestBytes[32];
     xfileoptions Options;
     xfile File = NULL, ResultFile = NULL;
     xvalue *Object = NULL;
@@ -16032,14 +16183,14 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_tool_entry *Tool,
     const char *StoredKey;
     const char *StoredText;
     const char *Locator;
-    bool Success;
+    bool Success, Applied, ValidId;
+    const char *Image, *Mime;
+    uint8 *Bytes = NULL;
     int Result = -1;
     *Artifact = NULL;
-    if (!Tool->bRetrySafeRead || !Agent->pArtifactStore || Agent->uParentTaskId)
+    if (!Delivery->Enabled)
         return 0;
-    if (!xwork__receipt_key(Tool, Call, Turn, Key))
-        goto done;
-    snprintf(Name, sizeof(Name), "completed/%s.json", Key);
+    snprintf(Name, sizeof(Name), "completed/%s.receipt", Delivery->Slot);
     xrtFileOptionsInit(&Options);
     Options.Flags = XFILE_READ | XFILE_NOFOLLOW;
     File = xrtRootFileOpen(Agent->pArtifactStore->pDirectory, Name, &Options);
@@ -16048,21 +16199,31 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_tool_entry *Tool,
         xrtClearError();
         return 0;
     }
-    if (!File || !xrtFileSize(File, &Size) || Size > 64u * 1024u)
+    if (!File || !xrtFileSize(File, &Size) || Size <= sizeof(Expected) ||
+        Size > XWORK_RECEIPT_LIMIT + sizeof(Expected) ||
+        !xrtReadFull(File, Expected, sizeof(Expected), &Read) || Read != sizeof(Expected))
         goto done;
+    Size -= sizeof(Expected);
     Text = (char *)malloc((size_t)Size + 1u);
-    if (!Text || !xrtReadFull(File, Text, (size_t)Size, &Read) || Read != Size)
+    if (!Text || !xrtReadFull(File, Text, (size_t)Size, &Read) || Read != Size ||
+        !xrtSha256(Text, (size_t)Size, DigestBytes) || memcmp(DigestBytes, Expected, 32u))
         goto done;
     Text[Size] = 0;
     xrtJsonReadConfigInit(&Config);
-    Config.MaxInputBytes = 64u * 1024u;
+    Config.MaxInputBytes = XWORK_RECEIPT_LIMIT;
     Config.MaxDepth = 3u;
     Config.MaxValues = 32u;
     Object = xrtJsonRead(xrtStrViewN(Text, (size_t)Size), &Config);
     StoredKey = xwork__json_text(Object, "key");
     StoredText = xwork__json_text(Object, "text");
     Locator = xwork__json_text(Object, "file");
-    if (!StoredKey || strcmp(StoredKey, Key) || !StoredText || !Locator ||
+    Image = xwork__json_text(Object, "image");
+    Mime = xwork__json_text(Object, "mime");
+    *ArtifactId = xwork__json_u64(Object, "artifact", 0u, &ValidId);
+    if (!StoredKey || strcmp(StoredKey, Delivery->Key) || !StoredText || !Locator ||
+        !ValidId || !Image || !Mime || !!Image[0] != !!Mime[0] ||
+        strlen(Mime) >= sizeof(Output->sImageMime) ||
+        !xrtValueGetBool(xrtValueObjectGet(Object, xrtStrView("effect")), &Applied) ||
         !xrtUtf8Valid(xrtStrView(StoredText), NULL) ||
         !xrtValueGetBool(xrtValueObjectGet(Object, xrtStrView("success")), &Success))
         goto done;
@@ -16087,14 +16248,24 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_tool_entry *Tool,
         if (!*Artifact)
             goto done;
     }
+    xworkToolOutputUnit(Output);
     if (!xworkToolOutputSet(Output, Success, StoredText))
         goto done;
+    if (Image[0])
+    {
+        size_t ByteCount = 0;
+        Bytes = xrtBase64DecodeNew(Image, strlen(Image), &ByteCount, NULL);
+        if (!Bytes || !xworkToolOutputSetImage(Output, Bytes, ByteCount, Mime))
+            goto done;
+    }
+    *Effect = Applied;
     Result = 1;
 done:
     if (File)
         (void)xrtClose(File);
     if (ResultFile)
         (void)xrtClose(ResultFile);
+    xrtFree(Bytes);
     free(Text);
     xrtValueRelease(Object);
     if (Result < 0)
@@ -16108,11 +16279,13 @@ done:
     return Result;
 }
 
-bool xwork__receipt_save(xwork_agent *Agent, const xwork_tool_entry *Tool,
-                         const xllm_tool_call *Call, uint64_t Turn, const char *Text, bool Success,
-                         const char *Artifact, xwork_error *Error)
+bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, const char *Text,
+                         const xwork_tool_output *Output, bool Effect, const char *Artifact,
+                         uint64_t ArtifactId, xwork_error *Error)
 {
-    char Key[65], Name[80], Temporary[64], Digest[65] = "";
+    char Name[80], Temporary[64], Digest[65] = "";
+    uint8 Checksum[32];
+    char *Image = NULL;
     char *Locator = NULL;
     char *Json = NULL;
     uint64_t Size = 0u;
@@ -16121,11 +16294,16 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_tool_entry *Tool,
     xfile File = NULL, ResultFile = NULL;
     xvalue *Object = NULL;
     bool TemporaryOwned = false, Ok = false;
-    if (!Tool || !Tool->bRetrySafeRead || !Agent->pArtifactStore || Agent->uParentTaskId ||
-        !Agent->bAllowArtifactWrites)
+    if (!Delivery->Enabled || !Agent->bAllowArtifactWrites)
         return true;
-    if (!xwork__receipt_key(Tool, Call, Turn, Key))
+    if (strlen(Text) > XWORK_RECEIPT_LIMIT || Output->iImageSize > XWORK_RECEIPT_LIMIT * 3u / 4u)
         goto done;
+    if (Output->iImageSize)
+    {
+        Image = xrtBase64EncodeNew(Output->pImageBytes, Output->iImageSize, NULL);
+        if (!Image)
+            goto done;
+    }
     Locator = xwork__result_locator(Agent, Artifact);
     if (!Locator)
         goto done;
@@ -16136,15 +16314,19 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_tool_entry *Tool,
             goto done;
     }
     Object = xrtValueObject();
-    if (!Object || !xwork__receipt_value(Object, "key", xrtValueString(xrtStrView(Key))) ||
+    if (!Object || !xwork__receipt_value(Object, "key", xrtValueString(xrtStrView(Delivery->Key))) ||
         !xwork__receipt_value(Object, "text", xrtValueString(xrtStrView(Text))) ||
-        !xwork__receipt_value(Object, "success", xrtValueBool(Success)) ||
+        !xwork__receipt_value(Object, "success", xrtValueBool(Output->bSuccess)) ||
+        !xwork__receipt_value(Object, "effect", xrtValueBool(Effect)) ||
+        !xwork__receipt_value(Object, "artifact", xrtValueUInt(ArtifactId)) ||
+        !xwork__receipt_value(Object, "mime", xrtValueString(xrtStrView(Output->sImageMime))) ||
+        !xwork__receipt_value(Object, "image", xrtValueString(xrtStrView(Image ? Image : ""))) ||
         !xwork__receipt_value(Object, "file", xrtValueString(xrtStrView(Locator))) ||
         !xwork__receipt_value(Object, "bytes", xrtValueUInt(Size)) ||
         !xwork__receipt_value(Object, "sha256", xrtValueString(xrtStrView(Digest))))
         goto done;
     Json = xrtJsonStringify(Object, false, &JsonSize);
-    if (!Json || JsonSize > 64u * 1024u)
+    if (!Json || JsonSize > XWORK_RECEIPT_LIMIT || !xrtSha256(Json, JsonSize, Checksum))
         goto done;
     Directory = xwork__artifact_open_directory(Agent, "completed", "completed", Error);
     if (!Directory)
@@ -16153,7 +16335,8 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_tool_entry *Tool,
     if (!File)
         goto done;
     TemporaryOwned = true;
-    if (!xrtWriteFull(File, Json, JsonSize, NULL) || !xrtFlush(File))
+    if (!xrtWriteFull(File, Checksum, sizeof(Checksum), NULL) ||
+        !xrtWriteFull(File, Json, JsonSize, NULL) || !xrtFlush(File))
         goto done;
     if (!xrtClose(File))
     {
@@ -16161,7 +16344,7 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_tool_entry *Tool,
         goto done;
     }
     File = NULL;
-    snprintf(Name, sizeof(Name), "%s.json", Key);
+    snprintf(Name, sizeof(Name), "%s.receipt", Delivery->Slot);
     /* Publish the flushed immutable inode without replacing an existing receipt.
      * The root-relative hard link is atomic and never exposes partial JSON. */
     if (!xrtRootLinkHard(Directory, Temporary, Name))
@@ -16177,6 +16360,7 @@ done:
     if (Directory)
         (void)xrtRootClose(Directory);
     free(Locator);
+    xrtFree(Image);
     xrtFree(Json);
     xrtValueRelease(Object);
     if (!Ok)
@@ -16320,12 +16504,13 @@ bool xworkToolResultWriterPrepareRequest(xwork_tool_result_writer *Writer,
                          "invalid callback request identity preparation");
         return false;
     }
-    Persistent = Writer->pTool->bRetrySafeRead && Writer->pAgent->pArtifactStore &&
-                 Writer->pAgent->bAllowArtifactWrites && !Writer->pAgent->uParentTaskId;
+    Persistent = (Writer->pTool->bRetrySafeRead || Context->bDurableCall) &&
+                 Writer->pAgent->pArtifactStore && Writer->pAgent->bAllowArtifactWrites;
     if (Persistent)
     {
-        if (!xwork__receipt_key(Writer->pTool, Writer->pCall, Context->uAgentTurn, Key))
+        if (!Context->sExecutionId[0])
             goto io;
+        memcpy(Key, Context->sExecutionId, sizeof(Key));
         Loaded = xwork__request_load(Writer->pAgent, Key, Scope, &Prepared, Error);
         if (Loaded < 0)
             goto done;
@@ -21944,8 +22129,10 @@ static void xwork__recovery_call_entry_unit(xwork_recovery_call_entry *pEntry)
 
 static bool xwork__recovery_call_entry_copy(xwork_recovery_call_entry *pTarget,
                                             const xllm_pending_tool_call *pSource,
-                                            const xwork_agent *pAgent)
+                                            const xwork_agent *pAgent, xwork_error *pError)
 {
+    xwork_delivery Delivery;
+    xllm_tool_call Call = {0};
     const xwork_tool_entry *pTool;
     if (!pTarget || !pSource || !pAgent)
         return false;
@@ -21963,6 +22150,18 @@ static bool xwork__recovery_call_entry_copy(xwork_recovery_call_entry *pTarget,
     pTarget->tInfo.uSize = (uint32_t)sizeof(pTarget->tInfo);
     pTarget->tInfo.uAbiVersion = XWORK_ABI_VERSION;
     pTarget->tInfo.uTurn = pSource->uTurn;
+    pTarget->tInfo.uAssistantSequence = pSource->uAssistantSequence;
+    pTarget->tInfo.uIssuedWindow = pSource->uIssuedWindow;
+    Call.sId = pTarget->sToolCallId;
+    Call.sName = pTarget->sToolName;
+    Call.sArgumentsJson = pTarget->sArgumentsJson;
+    if (!xwork__delivery_init(pAgent, pTool, &Call, pSource->uTurn, pSource, &Delivery) ||
+        !xwork__receipt_present(pAgent, &Delivery, &pTarget->tInfo.bResultSaved, pError))
+    {
+        xwork__recovery_call_entry_unit(pTarget);
+        return false;
+    }
+    memcpy(pTarget->tInfo.sExecutionId, Delivery.Key, sizeof(Delivery.Key));
     pTarget->tInfo.uCatalogGeneration = pAgent->uToolRegistryGeneration;
     pTarget->tInfo.sToolCallId = pTarget->sToolCallId;
     pTarget->tInfo.sToolName = pTarget->sToolName;
@@ -22008,8 +22207,13 @@ static xwork_recovery_snapshot *xwork__recovery_snapshot_create_unlocked(xwork_a
             xworkRecoverySnapshotRelease(pSnapshot);
             return NULL;
         }
-        if (!xwork__recovery_call_entry_copy(&pSnapshot->pCalls[i], &tPending, pAgent))
-            goto oom;
+        if (!xwork__recovery_call_entry_copy(&pSnapshot->pCalls[i], &tPending, pAgent, pError))
+        {
+            if (!pError || pError->eCode == XWORK_ERROR_NONE)
+                goto oom;
+            xworkRecoverySnapshotRelease(pSnapshot);
+            return NULL;
+        }
         ++pSnapshot->iCallCount;
     }
     return pSnapshot;
@@ -22092,7 +22296,8 @@ bool xwork__resume_options_clone(xwork_resume_options *pTarget,
         const xwork_recovery_decision *pDecision = &pSource->pDecisions[i];
         if (pDecision->uAbiVersion != XWORK_ABI_VERSION ||
             (size_t)pDecision->uSize < sizeof(*pDecision) || !pDecision->sToolCallId ||
-            !pDecision->sToolCallId[0] || pDecision->eAction < XWORK_RECOVERY_DEFAULT ||
+            !pDecision->sToolCallId[0] || !pDecision->sExecutionId[0] ||
+            pDecision->sExecutionId[64] || pDecision->eAction < XWORK_RECOVERY_DEFAULT ||
             pDecision->eAction > XWORK_RECOVERY_RECORD_UNCERTAIN)
         {
             xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
@@ -22110,6 +22315,7 @@ bool xwork__resume_options_clone(xwork_resume_options *pTarget,
         }
         xworkRecoveryDecisionInit(&pCopy[i]);
         pCopy[i].sToolCallId = xwork__strdup(pDecision->sToolCallId);
+        memcpy(pCopy[i].sExecutionId, pDecision->sExecutionId, sizeof(pCopy[i].sExecutionId));
         pCopy[i].eAction = pDecision->eAction;
         if (!pCopy[i].sToolCallId)
             goto oom;
@@ -22201,7 +22407,8 @@ static bool xwork__recovery_decisions_valid(const xwork_resume_options *pOptions
         bool bMatched = false;
         if (pDecision->uAbiVersion != XWORK_ABI_VERSION ||
             (size_t)pDecision->uSize < sizeof(*pDecision) || !pDecision->sToolCallId ||
-            !pDecision->sToolCallId[0] || pDecision->eAction < XWORK_RECOVERY_DEFAULT ||
+            !pDecision->sToolCallId[0] || !pDecision->sExecutionId[0] ||
+            pDecision->sExecutionId[64] || pDecision->eAction < XWORK_RECOVERY_DEFAULT ||
             pDecision->eAction > XWORK_RECOVERY_RECORD_UNCERTAIN)
         {
             xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
@@ -22219,7 +22426,9 @@ static bool xwork__recovery_decisions_valid(const xwork_resume_options *pOptions
         }
         for (j = 0u; j < pSnapshot->iCallCount; ++j)
         {
-            if (strcmp(pDecision->sToolCallId, pSnapshot->pCalls[j].sToolCallId) == 0)
+            if (strcmp(pDecision->sToolCallId, pSnapshot->pCalls[j].sToolCallId) == 0 &&
+                !memcmp(pDecision->sExecutionId, pSnapshot->pCalls[j].tInfo.sExecutionId,
+                        sizeof(pDecision->sExecutionId)))
             {
                 bMatched = true;
                 break;
@@ -22228,7 +22437,7 @@ static bool xwork__recovery_decisions_valid(const xwork_resume_options *pOptions
         if (!bMatched)
         {
             xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
-                             "a recovery decision does not match a pending tool-call ID");
+                             "a recovery decision does not match the current tool execution identity");
             return false;
         }
     }
@@ -22302,14 +22511,15 @@ xwork_recovery_plan *xwork__recovery_plan_create(xwork_agent *pAgent,
         xwork_recovery_plan_entry *pEntry = &pPlan->pEntries[i];
         xwork_recovery_action eAction =
             xwork__recovery_decision_for(pOptions, pSnapshot->pCalls[i].sToolCallId);
-        xllm_pending_tool_call tPending;
-        tPending.uTurn = pSnapshot->pCalls[i].tInfo.uTurn;
-        tPending.sId = pSnapshot->pCalls[i].sToolCallId;
-        tPending.sName = pSnapshot->pCalls[i].sToolName;
-        tPending.sArgumentsJson = pSnapshot->pCalls[i].sArgumentsJson;
-        if (!xwork__recovery_call_entry_copy(&pEntry->tCall, &tPending, pAgent))
-            goto oom;
+        /* Transfer the exact inspected snapshot, including its receipt probe. */
+        pEntry->tCall = pSnapshot->pCalls[i];
+        memset(&pSnapshot->pCalls[i], 0, sizeof(pSnapshot->pCalls[i]));
         ++pPlan->iEntryCount;
+        if (pEntry->tCall.tInfo.bResultSaved && eAction != XWORK_RECOVERY_RECORD_UNCERTAIN)
+        {
+            eAction = XWORK_RECOVERY_RESTORE;
+            pEntry->bAutomatic = true;
+        }
         if (eAction == XWORK_RECOVERY_DEFAULT && pEntry->tCall.tInfo.bAutomaticRetrySafe)
         {
             eAction = XWORK_RECOVERY_RETRY;
@@ -22326,6 +22536,8 @@ xwork_recovery_plan *xwork__recovery_plan_create(xwork_agent *pAgent,
             xwork__set_error(pError, XWORK_ERROR_RECOVERY_REQUIRED, sMessage);
             memset(&tEvent, 0, sizeof(tEvent));
             tEvent.eKind = XWORK_EVENT_RECOVERY_REQUIRED;
+            memcpy(tEvent.sExecutionId, pEntry->tCall.tInfo.sExecutionId,
+                   sizeof(tEvent.sExecutionId));
             tEvent.uAgentTurn = pEntry->tCall.tInfo.uTurn;
             tEvent.sText = pError ? pError->sMessage : sMessage;
             tEvent.iTextLength = strlen(tEvent.sText);
@@ -22826,6 +23038,7 @@ static bool xwork__tool_allowed(xwork_agent *pAgent, const xwork_tool_entry *pTo
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_permission_resource_writer *pPreparedResources,
+    xwork_recovery_plan_entry *pRecovery,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied,
     unsigned char **ppImageBytes,           /* optional out: ownership moves to caller */
     size_t *piImageSize, char *psImageMime, /* optional out: >=32 bytes */
@@ -22842,7 +23055,10 @@ xwork_result xwork__execute_tool_prepared(
     char *sInline = NULL;
     char *sArtifact = NULL;
     uint64_t uArtifactId = 0u;
-    bool bReused = false;
+    bool bReused = false, bExecuted = false, bSaved = false;
+    bool bEffect = false;
+    bool bRestoreOnly = pRecovery && pRecovery->eAction == XWORK_RECOVERY_RESTORE;
+    xwork_delivery Delivery = {0};
     xwork_buf tSession = {0};
     xwork_buf tHookOutput = {0};
     xwork_result eResult = XWORK_RESULT_ERROR;
@@ -22878,6 +23094,15 @@ xwork_result xwork__execute_tool_prepared(
     xworkErrorInit(&tPermissionError);
     memset(&tResultWriter, 0, sizeof(tResultWriter));
     memset(&tContext, 0, sizeof(tContext));
+    if (!xwork__delivery_init(pAgent, pTool, pCall, uTurn, NULL, &Delivery) ||
+        (pRecovery && (!Delivery.Durable ||
+         memcmp(Delivery.Key, pRecovery->tCall.tInfo.sExecutionId, sizeof(Delivery.Key)))))
+    {
+        xwork__set_error(pError, XWORK_ERROR_CONTEXT, "tool execution identity changed");
+        goto cleanup;
+    }
+    memcpy(tContext.sExecutionId, Delivery.Key, sizeof(Delivery.Key));
+    tContext.bDurableCall = Delivery.Durable;
     tContext.pAgent = pAgent;
     tContext.sWorkspaceRoot = pAgent->sWorkspaceRoot;
     tContext.sToolName = pTool ? pTool->sName : pCall->sName;
@@ -22899,6 +23124,7 @@ xwork_result xwork__execute_tool_prepared(
     }
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = XWORK_EVENT_TOOL_START;
+    memcpy(tEvent.sExecutionId, Delivery.Key, sizeof(Delivery.Key));
     tEvent.uAgentTurn = uTurn;
     tEvent.sToolName = pCall->sName;
     tEvent.sToolCallId = pCall->sId;
@@ -22992,16 +23218,32 @@ xwork_result xwork__execute_tool_prepared(
             }
         }
         {
-            int Receipt =
-                xwork__receipt_load(pAgent, pTool, pCall, uTurn, &tOutput, &sArtifact, pError);
+            int Receipt;
+            if (!xwork__delivery_claim(pAgent, &Delivery, pRecovery != NULL, pError))
+                goto cleanup;
+            Receipt = xwork__receipt_load(pAgent, &Delivery, &tOutput, &bEffect, &sArtifact,
+                                          &uArtifactId, pError);
             if (Receipt < 0)
                 goto cleanup;
             if (Receipt > 0)
             {
-                bReused = true;
+                bReused = bSaved = true;
+                if (pRecovery)
+                {
+                    /* Another owner may have published after our preflight. */
+                    pRecovery->eAction = XWORK_RECOVERY_RESTORE;
+                    pRecovery->bAutomatic = true;
+                }
                 goto tool_ready;
             }
+            if (bRestoreOnly)
+            {
+                xwork__set_error(pError, XWORK_ERROR_RECOVERY_REQUIRED,
+                                 "saved tool result disappeared during recovery");
+                goto cleanup;
+            }
         }
+        bExecuted = true;
         iResultLimit = pAgent->iMaxCapturedCommandBytes;
         if (pTool->iMaxResultBytes && pTool->iMaxResultBytes < iResultLimit)
         {
@@ -23043,7 +23285,7 @@ xwork_result xwork__execute_tool_prepared(
                     xworkToolOutputUnit(&tOutput);
                     if (!Index || !xworkToolOutputSet(&tOutput,Success,Index)) { free(Index); goto oom; }
                     free(Index);
-                    if (pbEffectApplied) *pbEffectApplied=Success;
+                    bEffect = Success;
                     xworkErrorInit(pError);
                     eResult=XWORK_RESULT_OK;
                     goto tool_ready;
@@ -23107,8 +23349,8 @@ xwork_result xwork__execute_tool_prepared(
                 xwork__buf_unit(&tFailure);
                 if (!bOk)
                     goto oom;
-                if (pbEffectApplied && (pTool->uEffects & XWORK_TOOL_EFFECT_WORKSPACE_WRITE))
-                    *pbEffectApplied = true;
+                if (pTool->uEffects & XWORK_TOOL_EFFECT_WORKSPACE_WRITE)
+                    bEffect = true;
                 goto tool_ready;
             }
         }
@@ -23119,8 +23361,7 @@ xwork_result xwork__execute_tool_prepared(
         }
         if (!xrtUtf8Valid(xrtStrView(tOutput.sContent), NULL))
         {
-            if (pbEffectApplied)
-                *pbEffectApplied = tOutput.bSuccess;
+            bEffect = tOutput.bSuccess;
             xworkToolOutputUnit(&tOutput);
             if (!xworkToolOutputSet(&tOutput, false,
                                     "tool_failure: invalid_encoding\nThe tool returned invalid "
@@ -23132,7 +23373,7 @@ xwork_result xwork__execute_tool_prepared(
         if (strlen(tOutput.sContent) > iResultLimit ||
             tOutput.iImageSize > iResultLimit - strlen(tOutput.sContent))
         {
-            if (pbEffectApplied) *pbEffectApplied=tOutput.bSuccess;
+            bEffect = tOutput.bSuccess;
             size_t Kept=strlen(tOutput.sContent);
             if (Kept>iResultLimit) {
                 Kept=iResultLimit;
@@ -23146,8 +23387,7 @@ xwork_result xwork__execute_tool_prepared(
             free(Notice);
             goto tool_ready;
         }
-        if (pbEffectApplied)
-            *pbEffectApplied = tOutput.bSuccess;
+        bEffect = tOutput.bSuccess;
         if (pAgent->OnHook || pAgent->OnExtension)
         {
             memset(&tHook, 0, sizeof(tHook));
@@ -23204,7 +23444,20 @@ xwork_result xwork__execute_tool_prepared(
         }
     }
 tool_ready:
-    if (sArtifact)
+    /* The callback may have succeeded. Nothing is deliverable until the
+     * complete output, mandatory receipt and event have all succeeded. */
+    eResult = XWORK_RESULT_ERROR;
+    if (bRestoreOnly && !bReused)
+    {
+        xwork__set_error(pError, XWORK_ERROR_POLICY, "saved tool result access denied");
+        goto cleanup;
+    }
+    if (bReused)
+    {
+        sInline = tOutput.sContent;
+        tOutput.sContent = NULL;
+    }
+    else if (sArtifact)
     {
         /* Typed results already own a durable artifact but still obey the session inline budget. */
         size_t Length = tOutput.sContent ? strlen(tOutput.sContent) : 0u;
@@ -23214,7 +23467,7 @@ tool_ready:
         if (!Path) goto oom;
         bool Located=Length && strstr(tOutput.sContent,*Path ? Path : sArtifact);
         free(Path);
-        if (Length > pAgent->iMaxInlineToolBytes || (!bReused && !Located))
+        if (Length > pAgent->iMaxInlineToolBytes || !Located)
             sInline=xwork__artifact_preview(pAgent,sArtifact,uArtifactId,tOutput.sContent,
                                              Length,pAgent->iMaxInlineToolBytes,false);
         else
@@ -23226,9 +23479,6 @@ tool_ready:
                                        tOutput.sContent ? tOutput.sContent : "", &sInline,
                                        &sArtifact, &uArtifactId, pError))
         goto cleanup;
-    if (!bReused && !xwork__receipt_save(pAgent, pTool, pCall, uTurn, sInline, tOutput.bSuccess,
-                                         sArtifact, pError))
-        goto cleanup;
     if (!xwork__buf_appendf(&tSession, "status: %s\ntool: %s\n",
                             tOutput.bSuccess ? "success" : "error",
                             pCall->sName ? pCall->sName : "") ||
@@ -23237,8 +23487,19 @@ tool_ready:
     *ppSessionContent = xwork__buf_detach(&tSession);
     if (!*ppSessionContent)
         goto oom;
+    if (bExecuted && Delivery.Enabled && pAgent->bAllowArtifactWrites)
+    {
+        if (!xwork__receipt_save(pAgent, &Delivery, sInline, &tOutput, bEffect, sArtifact,
+                                 uArtifactId, pError))
+            goto cleanup;
+        bSaved = true;
+    }
+    if (pRecovery)
+        pRecovery->tCall.tInfo.bResultSaved = bSaved;
     if (pbSuccess)
         *pbSuccess = tOutput.bSuccess;
+    if (pbEffectApplied)
+        *pbEffectApplied = bEffect;
     if (ppImageBytes && tOutput.pImageBytes)
     {
         *ppImageBytes = tOutput.pImageBytes;
@@ -23253,6 +23514,9 @@ tool_ready:
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = XWORK_EVENT_TOOL_DONE;
+    memcpy(tEvent.sExecutionId, Delivery.Key, sizeof(Delivery.Key));
+    tEvent.bResultSaved = bSaved;
+    tEvent.bRestored = bReused;
     tEvent.uAgentTurn = uTurn;
     tEvent.sToolName = pCall->sName;
     tEvent.sToolCallId = pCall->sId;
@@ -23261,7 +23525,7 @@ tool_ready:
     tEvent.sArtifactPath = sArtifact;
     tEvent.uArtifactId = uArtifactId;
     tEvent.uEffects = pTool ? pTool->uEffects : 0u;
-    tEvent.bEffectApplied = pbEffectApplied ? *pbEffectApplied : false;
+    tEvent.bEffectApplied = bEffect;
     tEvent.bSuccess = tOutput.bSuccess;
     if (!xwork__emit(pAgent, &tEvent))
     {
@@ -23276,8 +23540,9 @@ tool_ready:
     eResult = XWORK_RESULT_OK;
     goto cleanup;
 oom:
+    eResult = XWORK_RESULT_ERROR;
     xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to prepare tool result");
-    if(xwork__recover(pAgent,"tool_resource",pError,++uResultRecoveries,true)){
+    if(!bReused && xwork__recover(pAgent,"tool_resource",pError,++uResultRecoveries,true)){
         /* No jump returns to execution or hooks. Drop only the uncommitted
          * projection; existing artifacts and external effects remain owned. */
         free(sInline);sInline=NULL;xwork__buf_unit(&tSession);xwork__buf_unit(&tHookOutput);
@@ -23285,10 +23550,12 @@ oom:
         while(!xworkToolOutputSet(&tOutput,false,
             "tool_failure: resource_exhausted\nExecution may have applied effects. Inspect the existing receipt and target state before choosing another operation; do not blindly replay it."))
             if(!xwork__recover(pAgent,"tool_resource",pError,++uResultRecoveries,true))goto cleanup;
-        if(pbEffectApplied)*pbEffectApplied=true;
+        bEffect = bExecuted;
         goto tool_ready;
     }
 cleanup:
+    if (Delivery.Lease)
+        (void)xrtClose(Delivery.Lease);
     if (eResult != XWORK_RESULT_OK)
     {
         free(*ppSessionContent);
@@ -23311,7 +23578,7 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
                                  char *psImageMime, xwork_error *pError)
 {
     return xwork__execute_tool_prepared(pAgent, pCall, uTurn, pOperationCancel, uOperationDeadline,
-                                        NULL, ppSessionContent, pbSuccess, pbEffectApplied,
+                                        NULL, NULL, ppSessionContent, pbSuccess, pbEffectApplied,
                                         ppImageBytes, piImageSize, psImageMime, pError);
 }
 
@@ -23995,6 +24262,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 memset(sToolImageMime, 0, sizeof(sToolImageMime));
                 if (!xllmSessionPendingToolCallAt(pAgent->pSession, 0u, &tPending) ||
                     tPending.uTurn != pRecovery->tCall.tInfo.uTurn ||
+                    tPending.uAssistantSequence != pRecovery->tCall.tInfo.uAssistantSequence ||
+                    tPending.uIssuedWindow != pRecovery->tCall.tInfo.uIssuedWindow ||
                     strcmp(tPending.sId ? tPending.sId : "", pRecovery->tCall.sToolCallId) != 0 ||
                     strcmp(tPending.sName ? tPending.sName : "", pRecovery->tCall.sToolName) != 0 ||
                     strcmp(tPending.sArgumentsJson ? tPending.sArgumentsJson : "{}",
@@ -24011,10 +24280,12 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 tCall.sArgumentsJson = pRecovery->tCall.sArgumentsJson;
                 uTurn = pRecovery->tCall.tInfo.uTurn;
                 pExecutedTool = xwork__find_tool(pAgent, tCall.sName);
-                if (pRecovery->eAction == XWORK_RECOVERY_RETRY)
+                if (pRecovery->eAction == XWORK_RECOVERY_RETRY ||
+                    pRecovery->eAction == XWORK_RECOVERY_RESTORE)
                 {
                     eResult =
-                        xwork__execute_tool(pAgent, &tCall, uTurn, NULL, XLLM_DEADLINE_NEVER,
+                        xwork__execute_tool_prepared(pAgent, &tCall, uTurn, NULL,
+                                            XLLM_DEADLINE_NEVER, NULL, pRecovery,
                                             &sToolResult, &bToolSuccess, &bToolEffectApplied,
                                             &pToolImage, &iToolImageSize, sToolImageMime, pError);
                     if (eResult != XWORK_RESULT_OK)
@@ -24069,9 +24340,11 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 }
                 free(sToolResult);
                 free(pToolImage);
-                if (pRecovery->eAction == XWORK_RECOVERY_RETRY)
+                if (pRecovery->eAction == XWORK_RECOVERY_RETRY ||
+                    pRecovery->eAction == XWORK_RECOVERY_RESTORE)
                 {
-                    ++tRun.uToolCalls;
+                    if (pRecovery->eAction == XWORK_RECOVERY_RETRY)
+                        ++tRun.uToolCalls;
                     if (bToolEffectApplied && pExecutedTool &&
                         (pExecutedTool->uEffects & XWORK_TOOL_EFFECT_WORKSPACE_WRITE) != 0u)
                     {
@@ -24099,16 +24372,22 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 memset(&tRecoveryEvent, 0, sizeof(tRecoveryEvent));
                 tRecoveryEvent.eKind = XWORK_EVENT_RECOVERY_RESOLVED;
                 tRecoveryEvent.uAgentTurn = uTurn;
+                memcpy(tRecoveryEvent.sExecutionId, pRecovery->tCall.tInfo.sExecutionId,
+                       sizeof(tRecoveryEvent.sExecutionId));
+                tRecoveryEvent.bRestored = pRecovery->eAction == XWORK_RECOVERY_RESTORE;
+                tRecoveryEvent.bResultSaved = pRecovery->tCall.tInfo.bResultSaved;
                 tRecoveryEvent.sText =
-                    pRecovery->eAction == XWORK_RECOVERY_RETRY
-                        ? "Pending tool call was retried after explicit recovery preflight."
+                    tRecoveryEvent.bRestored
+                        ? "Saved tool result committed without executing the tool again."
+                    : pRecovery->eAction == XWORK_RECOVERY_RETRY
+                        ? "Pending tool call was retried after recovery preflight."
                         : "Pending tool call was not retried and was recorded as uncertain.";
                 tRecoveryEvent.iTextLength = strlen(tRecoveryEvent.sText);
                 tRecoveryEvent.sToolName = tCall.sName;
                 tRecoveryEvent.sToolCallId = tCall.sId;
                 tRecoveryEvent.uEffects = pRecovery->tCall.tInfo.uEffects;
                 tRecoveryEvent.bSuccess =
-                    pRecovery->eAction == XWORK_RECOVERY_RETRY ? bToolSuccess : false;
+                    bToolSuccess;
                 tRecoveryEvent.bEffectApplied = bToolEffectApplied;
                 tRecoveryEvent.eRecoveryAction = (uint32_t)pRecovery->eAction;
                 tRecoveryEvent.bRecoveryAutomatic = pRecovery->bAutomatic;
@@ -25122,7 +25401,7 @@ static int32 xwork__batch_worker_proc(ptr pData)
         pWorker->pAgent, pWorker->pCall, pWorker->pContext ? pWorker->pContext->uTurn : 0u,
         pWorker->pContext ? pWorker->pContext->pCancel : NULL,
         pWorker->pContext ? pWorker->pContext->uDeadline : XLLM_DEADLINE_NEVER,
-        &pWorker->pPlan->tResources, &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
+        &pWorker->pPlan->tResources, NULL, &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
         &pWorker->pOutput->bEffectApplied, &pWorker->pOutput->pImageBytes,
         &pWorker->pOutput->iImageSize, pWorker->pOutput->sImageMime, &pWorker->tError);
     return 0;
@@ -26325,6 +26604,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     tOptions.pClient = pArgs->pParent->pClient;
     tOptions.pSession = pChildSession;
     tOptions.sWorkspaceRoot = pArgs->pParent->sWorkspaceRoot;
+    tOptions.sExecutionScope = pArgs->pParent->sExecutionScope;
     tOptions.sArtifactDirectory = pArgs->pParent->sArtifactDirectory;
     tOptions.pArtifactStore = pArgs->pParent->pArtifactStore;
     tOptions.pCancel = pArgs->pCancel;
@@ -26603,6 +26883,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     tAgentConfig.pClient = pParent->pClient;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = pParent->sWorkspaceRoot;
+    tAgentConfig.sExecutionScope = pParent->sExecutionScope;
     tAgentConfig.sSystemPrompt = pConfig->sSystemPrompt ? pConfig->sSystemPrompt : sDefaultPrompt;
     tAgentConfig.bInjectSystemPrompt = true;
     tAgentConfig.sArtifactDirectory = pParent->sArtifactDirectory;
@@ -27683,6 +27964,7 @@ static void xwork__definition_to_legacy(const xwork_agent_definition *pDefinitio
     pConfig->pClient = pOptions->pClient;
     pConfig->pSession = pOptions->pSession;
     pConfig->sWorkspaceRoot = pOptions->sWorkspaceRoot;
+    pConfig->sExecutionScope = pOptions->sExecutionScope;
     pConfig->sSystemPrompt = pDefinition->sSystemPrompt;
     pConfig->sSessionPath = pOptions->sSessionPath;
     pConfig->sArtifactDirectory = pOptions->sArtifactDirectory;

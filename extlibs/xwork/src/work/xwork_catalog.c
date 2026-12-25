@@ -56,6 +56,7 @@ bool xwork__tool_entry_copy(xwork_tool_entry *pTarget, const xwork_tool_entry *p
     }
     pTarget->bStrict = pSource->bStrict;
     pTarget->uEffects = pSource->uEffects;
+    pTarget->uImplementationVersion = pSource->uImplementationVersion;
     pTarget->bRetrySafeRead = pSource->bRetrySafeRead;
     pTarget->OnExecute = pSource->OnExecute;
     pTarget->OnDescribePermissions = pSource->OnDescribePermissions;
@@ -101,6 +102,7 @@ static bool xwork__tool_entry_from_definition(xwork_tool_entry *pTarget,
     }
     pTarget->bStrict = pDefinition->bStrict;
     pTarget->uEffects = pDefinition->uEffects;
+    pTarget->uImplementationVersion = pDefinition->uImplementationVersion;
     pTarget->OnExecute = pDefinition->OnExecute;
     pTarget->OnDescribePermissions = pDefinition->OnDescribePermissions;
     pTarget->OnExecuteV2 = pDefinition->OnExecuteV2;
@@ -295,6 +297,7 @@ bool xworkToolCatalogToolAt(const xwork_tool_catalog *pCatalog, size_t iIndex,
     pInfo->sDescription = pTool->sDescription;
     pInfo->sParametersJson = pTool->sParametersJson;
     pInfo->sSource = pTool->sSource;
+    pInfo->uImplementationVersion = pTool->uImplementationVersion;
     pInfo->bStrict = pTool->bStrict;
     pInfo->uEffects = pTool->uEffects;
     pInfo->uCatalogGeneration = pCatalog->uGeneration;

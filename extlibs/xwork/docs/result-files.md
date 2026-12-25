@@ -2,7 +2,7 @@
 
 `xworkToolResultWriterSaveArtifact` publishes a UTF-8 text file through the
 agent's host-selected artifact store. Its metadata is borrowed from the live
-writer. The publication uses anchored paths, a flushed temporary file and a
+writer. The publication uses anchored paths, a flushed temporary file and an
 atomic exclusive hard-link publication. Persistence-disabled agents receive a policy error; callers
 must return a bounded preview instead. The writer attaches the file to the
 existing tool completion event without putting the full file in model history.
@@ -15,16 +15,35 @@ write results. Text pages default to 4096 bytes including display metadata;
 The next offset always ends at a complete UTF-8 scalar, including long lines.
 Image passthrough retains its separate image size limit.
 
-`xworkRuntimeConfigureToolRecovery` explicitly declares a read operation
-recoverable while preserving all permission effects. Mutation effects reject
-this declaration. Catalog snapshots retain their original declarations.
-For these tools, a small immutable completion receipt is committed before the
-completion event and model-ledger append. Exact session store, durable turn,
-source, tool name, call ID and argument bytes identify the receipt. Reopening
-the runtime verifies the referenced file size and SHA-256 and returns the
-saved result without executing the callback. Damaged receipts fail with IO;
-they never silently repeat a request. Child-task receipts are disabled until
-their durable task identity is available.
+### Claiming an operation and delivering a result
+
+For a pending ledger call with an authorized writable store, xwork takes an
+exclusive per-operation file lock before dispatch. The claim persists a
+digest of branch, turn, issued window, assistant sequence, call ID, arguments,
+physical workspace, host execution scope, source, tool name, schema, strictness,
+effects and implementation version. Hosts supply a stable non-secret
+`sExecutionScope` and advance `uImplementationVersion` on callback changes.
+The store must be private to the authorized principal. The digest detects
+identity changes and corruption. It cannot authenticate untrusted storage.
+
+After finalizing the output, xwork publishes a checksummed receipt before
+TOOL_DONE and ledger append. This applies to writes and child operations as
+well as reads. The receipt covers text, success, effect, optional image, and
+the size and SHA-256 of the attached artifact. The bounded record is at most
+16 MiB of JSON plus a 32-byte checksum. Uncommitted results remain pending on
+publication failure. With persistence disabled the caller has no such receipt.
+
+Recovery first inspects the whole pending batch. A saved candidate goes through
+current authorization and identity checks. If valid, xwork delivers the original
+result in call order without executing the callback or changing the preview.
+A missing or damaged candidate fails closed. A committed result is no longer
+pending. An unknown effect needs an explicit decision bound to both the call
+and execution IDs from the current recovery snapshot. The host may acknowledge
+uncertainty without retrying. An explicit retry never overrides a saved result.
+
+`xworkRuntimeConfigureToolRecovery` declares a read safe to retry if no
+completion was recorded. Mutation effects reject that declaration. Direct
+calls outside a ledger batch only reuse receipts for such declared reads.
 
 Receipts cover completed calls. An external service may accept a request and
 disconnect before completion is saved; exactly-once billing in that window

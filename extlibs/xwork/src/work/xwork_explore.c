@@ -1696,7 +1696,7 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
          "\"max_results\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":2000}},"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_ls, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL},
+         false, NULL, 1u},
         {"glob",
          "Find regular workspace files with deterministic native globbing. "
          "'*' and '?' stay within one path segment; a complete '**' segment "
@@ -1709,7 +1709,7 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
          "\"max_results\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1000}},"
          "\"required\":[\"pattern\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_glob, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL},
+         NULL, false, NULL, 1u},
         {"grep",
          "Search text in regular workspace files without external "
          "programs. Results are deterministic workspace-relative "
@@ -1725,7 +1725,7 @@ bool xwork__register_explore_tools(xwork_agent *pAgent, xwork_error *pError)
          "\"minimum\":1,\"maximum\":500}},\"required\":[\"pattern\"],"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_grep, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL}};
+         NULL, false, NULL, 1u}};
     xwork_tool_definition arrBound[sizeof(arrTools) / sizeof(arrTools[0])];
     size_t i;
     size_t iRemoved = 0u;

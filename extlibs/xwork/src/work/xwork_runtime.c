@@ -502,6 +502,7 @@ static void xwork__definition_to_legacy(const xwork_agent_definition *pDefinitio
     pConfig->pClient = pOptions->pClient;
     pConfig->pSession = pOptions->pSession;
     pConfig->sWorkspaceRoot = pOptions->sWorkspaceRoot;
+    pConfig->sExecutionScope = pOptions->sExecutionScope;
     pConfig->sSystemPrompt = pDefinition->sSystemPrompt;
     pConfig->sSessionPath = pOptions->sSessionPath;
     pConfig->sArtifactDirectory = pOptions->sArtifactDirectory;

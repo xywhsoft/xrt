@@ -83,6 +83,7 @@ typedef struct xwork_tool_entry
     size_t iMaxResultBytes;
     bool bParallelSafe;
     char *sSerialGroup;
+    uint64_t uImplementationVersion;
 } xwork_tool_entry;
 
 struct xwork_tool_catalog
@@ -466,6 +467,7 @@ struct xwork_agent
     xllm_client *pClient;
     xllm_session *pSession;
     char *sWorkspaceRoot;
+    char *sExecutionScope;
     bool bMcpServerScope;
     char **psMcpServerScope;
     size_t iMcpServerScopeCount;
@@ -704,6 +706,7 @@ void xwork__runtime_scheduler_unit(xwork_runtime *pRuntime);
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_permission_resource_writer *pPreparedResources,
+    xwork_recovery_plan_entry *pRecovery,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied, unsigned char **ppImageBytes,
     size_t *piImageSize, char *psImageMime, xwork_error *pError);
 bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls, size_t iCallCount,
@@ -850,20 +853,34 @@ bool xwork__process_output_read(xwork_process_output *O, bool Err, uint64_t Offs
 xwork_result xwork__tool_spawn(void *User, const xwork_tool_context *Context, const char *Arguments,
                                xwork_tool_output *Output, xwork_error *Error);
 bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value);
-bool xwork__receipt_key(const xwork_tool_entry *Tool, const xllm_tool_call *Call, uint64_t Turn,
-                        char Key[65]);
+typedef struct xwork_delivery
+{
+    char Key[65];
+    char Slot[65];
+    bool Durable;
+    bool Enabled;
+    xfile Lease;
+} xwork_delivery;
+
+bool xwork__delivery_init(const xwork_agent *Agent, const xwork_tool_entry *Tool,
+                          const xllm_tool_call *Call, uint64_t Turn,
+                          const xllm_pending_tool_call *Pending, xwork_delivery *Delivery);
+bool xwork__receipt_present(const xwork_agent *Agent, const xwork_delivery *Delivery,
+                            bool *Present, xwork_error *Error);
+bool xwork__delivery_claim(xwork_agent *Agent, xwork_delivery *Delivery, bool AllowRetry,
+                           xwork_error *Error);
 char *xwork__result_locator(xwork_agent *Agent, const char *Path);
 char *xwork__artifact_preview(xwork_agent *Agent, const char *Relative, uint64_t Id,
                                const char *Preview, size_t Visible, size_t Limit, bool Partial);
 char *xwork__retained_preview(xwork_agent *Agent, const char *Tool, const char *Full, size_t Bytes,
                                 const char *Preview, size_t Visible, size_t Limit, bool Partial,
                                 char **PathOut, uint64_t *IdOut);
-int xwork__receipt_load(xwork_agent *Agent, const xwork_tool_entry *Tool,
-                        const xllm_tool_call *Call, uint64_t Turn, xwork_tool_output *Output,
-                        char **Artifact, xwork_error *Error);
-bool xwork__receipt_save(xwork_agent *Agent, const xwork_tool_entry *Tool,
-                         const xllm_tool_call *Call, uint64_t Turn, const char *Text, bool Success,
-                         const char *Artifact, xwork_error *Error);
+int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
+                        xwork_tool_output *Output, bool *Effect, char **Artifact,
+                        uint64_t *ArtifactId, xwork_error *Error);
+bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, const char *Text,
+                         const xwork_tool_output *Output, bool Effect, const char *Artifact,
+                         uint64_t ArtifactId, xwork_error *Error);
 
 #endif
 

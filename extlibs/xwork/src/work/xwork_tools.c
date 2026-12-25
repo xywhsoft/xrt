@@ -4021,7 +4021,7 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
          "\"offset\":{\"type\":\"integer\",\"minimum\":0}},\"required\":[\"path\"],"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_read, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL},
+         NULL, false, NULL, 1u},
     };
     size_t i;
     xwork_tool_definition tTool;
@@ -4061,7 +4061,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "\"type\":\"string\"},\"mode\":{\"type\":\"string\",\"enum\":[\"overwrite\",\"create\","
          "\"append\"]}},\"required\":[\"path\",\"content\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_WORKSPACE_WRITE, xwork__tool_write, NULL, NULL, NULL, NULL, 0u,
-         NULL, NULL, false, NULL},
+         NULL, NULL, false, NULL, 1u},
         {"edit",
          "Apply exact text edits to one file in a single atomic pass. Each old_text must match the "
          "original file uniquely (or set replace_all); 0 or multiple matches return candidate "
@@ -4073,7 +4073,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "\"type\":\"boolean\"}},\"required\":[\"old_text\",\"new_text\"],\"additionalProperties\":"
          "false}}},\"required\":[\"path\",\"edits\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_WORKSPACE_WRITE, xwork__tool_edit, NULL, NULL, NULL, NULL, 0u,
-         NULL, NULL, false, NULL},
+         NULL, NULL, false, NULL, 1u},
         {"spawn",
          "Start a background process. Returns task_id and complete stdout/stderr log paths "
          "immediately. Use status/wait for completion and read/grep for output; resources are "
@@ -4087,14 +4087,14 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "\"integer\",\"minimum\":1,\"maximum\":1073741824}},\"required\":[\"argv\"],"
          "\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_spawn, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL},
+         false, NULL, 1u},
         {"status",
          "Get task status and output paths. Set include_preview for a final preview. Read/grep the files; output reads do not consume "
          "it.",
          "{\"type\":\"object\",\"properties\":{\"task_id\":{\"type\":\"integer\",\"minimum\":1},\"include_preview\":{\"type\":\"boolean\"}},"
          "\"required\":[\"task_id\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_poll, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL},
+         NULL, false, NULL, 1u},
         {"wait",
          "Block until any (default) or all of the given tasks exit, returning their new output and "
          "exit status. An expired timeout returns early with still-running states.",
@@ -4103,7 +4103,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "\"string\",\"enum\":[\"any\",\"all\"]},\"timeout_ms\":{\"type\":\"integer\",\"minimum\":"
          "0,\"maximum\":600000}},\"required\":[\"task_ids\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_READ_ONLY, xwork__tool_wait, NULL, NULL, NULL, NULL, 0u, NULL,
-         NULL, false, NULL},
+         NULL, false, NULL, 1u},
         {"stdin",
          "Write text to a process task's stdin, optionally appending a newline and/or closing "
          "stdin.",
@@ -4112,7 +4112,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "stdin\":{\"type\":\"boolean\"}},\"required\":[\"task_id\"],\"additionalProperties\":"
          "false}",
          true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_stdin, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL},
+         false, NULL, 1u},
         {"stop",
          "Stop a task. Modes interrupt/terminate/kill/kill_tree apply to processes; a subagent is "
          "cancelled cooperatively. Success means the task actually stopped.",
@@ -4121,7 +4121,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "tree\"]},\"wait_ms\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":30000}},"
          "\"required\":[\"task_id\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_stop, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL},
+         false, NULL, 1u},
         {"exec",
          "Run argv directly to completion. Returns exit status and short stdout/stderr; long "
          "output is saved to files for read/grep. Omit max_output_bytes normally: it only reduces "
@@ -4138,7 +4138,7 @@ bool xworkAgentRegisterBuiltinTools(xwork_agent *pAgent, xwork_error *pError)
          "bytes\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":1073741824}},\"required\":["
          "\"argv\"],\"additionalProperties\":false}",
          true, XWORK_TOOL_EFFECT_PROCESS, xwork__tool_exec, NULL, NULL, NULL, NULL, 0u, NULL, NULL,
-         false, NULL}};
+         false, NULL, 1u}};
     size_t i;
     xwork_tool_definition tTool;
     if (!pAgent)

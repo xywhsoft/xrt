@@ -4,7 +4,7 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `199` 个函数、`152` 个常量或宏、
+当前登记 `199` 个函数、`153` 个常量或宏、
 `119` 个公共类型。
 
 ## `extlibs/xwork/include/xwork/api.h`
@@ -213,7 +213,7 @@
 - `xworkToolResultWriterWrite`
 - `xworkToolResultWriterWriteText`
 
-### 常量与宏 (152)
+### 常量与宏 (153)
 
 - `XWORK_ABI_VERSION`
 - `XWORK_AGENT_EXTENSION_AFTER_TOOL`
@@ -291,6 +291,7 @@
 - `XWORK_PERMISSION_DENY`
 - `XWORK_RECOVERY_DEFAULT`
 - `XWORK_RECOVERY_RECORD_UNCERTAIN`
+- `XWORK_RECOVERY_RESTORE`
 - `XWORK_RECOVERY_RETRY`
 - `XWORK_RESOURCE_ACCESS_CONNECT`
 - `XWORK_RESOURCE_ACCESS_CONTROL`

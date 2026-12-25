@@ -1387,6 +1387,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
     pAgent->pClient = pConfig->pClient;
     pAgent->pSession = pConfig->pSession;
     pAgent->sWorkspaceRoot = xwork__strdup(sRoot);
+    pAgent->sExecutionScope = xwork__strdup(pConfig->sExecutionScope ? pConfig->sExecutionScope : "");
     pAgent->sSystemPrompt = xwork__strdup(
         pConfig->sSystemPrompt
             ? pConfig->sSystemPrompt
@@ -1411,7 +1412,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
     pAgent->pCancel = xrtCancelChild(pConfig->pCancel);
     pAgent->uDeadline = pConfig->uDeadline;
     xrtFree(sRoot);
-    if (!pAgent->sWorkspaceRoot || !pAgent->sSystemPrompt || !pAgent->sArtifactDirectory ||
+    if (!pAgent->sWorkspaceRoot || !pAgent->sExecutionScope || !pAgent->sSystemPrompt || !pAgent->sArtifactDirectory ||
         !pAgent->sProcessOutputDirectory || (pConfig->sSessionPath && !pAgent->sSessionPath) ||
         (pConfig->sModel && !pAgent->sModel) ||
         (pConfig->sReasoningEffort && !pAgent->sReasoningEffort) || !pAgent->pCancel)
@@ -1522,6 +1523,7 @@ static void xwork__agent_free(xwork_agent *pAgent)
     xworkSubagentCatalogRelease(pAgent->pSubagentCatalog);
     xwork__delegation_scope_release(pAgent->pDelegationScope);
     free(pAgent->sWorkspaceRoot);
+    free(pAgent->sExecutionScope);
     for (size_t iScope = 0u; iScope < pAgent->iMcpServerScopeCount; ++iScope)
         free(pAgent->psMcpServerScope[iScope]);
     free(pAgent->psMcpServerScope);
@@ -1584,6 +1586,7 @@ bool xworkAgentToolAt(const xwork_agent *pAgent, size_t iIndex, xwork_tool_info 
     pInfo->sDescription = pTool->sDescription;
     pInfo->sParametersJson = pTool->sParametersJson;
     pInfo->sSource = pTool->sSource;
+    pInfo->uImplementationVersion = pTool->uImplementationVersion;
     pInfo->bStrict = pTool->bStrict;
     pInfo->uEffects = pTool->uEffects;
     pInfo->uCatalogGeneration = pAgent->uToolRegistryGeneration;

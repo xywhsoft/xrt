@@ -455,6 +455,7 @@ static bool xwork__tool_allowed(xwork_agent *pAgent, const xwork_tool_entry *pTo
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_permission_resource_writer *pPreparedResources,
+    xwork_recovery_plan_entry *pRecovery,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied,
     unsigned char **ppImageBytes,           /* optional out: ownership moves to caller */
     size_t *piImageSize, char *psImageMime, /* optional out: >=32 bytes */
@@ -471,7 +472,10 @@ xwork_result xwork__execute_tool_prepared(
     char *sInline = NULL;
     char *sArtifact = NULL;
     uint64_t uArtifactId = 0u;
-    bool bReused = false;
+    bool bReused = false, bExecuted = false, bSaved = false;
+    bool bEffect = false;
+    bool bRestoreOnly = pRecovery && pRecovery->eAction == XWORK_RECOVERY_RESTORE;
+    xwork_delivery Delivery = {0};
     xwork_buf tSession = {0};
     xwork_buf tHookOutput = {0};
     xwork_result eResult = XWORK_RESULT_ERROR;
@@ -507,6 +511,15 @@ xwork_result xwork__execute_tool_prepared(
     xworkErrorInit(&tPermissionError);
     memset(&tResultWriter, 0, sizeof(tResultWriter));
     memset(&tContext, 0, sizeof(tContext));
+    if (!xwork__delivery_init(pAgent, pTool, pCall, uTurn, NULL, &Delivery) ||
+        (pRecovery && (!Delivery.Durable ||
+         memcmp(Delivery.Key, pRecovery->tCall.tInfo.sExecutionId, sizeof(Delivery.Key)))))
+    {
+        xwork__set_error(pError, XWORK_ERROR_CONTEXT, "tool execution identity changed");
+        goto cleanup;
+    }
+    memcpy(tContext.sExecutionId, Delivery.Key, sizeof(Delivery.Key));
+    tContext.bDurableCall = Delivery.Durable;
     tContext.pAgent = pAgent;
     tContext.sWorkspaceRoot = pAgent->sWorkspaceRoot;
     tContext.sToolName = pTool ? pTool->sName : pCall->sName;
@@ -528,6 +541,7 @@ xwork_result xwork__execute_tool_prepared(
     }
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = XWORK_EVENT_TOOL_START;
+    memcpy(tEvent.sExecutionId, Delivery.Key, sizeof(Delivery.Key));
     tEvent.uAgentTurn = uTurn;
     tEvent.sToolName = pCall->sName;
     tEvent.sToolCallId = pCall->sId;
@@ -621,16 +635,32 @@ xwork_result xwork__execute_tool_prepared(
             }
         }
         {
-            int Receipt =
-                xwork__receipt_load(pAgent, pTool, pCall, uTurn, &tOutput, &sArtifact, pError);
+            int Receipt;
+            if (!xwork__delivery_claim(pAgent, &Delivery, pRecovery != NULL, pError))
+                goto cleanup;
+            Receipt = xwork__receipt_load(pAgent, &Delivery, &tOutput, &bEffect, &sArtifact,
+                                          &uArtifactId, pError);
             if (Receipt < 0)
                 goto cleanup;
             if (Receipt > 0)
             {
-                bReused = true;
+                bReused = bSaved = true;
+                if (pRecovery)
+                {
+                    /* Another owner may have published after our preflight. */
+                    pRecovery->eAction = XWORK_RECOVERY_RESTORE;
+                    pRecovery->bAutomatic = true;
+                }
                 goto tool_ready;
             }
+            if (bRestoreOnly)
+            {
+                xwork__set_error(pError, XWORK_ERROR_RECOVERY_REQUIRED,
+                                 "saved tool result disappeared during recovery");
+                goto cleanup;
+            }
         }
+        bExecuted = true;
         iResultLimit = pAgent->iMaxCapturedCommandBytes;
         if (pTool->iMaxResultBytes && pTool->iMaxResultBytes < iResultLimit)
         {
@@ -672,7 +702,7 @@ xwork_result xwork__execute_tool_prepared(
                     xworkToolOutputUnit(&tOutput);
                     if (!Index || !xworkToolOutputSet(&tOutput,Success,Index)) { free(Index); goto oom; }
                     free(Index);
-                    if (pbEffectApplied) *pbEffectApplied=Success;
+                    bEffect = Success;
                     xworkErrorInit(pError);
                     eResult=XWORK_RESULT_OK;
                     goto tool_ready;
@@ -736,8 +766,8 @@ xwork_result xwork__execute_tool_prepared(
                 xwork__buf_unit(&tFailure);
                 if (!bOk)
                     goto oom;
-                if (pbEffectApplied && (pTool->uEffects & XWORK_TOOL_EFFECT_WORKSPACE_WRITE))
-                    *pbEffectApplied = true;
+                if (pTool->uEffects & XWORK_TOOL_EFFECT_WORKSPACE_WRITE)
+                    bEffect = true;
                 goto tool_ready;
             }
         }
@@ -748,8 +778,7 @@ xwork_result xwork__execute_tool_prepared(
         }
         if (!xrtUtf8Valid(xrtStrView(tOutput.sContent), NULL))
         {
-            if (pbEffectApplied)
-                *pbEffectApplied = tOutput.bSuccess;
+            bEffect = tOutput.bSuccess;
             xworkToolOutputUnit(&tOutput);
             if (!xworkToolOutputSet(&tOutput, false,
                                     "tool_failure: invalid_encoding\nThe tool returned invalid "
@@ -761,7 +790,7 @@ xwork_result xwork__execute_tool_prepared(
         if (strlen(tOutput.sContent) > iResultLimit ||
             tOutput.iImageSize > iResultLimit - strlen(tOutput.sContent))
         {
-            if (pbEffectApplied) *pbEffectApplied=tOutput.bSuccess;
+            bEffect = tOutput.bSuccess;
             size_t Kept=strlen(tOutput.sContent);
             if (Kept>iResultLimit) {
                 Kept=iResultLimit;
@@ -775,8 +804,7 @@ xwork_result xwork__execute_tool_prepared(
             free(Notice);
             goto tool_ready;
         }
-        if (pbEffectApplied)
-            *pbEffectApplied = tOutput.bSuccess;
+        bEffect = tOutput.bSuccess;
         if (pAgent->OnHook || pAgent->OnExtension)
         {
             memset(&tHook, 0, sizeof(tHook));
@@ -833,7 +861,20 @@ xwork_result xwork__execute_tool_prepared(
         }
     }
 tool_ready:
-    if (sArtifact)
+    /* The callback may have succeeded. Nothing is deliverable until the
+     * complete output, mandatory receipt and event have all succeeded. */
+    eResult = XWORK_RESULT_ERROR;
+    if (bRestoreOnly && !bReused)
+    {
+        xwork__set_error(pError, XWORK_ERROR_POLICY, "saved tool result access denied");
+        goto cleanup;
+    }
+    if (bReused)
+    {
+        sInline = tOutput.sContent;
+        tOutput.sContent = NULL;
+    }
+    else if (sArtifact)
     {
         /* Typed results already own a durable artifact but still obey the session inline budget. */
         size_t Length = tOutput.sContent ? strlen(tOutput.sContent) : 0u;
@@ -843,7 +884,7 @@ tool_ready:
         if (!Path) goto oom;
         bool Located=Length && strstr(tOutput.sContent,*Path ? Path : sArtifact);
         free(Path);
-        if (Length > pAgent->iMaxInlineToolBytes || (!bReused && !Located))
+        if (Length > pAgent->iMaxInlineToolBytes || !Located)
             sInline=xwork__artifact_preview(pAgent,sArtifact,uArtifactId,tOutput.sContent,
                                              Length,pAgent->iMaxInlineToolBytes,false);
         else
@@ -855,9 +896,6 @@ tool_ready:
                                        tOutput.sContent ? tOutput.sContent : "", &sInline,
                                        &sArtifact, &uArtifactId, pError))
         goto cleanup;
-    if (!bReused && !xwork__receipt_save(pAgent, pTool, pCall, uTurn, sInline, tOutput.bSuccess,
-                                         sArtifact, pError))
-        goto cleanup;
     if (!xwork__buf_appendf(&tSession, "status: %s\ntool: %s\n",
                             tOutput.bSuccess ? "success" : "error",
                             pCall->sName ? pCall->sName : "") ||
@@ -866,8 +904,19 @@ tool_ready:
     *ppSessionContent = xwork__buf_detach(&tSession);
     if (!*ppSessionContent)
         goto oom;
+    if (bExecuted && Delivery.Enabled && pAgent->bAllowArtifactWrites)
+    {
+        if (!xwork__receipt_save(pAgent, &Delivery, sInline, &tOutput, bEffect, sArtifact,
+                                 uArtifactId, pError))
+            goto cleanup;
+        bSaved = true;
+    }
+    if (pRecovery)
+        pRecovery->tCall.tInfo.bResultSaved = bSaved;
     if (pbSuccess)
         *pbSuccess = tOutput.bSuccess;
+    if (pbEffectApplied)
+        *pbEffectApplied = bEffect;
     if (ppImageBytes && tOutput.pImageBytes)
     {
         *ppImageBytes = tOutput.pImageBytes;
@@ -882,6 +931,9 @@ tool_ready:
 
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = XWORK_EVENT_TOOL_DONE;
+    memcpy(tEvent.sExecutionId, Delivery.Key, sizeof(Delivery.Key));
+    tEvent.bResultSaved = bSaved;
+    tEvent.bRestored = bReused;
     tEvent.uAgentTurn = uTurn;
     tEvent.sToolName = pCall->sName;
     tEvent.sToolCallId = pCall->sId;
@@ -890,7 +942,7 @@ tool_ready:
     tEvent.sArtifactPath = sArtifact;
     tEvent.uArtifactId = uArtifactId;
     tEvent.uEffects = pTool ? pTool->uEffects : 0u;
-    tEvent.bEffectApplied = pbEffectApplied ? *pbEffectApplied : false;
+    tEvent.bEffectApplied = bEffect;
     tEvent.bSuccess = tOutput.bSuccess;
     if (!xwork__emit(pAgent, &tEvent))
     {
@@ -905,8 +957,9 @@ tool_ready:
     eResult = XWORK_RESULT_OK;
     goto cleanup;
 oom:
+    eResult = XWORK_RESULT_ERROR;
     xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to prepare tool result");
-    if(xwork__recover(pAgent,"tool_resource",pError,++uResultRecoveries,true)){
+    if(!bReused && xwork__recover(pAgent,"tool_resource",pError,++uResultRecoveries,true)){
         /* No jump returns to execution or hooks. Drop only the uncommitted
          * projection; existing artifacts and external effects remain owned. */
         free(sInline);sInline=NULL;xwork__buf_unit(&tSession);xwork__buf_unit(&tHookOutput);
@@ -914,10 +967,12 @@ oom:
         while(!xworkToolOutputSet(&tOutput,false,
             "tool_failure: resource_exhausted\nExecution may have applied effects. Inspect the existing receipt and target state before choosing another operation; do not blindly replay it."))
             if(!xwork__recover(pAgent,"tool_resource",pError,++uResultRecoveries,true))goto cleanup;
-        if(pbEffectApplied)*pbEffectApplied=true;
+        bEffect = bExecuted;
         goto tool_ready;
     }
 cleanup:
+    if (Delivery.Lease)
+        (void)xrtClose(Delivery.Lease);
     if (eResult != XWORK_RESULT_OK)
     {
         free(*ppSessionContent);
@@ -940,7 +995,7 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
                                  char *psImageMime, xwork_error *pError)
 {
     return xwork__execute_tool_prepared(pAgent, pCall, uTurn, pOperationCancel, uOperationDeadline,
-                                        NULL, ppSessionContent, pbSuccess, pbEffectApplied,
+                                        NULL, NULL, ppSessionContent, pbSuccess, pbEffectApplied,
                                         ppImageBytes, piImageSize, psImageMime, pError);
 }
 
@@ -1624,6 +1679,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 memset(sToolImageMime, 0, sizeof(sToolImageMime));
                 if (!xllmSessionPendingToolCallAt(pAgent->pSession, 0u, &tPending) ||
                     tPending.uTurn != pRecovery->tCall.tInfo.uTurn ||
+                    tPending.uAssistantSequence != pRecovery->tCall.tInfo.uAssistantSequence ||
+                    tPending.uIssuedWindow != pRecovery->tCall.tInfo.uIssuedWindow ||
                     strcmp(tPending.sId ? tPending.sId : "", pRecovery->tCall.sToolCallId) != 0 ||
                     strcmp(tPending.sName ? tPending.sName : "", pRecovery->tCall.sToolName) != 0 ||
                     strcmp(tPending.sArgumentsJson ? tPending.sArgumentsJson : "{}",
@@ -1640,10 +1697,12 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 tCall.sArgumentsJson = pRecovery->tCall.sArgumentsJson;
                 uTurn = pRecovery->tCall.tInfo.uTurn;
                 pExecutedTool = xwork__find_tool(pAgent, tCall.sName);
-                if (pRecovery->eAction == XWORK_RECOVERY_RETRY)
+                if (pRecovery->eAction == XWORK_RECOVERY_RETRY ||
+                    pRecovery->eAction == XWORK_RECOVERY_RESTORE)
                 {
                     eResult =
-                        xwork__execute_tool(pAgent, &tCall, uTurn, NULL, XLLM_DEADLINE_NEVER,
+                        xwork__execute_tool_prepared(pAgent, &tCall, uTurn, NULL,
+                                            XLLM_DEADLINE_NEVER, NULL, pRecovery,
                                             &sToolResult, &bToolSuccess, &bToolEffectApplied,
                                             &pToolImage, &iToolImageSize, sToolImageMime, pError);
                     if (eResult != XWORK_RESULT_OK)
@@ -1698,9 +1757,11 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 }
                 free(sToolResult);
                 free(pToolImage);
-                if (pRecovery->eAction == XWORK_RECOVERY_RETRY)
+                if (pRecovery->eAction == XWORK_RECOVERY_RETRY ||
+                    pRecovery->eAction == XWORK_RECOVERY_RESTORE)
                 {
-                    ++tRun.uToolCalls;
+                    if (pRecovery->eAction == XWORK_RECOVERY_RETRY)
+                        ++tRun.uToolCalls;
                     if (bToolEffectApplied && pExecutedTool &&
                         (pExecutedTool->uEffects & XWORK_TOOL_EFFECT_WORKSPACE_WRITE) != 0u)
                     {
@@ -1728,16 +1789,22 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 memset(&tRecoveryEvent, 0, sizeof(tRecoveryEvent));
                 tRecoveryEvent.eKind = XWORK_EVENT_RECOVERY_RESOLVED;
                 tRecoveryEvent.uAgentTurn = uTurn;
+                memcpy(tRecoveryEvent.sExecutionId, pRecovery->tCall.tInfo.sExecutionId,
+                       sizeof(tRecoveryEvent.sExecutionId));
+                tRecoveryEvent.bRestored = pRecovery->eAction == XWORK_RECOVERY_RESTORE;
+                tRecoveryEvent.bResultSaved = pRecovery->tCall.tInfo.bResultSaved;
                 tRecoveryEvent.sText =
-                    pRecovery->eAction == XWORK_RECOVERY_RETRY
-                        ? "Pending tool call was retried after explicit recovery preflight."
+                    tRecoveryEvent.bRestored
+                        ? "Saved tool result committed without executing the tool again."
+                    : pRecovery->eAction == XWORK_RECOVERY_RETRY
+                        ? "Pending tool call was retried after recovery preflight."
                         : "Pending tool call was not retried and was recorded as uncertain.";
                 tRecoveryEvent.iTextLength = strlen(tRecoveryEvent.sText);
                 tRecoveryEvent.sToolName = tCall.sName;
                 tRecoveryEvent.sToolCallId = tCall.sId;
                 tRecoveryEvent.uEffects = pRecovery->tCall.tInfo.uEffects;
                 tRecoveryEvent.bSuccess =
-                    pRecovery->eAction == XWORK_RECOVERY_RETRY ? bToolSuccess : false;
+                    bToolSuccess;
                 tRecoveryEvent.bEffectApplied = bToolEffectApplied;
                 tRecoveryEvent.eRecoveryAction = (uint32_t)pRecovery->eAction;
                 tRecoveryEvent.bRecoveryAutomatic = pRecovery->bAutomatic;

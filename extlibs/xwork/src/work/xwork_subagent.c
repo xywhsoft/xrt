@@ -819,6 +819,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     tOptions.pClient = pArgs->pParent->pClient;
     tOptions.pSession = pChildSession;
     tOptions.sWorkspaceRoot = pArgs->pParent->sWorkspaceRoot;
+    tOptions.sExecutionScope = pArgs->pParent->sExecutionScope;
     tOptions.sArtifactDirectory = pArgs->pParent->sArtifactDirectory;
     tOptions.pArtifactStore = pArgs->pParent->pArtifactStore;
     tOptions.pCancel = pArgs->pCancel;
@@ -1097,6 +1098,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     tAgentConfig.pClient = pParent->pClient;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = pParent->sWorkspaceRoot;
+    tAgentConfig.sExecutionScope = pParent->sExecutionScope;
     tAgentConfig.sSystemPrompt = pConfig->sSystemPrompt ? pConfig->sSystemPrompt : sDefaultPrompt;
     tAgentConfig.bInjectSystemPrompt = true;
     tAgentConfig.sArtifactDirectory = pParent->sArtifactDirectory;

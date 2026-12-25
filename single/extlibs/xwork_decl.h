@@ -3890,6 +3890,8 @@ typedef struct xwork_tool_context {
     uint64_t uCatalogGeneration;
     xcancel* pCancel;       /* borrowed for the callback */
     uint64_t uDeadline;    /* absolute monotonic deadline; zero means none */
+    char sExecutionId[65]; /* stable across recovery of this ledger operation */
+    bool bDurableCall;
 } xwork_tool_context;
 
 typedef struct xwork_tool_output {
@@ -3959,6 +3961,8 @@ typedef struct xwork_tool_definition {
     /* NULL selects the source for serial tools and no group for parallel-safe
      * tools. Supplying a group keeps matching tools mutually exclusive. */
     const char* sSerialGroup;
+    /* Change when callback semantics change without a schema/source change. */
+    uint64_t uImplementationVersion;
 } xwork_tool_definition;
 
 typedef struct xwork_tool_info {
@@ -3974,6 +3978,8 @@ typedef struct xwork_tool_info {
     size_t iMaxResultBytes;
     bool bParallelSafe;
     const char* sSerialGroup;
+    /* Change when callback semantics change without a schema/source change. */
+    uint64_t uImplementationVersion;
 } xwork_tool_info;
 
 /* Scheduling metadata is separate from the legacy tool descriptor so its
@@ -4028,7 +4034,9 @@ typedef enum xwork_recovery_action {
     XWORK_RECOVERY_RETRY,
     /* Do not execute the tool. Append a durable uncertainty result so the
      * model can continue and ask the user to inspect external state. */
-    XWORK_RECOVERY_RECORD_UNCERTAIN
+    XWORK_RECOVERY_RECORD_UNCERTAIN,
+    /* Output only. Restore a sealed result, never invoke the callback. */
+    XWORK_RECOVERY_RESTORE
 } xwork_recovery_action;
 
 typedef struct xwork_event {
@@ -4086,6 +4094,9 @@ typedef struct xwork_event {
      * resumed runs and all other event kinds. This is a ledger boundary,
      * distinct from the agent turn and event IDs. */
     uint64_t uUserMessageSequence;
+    char sExecutionId[65];
+    bool bResultSaved;
+    bool bRestored;
 } xwork_event;
 
 /* Immutable view of one unresolved durable tool call. Strings are owned by
@@ -4103,12 +4114,18 @@ typedef struct xwork_recovery_call_info {
     xwork_tool_effects uEffects;
     bool bToolAvailable;
     bool bAutomaticRetrySafe;
+    uint64_t uAssistantSequence;
+    uint64_t uIssuedWindow;
+    char sExecutionId[65];
+    bool bResultSaved; /* Candidate only. Recheck permission and integrity before use. */
 } xwork_recovery_call_info;
 
 typedef struct xwork_recovery_decision {
     uint32_t uSize;
     uint32_t uAbiVersion;
     const char* sToolCallId;
+    /* Both IDs must match the inspected snapshot. */
+    char sExecutionId[65];
     xwork_recovery_action eAction;
 } xwork_recovery_decision;
 
@@ -4298,6 +4315,8 @@ typedef struct xwork_agent_config {
     xllm_session* pSession;
 
     const char* sWorkspaceRoot;
+    /* Stable, non-secret authority identifier within the workspace. */
+    const char* sExecutionScope;
     const char* sSystemPrompt;
     const char* sSessionPath;
     const char* sArtifactDirectory;
@@ -4424,6 +4443,8 @@ typedef struct xwork_agent_options {
     xllm_client* pClient;
     xllm_session* pSession;
     const char* sWorkspaceRoot;
+    /* Stable, non-secret authority identifier within the workspace. */
+    const char* sExecutionScope;
     const char* sSessionPath;
     const char* sArtifactDirectory;
     xcancel* pCancel;
