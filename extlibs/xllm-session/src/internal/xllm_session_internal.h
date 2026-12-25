@@ -140,6 +140,8 @@ struct xllm_session
     bool bInHook; /* re-entrancy guard for ops/hooks */
 };
 
+#define XLLM_SESSION_CHECKPOINT_LABEL "[Responses checkpoint]"
+
 struct xllm_compaction
 {
     xllm_session *pSession;
@@ -220,7 +222,7 @@ void xllm_session__apply_usage(xllm_session *pSession, const xllm_usage *pUsage)
 bool xllm_session__restore_usage(xllm_session *pSession, xvalue *pUsage);
 bool xllm_session__journal_append_compaction(xllm_session *pSession, uint64_t uThroughSequence,
                                              uint32_t uGeneration, uint64_t uPromptTokens,
-                                             uint64_t uOutputTokens, const char *sSummary);
+                                             uint64_t uOutputTokens, const char *sSummary, const char *checkpoint);
 bool xllm_session__journal_append_rewrite(xllm_session *pSession, const char *sOperation,
                                           uint64_t uThroughSequence,
                                           uint64_t uPreviousNextSequence);
@@ -287,7 +289,7 @@ bool xllm_session__plan_pair_safe(const xllm_session *pSession, uint64_t uThroug
 
 /* render (render.c) */
 bool xllm_session__freeze_summary(const xllm_session *session, const char *summary,
-                                   uint64_t through, const char *assets, xllm_message *message);
+                                   uint64_t through, const char *assets, const char *checkpoint, xllm_message *message);
 const char *xllm_session__summary_assets(const xllm_session *session);
 
 /* asset ledger (core.c) */

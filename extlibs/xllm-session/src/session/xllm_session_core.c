@@ -1156,7 +1156,8 @@ xllm_session *xllmSessionForkAt(const xllm_session *pSession, uint64_t uThroughS
         pFork->sSummary = xllm_session__strdup(pSession->sSummary);
         if (!pFork->sSummary ||
             !xllm_session__freeze_summary(pFork, pFork->sSummary, pSession->uCompactedThrough,
-                                          xllm_session__summary_assets(pSession), &pFork->tSummaryMessage))
+                                          xllm_session__summary_assets(pSession), pSession->tSummaryMessage.sNative,
+                                          &pFork->tSummaryMessage))
         {
             goto oom;
         }

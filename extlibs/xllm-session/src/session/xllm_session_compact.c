@@ -1236,7 +1236,12 @@ static bool xllm_session__commit_checkpoint(xllm_session *pSession, xllm_compact
         xllm_session__error(pError, XLLM_ERROR_HOOK, "compaction plan breaks tool-call pairing");
         return false;
     }
-    if (!xllmCompactionEvaluateSummary(pCompaction, sSummary, &tQuality, pError))
+    const char *checkpoint = response ? response->sCheckpoint : NULL;
+    if (checkpoint) {
+        memset(&tQuality,0,sizeof(tQuality));
+        tQuality.bAccepted = xllmCheckpointValid(checkpoint);
+    }
+    else if (!xllmCompactionEvaluateSummary(pCompaction, sSummary, &tQuality, pError))
     {
         return false;
     }
@@ -1257,7 +1262,7 @@ static bool xllm_session__commit_checkpoint(xllm_session *pSession, xllm_compact
     xllm_message bridge;
     sCopy = xllm_session__strdup(sSummary);
     if (!sCopy || !xllm_session__freeze_summary(pSession, sSummary,
-                                                pCompaction->uThroughSequence, NULL, &bridge))
+                                                pCompaction->uThroughSequence, NULL, checkpoint, &bridge))
     {
         free(sCopy);
         xllm_session__error(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to store compaction summary");
@@ -1311,7 +1316,7 @@ static bool xllm_session__commit_checkpoint(xllm_session *pSession, xllm_compact
     }
     if (!xllm_session__journal_append_compaction(
             pSession, pCompaction->uThroughSequence, pSession->uSummaryGeneration + 1u,
-            pCompaction->uUsagePromptTokens, pCompaction->uUsageOutputTokens, sSummary))
+            pCompaction->uUsagePromptTokens, pCompaction->uUsageOutputTokens, sSummary, checkpoint))
     {
         xllmMessageUnit(&bridge);
         free(sCopy);
@@ -1371,7 +1376,8 @@ bool xllmSessionCommitCompactResponse(xllm_session *session, xllm_compaction *pl
         return false;
     }
     xllmCompactionSetUsage(plan,&response->tUsage);
-    return xllm_session__commit_checkpoint(session,plan,response->sContent,response,error);
+    return xllm_session__commit_checkpoint(session,plan,
+        response->sCheckpoint ? XLLM_SESSION_CHECKPOINT_LABEL : response->sContent,response,error);
 }
 
 void xllmCompactionDestroy(xllm_compaction *pCompaction)

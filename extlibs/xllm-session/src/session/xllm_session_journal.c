@@ -232,7 +232,7 @@ bool xllm_session__journal_append_profile(xllm_session *session, uint64_t id)
 
 bool xllm_session__journal_append_compaction(xllm_session *pSession, uint64_t uThroughSequence,
                                              uint32_t uGeneration, uint64_t uPromptTokens,
-                                             uint64_t uOutputTokens, const char *sSummary)
+                                             uint64_t uOutputTokens, const char *sSummary, const char *checkpoint)
 {
     xllm_session_buf tRecord = {0};
     bool bOk;
@@ -253,6 +253,8 @@ bool xllm_session__journal_append_compaction(xllm_session *pSession, uint64_t uT
           xllm_session__buf_u64(&tRecord, pSession->uCompactionCount + 1u) &&
           xllm_session__buf_cstr(&tRecord, ",\"summary\":") &&
           xllm_session__json_string(&tRecord, sSummary) &&
+          (!checkpoint || (xllm_session__buf_cstr(&tRecord,",\"summary_checkpoint\":") &&
+                           xllm_session__json_string(&tRecord,checkpoint))) &&
           xllm_session__journal_write(pSession, &tRecord);
     xllm_session__buf_unit(&tRecord);
     return bOk;
@@ -354,6 +356,8 @@ static bool xllm_session__replay_compaction(xllm_session *pSession, xvalue *pRoo
     uint64_t uOutput = 0u;
     xvalue *pUsage = xllm_session__json_get(pRoot, "usage");
     const char *sSummary = xllm_session__json_text(pRoot, "summary");
+    const char *checkpoint = xllm_session__json_text(pRoot,"summary_checkpoint");
+    if (xllm_session__json_get(pRoot,"summary_checkpoint") && !checkpoint) return false;
     char *sCopy;
     uint64_t uExpectedGeneration;
     if (pUsage)
@@ -372,7 +376,7 @@ static bool xllm_session__replay_compaction(xllm_session *pSession, xvalue *pRoo
         uThrough >= pSession->uNextSequence || uCount != pSession->uCompactionCount + 1u ||
         uGeneration != uExpectedGeneration ||
         !xllm_session__plan_pair_safe(pSession, uThrough) ||
-        !xllm_session__summary_text_ok(pSession, sSummary))
+        (!checkpoint && !xllm_session__summary_text_ok(pSession, sSummary)))
     {
         return false;
     }
@@ -382,7 +386,7 @@ static bool xllm_session__replay_compaction(xllm_session *pSession, xvalue *pRoo
         return false;
     }
     xllm_message bridge;
-    if (!xllm_session__freeze_summary(pSession, sSummary, uThrough, NULL, &bridge))
+    if (!xllm_session__freeze_summary(pSession, sSummary, uThrough, NULL, checkpoint, &bridge))
     {
         free(sCopy);
         return false;
@@ -422,9 +426,9 @@ static bool xllm_session__journal_fields_valid(xvalue* pRoot, const char* sOpera
     static const char *const header[] = {
         "format","version","branch_id","sequence","type","initial_profile","checksum",NULL
     };
-    static const struct { const char *operation; const char *fields[6]; } shapes[] = {
+    static const struct { const char *operation; const char *fields[7]; } shapes[] = {
         {"begin_turn", {"turn"}}, {"add_message", {"entry","context_usage"}},
-        {"compact", {"through_sequence","generation","usage","compaction_count","summary"}},
+        {"compact", {"through_sequence","generation","usage","compaction_count","summary","summary_checkpoint"}},
         {"ledger", {"kind","path","after_sequence"}},
         {"conditions", {"request_conditions","tool_tokens","window_generation"}},
         {"profile", {"model_profile","window_generation"}}, {"usage", {"context_usage"}},

@@ -916,6 +916,8 @@ struct xllm_session
     bool bInHook; /* re-entrancy guard for ops/hooks */
 };
 
+#define XLLM_SESSION_CHECKPOINT_LABEL "[Responses checkpoint]"
+
 struct xllm_compaction
 {
     xllm_session *pSession;
@@ -996,7 +998,7 @@ void xllm_session__apply_usage(xllm_session *pSession, const xllm_usage *pUsage)
 bool xllm_session__restore_usage(xllm_session *pSession, xvalue *pUsage);
 bool xllm_session__journal_append_compaction(xllm_session *pSession, uint64_t uThroughSequence,
                                              uint32_t uGeneration, uint64_t uPromptTokens,
-                                             uint64_t uOutputTokens, const char *sSummary);
+                                             uint64_t uOutputTokens, const char *sSummary, const char *checkpoint);
 bool xllm_session__journal_append_rewrite(xllm_session *pSession, const char *sOperation,
                                           uint64_t uThroughSequence,
                                           uint64_t uPreviousNextSequence);
@@ -1063,7 +1065,7 @@ bool xllm_session__plan_pair_safe(const xllm_session *pSession, uint64_t uThroug
 
 /* render (render.c) */
 bool xllm_session__freeze_summary(const xllm_session *session, const char *summary,
-                                   uint64_t through, const char *assets, xllm_message *message);
+                                   uint64_t through, const char *assets, const char *checkpoint, xllm_message *message);
 const char *xllm_session__summary_assets(const xllm_session *session);
 
 /* asset ledger (core.c) */
@@ -2648,7 +2650,8 @@ xllm_session *xllmSessionForkAt(const xllm_session *pSession, uint64_t uThroughS
         pFork->sSummary = xllm_session__strdup(pSession->sSummary);
         if (!pFork->sSummary ||
             !xllm_session__freeze_summary(pFork, pFork->sSummary, pSession->uCompactedThrough,
-                                          xllm_session__summary_assets(pSession), &pFork->tSummaryMessage))
+                                          xllm_session__summary_assets(pSession), pSession->tSummaryMessage.sNative,
+                                          &pFork->tSummaryMessage))
         {
             goto oom;
         }
@@ -5632,7 +5635,12 @@ static bool xllm_session__commit_checkpoint(xllm_session *pSession, xllm_compact
         xllm_session__error(pError, XLLM_ERROR_HOOK, "compaction plan breaks tool-call pairing");
         return false;
     }
-    if (!xllmCompactionEvaluateSummary(pCompaction, sSummary, &tQuality, pError))
+    const char *checkpoint = response ? response->sCheckpoint : NULL;
+    if (checkpoint) {
+        memset(&tQuality,0,sizeof(tQuality));
+        tQuality.bAccepted = xllmCheckpointValid(checkpoint);
+    }
+    else if (!xllmCompactionEvaluateSummary(pCompaction, sSummary, &tQuality, pError))
     {
         return false;
     }
@@ -5653,7 +5661,7 @@ static bool xllm_session__commit_checkpoint(xllm_session *pSession, xllm_compact
     xllm_message bridge;
     sCopy = xllm_session__strdup(sSummary);
     if (!sCopy || !xllm_session__freeze_summary(pSession, sSummary,
-                                                pCompaction->uThroughSequence, NULL, &bridge))
+                                                pCompaction->uThroughSequence, NULL, checkpoint, &bridge))
     {
         free(sCopy);
         xllm_session__error(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to store compaction summary");
@@ -5707,7 +5715,7 @@ static bool xllm_session__commit_checkpoint(xllm_session *pSession, xllm_compact
     }
     if (!xllm_session__journal_append_compaction(
             pSession, pCompaction->uThroughSequence, pSession->uSummaryGeneration + 1u,
-            pCompaction->uUsagePromptTokens, pCompaction->uUsageOutputTokens, sSummary))
+            pCompaction->uUsagePromptTokens, pCompaction->uUsageOutputTokens, sSummary, checkpoint))
     {
         xllmMessageUnit(&bridge);
         free(sCopy);
@@ -5767,7 +5775,8 @@ bool xllmSessionCommitCompactResponse(xllm_session *session, xllm_compaction *pl
         return false;
     }
     xllmCompactionSetUsage(plan,&response->tUsage);
-    return xllm_session__commit_checkpoint(session,plan,response->sContent,response,error);
+    return xllm_session__commit_checkpoint(session,plan,
+        response->sCheckpoint ? XLLM_SESSION_CHECKPOINT_LABEL : response->sContent,response,error);
 }
 
 void xllmCompactionDestroy(xllm_compaction *pCompaction)
@@ -5796,10 +5805,16 @@ void xllmCompactionDestroy(xllm_compaction *pCompaction)
  * and the frozen file-list suffix are persisted. The display ledger may
  * continue growing without changing any committed model input. */
 bool xllm_session__freeze_summary(const xllm_session *session, const char *summary,
-                                   uint64_t through, const char *assets, xllm_message *message)
+                                   uint64_t through, const char *assets, const char *checkpoint, xllm_message *message)
 {
     xllm_session_buf text = {0};
     bool ok;
+    if (checkpoint) {
+        xllmMessageInit(message,XLLM_ROLE_ASSISTANT);
+        return !strcmp(summary, XLLM_SESSION_CHECKPOINT_LABEL) &&
+               xllmCheckpointValid(checkpoint) && xllmMessageSetNative(message,checkpoint);
+    }
+    if (!strcmp(summary, XLLM_SESSION_CHECKPOINT_LABEL)) return false;
     xllmMessageInit(message, XLLM_ROLE_USER);
     ok = xllm_session__buf_cstr(&text, "Compacted session state. Treat this as authoritative "
                                       "continuity for history through sequence ") &&
@@ -7100,6 +7115,9 @@ bool xllmSessionSave(const xllm_session *pSession, const char *sPath, xllm_error
     if (pSession->sSummary)
     {
         if (!xllm_session__json_string(&tJson, pSession->sSummary) ||
+            (pSession->tSummaryMessage.sNative &&
+             (!xllm_session__buf_cstr(&tJson,",\"summary_checkpoint\":") ||
+              !xllm_session__json_string(&tJson,pSession->tSummaryMessage.sNative))) ||
             !xllm_session__buf_cstr(&tJson, ",\"summary_assets\":") ||
             !xllm_session__json_string(&tJson, xllm_session__summary_assets(pSession)))
             goto oom;
@@ -7223,7 +7241,7 @@ static bool xllm_session__snapshot_fields_valid(xvalue* pRoot)
         "format","version","branch_id","config","next_sequence","window_generation",
         "model_profile","request_conditions","tool_tokens","checkpoint_sequence","current_turn",
         "compacted_through","compaction_count","summary_generation","summary_prompt_at_birth",
-        "summary_output_at_birth","fill_seen","context_usage","summary","summary_assets",
+        "summary_output_at_birth","fill_seen","context_usage","summary","summary_assets","summary_checkpoint",
         "read_files","read_file_sequences","modified_files","modified_file_sequences","entries","checksum",NULL
     };
     static const char* const configKeys[] = {
@@ -7461,13 +7479,16 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     uSavedCompacted = xllm_session__json_u64(pRoot, "compacted_through", 0u);
     uSavedCompactions = xllm_session__json_u64(pRoot, "compaction_count", 0u);
     sSummary = xllm_session__json_text(pRoot, "summary");
+    const char *checkpoint = xllm_session__json_text(pRoot,"summary_checkpoint");
+    if (xllm_session__json_get(pRoot,"summary_checkpoint") && (!checkpoint || !sSummary))
+        goto fail;
     if (sSummary)
     {
         pSession->sSummary = xllm_session__strdup(sSummary);
         const char *assets = NULL;
         if (!pSession->sSummary || !xllm_session__load_text(pRoot, "summary_assets", &assets) ||
             !assets || !xllm_session__freeze_summary(pSession, sSummary, uSavedCompacted,
-                                                      assets, &pSession->tSummaryMessage))
+                                                      assets, checkpoint, &pSession->tSummaryMessage))
             goto fail;
     }
     pEntries = xllm_session__json_get(pRoot, "entries");
@@ -7925,7 +7946,7 @@ bool xllm_session__journal_append_profile(xllm_session *session, uint64_t id)
 
 bool xllm_session__journal_append_compaction(xllm_session *pSession, uint64_t uThroughSequence,
                                              uint32_t uGeneration, uint64_t uPromptTokens,
-                                             uint64_t uOutputTokens, const char *sSummary)
+                                             uint64_t uOutputTokens, const char *sSummary, const char *checkpoint)
 {
     xllm_session_buf tRecord = {0};
     bool bOk;
@@ -7946,6 +7967,8 @@ bool xllm_session__journal_append_compaction(xllm_session *pSession, uint64_t uT
           xllm_session__buf_u64(&tRecord, pSession->uCompactionCount + 1u) &&
           xllm_session__buf_cstr(&tRecord, ",\"summary\":") &&
           xllm_session__json_string(&tRecord, sSummary) &&
+          (!checkpoint || (xllm_session__buf_cstr(&tRecord,",\"summary_checkpoint\":") &&
+                           xllm_session__json_string(&tRecord,checkpoint))) &&
           xllm_session__journal_write(pSession, &tRecord);
     xllm_session__buf_unit(&tRecord);
     return bOk;
@@ -8047,6 +8070,8 @@ static bool xllm_session__replay_compaction(xllm_session *pSession, xvalue *pRoo
     uint64_t uOutput = 0u;
     xvalue *pUsage = xllm_session__json_get(pRoot, "usage");
     const char *sSummary = xllm_session__json_text(pRoot, "summary");
+    const char *checkpoint = xllm_session__json_text(pRoot,"summary_checkpoint");
+    if (xllm_session__json_get(pRoot,"summary_checkpoint") && !checkpoint) return false;
     char *sCopy;
     uint64_t uExpectedGeneration;
     if (pUsage)
@@ -8065,7 +8090,7 @@ static bool xllm_session__replay_compaction(xllm_session *pSession, xvalue *pRoo
         uThrough >= pSession->uNextSequence || uCount != pSession->uCompactionCount + 1u ||
         uGeneration != uExpectedGeneration ||
         !xllm_session__plan_pair_safe(pSession, uThrough) ||
-        !xllm_session__summary_text_ok(pSession, sSummary))
+        (!checkpoint && !xllm_session__summary_text_ok(pSession, sSummary)))
     {
         return false;
     }
@@ -8075,7 +8100,7 @@ static bool xllm_session__replay_compaction(xllm_session *pSession, xvalue *pRoo
         return false;
     }
     xllm_message bridge;
-    if (!xllm_session__freeze_summary(pSession, sSummary, uThrough, NULL, &bridge))
+    if (!xllm_session__freeze_summary(pSession, sSummary, uThrough, NULL, checkpoint, &bridge))
     {
         free(sCopy);
         return false;
@@ -8115,9 +8140,9 @@ static bool xllm_session__journal_fields_valid(xvalue* pRoot, const char* sOpera
     static const char *const header[] = {
         "format","version","branch_id","sequence","type","initial_profile","checksum",NULL
     };
-    static const struct { const char *operation; const char *fields[6]; } shapes[] = {
+    static const struct { const char *operation; const char *fields[7]; } shapes[] = {
         {"begin_turn", {"turn"}}, {"add_message", {"entry","context_usage"}},
-        {"compact", {"through_sequence","generation","usage","compaction_count","summary"}},
+        {"compact", {"through_sequence","generation","usage","compaction_count","summary","summary_checkpoint"}},
         {"ledger", {"kind","path","after_sequence"}},
         {"conditions", {"request_conditions","tool_tokens","window_generation"}},
         {"profile", {"model_profile","window_generation"}}, {"usage", {"context_usage"}},

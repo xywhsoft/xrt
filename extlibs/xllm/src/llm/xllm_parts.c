@@ -447,6 +447,20 @@ bool xllm__replay_read(const xllm_message *pMessage, const char *sPrefix, const 
     return *ppReplay != NULL;
 }
 
+bool xllmCheckpointValid(const char *checkpoint)
+{
+    const size_t prefix = sizeof(XLLM_CHECKPOINT_PREFIX)-1u;
+    if (!checkpoint || strncmp(checkpoint,XLLM_CHECKPOINT_PREFIX,prefix) ||
+        strspn(checkpoint+prefix,"0123456789abcdefABCDEF")!=64u ||
+        checkpoint[prefix+64u]!='"') return false;
+    xvalue *data=xrtJsonParse(xrtStrView(checkpoint));
+    if (!data) return false;
+    xstrview bytes=xllm__json_text(data,"encrypted_content");
+    bool valid=xrtValueCount(data)==2u && bytes.Size && !memchr(bytes.Data,0,bytes.Size);
+    xrtValueRelease(data);
+    return valid;
+}
+
 bool xllmMessageHasReplay(const xllm_message *pMessage)
 {
     const char *s = pMessage ? pMessage->sNative : NULL;
@@ -1005,6 +1019,7 @@ void xllmResponseDestroy(xllm_response *pResponse)
     xllm__free(pResponse->sRefusal);
     xllm__free(pResponse->sFinishReason);
     xllm__free(pResponse->sRequestId);
+    xllm__free(pResponse->sCheckpoint);
     xllm__free(pResponse->sResponsesReplay);
     for (i = 0u; i < pResponse->iBlockCount; ++i)
     {

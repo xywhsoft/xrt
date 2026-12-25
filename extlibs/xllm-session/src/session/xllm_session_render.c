@@ -4,10 +4,16 @@
  * and the frozen file-list suffix are persisted. The display ledger may
  * continue growing without changing any committed model input. */
 bool xllm_session__freeze_summary(const xllm_session *session, const char *summary,
-                                   uint64_t through, const char *assets, xllm_message *message)
+                                   uint64_t through, const char *assets, const char *checkpoint, xllm_message *message)
 {
     xllm_session_buf text = {0};
     bool ok;
+    if (checkpoint) {
+        xllmMessageInit(message,XLLM_ROLE_ASSISTANT);
+        return !strcmp(summary, XLLM_SESSION_CHECKPOINT_LABEL) &&
+               xllmCheckpointValid(checkpoint) && xllmMessageSetNative(message,checkpoint);
+    }
+    if (!strcmp(summary, XLLM_SESSION_CHECKPOINT_LABEL)) return false;
     xllmMessageInit(message, XLLM_ROLE_USER);
     ok = xllm_session__buf_cstr(&text, "Compacted session state. Treat this as authoritative "
                                       "continuity for history through sequence ") &&

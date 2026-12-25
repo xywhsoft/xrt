@@ -238,6 +238,7 @@ struct xllm_call
     xatomic64 ProgressDeadline; /* transport writes, waiter and watchdog observe */
     bool bScopeAttached;
     bool bStreamWanted;
+    bool bCompactionTrigger;
     xllm_transport_result eTransportResult;
     xllm_response *pResponse;
     xllm_stream_callbacks tCallbacks;

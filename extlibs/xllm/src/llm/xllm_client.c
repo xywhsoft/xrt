@@ -988,6 +988,7 @@ bool xllm__request_clone(xllm_request *pDst, const xllm_request *pSrc)
     pDst->uReasoningBudgetTokens = pSrc->uReasoningBudgetTokens;
     pDst->uMaxOutputTokens = pSrc->uMaxOutputTokens;
     pDst->bOmitOutputLimit = pSrc->bOmitOutputLimit;
+    pDst->bCompactionTrigger = pSrc->bCompactionTrigger;
     pDst->fTemperature = pSrc->fTemperature;
     pDst->bHasTemperature = pSrc->bHasTemperature;
     pDst->fTopP = pSrc->fTopP;
@@ -1169,6 +1170,7 @@ static uint64_t xllm__request_stamp(const xllm_client *Client, const xllm_reques
     if (!xllm__stamp_u64(&Hash, Request->uReasoningBudgetTokens) ||
         !xllm__stamp_u64(&Hash, Request->bParallelToolCalls) ||
         !xllm__stamp_u64(&Hash, Request->bRequireStrictTools) ||
+        !xllm__stamp_u64(&Hash, Request->bCompactionTrigger) ||
         !xllm__stamp_u64(&Hash, Request->bOmitOutputLimit) ||
         !xllm__stamp_u64(&Hash, Request->bAllowOptionalControls) ||
         !xllm__stamp_u64(&Hash, Request->eToolChoice) ||
@@ -1261,6 +1263,17 @@ char *xllm__client_serialize_body(xllm_client *pClient, const xllm_request *pReq
 {
     char *sBody;
     xllm_request view;
+    if (pClient->eProvider != XLLM_PROVIDER_OPENAI_RESPONSES) {
+        bool incompatible = pRequest->bCompactionTrigger;
+        for (size_t i=0; !incompatible && i<pRequest->iMessageCount; ++i) {
+            const char *data = pRequest->pMessages[i].sNative;
+            incompatible = data && !strncmp(data,XLLM_CHECKPOINT_PREFIX,sizeof(XLLM_CHECKPOINT_PREFIX)-1u);
+        }
+        if (incompatible) {
+            xllm__error_set(pError,XLLM_ERROR_INVALID_ARGUMENT,"checkpoint requires the original Responses route");
+            return NULL;
+        }
+    }
     if (pRequest->bAllowOptionalControls && pClient->bHasModelProfile &&
         !(pClient->tModelProfile.uCapabilities & XLLM_CAP_PARALLEL_TOOL_CALL))
     {
@@ -1480,6 +1493,7 @@ static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *p
     }
     xllmErrorInit(&pCall->tError);
     sModel = (pEffective->sModel && pEffective->sModel[0]) ? pEffective->sModel : pClient->sModel;
+    pCall->bCompactionTrigger = pEffective->bCompactionTrigger;
     pCall->sSelectedModel = xllm__strdup(sModel);
     memcpy(pCall->sReplayIdentity, pEffective->sReplayIdentity, sizeof(pCall->sReplayIdentity));
     pCall->sRequestBody = sBody;
