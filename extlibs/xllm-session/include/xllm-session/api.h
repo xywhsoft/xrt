@@ -161,7 +161,10 @@ typedef struct xllm_session_stats {
     uint64_t uContextWindowTokens;
     uint64_t uInputBudgetTokens;
     uint64_t uOutputReserveTokens;
-    uint64_t uActiveTokens;       /* local estimate of the exact visible messages */
+    uint64_t uActiveTokens;       /* local estimate of visible messages plus tool definitions */
+    uint64_t uToolTokens;         /* local schema estimate, included once in uActiveTokens */
+    uint64_t uDemandTokens;       /* exact fill plus growth when known, otherwise uActiveTokens */
+    uint64_t uRequestConditions;  /* bound route, options and tools; zero before first binding */
     uint64_t uWindowGeneration;   /* stable across appends, snapshots and recovery */
     bool bCacheReadReported;
     uint64_t uCompactThresholdTokens;
@@ -422,6 +425,11 @@ XRT_API bool xllmSessionClear(xllm_session* pSession, xllm_error* pError);
  * response is completed by xllmSessionAddAssistantResponse(); failed or
  * cancelled calls must use AbortModelCall() before retrying/mutating. */
 XRT_API bool xllmSessionBeginModelCall(xllm_session* pSession, xllm_error* pError);
+/* Bind a borrowed request after routing, before sending. A different identity
+ * invalidates exact usage and the serialization stamp. The ledger is unchanged.
+ * On failure abort the model claim before attempting compaction or recovery. */
+XRT_API bool xllmSessionBindRequest(xllm_session* pSession, xllm_request* pView,
+    const xllm_request_conditions* pConditions, xllm_error* pError);
 XRT_API bool xllmSessionAbortModelCall(xllm_session* pSession, xllm_error* pError);
 XRT_API bool xllmSessionAddMessage(xllm_session* pSession, uint64_t uTurn, const xllm_message* pMessage, uint32_t uFlags);
 XRT_API bool xllmSessionAddText(xllm_session* pSession, uint64_t uTurn, xllm_role eRole, const char* sContent, uint32_t uFlags);

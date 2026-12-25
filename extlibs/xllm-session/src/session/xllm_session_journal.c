@@ -198,6 +198,24 @@ bool xllm_session__journal_append_usage(xllm_session *session, const xllm_usage 
     return ok;
 }
 
+bool xllm_session__journal_append_conditions(xllm_session *Session,
+                                              const xllm_request_conditions *Conditions)
+{
+    xllm_session_buf Record = {0};
+    bool Ok;
+    if (!Session->sJournalPath || Session->bRestoring) return true;
+    Ok = xllm_session__journal_prefix(&Record, Session, "conditions") &&
+         xllm_session__buf_cstr(&Record, ",\"request_conditions\":") &&
+         xllm_session__buf_u64(&Record, Conditions->uFingerprint) &&
+         xllm_session__buf_cstr(&Record, ",\"tool_tokens\":") &&
+         xllm_session__buf_u64(&Record, Conditions->uToolTokens) &&
+         xllm_session__buf_cstr(&Record, ",\"window_generation\":") &&
+         xllm_session__buf_u64(&Record, Session->uRenderGeneration + 1u) &&
+         xllm_session__journal_write(Session, &Record);
+    xllm_session__buf_unit(&Record);
+    return Ok;
+}
+
 bool xllm_session__journal_append_profile(xllm_session *session, uint64_t id)
 {
     xllm_session_buf record = {0};
@@ -428,6 +446,10 @@ static bool xllm_session__journal_fields_valid(xvalue* pRoot, const char* sOpera
         const char* sPath = xllm_session__json_text(pRoot, "path");
         return sKind && (strcmp(sKind, "read") == 0 || strcmp(sKind, "modified") == 0) && sPath && sPath[0];
     }
+    if (strcmp(sOperation, "conditions") == 0)
+        return xllm_session__json_uint_valid(pRoot, "request_conditions", UINT64_MAX, true) &&
+               xllm_session__json_uint_valid(pRoot, "tool_tokens", UINT64_MAX, true) &&
+               xllm_session__json_uint_valid(pRoot, "window_generation", UINT64_MAX, true);
     if (strcmp(sOperation, "profile") == 0)
         return xllm_session__json_uint_valid(pRoot, "model_profile", INT64_MAX, true) &&
                xllm_session__json_uint_valid(pRoot, "window_generation", UINT64_MAX, true);
@@ -475,7 +497,21 @@ static bool xllm_session__replay_record(xllm_session *pSession, xvalue *pRoot,
             goto invalid;
         pSession->uProfileFingerprint = initial;
     }
-    if (strcmp(sOperation, "profile") == 0)
+    if (strcmp(sOperation, "conditions") == 0)
+    {
+        xllm_request_conditions Conditions;
+        if (!xllm_session__json_uint(pRoot, "request_conditions", &Conditions.uFingerprint) ||
+            !Conditions.uFingerprint ||
+            !xllm_session__json_uint(pRoot, "tool_tokens", &Conditions.uToolTokens) ||
+            (Conditions.uFingerprint == pSession->tConditions.uFingerprint &&
+             Conditions.uToolTokens == pSession->tConditions.uToolTokens) ||
+            pSession->uRenderGeneration == UINT64_MAX ||
+            xllm_session__json_u64(pRoot, "window_generation", 0) != pSession->uRenderGeneration + 1u)
+            goto invalid;
+        xllm_session__apply_conditions(pSession, &Conditions);
+        bOk = true;
+    }
+    else if (strcmp(sOperation, "profile") == 0)
     {
         uint64_t id = xllm_session__json_u64(pRoot, "model_profile", 0);
         if (!id || id == pSession->uProfileFingerprint || pSession->uRenderGeneration == UINT64_MAX ||

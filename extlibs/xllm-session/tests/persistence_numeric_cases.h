@@ -8,7 +8,7 @@ static xllm_session* test_numeric_load(const char* sFields, xllm_error* pError)
 {
     char sJson[8192];
     int iSize = snprintf(sJson, sizeof(sJson),
-        "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":0,\"model_profile\":0,%s}", sFields);
+        "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":0,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,%s}", sFields);
     xllmErrorInit(pError);
     if ( iSize < 0 || (size_t)iSize >= sizeof(sJson) ||
          !test_write_records(sNumericSnapshot, sJson) ) {

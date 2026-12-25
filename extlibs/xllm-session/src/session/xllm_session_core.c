@@ -799,6 +799,7 @@ xllm_session *xllmSessionCreateForProfile(const xllm_session_config *pOverrides,
 void xllm_session__apply_profile_id(xllm_session *pSession, uint64_t id)
 {
     pSession->uProfileFingerprint = id;
+    memset(&pSession->tConditions, 0, sizeof(pSession->tConditions));
     ++pSession->uRenderGeneration;
     pSession->bCacheReadReported = false;
     pSession->bFillExactValid = false;
@@ -1234,6 +1235,7 @@ xllm_session *xllmSessionForkAt(const xllm_session *pSession, uint64_t uThroughS
     pFork->bFillExactValid = false;
     pFork->uRenderGeneration = pSession->uRenderGeneration;
     pFork->uProfileFingerprint = pSession->uProfileFingerprint;
+    pFork->tConditions = pSession->tConditions;
     if (pSession->bFillExactValid && uThroughSequence >= pSession->uFillSequence)
     {
         pFork->bFillExactValid = true;
@@ -1481,6 +1483,60 @@ bool xllmSessionGetBudget(const xllm_session *pSession, xllm_session_budget *pBu
     tBudget.uSafetyReserveTokens = pSession->tConfig.uSafetyReserveTokens;
     tBudget.uSummaryMaxTokens = pSession->tConfig.uSummaryMaxTokens;
     *pBudget = tBudget;
+    return true;
+}
+
+void xllm_session__apply_conditions(xllm_session *Session,
+                                     const xllm_request_conditions *Conditions)
+{
+    Session->tConditions = *Conditions;
+    ++Session->uRenderGeneration;
+    Session->bCacheReadReported = false;
+    Session->bFillExactValid = false;
+    Session->uFillExact = Session->uCachedInputTokens = Session->uIncrementMax = 0u;
+    Session->bStatsDirty = true;
+}
+
+bool xllmSessionBindRequest(xllm_session *Session, xllm_request *View,
+                             const xllm_request_conditions *Conditions, xllm_error *Error)
+{
+    xllm_session_stats Stats;
+    if (Error) xllmErrorInit(Error);
+    if (!Session || !View || !Conditions || !Conditions->uFingerprint ||
+        Session->bInHook || Session->eState != XLLM_SESSION_STATE_MODEL_IN_FLIGHT ||
+        View->pStablePrefixOwner != Session || View->iStableMessages != View->iMessageCount)
+    {
+        xllm_session__error(Error, XLLM_ERROR_INVALID_ARGUMENT,
+                            "request conditions require the active model view");
+        return false;
+    }
+    if (Session->tConditions.uFingerprint != Conditions->uFingerprint ||
+        Session->tConditions.uToolTokens != Conditions->uToolTokens)
+    {
+        if (Session->uRenderGeneration == UINT64_MAX)
+        {
+            xllm_session__error(Error, XLLM_ERROR_LIMIT, "session window generation exhausted");
+            return false;
+        }
+        if (!xllm_session__journal_append_conditions(Session, Conditions))
+        {
+            xllm_session__storage_error_copy(Session, Error, XLLM_ERROR_NETWORK,
+                                             "failed to journal request conditions");
+            return false;
+        }
+        xllm_session__apply_conditions(Session, Conditions);
+    }
+    View->uStablePrefixStamp = (Session->uSessionNonce << 1) ^ Session->uRenderGeneration;
+    if (!xllmSessionGetStats(Session, &Stats) || Stats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW ||
+        !Stats.uNextMaxOutputTokens)
+    {
+        xllm_session__error(Error, XLLM_ERROR_LIMIT, "messages and tool definitions exceed input budget");
+        if (Error)
+            strcpy(Error->sProviderCode, "context_length_exceeded");
+        return false;
+    }
+    if (!View->uMaxOutputTokens || View->uMaxOutputTokens > Stats.uNextMaxOutputTokens)
+        View->uMaxOutputTokens = Stats.uNextMaxOutputTokens;
     return true;
 }
 
@@ -2417,7 +2473,9 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
     {
         uSummaryTokens = xllmEstimateMessageTokens(&pSession->tSummaryMessage);
     }
-    uActive = xllm_session__sat_add_u64(uActive, uSummaryTokens);
+    pStats->uRequestConditions = pSession->tConditions.uFingerprint;
+    pStats->uToolTokens = pSession->tConditions.uToolTokens;
+    uActive = xllm_session__sat_add_u64(pStats->uToolTokens, uSummaryTokens);
     const xllm_session_entry *pLatestSystem = xllm_session__latest_pinned_system(pSession);
     for (i = 0u; i < pSession->iEntryCount; ++i)
     {
@@ -2442,6 +2500,7 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
         pSession->bFillExactValid
             ? xllm_session__sat_add_u64(pSession->uFillExact, xllm_session__usage_growth(pSession))
             : uActive;
+    pStats->uDemandTokens = uDemand;
     if (pSession->tConfig.eWindowMode == XLLM_WINDOW_SPLIT_INPUT_OUTPUT)
     {
         pStats->uNextMaxOutputTokens = pSession->tConfig.uMaxOutputTokens;

@@ -1420,7 +1420,7 @@ static void test_persistence_message_validation(void)
             strstr(aInvalidMessages[i], "\"native\":") ? "" : "\"native\":null,",
             aInvalidMessages[i]);
         int iSize = snprintf(sJson, sizeof(sJson),
-            "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":0,\"model_profile\":0,\"current_turn\":1,"
+            "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":0,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":1,"
             "\"next_sequence\":2,\"entries\":[{\"sequence\":1,\"turn\":1,"
             "\"role\":%u,%s}]}", (unsigned)XLLM_ROLE_USER, sEntry);
         SESSION_CHECK(iSize > 0 && (size_t)iSize < sizeof(sJson) &&
@@ -1480,7 +1480,7 @@ static void test_snapshot_tool_turn_order(void)
 {
     static const char sPath[] = "out/xllm-session-tests/tool_turn_order.json";
     static const char sPrefix[] =
-        "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":1,\"model_profile\":0,\"current_turn\":2,\"entries\":["
+        "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":1,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":2,\"entries\":["
         "{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":2,\"issued_window\":0,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
         "{\"sequence\":2,\"turn\":0,\"parts\":[],\"native\":null,\"role\":0,\"flags\":1,\"content\":\"system\"},"
         "{\"sequence\":3,\"turn\":2,\"parts\":[],\"native\":null,\"role\":2,\"issued_window\":0,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
@@ -2302,8 +2302,78 @@ static void test_source_references(void)
     (void)xrtFileDelete(Journal);
 }
 
+static void test_request_binding(void)
+{
+    static const char Snapshot[] = "tests/tmp_xllm_binding.json";
+    static const char Log[] = "tests/tmp_xllm_binding.log";
+    xllm_session_config Config;
+    xllm_session_stats Before, Bound, Rebound;
+    xllm_request_conditions Conditions = {UINT64_C(0xfbcd123450001122), 777u};
+    xllm_session *Session;
+    xllm_request View;
+    xllm_error Error;
+    xllm_usage Usage = {0};
+    (void)xrtFileDelete(Snapshot);
+    (void)xrtFileDelete(Log);
+    xllmSessionConfigInit(&Config);
+    xllmRequestInit(&View);
+    Session = xllmSessionCreate(&Config, &Error);
+    SESSION_CHECK(Session && xllmSessionEnableJournal(Session, Log, &Error) &&
+        xllmSessionAddText(Session, xllmSessionBeginTurn(Session), XLLM_ROLE_USER, "start", 0u) &&
+        xllmSessionGetStats(Session, &Before) && xllmSessionSave(Session, Snapshot, &Error) &&
+        xllmSessionBeginModelCall(Session, &Error) && xllmSessionBuildRequestView(Session, &View, &Error),
+        "request binding has a claimed borrowed view");
+    SESSION_CHECK(xllmSessionBindRequest(Session, &View, &Conditions, &Error) &&
+        xllmSessionGetStats(Session, &Bound) && Bound.uRequestConditions == Conditions.uFingerprint &&
+        Bound.uDemandTokens == Before.uActiveTokens + 777u && Bound.uToolTokens == 777u &&
+        Bound.uWindowGeneration == Before.uWindowGeneration + 1u &&
+        xllmSessionBindRequest(Session, &View, &Conditions, &Error) &&
+        xllmSessionGetStats(Session, &Rebound) &&
+        Bound.uJournalSequence == Rebound.uJournalSequence &&
+        xllmSessionAbortModelCall(Session, &Error),
+        "schema tokens count once and the same binding does not rotate or journal again");
+    xllmRequestUnit(&View);
+    Usage.uReported = XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT | XLLM_USAGE_CACHE_READ;
+    Usage.uInputTokens = 1012u;
+    Usage.uOutputTokens = 89u;
+    Usage.uCachedInputTokens = 1000u;
+    SESSION_CHECK(xllmSessionRecordUsage(Session, &Usage) &&
+        xllmSessionGetStats(Session, &Bound) && Bound.uDemandTokens == 1101u,
+        "reported input includes cache reads and schemas without a second charge");
+    xllmSessionDestroy(Session);
+    Session = xllmSessionRecover(Snapshot, Log, NULL, &Error);
+    SESSION_CHECK(Session && xllmSessionGetStats(Session, &Rebound) &&
+        Rebound.uRequestConditions == Conditions.uFingerprint && Rebound.uToolTokens == 777u &&
+        Rebound.uDemandTokens == 1101u && Rebound.bFillExactValid &&
+        xllmSessionSave(Session, Snapshot, &Error),
+        "journal recovery retains a full unsigned request fingerprint and its usage");
+    xllmSessionDestroy(Session);
+    Session = xllmSessionLoad(Snapshot, &Error);
+    xllmRequestInit(&View);
+    ++Conditions.uFingerprint;
+    SESSION_CHECK(Session && xllmSessionBeginModelCall(Session, &Error) &&
+        xllmSessionBuildRequestView(Session, &View, &Error) &&
+        xllmSessionBindRequest(Session, &View, &Conditions, &Error) &&
+        xllmSessionGetStats(Session, &Rebound) && !Rebound.bFillExactValid &&
+        Rebound.uDemandTokens == Before.uActiveTokens + 777u &&
+        Rebound.uWindowGeneration == Bound.uWindowGeneration + 1u,
+        "switching the authority invalidates an exact fill even at equal schema cost");
+    Conditions.uToolTokens = Rebound.uInputBudgetTokens;
+    ++Conditions.uFingerprint;
+    SESSION_CHECK(!xllmSessionBindRequest(Session, &View, &Conditions, &Error) &&
+        xllmErrorIsContextLimit(&Error) && xllmSessionGetStats(Session, &Rebound) &&
+        Rebound.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW &&
+        xllmSessionAbortModelCall(Session, &Error),
+        "a tool catalog that overflows the budget is blocked before the model request");
+    xllmRequestUnit(&View);
+    xllmSessionDestroy(Session);
+    (void)xrtFileDelete(Snapshot);
+    (void)xrtFileDelete(Log);
+}
+
 int main(void)
 {
+    test_request_binding();
     test_source_references();
     if ( !xrtDirCreateAll("out/xllm-session-tests") ) { return 1; }
     printf("xllm-session v4 tests\n");

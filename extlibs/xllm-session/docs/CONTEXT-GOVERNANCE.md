@@ -1,5 +1,20 @@
 # Model profiles and context governance
 
+## Binding the model request
+
+For an agent call, claim the session, borrow the message view, add tools and
+select the route. Derive `xllm_request_conditions` with
+`xllmClientRequestConditions` and pass that value and the borrowed view to
+`xllmSessionBindRequest` before sending. Failure requires aborting the model
+claim. The binding journals a change in authority, model, system instructions,
+tool definitions or controls before invalidating the previous usage anchor.
+Repeated binding with identical conditions is a no-op.
+
+`uActiveTokens` includes estimated messages and `uToolTokens`. `uDemandTokens`
+uses the reported fill plus only newly appended messages when that observation
+is valid. Both cache reads and the schema share are already in that fill.
+Summary requests use their own budget and never bind to the main view.
+
 ## Model profiles
 
 `xllm_model_profile` is a non-secret contract for one model. It declares the

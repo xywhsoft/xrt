@@ -4,14 +4,14 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `77` 个函数、`48` 个常量或宏、
-`30` 个公共类型。
+当前登记 `78` 个函数、`48` 个常量或宏、
+`31` 个公共类型。
 
 ## `extlibs/xllm-session/include/xllm-session/api.h`
 
 [查看带契约注释的公共头](../../include/xllm-session/api.h)
 
-### 函数 (77)
+### 函数 (78)
 
 - `xllmSessionAbortModelCall`
 - `xllmSessionAddAssistantResponse`
@@ -23,6 +23,7 @@
 - `xllmSessionApplyProfile`
 - `xllmSessionBeginModelCall`
 - `xllmSessionBeginTurn`
+- `xllmSessionBindRequest`
 - `xllmSessionBranchId`
 - `xllmSessionBudgetInit`
 - `xllmSessionBuildRequest`
@@ -142,7 +143,7 @@
 - `XLLM_SESSION_VERSION_PRERELEASE`
 - `XLLM_SESSION_VERSION_STRING`
 
-### 类型 (30)
+### 类型 (31)
 
 - `xllm_compaction`
 - `xllm_compaction_ops`
@@ -154,6 +155,7 @@
 - `xllm_model_profile`
 - `xllm_pending_tool_call`
 - `xllm_request`
+- `xllm_request_conditions`
 - `xllm_response`
 - `xllm_role`
 - `xllm_session`

@@ -262,7 +262,10 @@ typedef struct xllm_session_stats {
     uint64_t uContextWindowTokens;
     uint64_t uInputBudgetTokens;
     uint64_t uOutputReserveTokens;
-    uint64_t uActiveTokens;       /* local estimate of the exact visible messages */
+    uint64_t uActiveTokens;       /* local estimate of visible messages plus tool definitions */
+    uint64_t uToolTokens;         /* local schema estimate, included once in uActiveTokens */
+    uint64_t uDemandTokens;       /* exact fill plus growth when known, otherwise uActiveTokens */
+    uint64_t uRequestConditions;  /* bound route, options and tools; zero before first binding */
     uint64_t uWindowGeneration;   /* stable across appends, snapshots and recovery */
     bool bCacheReadReported;
     uint64_t uCompactThresholdTokens;
@@ -523,6 +526,11 @@ XRT_API bool xllmSessionClear(xllm_session* pSession, xllm_error* pError);
  * response is completed by xllmSessionAddAssistantResponse(); failed or
  * cancelled calls must use AbortModelCall() before retrying/mutating. */
 XRT_API bool xllmSessionBeginModelCall(xllm_session* pSession, xllm_error* pError);
+/* Bind a borrowed request after routing, before sending. A different identity
+ * invalidates exact usage and the serialization stamp. The ledger is unchanged.
+ * On failure abort the model claim before attempting compaction or recovery. */
+XRT_API bool xllmSessionBindRequest(xllm_session* pSession, xllm_request* pView,
+    const xllm_request_conditions* pConditions, xllm_error* pError);
 XRT_API bool xllmSessionAbortModelCall(xllm_session* pSession, xllm_error* pError);
 XRT_API bool xllmSessionAddMessage(xllm_session* pSession, uint64_t uTurn, const xllm_message* pMessage, uint32_t uFlags);
 XRT_API bool xllmSessionAddText(xllm_session* pSession, uint64_t uTurn, xllm_role eRole, const char* sContent, uint32_t uFlags);
@@ -854,6 +862,7 @@ struct xllm_session
     uint64_t uIncrementMax;       /* worst-case next-turn growth envelope */
     uint64_t uFillSequence;       /* last ledger sequence covered by usage */
     uint64_t uProfileFingerprint; /* usage tokenizer/model identity */
+    xllm_request_conditions tConditions;
     /* --- performance caches (尾账 #1/#3) ---
      * bStatsDirty: any mutation that stats reads (entries, watermarks,
      * summary, governance fill) sets it; GetStats rebuilds lazily. The
@@ -940,6 +949,10 @@ bool xllm_session__journal_append_turn(xllm_session *pSession, uint64_t uTurn);
 bool xllm_session__journal_append_entry(xllm_session *pSession, const xllm_session_entry *pEntry,
                                         const xllm_usage *pUsage);
 bool xllm_session__journal_append_usage(xllm_session *pSession, const xllm_usage *pUsage);
+bool xllm_session__journal_append_conditions(xllm_session *Session,
+                                              const xllm_request_conditions *Conditions);
+void xllm_session__apply_conditions(xllm_session *Session,
+                                     const xllm_request_conditions *Conditions);
 bool xllm_session__journal_append_profile(xllm_session *pSession, uint64_t uProfile);
 void xllm_session__apply_profile_id(xllm_session *pSession, uint64_t uProfile);
 uint64_t xllm_session__usage_fill(const xllm_usage *pUsage);
@@ -2241,6 +2254,7 @@ xllm_session *xllmSessionCreateForProfile(const xllm_session_config *pOverrides,
 void xllm_session__apply_profile_id(xllm_session *pSession, uint64_t id)
 {
     pSession->uProfileFingerprint = id;
+    memset(&pSession->tConditions, 0, sizeof(pSession->tConditions));
     ++pSession->uRenderGeneration;
     pSession->bCacheReadReported = false;
     pSession->bFillExactValid = false;
@@ -2676,6 +2690,7 @@ xllm_session *xllmSessionForkAt(const xllm_session *pSession, uint64_t uThroughS
     pFork->bFillExactValid = false;
     pFork->uRenderGeneration = pSession->uRenderGeneration;
     pFork->uProfileFingerprint = pSession->uProfileFingerprint;
+    pFork->tConditions = pSession->tConditions;
     if (pSession->bFillExactValid && uThroughSequence >= pSession->uFillSequence)
     {
         pFork->bFillExactValid = true;
@@ -2923,6 +2938,60 @@ bool xllmSessionGetBudget(const xllm_session *pSession, xllm_session_budget *pBu
     tBudget.uSafetyReserveTokens = pSession->tConfig.uSafetyReserveTokens;
     tBudget.uSummaryMaxTokens = pSession->tConfig.uSummaryMaxTokens;
     *pBudget = tBudget;
+    return true;
+}
+
+void xllm_session__apply_conditions(xllm_session *Session,
+                                     const xllm_request_conditions *Conditions)
+{
+    Session->tConditions = *Conditions;
+    ++Session->uRenderGeneration;
+    Session->bCacheReadReported = false;
+    Session->bFillExactValid = false;
+    Session->uFillExact = Session->uCachedInputTokens = Session->uIncrementMax = 0u;
+    Session->bStatsDirty = true;
+}
+
+bool xllmSessionBindRequest(xllm_session *Session, xllm_request *View,
+                             const xllm_request_conditions *Conditions, xllm_error *Error)
+{
+    xllm_session_stats Stats;
+    if (Error) xllmErrorInit(Error);
+    if (!Session || !View || !Conditions || !Conditions->uFingerprint ||
+        Session->bInHook || Session->eState != XLLM_SESSION_STATE_MODEL_IN_FLIGHT ||
+        View->pStablePrefixOwner != Session || View->iStableMessages != View->iMessageCount)
+    {
+        xllm_session__error(Error, XLLM_ERROR_INVALID_ARGUMENT,
+                            "request conditions require the active model view");
+        return false;
+    }
+    if (Session->tConditions.uFingerprint != Conditions->uFingerprint ||
+        Session->tConditions.uToolTokens != Conditions->uToolTokens)
+    {
+        if (Session->uRenderGeneration == UINT64_MAX)
+        {
+            xllm_session__error(Error, XLLM_ERROR_LIMIT, "session window generation exhausted");
+            return false;
+        }
+        if (!xllm_session__journal_append_conditions(Session, Conditions))
+        {
+            xllm_session__storage_error_copy(Session, Error, XLLM_ERROR_NETWORK,
+                                             "failed to journal request conditions");
+            return false;
+        }
+        xllm_session__apply_conditions(Session, Conditions);
+    }
+    View->uStablePrefixStamp = (Session->uSessionNonce << 1) ^ Session->uRenderGeneration;
+    if (!xllmSessionGetStats(Session, &Stats) || Stats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW ||
+        !Stats.uNextMaxOutputTokens)
+    {
+        xllm_session__error(Error, XLLM_ERROR_LIMIT, "messages and tool definitions exceed input budget");
+        if (Error)
+            strcpy(Error->sProviderCode, "context_length_exceeded");
+        return false;
+    }
+    if (!View->uMaxOutputTokens || View->uMaxOutputTokens > Stats.uNextMaxOutputTokens)
+        View->uMaxOutputTokens = Stats.uNextMaxOutputTokens;
     return true;
 }
 
@@ -3859,7 +3928,9 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
     {
         uSummaryTokens = xllmEstimateMessageTokens(&pSession->tSummaryMessage);
     }
-    uActive = xllm_session__sat_add_u64(uActive, uSummaryTokens);
+    pStats->uRequestConditions = pSession->tConditions.uFingerprint;
+    pStats->uToolTokens = pSession->tConditions.uToolTokens;
+    uActive = xllm_session__sat_add_u64(pStats->uToolTokens, uSummaryTokens);
     const xllm_session_entry *pLatestSystem = xllm_session__latest_pinned_system(pSession);
     for (i = 0u; i < pSession->iEntryCount; ++i)
     {
@@ -3884,6 +3955,7 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
         pSession->bFillExactValid
             ? xllm_session__sat_add_u64(pSession->uFillExact, xllm_session__usage_growth(pSession))
             : uActive;
+    pStats->uDemandTokens = uDemand;
     if (pSession->tConfig.eWindowMode == XLLM_WINDOW_SPLIT_INPUT_OUTPUT)
     {
         pStats->uNextMaxOutputTokens = pSession->tConfig.uMaxOutputTokens;
@@ -6748,6 +6820,10 @@ bool xllmSessionSave(const xllm_session *pSession, const char *sPath, xllm_error
         !xllm_session__buf_u64(&tJson, pSession->uRenderGeneration) ||
         !xllm_session__buf_cstr(&tJson, ",\"model_profile\":") ||
         !xllm_session__buf_u64(&tJson, pSession->uProfileFingerprint) ||
+        !xllm_session__buf_cstr(&tJson, ",\"request_conditions\":") ||
+        !xllm_session__buf_u64(&tJson, pSession->tConditions.uFingerprint) ||
+        !xllm_session__buf_cstr(&tJson, ",\"tool_tokens\":") ||
+        !xllm_session__buf_u64(&tJson, pSession->tConditions.uToolTokens) ||
         !xllm_session__buf_cstr(&tJson, ",\"checkpoint_sequence\":") ||
         !xllm_session__buf_u64(&tJson, pSession->uJournalSequence) ||
         !xllm_session__buf_cstr(&tJson, ",\"current_turn\":") ||
@@ -7205,7 +7281,10 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     pSession->uCompactedThrough = uSavedCompacted;
     pSession->uCompactionCount = uSavedCompactions;
     pSession->uRenderGeneration = savedWindow;
-    if (!xllm_session__json_uint(pRoot, "model_profile", &pSession->uProfileFingerprint)) goto fail;
+    if (!xllm_session__json_uint(pRoot, "model_profile", &pSession->uProfileFingerprint) ||
+        !xllm_session__json_uint(pRoot, "request_conditions", &pSession->tConditions.uFingerprint) ||
+        !xllm_session__json_uint(pRoot, "tool_tokens", &pSession->tConditions.uToolTokens) ||
+        (!pSession->tConditions.uFingerprint && pSession->tConditions.uToolTokens)) goto fail;
     pSession->uSummaryGeneration =
         (uint32_t)xllm_session__json_u64(pRoot, "summary_generation", 0u);
     pSession->uSummaryPromptAtBirth = xllm_session__json_u64(pRoot, "summary_prompt_at_birth", 0u);
@@ -7554,6 +7633,24 @@ bool xllm_session__journal_append_usage(xllm_session *session, const xllm_usage 
     return ok;
 }
 
+bool xllm_session__journal_append_conditions(xllm_session *Session,
+                                              const xllm_request_conditions *Conditions)
+{
+    xllm_session_buf Record = {0};
+    bool Ok;
+    if (!Session->sJournalPath || Session->bRestoring) return true;
+    Ok = xllm_session__journal_prefix(&Record, Session, "conditions") &&
+         xllm_session__buf_cstr(&Record, ",\"request_conditions\":") &&
+         xllm_session__buf_u64(&Record, Conditions->uFingerprint) &&
+         xllm_session__buf_cstr(&Record, ",\"tool_tokens\":") &&
+         xllm_session__buf_u64(&Record, Conditions->uToolTokens) &&
+         xllm_session__buf_cstr(&Record, ",\"window_generation\":") &&
+         xllm_session__buf_u64(&Record, Session->uRenderGeneration + 1u) &&
+         xllm_session__journal_write(Session, &Record);
+    xllm_session__buf_unit(&Record);
+    return Ok;
+}
+
 bool xllm_session__journal_append_profile(xllm_session *session, uint64_t id)
 {
     xllm_session_buf record = {0};
@@ -7784,6 +7881,10 @@ static bool xllm_session__journal_fields_valid(xvalue* pRoot, const char* sOpera
         const char* sPath = xllm_session__json_text(pRoot, "path");
         return sKind && (strcmp(sKind, "read") == 0 || strcmp(sKind, "modified") == 0) && sPath && sPath[0];
     }
+    if (strcmp(sOperation, "conditions") == 0)
+        return xllm_session__json_uint_valid(pRoot, "request_conditions", UINT64_MAX, true) &&
+               xllm_session__json_uint_valid(pRoot, "tool_tokens", UINT64_MAX, true) &&
+               xllm_session__json_uint_valid(pRoot, "window_generation", UINT64_MAX, true);
     if (strcmp(sOperation, "profile") == 0)
         return xllm_session__json_uint_valid(pRoot, "model_profile", INT64_MAX, true) &&
                xllm_session__json_uint_valid(pRoot, "window_generation", UINT64_MAX, true);
@@ -7831,7 +7932,21 @@ static bool xllm_session__replay_record(xllm_session *pSession, xvalue *pRoot,
             goto invalid;
         pSession->uProfileFingerprint = initial;
     }
-    if (strcmp(sOperation, "profile") == 0)
+    if (strcmp(sOperation, "conditions") == 0)
+    {
+        xllm_request_conditions Conditions;
+        if (!xllm_session__json_uint(pRoot, "request_conditions", &Conditions.uFingerprint) ||
+            !Conditions.uFingerprint ||
+            !xllm_session__json_uint(pRoot, "tool_tokens", &Conditions.uToolTokens) ||
+            (Conditions.uFingerprint == pSession->tConditions.uFingerprint &&
+             Conditions.uToolTokens == pSession->tConditions.uToolTokens) ||
+            pSession->uRenderGeneration == UINT64_MAX ||
+            xllm_session__json_u64(pRoot, "window_generation", 0) != pSession->uRenderGeneration + 1u)
+            goto invalid;
+        xllm_session__apply_conditions(pSession, &Conditions);
+        bOk = true;
+    }
+    else if (strcmp(sOperation, "profile") == 0)
     {
         uint64_t id = xllm_session__json_u64(pRoot, "model_profile", 0);
         if (!id || id == pSession->uProfileFingerprint || pSession->uRenderGeneration == UINT64_MAX ||

@@ -392,6 +392,10 @@ bool xllmSessionSave(const xllm_session *pSession, const char *sPath, xllm_error
         !xllm_session__buf_u64(&tJson, pSession->uRenderGeneration) ||
         !xllm_session__buf_cstr(&tJson, ",\"model_profile\":") ||
         !xllm_session__buf_u64(&tJson, pSession->uProfileFingerprint) ||
+        !xllm_session__buf_cstr(&tJson, ",\"request_conditions\":") ||
+        !xllm_session__buf_u64(&tJson, pSession->tConditions.uFingerprint) ||
+        !xllm_session__buf_cstr(&tJson, ",\"tool_tokens\":") ||
+        !xllm_session__buf_u64(&tJson, pSession->tConditions.uToolTokens) ||
         !xllm_session__buf_cstr(&tJson, ",\"checkpoint_sequence\":") ||
         !xllm_session__buf_u64(&tJson, pSession->uJournalSequence) ||
         !xllm_session__buf_cstr(&tJson, ",\"current_turn\":") ||
@@ -849,7 +853,10 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     pSession->uCompactedThrough = uSavedCompacted;
     pSession->uCompactionCount = uSavedCompactions;
     pSession->uRenderGeneration = savedWindow;
-    if (!xllm_session__json_uint(pRoot, "model_profile", &pSession->uProfileFingerprint)) goto fail;
+    if (!xllm_session__json_uint(pRoot, "model_profile", &pSession->uProfileFingerprint) ||
+        !xllm_session__json_uint(pRoot, "request_conditions", &pSession->tConditions.uFingerprint) ||
+        !xllm_session__json_uint(pRoot, "tool_tokens", &pSession->tConditions.uToolTokens) ||
+        (!pSession->tConditions.uFingerprint && pSession->tConditions.uToolTokens)) goto fail;
     pSession->uSummaryGeneration =
         (uint32_t)xllm_session__json_u64(pRoot, "summary_generation", 0u);
     pSession->uSummaryPromptAtBirth = xllm_session__json_u64(pRoot, "summary_prompt_at_birth", 0u);

@@ -116,6 +116,7 @@ struct xllm_session
     uint64_t uIncrementMax;       /* worst-case next-turn growth envelope */
     uint64_t uFillSequence;       /* last ledger sequence covered by usage */
     uint64_t uProfileFingerprint; /* usage tokenizer/model identity */
+    xllm_request_conditions tConditions;
     /* --- performance caches (尾账 #1/#3) ---
      * bStatsDirty: any mutation that stats reads (entries, watermarks,
      * summary, governance fill) sets it; GetStats rebuilds lazily. The
@@ -202,6 +203,10 @@ bool xllm_session__journal_append_turn(xllm_session *pSession, uint64_t uTurn);
 bool xllm_session__journal_append_entry(xllm_session *pSession, const xllm_session_entry *pEntry,
                                         const xllm_usage *pUsage);
 bool xllm_session__journal_append_usage(xllm_session *pSession, const xllm_usage *pUsage);
+bool xllm_session__journal_append_conditions(xllm_session *Session,
+                                              const xllm_request_conditions *Conditions);
+void xllm_session__apply_conditions(xllm_session *Session,
+                                     const xllm_request_conditions *Conditions);
 bool xllm_session__journal_append_profile(xllm_session *pSession, uint64_t uProfile);
 void xllm_session__apply_profile_id(xllm_session *pSession, uint64_t uProfile);
 uint64_t xllm_session__usage_fill(const xllm_usage *pUsage);
