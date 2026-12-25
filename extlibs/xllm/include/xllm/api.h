@@ -411,7 +411,8 @@ typedef enum xllm_finish {
     XLLM_FINISH_TOOL_CALLS,
     XLLM_FINISH_CONTENT_FILTER,
     XLLM_FINISH_REFUSAL,
-    XLLM_FINISH_OTHER
+    XLLM_FINISH_OTHER,
+    XLLM_FINISH_CONTEXT_LIMIT /* provider stopped while generating, distinct from output length */
 } xllm_finish;
 
 typedef enum xllm_block_kind {

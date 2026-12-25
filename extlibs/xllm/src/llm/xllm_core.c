@@ -612,6 +612,8 @@ const char *xllmFinishReasonName(xllm_finish eFinish)
     {
     case XLLM_FINISH_STOP:
         return "stop";
+    case XLLM_FINISH_CONTEXT_LIMIT:
+        return "context_limit";
     case XLLM_FINISH_LENGTH:
         return "length";
     case XLLM_FINISH_TOOL_CALLS:

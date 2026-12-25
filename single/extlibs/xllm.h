@@ -571,7 +571,8 @@ typedef enum xllm_finish {
     XLLM_FINISH_TOOL_CALLS,
     XLLM_FINISH_CONTENT_FILTER,
     XLLM_FINISH_REFUSAL,
-    XLLM_FINISH_OTHER
+    XLLM_FINISH_OTHER,
+    XLLM_FINISH_CONTEXT_LIMIT /* provider stopped while generating, distinct from output length */
 } xllm_finish;
 
 typedef enum xllm_block_kind {
@@ -2448,6 +2449,8 @@ const char *xllmFinishReasonName(xllm_finish eFinish)
     {
     case XLLM_FINISH_STOP:
         return "stop";
+    case XLLM_FINISH_CONTEXT_LIMIT:
+        return "context_limit";
     case XLLM_FINISH_LENGTH:
         return "length";
     case XLLM_FINISH_TOOL_CALLS:
@@ -4964,7 +4967,7 @@ static xllm_finish xllm__finish_from_reason(const char *sRaw, bool bHasToolCalls
         return XLLM_FINISH_TOOL_CALLS;
     }
     if (!strcmp(sRaw, "refusal")) return XLLM_FINISH_REFUSAL;
-    if (!strcmp(sRaw, "model_context_window_exceeded")) return XLLM_FINISH_LENGTH;
+    if (!strcmp(sRaw, "model_context_window_exceeded")) return XLLM_FINISH_CONTEXT_LIMIT;
     if (strcmp(sRaw, "content_filter") == 0)
     {
         return XLLM_FINISH_CONTENT_FILTER;
@@ -5057,11 +5060,12 @@ bool xllm__assemble_finalize(xllm_call *pCall)
      * an unfinished generation. Do not invoke hooks or return executable
      * tools from that draft. Text-only LENGTH responses remain available to
      * applications that support continuing partial prose. */
-    if (pResponse->eFinish == XLLM_FINISH_LENGTH && pResponse->iToolCallCount)
+    if ((pResponse->eFinish == XLLM_FINISH_LENGTH || pResponse->eFinish == XLLM_FINISH_CONTEXT_LIMIT) &&
+        pResponse->iToolCallCount)
     {
         /* Reissuing the same request cannot free a saturated context.
          * Keep this separate from recoverable output-budget truncation. */
-        if (pResponse->sFinishReason && !strcmp(pResponse->sFinishReason, "model_context_window_exceeded"))
+        if (pResponse->eFinish == XLLM_FINISH_CONTEXT_LIMIT)
         {
             xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL,
                             "model context window interrupted tool-call generation");
