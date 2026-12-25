@@ -3057,6 +3057,10 @@ XRT_API bool xllmSessionRecordUsage(xllm_session* pSession, const xllm_usage* pU
  * a system-only session returns success with bHasMessage=false. */
 XRT_API bool xllmSessionGetTail(const xllm_session* pSession, xllm_session_tail* pTail);
 XRT_API size_t xllmSessionPendingToolCallCount(const xllm_session* pSession);
+/* Borrow the latest still-open operation. Workers may look it up concurrently
+ * while the ledger is read-only. A committed result closes the matching ID. */
+XRT_API bool xllmSessionFindPendingToolCall(const xllm_session* pSession, uint64_t uTurn,
+    const char* sToolCallId, xllm_pending_tool_call* pCall);
 XRT_API bool xllmSessionPendingToolCallAt(const xllm_session* pSession, size_t iIndex, xllm_pending_tool_call* pCall);
 
 XRT_API bool xllmSessionGetStats(const xllm_session* pSession, xllm_session_stats* pStats);

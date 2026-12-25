@@ -544,6 +544,12 @@ static void test_journal_checkpoint_recovery(void)
         SESSION_CHECK(xllmSessionGetTail(pStale, &tTail) && tTail.bHasMessage &&
             tTail.uTurn == uTurn && tTail.eRole == XLLM_ROLE_TOOL,
             "lightweight recovered tail identifies the completed tool result without rendering context");
+        SESSION_CHECK(!xllmSessionFindPendingToolCall(pStale, uTurn, "recovered_done", &tPendingCall) &&
+            !xllmSessionFindPendingToolCall(pStale, uTurn - 1u, "recovered_pending", &tPendingCall) &&
+            xllmSessionFindPendingToolCall(pStale, uTurn, "recovered_pending", &tPendingCall) &&
+            tPendingCall.uAssistantSequence + 1u == xllmSessionLastSequence(pRecovered) &&
+            tPendingCall.uIssuedWindow == pRecovered->uRenderGeneration,
+            "direct lookup respects turn and completion and returns the original operation");
         SESSION_CHECK(!xllmSessionPendingToolCallAt(pStale, 1u, &tPendingCall),
             "pending tool view rejects an out-of-range index");
         xllmSessionDestroy(pStale);

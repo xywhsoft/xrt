@@ -1989,21 +1989,58 @@ done:
     return bOk;
 }
 
-static bool xllm_session__pending_tool_matches(const xllm_session *pSession, uint64_t uTurn,
-                                               const char *sToolCallId)
+static void xllm_session__pending_view(const xllm_session_entry *Entry,
+                                        const xllm_tool_call *Tool, xllm_pending_tool_call *Call)
+{
+    Call->uTurn = Entry->uTurn;
+    Call->uAssistantSequence = Entry->uSequence;
+    Call->uIssuedWindow = Entry->uIssuedWindow;
+    Call->sId = Tool->sId;
+    Call->sName = Tool->sName;
+    Call->sArgumentsJson = Tool->sArgumentsJson;
+}
+
+bool xllmSessionFindPendingToolCall(const xllm_session *Session, uint64_t Turn,
+                                    const char *Id, xllm_pending_tool_call *Call)
 {
     size_t i;
-    size_t iCount = xllmSessionPendingToolCallCount(pSession);
-    for (i = 0u; i < iCount; ++i)
+    if (!Call)
+        return false;
+    memset(Call, 0, sizeof(*Call));
+    if (!Session || !Id || !Id[0])
+        return false;
+    /* Most lookups hit the last batch. Recovery can append out of turn. */
+    for (i = Session->iEntryCount; i != 0u; --i)
     {
-        xllm_pending_tool_call tCall;
-        if (xllmSessionPendingToolCallAt(pSession, i, &tCall) && tCall.uTurn == uTurn &&
-            tCall.sId && strcmp(tCall.sId, sToolCallId) == 0)
+        const xllm_session_entry *Entry = &Session->pEntries[i - 1u];
+        const xllm_message *Message = &Entry->tMessage;
+        size_t j;
+        if (Entry->uTurn != Turn)
+            continue;
+        if (Message->eRole == XLLM_ROLE_TOOL && Message->sToolCallId &&
+            !strcmp(Message->sToolCallId, Id))
+            return false;
+        if (Message->eRole != XLLM_ROLE_ASSISTANT ||
+            !xllm_session__entry_is_active(Session, Entry))
+            continue;
+        for (j = 0u; j < Message->iToolCallCount; ++j)
         {
-            return true;
+            const xllm_tool_call *Tool = &Message->pToolCalls[j];
+            if (Tool->sId && !strcmp(Tool->sId, Id))
+            {
+                xllm_session__pending_view(Entry, Tool, Call);
+                return true;
+            }
         }
     }
     return false;
+}
+
+static bool xllm_session__pending_tool_matches(const xllm_session *Session, uint64_t Turn,
+                                               const char *Id)
+{
+    xllm_pending_tool_call Pending;
+    return xllmSessionFindPendingToolCall(Session, Turn, Id, &Pending);
 }
 
 bool xllmSessionAddToolResult(xllm_session *pSession, uint64_t uTurn, const char *sToolCallId,
@@ -2251,12 +2288,7 @@ bool xllmSessionPendingToolCallAt(const xllm_session *pSession, size_t iIndex,
                 continue;
             if (iPending++ != iIndex)
                 continue;
-            pCall->uTurn = pEntry->uTurn;
-            pCall->uAssistantSequence = pEntry->uSequence;
-            pCall->uIssuedWindow = pEntry->uIssuedWindow;
-            pCall->sId = pToolCall->sId;
-            pCall->sName = pToolCall->sName;
-            pCall->sArgumentsJson = pToolCall->sArgumentsJson;
+            xllm_session__pending_view(pEntry, pToolCall, pCall);
             return true;
         }
     }
