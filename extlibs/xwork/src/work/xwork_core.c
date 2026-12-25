@@ -2042,6 +2042,15 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     } else {
         result = xllmClientComplete(route.pClient, &request, protect ? &checked : pCallbacks, ppResponse, pError);
     }
+    /* A native trigger has no text instruction. A "shorter" repair would
+     * repeat exactly the same billable request. Preserve the usage only. */
+    if (request.bCompactionTrigger && result==XLLM_RESULT_OK && *ppResponse &&
+        (*ppResponse)->eFinish==XLLM_FINISH_LENGTH) {
+        result=XLLM_RESULT_ERROR;
+        pError->eCode=XLLM_ERROR_PROTOCOL;
+        strcpy(pError->sProviderCode,"partial_length");
+        strcpy(pError->sMessage,"provider truncated the native compaction checkpoint");
+    }
     if (protect) xrtSecureZero(guard.bytes, sizeof(guard.bytes));
     if (guard.repeated && !xwork__is_cancelled(pAgent) &&
         (!request.pCancel || !xrtCancelRequested(request.pCancel))) {

@@ -102,12 +102,12 @@ typedef struct xllm_session_config {
     uint32_t uOutputReserveTokens;
     uint32_t uSafetyReserveTokens;
     uint32_t uRecentTurnsToKeep;
-    uint32_t uSummaryMaxTokens;
+    uint32_t uSummaryMaxTokens; /* optional quality gate; 0 = no summary token cap */
     uint32_t uSummaryMinTokens;
     uint32_t uCompactionRequiredSections;
     double fCompactTrigger;         /* NaN and infinity reject session creation */
     uint32_t uKeepRecentTokens;      /* tail-window cut budget; 0 = derived min(20000, window/4) */
-    uint32_t uSummaryMaxBytes;       /* summary byte cap (quality gate); 0 = 32768, clamped to window */
+    uint32_t uSummaryMaxBytes;       /* optional quality gate; 0 = no summary byte cap */
     uint32_t uUserMessageCapBytes;   /* user message byte cap at Add time; 0 = unlimited */
     uint64_t uJournalMaxBytes;       /* journal replay budget; 0 = 64 MiB */
     const char* sSummaryStyle;       /* NULL/"coding" = Pi coding, "general", "durable"; copied by Create */
