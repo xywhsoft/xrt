@@ -42,7 +42,7 @@ int main(void)
     tCfg.uUserMessageCapBytes = 4096u;
     tCfg.uSummaryMaxTokens = 2048u;
     tCfg.fCompactTrigger = 0.70;
-    pSession = xllmSessionCreateBound(&tCfg, pClient, &tError);
+    pSession = xllmSessionCreate(&tCfg, &tError);
     if ( !pSession ) { printf("session FAILED: %s\n", tError.sMessage); return 1; }
     for ( i = 0; i < 40; ++i ) {
         xllm_request tRequest;
@@ -74,14 +74,25 @@ int main(void)
         }
         (void)xllmSessionAddAssistantResponse(pSession, uTurn, pResponse);
         xllmResponseDestroy(pResponse);
-        {
-            bool bDid = false;
-            if ( !xllmSessionMaybeCompact(pSession, &bDid, &tError) ) {
+        if (!xllmSessionGetStats(pSession, &tStats)) break;
+        if (tStats.ePressure >= XLLM_SESSION_PRESSURE_COMPACT) {
+            xllm_compaction *plan = xllmSessionPrepareCompaction(pSession, false, &tError);
+            xllmRequestInit(&tRequest);
+            pResponse = NULL;
+            tRequest.uMaxOutputTokens = tCfg.uSummaryMaxTokens;
+            bOk = plan && xllmCompactionBegin(plan, &tError) &&
+                  xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_USER, xllmCompactionPrompt(plan)) &&
+                  xllmClientComplete(pClient, &tRequest, NULL, &pResponse, &tError) == XLLM_RESULT_OK &&
+                  pResponse && xllmCompactionSetUsage(plan, &pResponse->tUsage) &&
+                  xllmSessionCommitCompaction(pSession, plan, pResponse->sContent, &tError);
+            xllmCompactionDestroy(plan);
+            xllmRequestUnit(&tRequest);
+            xllmResponseDestroy(pResponse);
+            if (!bOk || !xllmSessionGetStats(pSession, &tStats)) {
                 printf("turn %d compact failed: %s\n", i, tError.sMessage);
                 break;
             }
         }
-        if ( !xllmSessionGetStats(pSession, &tStats) ) { break; }
         printf("turn %2d: fill=%llu pressure=%d compactions=%llu\n", i,
             (unsigned long long)tStats.uFillExact, (int)tStats.ePressure,
             (unsigned long long)tStats.uCompactionCount);

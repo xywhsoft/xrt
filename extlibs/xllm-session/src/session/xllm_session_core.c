@@ -869,7 +869,6 @@ bool xllmSessionApplyProfile(xllm_session *pSession, const xllm_session_config *
         pSession->uIncrementMax = 0u;
     }
     pSession->uProfileFingerprint = xllm_session__profile_fingerprint(pProfile);
-    pSession->uAutoCompactStreak = 0u;
     pSession->eLastPressure = XLLM_SESSION_PRESSURE_NONE;
     pSession->bStatsDirty = true;
     ++pSession->uRenderGeneration;
@@ -924,8 +923,7 @@ bool xllm_session__rewrite_boundary_valid(const xllm_session *pSession, uint64_t
     {
         return true;
     }
-    uFloor = pSession->uCompactedThrough > pSession->uTailFloor ? pSession->uCompactedThrough
-                                                                : pSession->uTailFloor;
+    uFloor = pSession->uCompactedThrough;
     if (uThroughSequence < uFloor || uThroughSequence > xllmSessionLastSequence(pSession))
     {
         return false;
@@ -1038,7 +1036,6 @@ static void xllm_session__recompute_prefix(xllm_session *pSession)
     size_t i;
     size_t iCount = pSession->iEntryCount;
     pSession->uCurrentTurn = 0u;
-    pSession->uLastUserSequence = 0u;
     pSession->eState = XLLM_SESSION_STATE_IDLE;
     for (i = 0u; i < iCount; ++i)
     {
@@ -1046,10 +1043,6 @@ static void xllm_session__recompute_prefix(xllm_session *pSession)
         if (pEntry->uTurn > pSession->uCurrentTurn)
         {
             pSession->uCurrentTurn = pEntry->uTurn;
-        }
-        if (pEntry->tMessage.eRole == XLLM_ROLE_USER)
-        {
-            pSession->uLastUserSequence = pEntry->uSequence;
         }
         pSession->iEntryCount = i + 1u;
         xllm_session__state_after_append(pSession, &pEntry->tMessage);
@@ -1094,7 +1087,6 @@ void xllm_session__truncate_apply(xllm_session *pSession, uint64_t uThroughSeque
         pSession->uSummaryGeneration = 0u;
         pSession->uSummaryPromptAtBirth = 0u;
         pSession->uSummaryOutputAtBirth = 0u;
-        pSession->uTailFloor = 0u;
         pSession->bFillSeen = false;
         pSession->eCompactionResumeState = XLLM_SESSION_STATE_IDLE;
     }
@@ -1106,7 +1098,6 @@ void xllm_session__truncate_apply(xllm_session *pSession, uint64_t uThroughSeque
     pSession->uFillExact = 0u;
     pSession->uCachedInputTokens = 0u;
     pSession->uIncrementMax = 0u;
-    pSession->uAutoCompactStreak = 0u;
     pSession->eLastPressure = XLLM_SESSION_PRESSURE_NONE;
     xllm_session__recompute_prefix(pSession);
     pSession->bStatsDirty = true;
@@ -1214,17 +1205,13 @@ xllm_session *xllmSessionForkAt(const xllm_session *pSession, uint64_t uThroughS
             goto oom;
         }
     }
-    /* Runtime strategy/hooks/client remain borrowed host services. Config
+    /* Runtime strategy and observers remain borrowed host services. Config
      * strings and every ledger value are owned independently by the child. */
     pFork->pOps = pSession->pOps;
     pFork->pHooks = pSession->pHooks;
-    pFork->pClient = pSession->pClient;
-    pFork->pTestCall = pSession->pTestCall;
-    pFork->pTestCallData = pSession->pTestCallData;
     pFork->uSummaryGeneration = uThroughSequence ? pSession->uSummaryGeneration : 0u;
     pFork->uSummaryPromptAtBirth = uThroughSequence ? pSession->uSummaryPromptAtBirth : 0u;
     pFork->uSummaryOutputAtBirth = uThroughSequence ? pSession->uSummaryOutputAtBirth : 0u;
-    pFork->uTailFloor = uThroughSequence ? pSession->uTailFloor : 0u;
     pFork->bFillSeen = uThroughSequence ? pSession->bFillSeen : false;
     pFork->bFillExactValid = false;
     pFork->uProfileFingerprint = pSession->uProfileFingerprint;
@@ -2141,8 +2128,7 @@ bool xllm_session__entry_is_active(const xllm_session *pSession, const xllm_sess
     {
         return true;
     }
-    return pEntry->uSequence > pSession->uCompactedThrough &&
-           pEntry->uSequence > pSession->uTailFloor;
+    return pEntry->uSequence > pSession->uCompactedThrough;
 }
 
 const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session *pSession)
@@ -2379,7 +2365,6 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
     pStats->uCachedInputTokens = pSession->uCachedInputTokens;
     pStats->uSummaryTokensExact = pSession->uSummaryOutputAtBirth;
     pStats->uSummaryGeneration = pSession->uSummaryGeneration;
-    pStats->uAutoCompactStreak = pSession->uAutoCompactStreak;
     pStats->eWindowMode = pSession->tConfig.eWindowMode;
     pStats->uMaxInputTokens = pSession->tConfig.uMaxInputTokens;
     pStats->uMaxOutputTokens = pSession->tConfig.uMaxOutputTokens;
@@ -2412,4 +2397,21 @@ uint64_t xllm_session__input_budget(const xllm_session *pSession)
         return 0u;
     }
     return xllm_session__config_input_budget(&pSession->tConfig);
+}
+
+bool xllmSessionSetHooks(xllm_session *pSession, const xllm_session_hooks *pHooks)
+{
+    if (!pSession || pSession->bInHook)
+    {
+        return false;
+    }
+    if (pSession->eState == XLLM_SESSION_STATE_MODEL_IN_FLIGHT ||
+        xllm_session__state_is_compaction(pSession->eState) ||
+        pSession->eState == XLLM_SESSION_STATE_RECOVERY_REQUIRED ||
+        pSession->eState == XLLM_SESSION_STATE_CORRUPT)
+    {
+        return false;
+    }
+    pSession->pHooks = pHooks;
+    return true;
 }

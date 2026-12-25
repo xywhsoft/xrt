@@ -54,9 +54,6 @@ static bool xllm_session__build_request_impl(const xllm_session *session, xllm_r
         if (pass && session->sSummary &&
             !(view ? xllmRequestAddMessageView(request, &session->tSummaryMessage)
                    : xllmRequestAddMessage(request, &session->tSummaryMessage))) goto oom;
-        if (pass && session->uTailFloor > session->uCompactedThrough &&
-            !xllmRequestAddTextMessage(request, XLLM_ROLE_SYSTEM,
-                "[Earlier turns of the retained tail were truncated by overflow recovery.]")) goto oom;
         for (size_t i = 0; i < session->iEntryCount; ++i)
         {
             const xllm_session_entry *entry = &session->pEntries[i];

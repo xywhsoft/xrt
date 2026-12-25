@@ -77,8 +77,6 @@
 				"extlibs/xllm-session/src/session/xllm_session_compact.c",
 				"extlibs/xllm-session/src/session/xllm_session_render.c",
 				"extlibs/xllm-session/src/session/xllm_session_snapshot.c",
-				"extlibs/xllm-session/src/session/xllm_session_easy.c",
-				"extlibs/xllm-session/src/session/xllm_session_run.c",
 				"extlibs/xllm-session/src/session/xllm_session_parts.c",
 				"extlibs/xllm-session/src/session/xllm_session_persist.c",
 				"extlibs/xllm-session/src/session/xllm_session_journal.c"

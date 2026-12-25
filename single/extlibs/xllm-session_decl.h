@@ -2661,12 +2661,12 @@ typedef struct xllm_session xllm_session;
 typedef struct xllm_compaction xllm_compaction;
 typedef struct xllm_session_snapshot xllm_session_snapshot;
 
-#define XLLM_SESSION_VERSION_MAJOR 3
+#define XLLM_SESSION_VERSION_MAJOR 4
 #define XLLM_SESSION_VERSION_MINOR 0
 #define XLLM_SESSION_VERSION_PATCH 0
-#define XLLM_SESSION_VERSION_PRERELEASE "dev"
+#define XLLM_SESSION_VERSION_PRERELEASE ""
 #define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 4u
-#define XLLM_SESSION_VERSION_STRING "3.0.0-dev"
+#define XLLM_SESSION_VERSION_STRING "4.0.0"
 #define XLLM_SESSION_ABI_VERSION 3u
 #define XLLM_SESSION_BUDGET_ABI_VERSION 1u
 
@@ -2790,8 +2790,7 @@ typedef struct xllm_session_stats {
     uint64_t uIncrementMax;         /* estimated actual growth since last usage (tokens) */
     uint64_t uCachedInputTokens;    /* last observed provider cache hit (observation only) */
     uint64_t uSummaryTokensExact;   /* current summary cost: meta-call output tokens */
-    uint32_t uSummaryGeneration;    /* summary generation; +1 per compaction or L2 truncation */
-    uint32_t uAutoCompactStreak;    /* consecutive auto-compactions without a user entry */
+    uint32_t uSummaryGeneration;    /* summary generation; +1 per compaction */
     bool bFillExactValid;           /* valid usage anchor, retained by checkpoint/recovery */
     xllm_window_mode eWindowMode;
     uint64_t uMaxInputTokens;
@@ -2873,11 +2872,6 @@ XRT_API bool xllmSessionGetFileLedger(const xllm_session* pSession, xllm_file_le
 /* Compaction strategy table (D10): per-stage NULL = built-in default. */
 /* ------------------------------------------------------------------ */
 
-typedef enum xllm_compact_decision {
-    XLLM_COMPACT_NO = 0,
-    XLLM_COMPACT_YES
-} xllm_compact_decision;
-
 typedef struct xllm_compaction_plan {
     uint64_t uThroughSequence;      /* complete-turn candidates = (previous through, this value] */
     uint64_t uPrefixThroughSequence; /* split-turn prefix upper bound; 0 = no split (default).
@@ -2890,9 +2884,6 @@ typedef struct xllm_compaction_plan {
 struct xllm_session_stats;
 
 typedef struct xllm_compaction_ops {
-    /* Trigger ruling; threshold auto path only (overflow/manual bypass it). */
-    xllm_compact_decision (*pShouldCompact)(xllm_session*,
-        const xllm_session_stats* pStats, void* pUserData);
     /* Cut point: pick the candidate range ending sequence (pair-complete). */
     bool (*pPlan)(xllm_session*, uint64_t uPrevThrough,
         xllm_compaction_plan* pPlan, void* pUserData);
@@ -2904,11 +2895,6 @@ typedef struct xllm_compaction_ops {
      * candidates; malloc'd result. */
     bool (*pBuildPrompt)(xllm_session*, const char* sPrevSummary,
         const char* sCandidates, char** psPrompt, void* pUserData);
-    /* Meta call: produce a malloc'd summary from the prompt; report usage for
-     * exact accounting. Default (easy layer) = bound client; NULL with no
-     * bound client means the auto path is unavailable (drive it manually). */
-    bool (*pSummarize)(xllm_session*, const char* sPrompt,
-        char** psSummary, xllm_usage* pUsageOut, void* pUserData);
     /* Quality gate; fills *pQuality and returns acceptance in bAccepted. */
     bool (*pEvaluate)(xllm_session*, const char* sSummary,
         xllm_compaction_quality* pQuality, void* pUserData);
@@ -2934,11 +2920,9 @@ typedef enum xllm_session_event_type {
     XLLM_SESSION_EVENT_COMPACT_PREPARE,
     XLLM_SESSION_EVENT_COMPACT_PLAN,
     XLLM_SESSION_EVENT_COMPACT_PROMPT,
-    XLLM_SESSION_EVENT_COMPACT_SUMMARY,
     XLLM_SESSION_EVENT_COMPACT_EVALUATE,
     XLLM_SESSION_EVENT_COMPACT_COMMIT,
     XLLM_SESSION_EVENT_COMPACT_ABORT,
-    XLLM_SESSION_EVENT_LADDER_TRUNCATE,
     XLLM_SESSION_EVENT_JOURNAL_RECORD,
     XLLM_SESSION_EVENT_CHECKPOINT_SAVED,
     XLLM_SESSION_EVENT_SESSION_RECOVERED,
@@ -3029,7 +3013,7 @@ XRT_API bool xllmSessionEntryAt(const xllm_session* pSession, size_t iIndex,
 XRT_API bool xllmSessionTruncateAfter(xllm_session* pSession,
     uint64_t uThroughSequence, xllm_error* pError);
 /* Reset conversation, summary, governance observations and file ledger while
- * preserving config, bound runtime callbacks/client and journal attachment. */
+ * preserving config, observers and journal attachment. */
 XRT_API bool xllmSessionClear(xllm_session* pSession, xllm_error* pError);
 /* Explicit boundary for hosts that dispatch xllm themselves. A successful
  * response is completed by xllmSessionAddAssistantResponse(); failed or
@@ -3087,7 +3071,7 @@ XRT_API bool xllmSessionGetSummary(const xllm_session* pSession, xllm_session_su
 /* Immutable cross-thread read surface. Create must run on the session's
  * single-writer path while the ledger is in a stable state. The returned
  * snapshot owns every string, message and ledger entry it exposes; it never
- * borrows the source session, client, hooks, journal path or cancellation
+ * borrows the source session, hooks, journal path or cancellation
  * state. Once published, its getters and BuildRequest may run concurrently.
  * Borrowed pointers returned by snapshot getters remain valid until the last
  * snapshot reference is released. */
@@ -3158,15 +3142,6 @@ XRT_API bool xllmSessionCommitCompaction(xllm_session* pSession, xllm_compaction
 /* Destroy also aborts an active transaction for source compatibility. */
 XRT_API void xllmCompactionDestroy(xllm_compaction* pCompaction);
 
-/* Threshold auto-compaction consult: runs the full ops pipeline (meta call via
- * the bound client or a custom pSummarize) when due. */
-XRT_API bool xllmSessionMaybeCompact(xllm_session* pSession, bool* pbCompact, xllm_error* pError);
-
-/* Overflow ladder: L1 full compaction via the current ops, then L2 structural
- * tail truncation (turn boundaries, pair-safe, floor keepRecent/2) journaling
- * a truncate event. L3 (per-message cap rejection) happens at Add time. */
-XRT_API bool xllmSessionOverflowLadder(xllm_session* pSession, xllm_error* pError);
-
 XRT_API bool xllmSessionSave(const xllm_session* pSession, const char* sPath, xllm_error* pError);
 XRT_API xllm_session* xllmSessionLoad(const char* sPath, xllm_error* pError);
 
@@ -3188,7 +3163,7 @@ XRT_API void xllmSessionRestoreOptionsInit(xllm_session_restore_options* pOption
  * Load/Recover, but rejects a torn journal tail instead of discarding it.
  * Zero snapshot bytes creates from pConfigIfNew (defaults when NULL); zero
  * journal bytes is valid. Nonzero lengths require non-NULL buffers.
- * Success owns every restored string and has no client, hooks, driver, cancel
+ * Success owns every restored string and has no hooks, cancel
  * state, snapshot path or journal attachment; restore does not invoke a model
  * or execute any tool. ConfigIfNew.sSnapshotPath is intentionally not inherited.
  * Failure destroys all partially restored state. Options must have the current
@@ -3224,119 +3199,6 @@ XRT_API xllm_session* xllmSessionRecover(const char* sSnapshotPath, const char* 
     const xllm_session_config* pConfigIfNew, xllm_error* pError);
 
 /* ------------------------------------------------------------------ */
-/* Easy layer (D1): optional bound client driving the call loop.       */
-/* ------------------------------------------------------------------ */
-
-XRT_API xllm_session* xllmSessionCreateBound(const xllm_session_config* pConfig,
-    xllm_client* pClient /* borrowed, must outlive the session */, xllm_error* pError);
-
-/* Full convenience turn: begin turn, add user text (cap-checked), render,
- * call, add the assistant response (usage recorded), then MaybeCompact.
- * The response ownership moves to the caller. */
-XRT_API xllm_result xllmSessionSend(xllm_session* pSession, const char* sUserText,
-    const xllm_stream_callbacks* pCallbacks /* optional */, xllm_response** ppResponse,
-    xllm_error* pError);
-
-/* Render and call only; nothing is appended to the ledger. */
-XRT_API xllm_result xllmSessionComplete(xllm_session* pSession,
-    const xllm_stream_callbacks* pCallbacks /* optional */, xllm_response** ppResponse,
-    xllm_error* pError);
-
-/* Dispatch a borrowed caller-built request through the session's bound model
- * driver. The request and ledger are not modified. On success, *ppResponse is
- * owned by the caller and released with xllmResponseDestroy(). This is the
- * model-boundary seam for hosts that own request construction and the
- * surrounding agent loop. */
-XRT_API xllm_result xllmSessionDispatchRequest(xllm_session* pSession,
-    const xllm_request* pRequest,
-    const xllm_stream_callbacks* pCallbacks /* optional */,
-    xllm_response** ppResponse, xllm_error* pError);
-
-/* Test seam: scriptable model call replacing the bound client (usage fully
- * controllable for offline governance lifecycle tests). */
-typedef xllm_result (*xllm_test_call_proc)(void* pUserData, const xllm_request* pRequest,
-    const xllm_stream_callbacks* pCallbacks, xllm_response** ppResponse, xllm_error* pError);
-XRT_API xllm_session* xllmSessionCreateForTest(const xllm_session_config* pConfig,
-    xllm_test_call_proc pCall, void* pUserData, xllm_error* pError);
-
-/* Bind (or rebind) a client on an existing session: the durable-run path is
- * Recover() -> BindClient() -> RunWithTools(NULL, ...). */
-XRT_API bool xllmSessionBindClient(xllm_session* pSession, xllm_client* pClient /* borrowed */);
-/* Attach, replace, or remove (NULL) the test seam on an existing session. */
-XRT_API bool xllmSessionSetTestCall(xllm_session* pSession, xllm_test_call_proc pCall, void* pUserData);
-/* Forward the source session's borrowed model driver (client or test seam)
- * onto an existing destination session. Both sessions and the driver owner
- * must remain alive for every dispatched call. */
-XRT_API bool xllmSessionForwardDriver(xllm_session* pDst, const xllm_session* pSrc);
-/* Read-only capability query for hosts that must reject a run before
- * mutating the durable ledger. */
-XRT_API bool xllmSessionHasDriver(const xllm_session* pSession);
-
-/* ------------------------------------------------------------------ */
-/* Bounded tool round-trips: the loop as a library function.           */
-/*                                                                     */
-/* One call runs prompt -> model rounds -> executor tool calls -> final */
-/* text, with every step recorded in the ledger. This is a convenience, */
-/* not a framework: hosts with their own policy (guards, gates, gates,  */
-/* prompts) drive BuildRequest/dispatch/AddAssistantResponse manually   */
-/* and use the same executor contract.                                  */
-/* ------------------------------------------------------------------ */
-
-typedef struct xllm_run_policy {
-    /* Model-round budget; 0 selects the default (32); UINT32_MAX disables
-     * the round bound entirely (mdo-style hosts guard via pOnRound instead). */
-    uint32_t uMaxRounds;
-    /* Optional per-run model override (subagent archetypes on a lighter
-     * model); borrowed, applied to every request in this run. */
-    const char* sModel;
-    /* Borrowed cooperative cancel token and absolute deadline (microseconds;
-     * 0 and UINT64_MAX mean none). Applied to every model request and
-     * forwarded to each executor context so one tree governs the run. */
-    xcancel* pCancel;
-    uint64_t uDeadline;
-    /* Guard seam: invoked after each assistant response is recorded and
-     * before its tool calls execute. Return false to stop the run; the
-     * unresolved tool calls stay pending in the ledger for a later resume. */
-    bool (*pOnRound)(xllm_session* pSession, uint32_t uRound,
-        const xllm_response* pResponse, size_t iPendingToolCalls, void* pUserData);
-    void* pUserData;
-    uint32_t uReserved[4];
-} xllm_run_policy;
-
-typedef struct xllm_run_summary {
-    uint32_t uRounds;        /* model rounds consumed */
-    uint32_t uToolCalls;     /* executor calls completed (tool-level failures included) */
-    bool bStoppedByPolicy;   /* the guard seam stopped the run; calls left pending */
-    char* sFinalText;        /* final assistant text; NULL when the run stopped without one */
-    xllm_usage tLastUsage;
-    uint32_t uReserved[4];
-} xllm_run_summary;
-
-XRT_API void xllmRunPolicyInit(xllm_run_policy* pPolicy);
-XRT_API void xllmRunSummaryUnit(xllm_run_summary* pSummary);
-
-/* Run a bounded tool round-trip loop. sPrompt == NULL resumes an interrupted
- * run: pending tool calls are completed first, then the loop continues from
- * the durable tail without appending another user prompt. The executor is
- * borrowed and must outlive the call. pCallbacks (optional) stream every
- * model round. On success with bStoppedByPolicy == false the run ended with
- * an assistant final answer.
- *
- * Observer model — three channels, one run:
- *   1. pCallbacks          model text/reasoning deltas (UI streaming);
- *   2. session OnEvent     ledger lifecycle (entries, pressure, compaction);
- *   3. executor/xwork OnEvent  tool start/done, artifact paths, permissions.
- * They are deliberately separate seams; a host UI subscribes to each at its
- * own granularity. Cancellation flows through the policy token.
- *
- * Pairing with xwork: while this loop drives an xwork executor, wrap the run
- * in xworkAgentRunBegin()/xworkAgentRunEnd() so registry mutation stays
- * rejected for the duration (the built-in loop does this on its own). */
-XRT_API xllm_result xllmSessionRunWithTools(xllm_session* pSession, const char* sPrompt,
-    const xllm_executor* pExecutor, const xllm_stream_callbacks* pCallbacks,
-    const xllm_run_policy* pPolicy /* NULL = defaults */, xllm_run_summary* pSummary /* optional */,
-    xllm_error* pError);
-
 #ifdef __cplusplus
 }
 #endif

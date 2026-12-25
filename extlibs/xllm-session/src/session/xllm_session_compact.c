@@ -405,9 +405,7 @@ static uint64_t xllm_session__split_prefix(const xllm_session *pSession, uint64_
 static bool xllm_session__default_plan(xllm_session *pSession, uint64_t uPrevThrough,
                                        xllm_compaction_plan *pPlan, void *pUserData)
 {
-    uint64_t uFloor = pSession->uCompactedThrough > pSession->uTailFloor
-                          ? pSession->uCompactedThrough
-                          : pSession->uTailFloor;
+    uint64_t uFloor = pSession->uCompactedThrough;
     uint64_t uThrough =
         xllm_session__tail_cut(pSession, pSession->tConfig.uKeepRecentTokens, uFloor);
     (void)pUserData;
@@ -711,24 +709,12 @@ static bool xllm_session__default_evaluate(xllm_session *pSession, const char *s
 /* The default ops table: each entry is the Pi implementation stage.    */
 /* ------------------------------------------------------------------ */
 
-static xllm_compact_decision xllm_session__default_should_compact(xllm_session *pSession,
-                                                                  const xllm_session_stats *pStats,
-                                                                  void *pUserData)
-{
-    (void)pSession;
-    (void)pUserData;
-    return pStats && pStats->ePressure >= XLLM_SESSION_PRESSURE_COMPACT ? XLLM_COMPACT_YES
-                                                                        : XLLM_COMPACT_NO;
-}
-
 const xllm_compaction_ops *xllmSessionDefaultCompactionOps(void)
 {
     static const xllm_compaction_ops tDefault = {
-        xllm_session__default_should_compact,
         xllm_session__default_plan,
         xllm_session__default_serialize,
         xllm_session__default_build_prompt,
-        NULL, /* pSummarize: the easy layer falls back to the bound client */
         xllm_session__default_evaluate,
         NULL, /* pOnCommitted: observation only */
         NULL, /* pUserData */
@@ -804,20 +790,6 @@ static bool xllm_session__ops_build_prompt(xllm_session *pSession, const char *s
     return bOk;
 }
 
-static xllm_compact_decision xllm_session__ops_should(xllm_session *pSession,
-                                                      const xllm_session_stats *pStats)
-{
-    xllm_compact_decision eDecision;
-    if (!xllm_session__hook_enter(pSession, NULL, "ops.should_compact"))
-    {
-        return XLLM_COMPACT_NO;
-    }
-    eDecision = XLLM_SESSION_OPS(pSession, pShouldCompact)(pSession, pStats,
-                                                           XLLM_SESSION_OPS_DATA(pSession));
-    xllm_session__hook_leave(pSession);
-    return eDecision;
-}
-
 static bool xllm_session__ops_evaluate(xllm_session *pSession, const char *sSummary,
                                        xllm_compaction_quality *pQuality, xllm_error *pError)
 {
@@ -831,24 +803,6 @@ static bool xllm_session__ops_evaluate(xllm_session *pSession, const char *sSumm
     xllm_session__hook_leave(pSession);
     return bOk;
 }
-
-static bool xllm_session__ops_summarize(xllm_session *pSession, const char *sPrompt,
-                                        char **psSummary, xllm_usage *pUsage, xllm_error *pError)
-{
-    bool bOk;
-    if (!xllm_session__hook_enter(pSession, pError, "ops.summarize"))
-    {
-        return false;
-    }
-    bOk =
-        pSession->pOps->pSummarize(pSession, sPrompt, psSummary, pUsage, pSession->pOps->pUserData);
-    xllm_session__hook_leave(pSession);
-    return bOk;
-}
-
-/* ------------------------------------------------------------------ */
-/* Two-phase transaction (v2 API shape, ops-driven inside)              */
-/* ------------------------------------------------------------------ */
 
 static void xllm_session__compaction_no_prefix(xllm_error *pError)
 {
@@ -914,7 +868,7 @@ xllm_compaction *xllmSessionPrepareCompactionWithBudget(xllm_session *pSession, 
          * a prohibition on compacting an otherwise complete safe prefix. */
         bool bDefault = !pSession->pOps || !pSession->pOps->pPlan ||
             pSession->pOps->pPlan == xllm_session__default_plan;
-        uint64_t uFloor = pSession->uCompactedThrough > pSession->uTailFloor ? pSession->uCompactedThrough : pSession->uTailFloor;
+        uint64_t uFloor = pSession->uCompactedThrough;
         uint64_t uLastUser = 0u;
         for (size_t i=0u; i<pSession->iEntryCount; ++i)
             if (pSession->pEntries[i].tMessage.eRole==XLLM_ROLE_USER &&
@@ -1053,7 +1007,7 @@ retry_smaller_prefix:
     {
         free(sPrompt); sPrompt = NULL;
         uint64_t uThrough = tPlan.uPrefixThroughSequence ? tPlan.uPrefixThroughSequence : tPlan.uThroughSequence;
-        uint64_t uFloor = pSession->uCompactedThrough > pSession->uTailFloor ? pSession->uCompactedThrough : pSession->uTailFloor;
+        uint64_t uFloor = pSession->uCompactedThrough;
         uint64_t uMid = uFloor + (uThrough - uFloor) / 2u, uSmaller = 0u;
         size_t *limits = xllm_session__pair_limits(pSession);
         if (!limits)
@@ -1315,8 +1269,6 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
     ++pSession->uRenderGeneration;
     pSession->uSummaryPromptAtBirth = pCompaction->uUsagePromptTokens;
     pSession->uSummaryOutputAtBirth = pCompaction->uUsageOutputTokens;
-    /* Streak anchor: compactions from here need a new user entry to reset. */
-    pSession->uLastUserSequence = pSession->uNextSequence;
     pCompaction->bCommitted = true;
     pSession->pActiveCompaction = NULL;
     pCompaction->pSession = NULL;
@@ -1350,207 +1302,4 @@ void xllmCompactionDestroy(xllm_compaction *pCompaction)
     }
     free(pCompaction->sPrompt);
     free(pCompaction);
-}
-
-/* ------------------------------------------------------------------ */
-/* Auto compaction (threshold/overflow path through the current ops)    */
-/* ------------------------------------------------------------------ */
-
-static bool xllm_session__new_user_since(const xllm_session *pSession, uint64_t uSinceSequence)
-{
-    size_t i;
-    for (i = 0u; i < pSession->iEntryCount; ++i)
-    {
-        const xllm_session_entry *pEntry = &pSession->pEntries[i];
-        if (pEntry->uSequence > uSinceSequence && pEntry->tMessage.eRole == XLLM_ROLE_USER &&
-            (pEntry->uFlags & XLLM_SESSION_ENTRY_PINNED) == 0u)
-        {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool xllm_session__auto_compact(xllm_session *pSession, xllm_error *pError)
-{
-    xllm_compaction *pCompaction = NULL;
-    xllm_usage tUsage;
-    char *sSummary = NULL;
-    bool bOk = false;
-    if (pSession->uAutoCompactStreak >= 2u)
-    {
-        xllm_session__error(
-            pError, XLLM_ERROR_LIMIT,
-            "auto-compaction loop guard engaged; widen the window or lower keep-recent");
-        return false;
-    }
-    if (!xllm_session__new_user_since(pSession, pSession->uLastUserSequence) &&
-        pSession->uCompactionCount != 0u)
-    {
-        ++pSession->uAutoCompactStreak;
-    }
-    else
-    {
-        pSession->uAutoCompactStreak = 0u;
-    }
-    pCompaction = xllmSessionPrepareCompaction(pSession, true, pError);
-    if (!pCompaction)
-    {
-        return false;
-    }
-    if (!xllmCompactionBegin(pCompaction, pError))
-    {
-        goto done;
-    }
-    memset(&tUsage, 0, sizeof(tUsage));
-    if (pSession->pOps && pSession->pOps->pSummarize)
-    {
-        if (!xllm_session__ops_summarize(pSession, pCompaction->sPrompt, &sSummary, &tUsage,
-                                         pError) ||
-            !sSummary)
-        {
-            xllm_session__event(pSession, XLLM_SESSION_EVENT_COMPACT_ABORT, 0u, 0u, "summarize");
-            xllm_session__error(pError, XLLM_ERROR_HOOK, "compaction summarize hook failed");
-            goto done;
-        }
-    }
-    else if (pSession->pClient || pSession->pTestCall)
-    {
-        if (!xllm_session__client_summarize(pSession, pCompaction->sPrompt, &sSummary, &tUsage,
-                                            pError))
-        {
-            xllm_session__event(pSession, XLLM_SESSION_EVENT_COMPACT_ABORT, 0u, 0u, "summarize");
-            goto done;
-        }
-    }
-    else
-    {
-        xllm_session__event(pSession, XLLM_SESSION_EVENT_COMPACT_ABORT, 0u, 0u, "no_meta_call");
-        xllm_session__error(
-            pError, XLLM_ERROR_HOOK,
-            "auto compaction needs a bound client or a custom pSummarize; drive it manually");
-        goto done;
-    }
-    xllm_session__event(pSession, XLLM_SESSION_EVENT_COMPACT_SUMMARY, 0u, 0u, sSummary);
-    (void)xllmCompactionSetUsage(pCompaction, &tUsage);
-    bOk = xllmSessionCommitCompaction(pSession, pCompaction, sSummary, pError);
-done:
-    free(sSummary);
-    xllmCompactionDestroy(pCompaction);
-    return bOk;
-}
-
-bool xllmSessionMaybeCompact(xllm_session *pSession, bool *pbCompact, xllm_error *pError)
-{
-    xllm_session_stats tStats;
-    if (pError)
-    {
-        xllmErrorInit(pError);
-    }
-    if (pbCompact)
-    {
-        *pbCompact = false;
-    }
-    if (pSession && pSession->bInHook) {
-        xllm_session__error(pError, XLLM_ERROR_HOOK, "compaction cannot re-enter a session hook");
-        return false;
-    }
-    if (!pSession || !xllmSessionGetStats(pSession, &tStats))
-    {
-        xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "session is required");
-        return false;
-    }
-    if (tStats.ePressure < XLLM_SESSION_PRESSURE_COMPACT)
-    {
-        return true; /* not due */
-    }
-    if (xllm_session__ops_should(pSession, &tStats) != XLLM_COMPACT_YES)
-    {
-        return true; /* due but vetoed by the strategy */
-    }
-    if (!xllm_session__auto_compact(pSession, pError))
-    {
-        return false;
-    }
-    if (pbCompact)
-    {
-        *pbCompact = true;
-    }
-    return true;
-}
-
-/* ------------------------------------------------------------------ */
-/* Overflow ladder (design §7)                                          */
-/* ------------------------------------------------------------------ */
-
-bool xllmSessionOverflowLadder(xllm_session *pSession, xllm_error *pError)
-{
-    xllm_session_stats tStats;
-    if (pError)
-    {
-        xllmErrorInit(pError);
-    }
-    if (pSession && pSession->bInHook) {
-        xllm_session__error(pError, XLLM_ERROR_HOOK, "compaction cannot re-enter a session hook");
-        return false;
-    }
-    if (!pSession || !xllmSessionGetStats(pSession, &tStats))
-    {
-        xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "session is required");
-        return false;
-    }
-    if ( pSession->uSummaryGeneration == UINT32_MAX ) {
-        xllm_session__error(pError, XLLM_ERROR_LIMIT, "summary generation is exhausted");
-        return false;
-    }
-    /* L1: full compaction via the current ops (correctness path, no veto). */
-    if (tStats.ePressure >= XLLM_SESSION_PRESSURE_COMPACT)
-    {
-        if (xllm_session__auto_compact(pSession, pError))
-        {
-            return true;
-        }
-        /* fall through to L2; a summary failure must not block truncation */
-        if (pError)
-        {
-            pError->eCode = XLLM_ERROR_NONE;
-            pError->sMessage[0] = '\0';
-        }
-    }
-    /* L2: structural tail truncation at pair-safe message boundaries down to
-     * keep-recent/2; the floor never crosses the compaction checkpoint. */
-    {
-        uint64_t uKeepHalf = pSession->tConfig.uKeepRecentTokens / 2u;
-        uint64_t uFloor = pSession->uCompactedThrough > pSession->uTailFloor
-                              ? pSession->uCompactedThrough
-                              : pSession->uTailFloor;
-        uint64_t uOldFloor = pSession->uTailFloor;
-        uint64_t uCut;
-        if (uKeepHalf == 0u)
-        {
-            uKeepHalf = 1u;
-        }
-        uCut = xllm_session__tail_cut(pSession, uKeepHalf, uFloor);
-        if (uCut == 0u || uCut <= pSession->uTailFloor ||
-            !xllm_session__plan_pair_safe(pSession, uCut))
-        {
-            xllm_session__error(pError, XLLM_ERROR_LIMIT,
-                                "overflow ladder exhausted; the tail cannot be reduced further");
-            return false;
-        }
-        if (!xllm_session__journal_append_truncate(pSession, uOldFloor, uCut))
-        {
-            xllm_session__storage_error_copy(pSession, pError, XLLM_ERROR_NETWORK,
-                                             "failed to journal the overflow truncation");
-            return false;
-        }
-        pSession->uTailFloor = uCut;
-        ++pSession->uSummaryGeneration;
-        pSession->bStatsDirty = true;
-        ++pSession->uRenderGeneration;
-        xllm_session__invalidate_fill(pSession);
-        xllm_session__event(pSession, XLLM_SESSION_EVENT_LADDER_TRUNCATE, uOldFloor, uCut,
-                            "overflow_l2");
-        return true;
-    }
 }

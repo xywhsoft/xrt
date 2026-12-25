@@ -62,7 +62,6 @@ static void test_persistence_numeric_types(void)
         "\"compaction_count\":true,\"entries\":[]",
         "\"current_turn\":1,\"next_sequence\":1,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1}]",
         "\"current_turn\":1,\"next_sequence\":2,\"compacted_through\":2,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1}]",
-        "\"current_turn\":1,\"next_sequence\":2,\"tail_floor\":2,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1}]",
         "\"current_turn\":1,\"entries\":[{\"sequence\":1,\"turn\":1,\"role\":1},{\"sequence\":1,\"turn\":1,\"role\":1}]",
         "\"current_turn\":1,\"entries\":[{\"sequence\":2,\"turn\":1,\"role\":1},{\"sequence\":1,\"turn\":1,\"role\":1}]",
         "\"current_turn\":1,\"entries\":[{\"sequence\":0,\"turn\":1,\"role\":1}]",
@@ -256,7 +255,6 @@ static void test_numeric_counter_event(xllm_session* pSession, const xllm_sessio
         xllm_error tError;
         xllm_compaction* pNested;
         bool bRejected;
-        bool bCompact = true;
         pProbe->bAttempted = true;
         pNested = xllmSessionPrepareCompaction(pSession, true, &tError);
         bRejected = !pNested && tError.eCode == XLLM_ERROR_HOOK;
@@ -264,10 +262,6 @@ static void test_numeric_counter_event(xllm_session* pSession, const xllm_sessio
         bRejected = !xllmSessionCommitCompaction(pSession, pProbe->pPending,
             test_pi_summary("reentrant commit is forbidden"), &tError) &&
             tError.eCode == XLLM_ERROR_HOOK && bRejected;
-        bRejected = !xllmSessionOverflowLadder(pSession, &tError) &&
-            tError.eCode == XLLM_ERROR_HOOK && bRejected;
-        bRejected = !xllmSessionMaybeCompact(pSession, &bCompact, &tError) &&
-            tError.eCode == XLLM_ERROR_HOOK && !bCompact && bRejected;
         pProbe->bRejected = bRejected;
     }
 }
@@ -298,29 +292,24 @@ static void test_numeric_compaction_endpoints(void)
     pPending = pSession ? xllmSessionPrepareCompaction(pSession, true, &tError) : NULL;
     SESSION_CHECK(pPending != NULL, "valid prefix prepares just before the last generation");
     tProbe.pPending = pPending;
-    SESSION_CHECK(pSession && xllmSessionOverflowLadder(pSession, &tError) && xllmSessionGetStats(pSession, &tStats) &&
-        tStats.uSummaryGeneration == UINT32_MAX,
-        "first truncation from floor zero reaches the last generation");
+    SESSION_CHECK(pSession && pPending && xllmSessionCommitCompaction(pSession, pPending,
+        test_pi_summary("final generation"), &tError) && xllmSessionGetStats(pSession, &tStats) &&
+        tStats.uSummaryGeneration == UINT32_MAX, "commit reaches the last generation");
     SESSION_CHECK(tProbe.bAttempted && tProbe.bRejected,
         "observation hooks cannot re-enter generation-changing operations");
     uBytes = test_path_size(sNumericJournal);
-    SESSION_CHECK(pSession && pPending && !xllmSessionCommitCompaction(pSession, pPending,
-            test_pi_summary("no generation remains"), &tError) && tError.eCode == XLLM_ERROR_LIMIT &&
-        test_path_size(sNumericJournal) == uBytes,
-        "pending compaction cannot wrap a generation exhausted by truncation");
     pAnother = pSession ? xllmSessionPrepareCompaction(pSession, true, &tError) : NULL;
     SESSION_CHECK(!pAnother && tError.eCode == XLLM_ERROR_LIMIT,
         "new compaction stops at an exhausted generation");
     xllmCompactionDestroy(pAnother);
-    SESSION_CHECK(pSession && !xllmSessionOverflowLadder(pSession, &tError) &&
-        tError.eCode == XLLM_ERROR_LIMIT && test_path_size(sNumericJournal) == uBytes,
-        "live truncation cannot wrap an exhausted generation or write a record");
+    SESSION_CHECK(test_path_size(sNumericJournal) == uBytes,
+        "an exhausted generation cannot write a journal record");
     xllmCompactionDestroy(pPending);
     xllmSessionDestroy(pSession);
     pRecovered = xllmSessionRecover(sNumericSnapshot, sNumericJournal, NULL, &tError);
     SESSION_CHECK(pRecovered && xllmSessionGetStats(pRecovered, &tStats) &&
         tStats.uSummaryGeneration == UINT32_MAX,
-        "the real first-truncation record replays from floor zero");
+        "the final compaction generation replays from the journal");
     xllmSessionDestroy(pRecovered);
 
     snprintf(sFields, sizeof(sFields), "\"config\":{\"keep_recent_tokens\":1},\"current_turn\":2,\"next_sequence\":3,"

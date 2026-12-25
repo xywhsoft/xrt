@@ -64,19 +64,6 @@ static bool request_has_text(const xllm_request* pRequest, const char* sNeedle)
     return false;
 }
 
-static xllm_response* test_make_response(const char* sContent, uint64_t uIn, uint64_t uOut)
-{
-    xllm_response* pResponse = (xllm_response*)calloc(1u, sizeof(*pResponse));
-    if ( !pResponse ) { return NULL; }
-    pResponse->sContent = xllm_session__strdup(sContent);
-    pResponse->tUsage.uInputTokens = uIn;
-    pResponse->tUsage.uOutputTokens = uOut;
-    pResponse->tUsage.uTotalTokens = uIn + uOut;
-    pResponse->eFinish = XLLM_FINISH_STOP;
-    if ( !pResponse->sContent ) { xllmResponseDestroy(pResponse); return NULL; }
-    return pResponse;
-}
-
 static const char* test_pi_summary(const char* sGoal)
 {
     static char sBuffer[1024];
@@ -994,382 +981,52 @@ static void test_ops_and_hooks(void)
 /* v3: overflow ladder and the compaction loop guard                    */
 /* ------------------------------------------------------------------ */
 
-static void test_ladder_and_guard(void)
+static void test_overflow_transaction(void)
 {
-    xllm_session_config tConfig;
-    xllm_session* pSession;
-    xllm_session_stats tStats;
-    xllm_request tRequest;
-    xllm_error tError;
-    uint64_t uTurn;
-    unsigned i;
-
-    /* L2 truncation: several medium turns, a window that cannot compact
-     * (single-shot summaries unavailable without a client) must truncate. */
-    xllmSessionConfigInit(&tConfig);
-    tConfig.uContextWindowTokens = 1000u;
-    tConfig.uMaxOutputTokens = 100u;
-    tConfig.uOutputReserveTokens = 100u;
-    tConfig.uSafetyReserveTokens = 50u;
-    tConfig.fCompactTrigger = 0.20;
-    pSession = xllmSessionCreate(&tConfig, &tError);
-    SESSION_CHECK(pSession != NULL, "ladder session creates");
-    if ( pSession ) {
-        for ( i = 0u; i < 6u; ++i ) {
-            char sText[600];
-            memset(sText, 'x', sizeof(sText) - 1u);
-            sText[sizeof(sText) - 1u] = '\0';
-            uTurn = xllmSessionBeginTurn(pSession);
-            (void)xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, sText, 0u);
-            (void)xllmSessionAddText(pSession, uTurn, XLLM_ROLE_ASSISTANT, "done", 0u);
-        }
-        SESSION_CHECK(xllmSessionGetStats(pSession, &tStats) &&
-            tStats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW,
-            "offline estimate ladder reports overflow");
-        SESSION_CHECK(xllmSessionOverflowLadder(pSession, &tError),
-            "overflow ladder truncates the tail");
-        SESSION_CHECK(xllmSessionGetStats(pSession, &tStats) &&
-            tStats.uSummaryGeneration == 1u && tStats.ePressure != XLLM_SESSION_PRESSURE_OVERFLOW,
-            "L2 truncation advances the generation and relieves overflow");
-        xllmRequestInit(&tRequest);
-        SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError) &&
-            request_has_text(&tRequest, "truncated by overflow recovery") &&
-            tRequest.iMessageCount <= 4u,
-            "rendered tail carries the truncation marker and the newest turns");
-        xllmRequestUnit(&tRequest);
-        xllmSessionDestroy(pSession);
+    xllm_session_config config;
+    xllm_error error;
+    xllm_session_stats before, after;
+    xllm_request request;
+    xllmSessionConfigInit(&config);
+    config.uContextWindowTokens = 2600u;
+    config.uMaxOutputTokens = 300u;
+    config.uSafetyReserveTokens = 100u;
+    config.uKeepRecentTokens = 450u;
+    xllm_session *session = xllmSessionCreate(&config, &error);
+    SESSION_CHECK(session, "overflow fixture session");
+    if (!session) return;
+    for (unsigned i = 0; i < 6; ++i) {
+        char *output = make_large_output(1200u, i);
+        SESSION_CHECK(output && add_tool_round(session, xllmSessionBeginTurn(session), i+1, output),
+                      "committed a complete tool batch");
+        free(output);
     }
-    xrtClearError();
-
-    /* Loop guard: compactions without an intervening user entry stop after
-     * two consecutive rounds. */
-    xllmSessionConfigInit(&tConfig);
-    tConfig.uContextWindowTokens = 8000u;
-    tConfig.uMaxOutputTokens = 1000u;
-    tConfig.uOutputReserveTokens = 1000u;
-    tConfig.uSafetyReserveTokens = 500u;
-    pSession = xllmSessionCreate(&tConfig, &tError);
-    SESSION_CHECK(pSession != NULL, "guard session creates");
-    if ( pSession ) {
-        xllm_usage tUsage;
-        memset(&tUsage, 0, sizeof(tUsage));
-        tUsage.uInputTokens = 6100u;
-        tUsage.uOutputTokens = 100u;
-        uTurn = xllmSessionBeginTurn(pSession);
-        (void)xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, "guard turn", 0u);
-        SESSION_CHECK(xllmSessionRecordUsage(pSession, &tUsage) &&
-            xllmSessionGetStats(pSession, &tStats) &&
-            tStats.ePressure >= XLLM_SESSION_PRESSURE_COMPACT,
-            "guard fixture raises pressure through exact feedback");
-        pSession->uAutoCompactStreak = 2u; /* simulate two prior auto rounds */
-        SESSION_CHECK(!xllmSessionMaybeCompact(pSession, NULL, &tError) &&
-            tError.eCode == XLLM_ERROR_LIMIT,
-            "loop guard refuses the third consecutive auto compaction");
-        xrtClearError();
-        xllmSessionDestroy(pSession);
-    }
-    (void)i;
+    xllmRequestInit(&request);
+    SESSION_CHECK(xllmSessionGetStats(session, &before) &&
+                  before.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW &&
+                  !xllmSessionBuildRequestView(session, &request, &error) &&
+                  error.eCode == XLLM_ERROR_LIMIT && !request.iMessageCount,
+                  "an overfull window cannot silently shorten its prefix");
+    xllm_compaction *plan = xllmSessionPrepareCompaction(session, false, &error);
+    SESSION_CHECK(plan && xllmCompactionBegin(plan, &error) &&
+                  xllmCompactionAbort(plan, &error) && xllmSessionGetStats(session, &after) &&
+                  before.uActiveTokens == after.uActiveTokens &&
+                  before.uSummaryGeneration == after.uSummaryGeneration,
+                  "aborting the summary leaves the old window intact");
+    xllmCompactionDestroy(plan);
+    plan = xllmSessionPrepareCompaction(session, false, &error);
+    SESSION_CHECK(plan && xllmSessionCommitCompaction(session, plan,
+                  test_pi_summary("overflow recovery"), &error) &&
+                  !xllmSessionCommitCompaction(session, plan, test_pi_summary("duplicate"), &error) &&
+                  xllmSessionGetStats(session, &after) &&
+                  after.uSummaryGeneration == before.uSummaryGeneration + 1u &&
+                  xllmSessionBuildRequestView(session, &request, &error) &&
+                  request_has_text(&request, "overflow recovery"),
+                  "exactly one committed summary restores capacity");
+    xllmCompactionDestroy(plan);
+    xllmRequestUnit(&request);
+    xllmSessionDestroy(session);
 }
-
-/* ------------------------------------------------------------------ */
-/* v3: easy layer (bound/test sessions, auto compaction)                */
-/* ------------------------------------------------------------------ */
-
-typedef struct {
-    const char* sContent;      /* reply for normal calls */
-    uint64_t uIn, uOut;
-    unsigned iCalls;
-} test_script;
-static char g_sMetaRoutingKey[64];
-static size_t g_iMetaHeaderCount;
-
-static xllm_result test_script_call(void* pUserData, const xllm_request* pRequest,
-    const xllm_stream_callbacks* pCallbacks, xllm_response** ppResponse, xllm_error* pError)
-{
-    test_script* pScript = (test_script*)pUserData;
-    size_t i;
-    bool bSummaryCall = false;
-    (void)pCallbacks;
-    for ( i = 0u; i < pRequest->iMessageCount; ++i ) {
-        if ( pRequest->pMessages[i].sContent &&
-             strstr(pRequest->pMessages[i].sContent, "<conversation>") ) { bSummaryCall = true; }
-    }
-    ++pScript->iCalls;
-    if ( bSummaryCall && pRequest->iExtraHeaderCount ) {
-        g_iMetaHeaderCount = pRequest->iExtraHeaderCount;
-        if ( pRequest->pExtraHeaders[0].sValue ) {
-            (void)snprintf(g_sMetaRoutingKey, sizeof(g_sMetaRoutingKey), "%s",
-                pRequest->pExtraHeaders[0].sValue);
-        }
-    }
-    if ( pError ) { xllmErrorInit(pError); }
-    *ppResponse = test_make_response(
-        bSummaryCall ? test_pi_summary("scripted auto compaction") : pScript->sContent,
-        pScript->uIn, pScript->uOut);
-    return *ppResponse ? XLLM_RESULT_OK : XLLM_RESULT_ERROR;
-}
-
-static void test_easy_send(void)
-{
-    xllm_session_config tConfig;
-    xllm_session* pSession;
-    xllm_session_stats tStats;
-    xllm_response* pResponse = NULL;
-    xllm_error tError;
-    test_script tScript = { "model reply", 5000u, 500u, 0u };
-    bool bCompact = false;
-    uint64_t uTurn;
-
-    xllmSessionConfigInit(&tConfig);
-    tConfig.uContextWindowTokens = 8000u;
-    tConfig.uMaxOutputTokens = 1000u;
-    tConfig.uOutputReserveTokens = 1000u;
-    tConfig.uSafetyReserveTokens = 500u;
-    tConfig.uKeepRecentTokens = 16u;
-    pSession = xllmSessionCreateForTest(&tConfig, test_script_call, &tScript, &tError);
-    SESSION_CHECK(pSession != NULL, "test-bound session creates");
-    if ( !pSession ) { return; }
-
-    /* First turn: normal reply, usage recorded, no compaction due. */
-    SESSION_CHECK(xllmSessionSend(pSession, "hello", NULL, &pResponse, &tError) == XLLM_RESULT_OK &&
-        pResponse && strcmp(pResponse->sContent, "model reply") == 0,
-        "Send returns the scripted reply");
-    xllmResponseDestroy(pResponse);
-    pResponse = NULL;
-    SESSION_CHECK(xllmSessionGetStats(pSession, &tStats) && tStats.bFillExactValid &&
-        tStats.uFillExact == 5500u && tStats.uCurrentTurn == 1u && tStats.uEntryCount == 2u,
-        "Send records the turn and the exact usage");
-    SESSION_CHECK(xllmSessionMaybeCompact(pSession, &bCompact, &tError) && !bCompact,
-        "below threshold: no compaction due (5500 + inc < 6175)");
-
-    /* Second turn: usage crosses overflow; the next MaybeCompact runs the
-     * full ops pipeline through the scripted meta call. */
-    tScript.uIn = 6100u;
-    tScript.uOut = 100u;
-    uTurn = xllmSessionBeginTurn(pSession);
-    (void)xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, "second turn", 0u);
-    pResponse = test_make_response("ack", 6100u, 100u);
-    (void)xllmSessionAddAssistantResponse(pSession, uTurn, pResponse);
-    xllmResponseDestroy(pResponse);
-    SESSION_CHECK(xllmSessionGetStats(pSession, &tStats) &&
-        tStats.ePressure >= XLLM_SESSION_PRESSURE_COMPACT,
-        "scripted usage raises the pressure");
-    SESSION_CHECK(xllmSessionMaybeCompact(pSession, &bCompact, &tError) && bCompact,
-        "auto compaction runs through the scripted meta call");
-    SESSION_CHECK(xllmSessionGetStats(pSession, &tStats) && tStats.uCompactionCount == 1u &&
-        tStats.uSummaryGeneration == 1u && tStats.uSummaryTokensExact == 100u,
-        "compaction commits with exact summary accounting");
-    SESSION_CHECK(g_iMetaHeaderCount == 1u && strlen(g_sMetaRoutingKey) == 36u &&
-        g_sMetaRoutingKey[8] == '-' && g_sMetaRoutingKey[13] == '-' &&
-        g_sMetaRoutingKey[18] == '-' && g_sMetaRoutingKey[23] == '-',
-        "meta call carries a fresh UUID routing key header");
-    {
-        xllm_request tRequest;
-        xllmRequestInit(&tRequest);
-        SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError) &&
-            request_has_text(&tRequest, "scripted auto compaction"),
-            "rendered request carries the rolled summary");
-        xllmRequestUnit(&tRequest);
-    }
-    xllmSessionDestroy(pSession);
-}
-
-/* ------------------------------------------------------------------ */
-/* v3: bounded tool round-trips (RunWithTools)                          */
-/* ------------------------------------------------------------------ */
-
-typedef struct {
-    unsigned iCalls;
-    unsigned iToolRounds;      /* rounds that answer with a tool call */
-    bool bSawToolsInRequest;
-} run_script;
-
-typedef struct {
-    unsigned iExecutes;
-} run_executor_state;
-
-static char g_sRunExecutorContent[] = "status: success\nprobe output";
-
-static xllm_response* test_make_tool_response(const char* sId, const char* sName, const char* sArgs)
-{
-    xllm_response* pResponse = (xllm_response*)calloc(1u, sizeof(*pResponse));
-    if ( !pResponse ) { return NULL; }
-    pResponse->sContent = xllm_session__strdup("");
-    pResponse->eFinish = XLLM_FINISH_TOOL_CALLS;
-    pResponse->pToolCalls = (xllm_tool_call*)calloc(1u, sizeof(*pResponse->pToolCalls));
-    if ( pResponse->pToolCalls ) {
-        pResponse->pToolCalls[0].sId = xllm_session__strdup(sId);
-        pResponse->pToolCalls[0].sName = xllm_session__strdup(sName);
-        pResponse->pToolCalls[0].sArgumentsJson = xllm_session__strdup(sArgs);
-        pResponse->iToolCallCount = 1u;
-    }
-    if ( !pResponse->sContent || !pResponse->pToolCalls || !pResponse->pToolCalls[0].sId ||
-         !pResponse->pToolCalls[0].sName || !pResponse->pToolCalls[0].sArgumentsJson ) {
-        xllmResponseDestroy(pResponse);
-        return NULL;
-    }
-    return pResponse;
-}
-
-static xllm_result test_run_script_call(void* pUserData, const xllm_request* pRequest,
-    const xllm_stream_callbacks* pCallbacks, xllm_response** ppResponse, xllm_error* pError)
-{
-    run_script* pScript = (run_script*)pUserData;
-    (void)pCallbacks;
-    if ( pError ) { xllmErrorInit(pError); }
-    ++pScript->iCalls;
-    if ( pRequest->iToolCount == 1u ) { pScript->bSawToolsInRequest = true; }
-    if ( pScript->iCalls <= pScript->iToolRounds ) {
-        char call_id[32];
-        snprintf(call_id, sizeof(call_id), "call-%u", pScript->iCalls);
-        *ppResponse = test_make_tool_response(call_id, "probe", "{}");
-    } else {
-        *ppResponse = test_make_response("all done", 10u, 5u);
-    }
-    return *ppResponse ? XLLM_RESULT_OK : XLLM_RESULT_ERROR;
-}
-
-static bool test_run_list(void* pUserData, xllm_request* pRequest)
-{
-    (void)pUserData;
-    return xllmRequestAddTool(pRequest, "probe", "test probe tool",
-        "{\"type\":\"object\",\"properties\":{}}", false);
-}
-
-static bool test_run_execute(void* pUserData, const xllm_tool_call* pCall,
-    const xllm_executor_ctx* pCtx, xllm_executor_result* pResult)
-{
-    run_executor_state* pState = (run_executor_state*)pUserData;
-    (void)pCall;
-    (void)pCtx;
-    memset(pResult, 0, sizeof(*pResult));
-    ++pState->iExecutes;
-    pResult->sContent = g_sRunExecutorContent;
-    pResult->bSuccess = true;
-    return true;
-}
-
-static bool test_run_stop_guard(xllm_session* pSession, uint32_t uRound,
-    const xllm_response* pResponse, size_t iPendingToolCalls, void* pUserData)
-{
-    (void)pSession; (void)uRound; (void)pResponse;
-    (void)iPendingToolCalls; (void)pUserData;
-    return false; /* stop immediately, leaving the batch pending */
-}
-
-static void test_run_with_tools(void)
-{
-    xllm_session_config tConfig;
-    xllm_session* pSession;
-    xllm_run_policy tPolicy;
-    xllm_run_summary tSummary;
-    xllm_session_tail tTail;
-    xllm_error tError;
-    run_script tScript;
-    run_executor_state tExecutorState;
-    xllm_executor tExecutor;
-
-    /* Happy path: one tool round, then a final answer. */
-    memset(&tScript, 0, sizeof(tScript));
-    tScript.iToolRounds = 1u;
-    memset(&tExecutorState, 0, sizeof(tExecutorState));
-    tExecutor.pListTools = test_run_list;
-    tExecutor.pExecute = test_run_execute;
-    tExecutor.pUserData = &tExecutorState;
-    xllmSessionConfigInit(&tConfig);
-    pSession = xllmSessionCreateForTest(&tConfig, test_run_script_call, &tScript, &tError);
-    SESSION_CHECK(pSession != NULL, "run test session creates");
-    memset(&tSummary, 0, sizeof(tSummary));
-    SESSION_CHECK(pSession && xllmSessionRunWithTools(pSession, "run the probe",
-        &tExecutor, NULL, NULL, &tSummary, &tError) == XLLM_RESULT_OK,
-        "bounded tool run completes");
-    SESSION_CHECK(tScript.iCalls == 2u && tExecutorState.iExecutes == 1u &&
-        tSummary.uRounds == 2u && tSummary.uToolCalls == 1u,
-        "run summary counts rounds and executor calls");
-    SESSION_CHECK(tSummary.sFinalText && strcmp(tSummary.sFinalText, "all done") == 0 &&
-        !tSummary.bStoppedByPolicy, "final assistant text captured");
-    SESSION_CHECK(tScript.bSawToolsInRequest, "executor tools reached the model request");
-    SESSION_CHECK(pSession && xllmSessionPendingToolCallCount(pSession) == 0u,
-        "no unresolved calls after a completed run");
-    SESSION_CHECK(pSession && xllmSessionGetTail(pSession, &tTail) &&
-        tTail.bHasMessage && tTail.eRole == XLLM_ROLE_ASSISTANT,
-        "run tail is the final assistant message");
-    xllmRunSummaryUnit(&tSummary);
-    xllmSessionDestroy(pSession);
-
-    /* Guard stop leaves the batch pending; resume drains it without a new prompt. */
-    memset(&tScript, 0, sizeof(tScript));
-    tScript.iToolRounds = 1u;
-    memset(&tExecutorState, 0, sizeof(tExecutorState));
-    xllmSessionConfigInit(&tConfig);
-    pSession = xllmSessionCreateForTest(&tConfig, test_run_script_call, &tScript, &tError);
-    xllmRunPolicyInit(&tPolicy);
-    tPolicy.pOnRound = test_run_stop_guard;
-    memset(&tSummary, 0, sizeof(tSummary));
-    SESSION_CHECK(pSession && xllmSessionRunWithTools(pSession, "probe then get stopped",
-        &tExecutor, NULL, &tPolicy, &tSummary, &tError) == XLLM_RESULT_OK &&
-        tSummary.bStoppedByPolicy && tSummary.uToolCalls == 0u,
-        "guard seam stops the run before the tool batch executes");
-    SESSION_CHECK(pSession && xllmSessionPendingToolCallCount(pSession) == 1u,
-        "stopped run leaves its tool call pending");
-    xllmRunSummaryUnit(&tSummary);
-    memset(&tSummary, 0, sizeof(tSummary));
-    SESSION_CHECK(pSession && xllmSessionRunWithTools(pSession, NULL,
-        &tExecutor, NULL, NULL, &tSummary, &tError) == XLLM_RESULT_OK &&
-        tSummary.uToolCalls == 1u && tSummary.uRounds == 1u &&
-        tSummary.sFinalText && strcmp(tSummary.sFinalText, "all done") == 0,
-        "resume drains the pending call and finishes without a new prompt");
-    SESSION_CHECK(pSession && xllmSessionPendingToolCallCount(pSession) == 0u,
-        "resume resolved every pending call");
-    xllmRunSummaryUnit(&tSummary);
-    xllmSessionDestroy(pSession);
-
-    /* Round budget trips with LIMIT. */
-    memset(&tScript, 0, sizeof(tScript));
-    tScript.iToolRounds = 100u; /* every round wants a tool */
-    memset(&tExecutorState, 0, sizeof(tExecutorState));
-    xllmSessionConfigInit(&tConfig);
-    pSession = xllmSessionCreateForTest(&tConfig, test_run_script_call, &tScript, &tError);
-    xllmRunPolicyInit(&tPolicy);
-    tPolicy.uMaxRounds = 2u;
-    memset(&tSummary, 0, sizeof(tSummary));
-    SESSION_CHECK(pSession && xllmSessionRunWithTools(pSession, "never settle",
-        &tExecutor, NULL, &tPolicy, &tSummary, &tError) == XLLM_RESULT_ERROR &&
-        tError.eCode == XLLM_ERROR_LIMIT && tSummary.uRounds == 2u,
-        "round budget trips with a limit error");
-    xllmRunSummaryUnit(&tSummary);
-    xllmSessionDestroy(pSession);
-
-    /* Round sentinel: UINT32_MAX disables the round bound (guard-driven hosts). */
-    memset(&tScript, 0, sizeof(tScript));
-    tScript.iToolRounds = 3u;
-    memset(&tExecutorState, 0, sizeof(tExecutorState));
-    xllmSessionConfigInit(&tConfig);
-    pSession = xllmSessionCreateForTest(&tConfig, test_run_script_call, &tScript, &tError);
-    xllmRunPolicyInit(&tPolicy);
-    tPolicy.uMaxRounds = UINT32_MAX;
-    memset(&tSummary, 0, sizeof(tSummary));
-    SESSION_CHECK(pSession && xllmSessionRunWithTools(pSession, "keep going", &tExecutor,
-        NULL, &tPolicy, &tSummary, &tError) == XLLM_RESULT_OK &&
-        tSummary.uRounds == 4u && tSummary.uToolCalls == 3u,
-        "UINT32_MAX round bound lets a long tool run finish");
-    xllmRunSummaryUnit(&tSummary);
-    xllmSessionDestroy(pSession);
-
-    /* Contract enforcement: incomplete executor is rejected. */
-    xllmSessionConfigInit(&tConfig);
-    pSession = xllmSessionCreateForTest(&tConfig, test_run_script_call, &tScript, &tError);
-    memset(&tExecutor, 0, sizeof(tExecutor));
-    SESSION_CHECK(pSession && xllmSessionRunWithTools(pSession, "x", &tExecutor,
-        NULL, NULL, NULL, &tError) == XLLM_RESULT_ERROR &&
-        tError.eCode == XLLM_ERROR_INVALID_ARGUMENT,
-        "incomplete executor is rejected up front");
-    xllmSessionDestroy(pSession);
-}
-
-/* ------------------------------------------------------------------ */
-/* Engineering layer: rebinding, identity, policy cancellation.         */
-/* ------------------------------------------------------------------ */
 
 static size_t test_count_system_text(const xllm_request* pRequest, const char* sNeedle)
 {
@@ -1383,19 +1040,12 @@ static size_t test_count_system_text(const xllm_request* pRequest, const char* s
     return iHits;
 }
 
-static void test_bind_identity_and_cancel(void)
+static void test_pinned_identity(void)
 {
     xllm_session_config tConfig;
     xllm_session* pSession;
     xllm_request tRequest;
     xllm_error tError;
-    xllm_run_policy tPolicy;
-    xllm_run_summary tSummary;
-    run_script tScript;
-    run_executor_state tExecutorState;
-    xllm_executor tExecutor;
-    xcancel* pCancel = NULL;
-
     /* Identity: set, idempotent re-set, upgrade renders newest only. */
     xllmSessionConfigInit(&tConfig);
     pSession = xllmSessionCreate(&tConfig, &tError);
@@ -1426,57 +1076,7 @@ static void test_bind_identity_and_cancel(void)
         "empty system text is rejected");
     xllmSessionDestroy(pSession);
 
-    /* Unbound session refuses the run; SetTestCall revives it. */
-    memset(&tScript, 0, sizeof(tScript));
-    tScript.iToolRounds = 0u;   /* first call answers with final text */
-    memset(&tExecutorState, 0, sizeof(tExecutorState));
-    tExecutor.pListTools = test_run_list;
-    tExecutor.pExecute = test_run_execute;
-    tExecutor.pUserData = &tExecutorState;
-    xllmSessionConfigInit(&tConfig);
-    pSession = xllmSessionCreate(&tConfig, &tError);
-    SESSION_CHECK(pSession && xllmSessionRunWithTools(pSession, "x", &tExecutor,
-        NULL, NULL, NULL, &tError) == XLLM_RESULT_ERROR &&
-        tError.eCode == XLLM_ERROR_INVALID_ARGUMENT,
-        "unbound session refuses RunWithTools");
-    SESSION_CHECK(pSession && xllmSessionSetTestCall(pSession, test_run_script_call, &tScript) &&
-        xllmSessionRunWithTools(pSession, "revive", &tExecutor,
-            NULL, NULL, &tSummary, &tError) == XLLM_RESULT_OK &&
-        tSummary.sFinalText && strcmp(tSummary.sFinalText, "all done") == 0,
-        "SetTestCall revives a plain session for the run loop");
-    xllmRunSummaryUnit(&tSummary);
-    xllmSessionDestroy(pSession);
-
-    /* BindClient validation. */
-    SESSION_CHECK(!xllmSessionBindClient(NULL, NULL) &&
-        (pSession = xllmSessionCreate(&tConfig, &tError)) != NULL &&
-        !xllmSessionBindClient(pSession, NULL),
-        "BindClient rejects null slots");
-    xllmSessionDestroy(pSession);
-
-    /* Policy cancellation stops the run before any model round. */
-    memset(&tScript, 0, sizeof(tScript));
-    memset(&tExecutorState, 0, sizeof(tExecutorState));
-    xllmSessionConfigInit(&tConfig);
-    pSession = xllmSessionCreateForTest(&tConfig, test_run_script_call, &tScript, &tError);
-    pCancel = xrtCancelCreate();
-    xllmRunPolicyInit(&tPolicy);
-    tPolicy.pCancel = pCancel;
-    SESSION_CHECK(pCancel && xrtCancelRequest(pCancel) &&
-        pSession && xllmSessionRunWithTools(pSession, "never started", &tExecutor,
-            NULL, &tPolicy, NULL, &tError) == XLLM_RESULT_CANCELLED &&
-        tScript.iCalls == 0u,
-        "a pre-cancelled policy token stops the run before any model call");
-    xrtCancelDestroy(pCancel);
-    xllmSessionDestroy(pSession);
 }
-
-/* ------------------------------------------------------------------ */
-/* JSONL persistence round-trip: adversarial content through the       */
-/* hand-rolled journal writer and the xrt JSONL reader must agree.     */
-/* The writer lives here (session) and the parser in xrt, so this      */
-/* property test is the guardrail pinning both encoders together.      */
-/* ------------------------------------------------------------------ */
 
 static uint32_t s_uRoundTripSeed = 0x9E3779B9u;
 static uint32_t round_trip_rand(void)
@@ -2001,15 +1601,13 @@ static void test_file_ledger(void)
     xllm_file_ledger tLedger;
     xllm_request tRequest;
     xllm_error tError;
-    test_script tScript;
     uint64_t uTurn;
 
     (void)xrtFileDelete(sJournal);
     (void)xrtFileDelete(sSnapshot);
-    memset(&tScript, 0, sizeof(tScript));
     xllmSessionConfigInit(&tConfig);
     tConfig.uKeepRecentTokens = 8u;   /* the single fixture turn must be compactable */
-    pSession = xllmSessionCreateForTest(&tConfig, test_script_call, &tScript, &tError);
+    pSession = xllmSessionCreate(&tConfig, &tError);
     SESSION_CHECK(pSession != NULL, "ledger fixture session creates");
     SESSION_CHECK(pSession && xllmSessionEnableJournal(pSession, sJournal, &tError),
         "ledger journal attaches");
@@ -2246,7 +1844,7 @@ static void test_wire_prefix_cache(void)
     SESSION_CHECK(pClient != NULL, "prefix-cache client creates");
     xllmSessionConfigInit(&tSessionConfig);
     tSessionConfig.uContextWindowTokens = 1000000ull;
-    pSession = xllmSessionCreateBound(&tSessionConfig, pClient, &tError);
+    pSession = xllmSessionCreate(&tSessionConfig, &tError);
     SESSION_CHECK(pSession != NULL, "prefix-cache session creates");
     if ( !pSession || !pClient ) { goto cleanup; }
 
@@ -2562,7 +2160,7 @@ static void test_large_local_snapshot(void)
 int main(void)
 {
     if ( !xrtDirCreateAll("out/xllm-session-tests") ) { return 1; }
-    printf("xllm-session v3 tests\n");
+    printf("xllm-session v4 tests\n");
     test_tool_image_text();
     test_compaction_parts();
     test_compaction_prompt_budget();
@@ -2578,10 +2176,8 @@ int main(void)
     test_budget_extremes();
     test_exact_governance();
     test_ops_and_hooks();
-    test_ladder_and_guard();
-    test_easy_send();
-    test_run_with_tools();
-    test_bind_identity_and_cancel();
+    test_overflow_transaction();
+    test_pinned_identity();
     test_journal_roundtrip_property();
     test_persistence_message_validation();
     test_snapshot_tool_turn_order();
@@ -2591,6 +2187,6 @@ int main(void)
     test_borrowed_view_render();
     test_wire_prefix_cache();
     test_file_ledger();
-    printf("xllm-session v3: %s (%d failures)\n", g_iSessionFailures ? "FAIL" : "PASS", g_iSessionFailures);
+    printf("xllm-session v4: %s (%d failures)\n", g_iSessionFailures ? "FAIL" : "PASS", g_iSessionFailures);
     return g_iSessionFailures ? 1 : 0;
 }

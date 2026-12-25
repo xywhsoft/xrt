@@ -368,8 +368,6 @@ bool xllmSessionSave(const xllm_session *pSession, const char *sPath, xllm_error
         !xllm_session__buf_u64(&tJson, pSession->uSummaryPromptAtBirth) ||
         !xllm_session__buf_cstr(&tJson, ",\"summary_output_at_birth\":") ||
         !xllm_session__buf_u64(&tJson, pSession->uSummaryOutputAtBirth) ||
-        !xllm_session__buf_cstr(&tJson, ",\"tail_floor\":") ||
-        !xllm_session__buf_u64(&tJson, pSession->uTailFloor) ||
         !xllm_session__buf_cstr(&tJson, ",\"fill_seen\":") ||
         !xllm_session__buf_u64(&tJson, pSession->bFillSeen ? 1u : 0u) ||
         !xllm_session__buf_cstr(&tJson, ",\"context_usage\":"))
@@ -507,7 +505,7 @@ static bool xllm_session__snapshot_fields_valid(xvalue* pRoot)
 {
     static const char* const aRoot[] = {
         "current_turn", "next_sequence", "journal_sequence", "compacted_through", "compaction_count",
-        "summary_prompt_at_birth", "summary_output_at_birth", "tail_floor"
+        "summary_prompt_at_birth", "summary_output_at_birth"
     };
     static const char* const aConfig32[] = {
         "max_output_tokens", "output_reserve_tokens", "safety_reserve_tokens", "recent_turns_to_keep",
@@ -790,8 +788,7 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     }
     if (!xrtValueObjectGet(pRoot, xrtStrView("next_sequence"))) uSavedNext = pSession->uNextSequence;
     if (!uSavedNext || uSavedNext < pSession->uNextSequence ||
-        uSavedCompacted >= uSavedNext ||
-        xllm_session__json_u64(pRoot, "tail_floor", 0u) >= uSavedNext) goto fail;
+        uSavedCompacted >= uSavedNext) goto fail;
     xllm_session__finish_snapshot_entries(pSession);
     pSession->uNextSequence = uSavedNext;
     pSession->uJournalSequence = uSavedJournal;
@@ -803,11 +800,6 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
         (uint32_t)xllm_session__json_u64(pRoot, "summary_generation", 0u);
     pSession->uSummaryPromptAtBirth = xllm_session__json_u64(pRoot, "summary_prompt_at_birth", 0u);
     pSession->uSummaryOutputAtBirth = xllm_session__json_u64(pRoot, "summary_output_at_birth", 0u);
-    pSession->uTailFloor = xllm_session__json_u64(pRoot, "tail_floor", 0u);
-    if (pSession->uTailFloor <= pSession->uCompactedThrough)
-    {
-        pSession->uTailFloor = 0u; /* only meaningful above the checkpoint */
-    }
     pSession->bFillSeen = xllm_session__json_u64(pRoot, "fill_seen", 0u) != 0u;
     pSession->bFillExactValid = false;
     if (!xllm_session__restore_usage(pSession, xllm_session__json_get(pRoot, "context_usage")))

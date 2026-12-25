@@ -216,25 +216,6 @@ bool xllm_session__journal_append_compaction(xllm_session *pSession, uint64_t uT
     return bOk;
 }
 
-bool xllm_session__journal_append_truncate(xllm_session *pSession, uint64_t uFrom, uint64_t uTo)
-{
-    xllm_session_buf tRecord = {0};
-    bool bOk;
-    if (!pSession || !pSession->sJournalPath)
-    {
-        return pSession != NULL;
-    }
-    bOk = xllm_session__journal_prefix(&tRecord, pSession, "truncate") &&
-          xllm_session__buf_cstr(&tRecord, ",\"from_sequence\":") &&
-          xllm_session__buf_u64(&tRecord, uFrom) &&
-          xllm_session__buf_cstr(&tRecord, ",\"to_sequence\":") &&
-          xllm_session__buf_u64(&tRecord, uTo) &&
-          xllm_session__buf_cstr(&tRecord, ",\"reason\":\"overflow_l2\"") &&
-          xllm_session__journal_write(pSession, &tRecord);
-    xllm_session__buf_unit(&tRecord);
-    return bOk;
-}
-
 bool xllm_session__journal_append_ledger(xllm_session *pSession, const char *sKind,
                                          const char *sPath)
 {
@@ -363,23 +344,6 @@ static bool xllm_session__replay_compaction(xllm_session *pSession, xvalue *pRoo
     pSession->uSummaryGeneration = (uint32_t)uExpectedGeneration;
     pSession->uSummaryPromptAtBirth = uPrompt;
     pSession->uSummaryOutputAtBirth = uOutput;
-    pSession->uLastUserSequence = pSession->uNextSequence;
-    return true;
-}
-
-static bool xllm_session__replay_truncate(xllm_session *pSession, xvalue *pRoot)
-{
-    uint64_t uFrom = xllm_session__json_u64(pRoot, "from_sequence", 0u);
-    uint64_t uTo = xllm_session__json_u64(pRoot, "to_sequence", 0u);
-    if (pSession->uSummaryGeneration == UINT32_MAX || uFrom != pSession->uTailFloor || uTo <= uFrom || uTo >= pSession->uNextSequence ||
-        uTo <= pSession->uCompactedThrough)
-    {
-        return false;
-    }
-    pSession->uTailFloor = uTo;
-    pSession->bStatsDirty = true;
-    ++pSession->uRenderGeneration;
-    ++pSession->uSummaryGeneration;
     return true;
 }
 
@@ -423,12 +387,6 @@ static bool xllm_session__journal_fields_valid(xvalue* pRoot, const char* sOpera
             sSummary && sSummary[0] && (!pUsage ||
                 (xllm_session__json_uint_valid(pUsage, "prompt_tokens", UINT64_MAX, false) &&
                  xllm_session__json_uint_valid(pUsage, "output_tokens", UINT64_MAX, false)));
-    }
-    if ( strcmp(sOperation, "truncate") == 0 ) {
-        return xllm_session__json_uint_valid(pRoot, "from_sequence", UINT64_MAX - 1u, true) &&
-            xllm_session__json_uint_valid(pRoot, "to_sequence", UINT64_MAX - 1u, true) &&
-            xllm_session__json_u64(pRoot, "to_sequence", 0u) >
-                xllm_session__json_u64(pRoot, "from_sequence", 0u);
     }
     if ( strcmp(sOperation, "ledger") == 0 ) {
         const char* sKind = xllm_session__json_text(pRoot, "kind");
@@ -507,10 +465,6 @@ static bool xllm_session__replay_record(xllm_session *pSession, xvalue *pRoot,
                           &pSession->psModifiedFiles, &pSession->puModifiedFileSequences,
                           &pSession->iModifiedFileCount, &pSession->iModifiedFileCap, sPath,
                           uAfterSequence, NULL)));
-    }
-    else if (strcmp(sOperation, "truncate") == 0)
-    {
-        bOk = xllm_session__replay_truncate(pSession, pRoot);
     }
     else if (strcmp(sOperation, "rewind") == 0)
     {
