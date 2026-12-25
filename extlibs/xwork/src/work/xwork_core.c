@@ -1325,6 +1325,21 @@ bool xworkAgentReplaceToolsBySource(xwork_agent *pAgent, const char *sSource,
     return true;
 }
 
+/* The host may recreate an Agent for the same persisted conversation.
+ * A numeric task ID, workspace or session file alone is not authority. */
+static bool xwork__bind_task_authority(xwork_agent *Agent)
+{
+    if (!Agent->sSessionPath || !*Agent->sSessionPath || !*Agent->sExecutionScope) return true;
+    const char *fields[] = { xllmSessionBranchId(Agent->pSession), Agent->sWorkspaceRoot,
+                             Agent->sSessionPath, Agent->sExecutionScope };
+    xsha256 hash;
+    xrtSha256Init(&hash);
+    for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); ++i)
+        if (!fields[i] || !*fields[i] || !xrtSha256Update(&hash, fields[i], strlen(fields[i]) + 1u))
+            return false;
+    return xrtSha256Final(&hash, Agent->TaskAuthority);
+}
+
 xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_runtime *pRuntime,
                                        xwork_agent_definition *pDefinition, xwork_error *pError)
 {
@@ -1425,6 +1440,12 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
     {
         xworkAgentDestroy(pAgent);
         xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to copy agent configuration");
+        return NULL;
+    }
+    if (!xwork__bind_task_authority(pAgent))
+    {
+        xworkAgentDestroy(pAgent);
+        xwork__set_error(pError, XWORK_ERROR_CONTEXT, "cannot bind task authority");
         return NULL;
     }
     pAgent->eApprovalMode = pConfig->eApprovalMode;

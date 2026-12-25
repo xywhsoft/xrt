@@ -4811,6 +4811,8 @@ static void test_v3_runtime_lifetimes(void)
     pSessionB = xllmSessionCreate(&tSessionConfig, NULL);
     pCancelSession = xllmSessionCreate(&tSessionConfig, NULL);
     xworkAgentOptionsInit(&tAgentOptions);
+    tAgentOptions.sExecutionScope = "task-authority-a";
+    tAgentOptions.sSessionPath = "tests/tmp_xwork_v3/session.json";
     tAgentOptions.pSession = pSessionA;
     tAgentOptions.sWorkspaceRoot = sWorkspace;
     tAgentOptions.OnAcquireModel = acquire_v3_final_complete;
@@ -4903,7 +4905,36 @@ static void test_v3_runtime_lifetimes(void)
     xworkToolOutputUnit(&tOutput);
     xworkAgentDestroy(pAgentA);
     pAgentA = NULL;
-    tAgentOptions.pSession = pSessionB;
+    /* A new branch, a changed authority and a different session path all
+     * fail before touching stdin, signalling, waiting or exposing output. */
+    for (unsigned scenario = 0; scenario < 5; ++scenario)
+    {
+        xwork_agent_options other = tAgentOptions;
+        if (scenario == 0) other.pSession = pSessionB;
+        if (scenario == 1) other.sExecutionScope = "task-authority-b";
+        if (scenario == 2) other.sSessionPath = "tests/tmp_xwork_v3/other.json";
+        if (scenario == 3) other.sExecutionScope = NULL;
+        if (scenario == 4) other.sWorkspaceRoot = ".";
+        xwork_agent *foreign = xworkAgentCreateWithRuntime(pRuntime, pDefinition, &other, &tError);
+        const char *tools[] = {"status", "wait", "stdin", "stop"};
+        CHECK(foreign != NULL, "foreign agent was created");
+        tContext.pAgent = foreign;
+        for (size_t i = 0; foreign && i < 4; ++i)
+        {
+            const xwork_tool_entry *tool = xwork__find_tool(foreign, tools[i]);
+            char args[192];
+            snprintf(args, sizeof(args),
+                     "{\"task_id\":%llu,\"task_ids\":[%llu],\"input\":\"deny\",\"wait_ms\":0,\"timeout_ms\":0}",
+                     (unsigned long long)uTaskId, (unsigned long long)uTaskId);
+            xworkToolOutputInit(&tOutput);
+            CHECK(tool && test_entry_execute(tool, tool->pUserData, &tContext, args, &tOutput,
+                        &tError) == XWORK_RESULT_OK && !tOutput.bSuccess && tOutput.sContent &&
+                        strstr(tOutput.sContent, "unknown") && !strstr(tOutput.sContent, "runtime-ok"),
+                  "foreign task looks absent to all model tools");
+            xworkToolOutputUnit(&tOutput);
+        }
+        xworkAgentDestroy(foreign);
+    }
     pAgentB = xworkAgentCreateWithRuntime(pRuntime, pDefinition, &tAgentOptions, &tError);
     CHECK(pAgentB && xworkRuntimeTaskCount(pRuntime) == 1u,
           "background process survives first agent destruction");
@@ -4918,7 +4949,8 @@ static void test_v3_runtime_lifetimes(void)
     CHECK(uTaskId && pPoll &&
               test_entry_execute(pPoll, pPoll->pUserData, &tContext, sPollArgs, &tOutput, &tError) ==
                   XWORK_RESULT_OK &&
-              tOutput.bSuccess && tOutput.sContent && test_task_stdout(pAgentB, uTaskId, "runtime-ok", &tError),
+              tOutput.bSuccess && tOutput.sContent && !strstr(tOutput.sContent, "native_path") &&
+              test_task_stdout(pAgentB, uTaskId, "runtime-ok", &tError),
           "replacement agent polls the same runtime task to completion");
     xworkToolOutputUnit(&tOutput);
     xworkTaskOutputInit(&tTaskOutput);
@@ -4941,6 +4973,34 @@ static void test_v3_runtime_lifetimes(void)
               xworkRuntimeTaskCount(pRuntime) == 0u,
           "public release removes the completed process task");
 
+    /* Host-maintained schedules without an explicit assignment must never
+     * be consumed by whichever model happens to poll first. */
+    xwork_scheduled_task_config schedule;
+    xworkScheduledTaskConfigInit(&schedule);
+    schedule.sScheduleId = "unassigned";
+    schedule.sLabel = "unassigned local host task";
+    schedule.uScheduleGeneration = 1u;
+    uint64_t hostId = 0;
+    CHECK(xworkRuntimeCreateScheduledTask(pRuntime, &schedule, &hostId, &tError) &&
+          xworkRuntimeStartScheduledTask(pRuntime, hostId, &tError) &&
+          xworkRuntimeFinishScheduledTask(pRuntime, hostId, XWORK_RESULT_OK, "host-only", &tError),
+          "host task can complete independently");
+    xwork_watchdog_digest digest = {0};
+    CHECK(!xwork__process_find(pAgentB, hostId, NULL) &&
+          !xworkAgentTakeTaskNotices(pAgentB, &tForeignNotice, 1u) &&
+          xworkTaskWatchdog(pAgentB, &digest) && !digest.iRunningTasks && !digest.bShouldWake,
+          "host-only task is invisible to model lookup, notice consumption and watchdog");
+    CHECK(xworkRuntimeReleaseTask(pRuntime, hostId, &tError), "host retains task management");
+    xwork_task_info imported;
+    xworkTaskInfoInit(&imported);
+    imported.uTaskId = hostId + 1u;
+    imported.uOwnerAgentId = pAgentB->uAgentId;
+    imported.eKind = XWORK_TASK_PROCESS;
+    imported.eState = XWORK_TASK_SUCCEEDED;
+    CHECK(xworkRuntimeRestoreTask(pRuntime, &imported, &hostId, &tError) &&
+          !xwork__process_find(pAgentB, imported.uTaskId, NULL) &&
+          xworkRuntimeReleaseTask(pRuntime, imported.uTaskId, &tError),
+          "an imported owner number cannot assign another process to a live agent");
     xworkAgentDestroy(pAgentB);
     xllmSessionDestroy(pSessionA);
     xllmSessionDestroy(pSessionB);

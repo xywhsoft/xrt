@@ -1519,9 +1519,7 @@ static uint64_t xwork__begin_turn_retained(xwork_agent* Agent,xwork_error* Error
 }
 
 /* A background report belongs to the spawning agent and run. Keep it in
- * the journal as synthetic data, outside the ordered tool/result pairs.
- * Work may continue concurrently. A parent attempting to finish sleeps
- * until an event, cancellation or its own deadline, never a model poll. */
+ * the journal as synthetic data, outside the ordered tool/result pairs. */
 static bool xwork__append_report(xwork_agent *Agent, uint64_t *Turn, bool *Delivered,
                                   const xllm_session_delivery *Task, const xwork_process_entry *Live,
                                   xwork_error *Error)
@@ -1668,6 +1666,8 @@ done:
     return ok;
 }
 
+/* Work may continue concurrently. A parent attempting to finish sleeps
+ * until an event, cancellation or its own deadline, never a model poll. */
 static xwork_result xwork__deliver_delegates(xwork_agent *Agent, uint64_t *Turn,
     bool Closing, bool *Delivered, xwork_error *Error)
 {

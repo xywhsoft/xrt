@@ -945,7 +945,9 @@ typedef struct xwork_agent_config {
     xllm_session* pSession;
 
     const char* sWorkspaceRoot;
-    /* Stable, non-secret authority identifier within the workspace. */
+    /* Stable non-secret authority identifier. For task handoff set this
+     * and sSessionPath. Workspace, branch, path and scope must all match.
+     * Otherwise model tools may access only this live agent's own tasks. */
     const char* sExecutionScope;
     const char* sSystemPrompt;
     const char* sSessionPath;
@@ -1073,7 +1075,9 @@ typedef struct xwork_agent_options {
     xllm_client* pClient;
     xllm_session* pSession;
     const char* sWorkspaceRoot;
-    /* Stable, non-secret authority identifier within the workspace. */
+    /* Stable non-secret authority identifier. For task handoff set this
+     * and sSessionPath. Workspace, branch, path and scope must all match.
+     * Otherwise model tools may access only this live agent's own tasks. */
     const char* sExecutionScope;
     const char* sSessionPath;
     const char* sArtifactDirectory;

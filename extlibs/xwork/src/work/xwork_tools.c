@@ -2531,7 +2531,8 @@ void *xwork__process_capture_since(xwork_process_capture *pCapture, bool bStderr
 }
 
 static void xwork__process_log_capture_destroy(struct xwork_process_log_capture *);
-static xvalue *xwork__process_status_value(xwork_agent *, xwork_process_entry *);
+static xvalue *xwork__process_status_snapshot(xwork_agent *, xwork_process_entry *, bool,
+                                               const xwork_tool_context *);
 
 static void xwork__process_entry_close(xwork_process_entry *pEntry)
 {
@@ -2850,6 +2851,20 @@ void xwork__runtime_tasks_unit(xwork_runtime *pRuntime)
     free(ppTasks);
 }
 
+/* Host task APIs retain runtime-wide access. Model-facing operations require
+ * the live owner or an explicit handoff within the same branch and scope.
+ * Unassigned scheduled work and restored host metadata stay host-only. */
+static bool xwork__task_access(const xwork_agent *Agent, const xwork_process_entry *Entry)
+{
+    if (Entry->bRestored || !Entry->uOwnerAgentId) return false;
+    if (Entry->uOwnerAgentId == Agent->uAgentId)
+        return !Entry->sOwnerSession || !*Entry->sOwnerSession ||
+               (Agent->sSessionPath && !strcmp(Entry->sOwnerSession, Agent->sSessionPath));
+    return Entry->eKind != XWORK_TASK_SCHEDULED && Agent->sSessionPath && *Agent->sSessionPath &&
+           *Agent->sExecutionScope && Entry->sOwnerSession && *Entry->sOwnerSession &&
+           !memcmp(Entry->TaskAuthority, Agent->TaskAuthority, sizeof(Agent->TaskAuthority));
+}
+
 xwork_process_entry *xwork__process_find(xwork_agent *pAgent, uint64_t uId, size_t *piIndex)
 {
     xwork_runtime *pRuntime;
@@ -2861,7 +2876,8 @@ xwork_process_entry *xwork__process_find(xwork_agent *pAgent, uint64_t uId, size
     for (i = 0u; i < pRuntime->iTaskCount; ++i)
     {
         if (pRuntime->ppTasks[i]->uId == uId &&
-            xwork__atomic_load(&pRuntime->ppTasks[i]->iReady) != 0)
+            xwork__atomic_load(&pRuntime->ppTasks[i]->iReady) != 0 &&
+            xwork__task_access(pAgent, pRuntime->ppTasks[i]))
         {
             xwork_process_entry *pFound = pRuntime->ppTasks[i];
             if (piIndex)
@@ -2913,7 +2929,7 @@ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_co
     for (i = 0u; i < pRuntime->iTaskCount; ++i)
     {
         xwork_process_entry *Task = pRuntime->ppTasks[i];
-        if (Task->uOwnerAgentId == pAgent->uAgentId && xwork__task_running(Task))
+        if (xwork__task_access(pAgent, Task) && xwork__task_running(Task))
             ++iOwned;
     }
     if (iOwned >= pAgent->uMaxManagedProcesses)
@@ -2952,6 +2968,7 @@ xwork_process_entry *xwork__process_add(xwork_agent *pAgent, const xwork_tool_co
     if (pNew->uId == 0u)
         pNew->uId = ++pRuntime->uNextTaskId;
     pNew->uOwnerAgentId = pAgent->uAgentId;
+    memcpy(pNew->TaskAuthority, pAgent->TaskAuthority, sizeof(pNew->TaskAuthority));
     pNew->uOwnerRunId = pContext ? pContext->uRunId : 0u;
     pNew->uParentTaskId = pAgent->uParentTaskId;
     pNew->eKind = eKind;
@@ -2992,12 +3009,10 @@ static const char *xwork__task_state_name(xwork_task_state eState)
 }
 
 static bool xwork__append_process_status(xwork_agent *Agent, xwork_buf *Buffer,
-                                         xwork_process_entry *Entry, uint32_t WaitMs,
+                                         xwork_process_entry *Entry, const xwork_tool_context *Context,
                                          bool *Running)
 {
-    if (WaitMs)
-        (void)xwork__wait_task(Agent, Entry, WaitMs);
-    xvalue *V = xwork__process_status_value(Agent, Entry);
+    xvalue *V = xwork__process_status_snapshot(Agent, Entry, false, Context);
     *Running = !V || !xwork__json_bool(V, "finished", false, NULL);
     char *Json = V ? xrtJsonStringify(V, false, NULL) : NULL;
     bool Ok = Json && xwork__buf_append_cstr(Buffer, Json) && xwork__buf_append_char(Buffer, '\n');
@@ -3193,7 +3208,7 @@ size_t xworkAgentTakeTaskNotices(xwork_agent *pAgent, xwork_task_notice *pNotice
         xwork_process_entry *pEntry = pRuntime->ppTasks[i];
         if (xwork__atomic_load(&pEntry->iReady) == 0)
             continue;
-        if (pEntry->uOwnerAgentId != 0u && pEntry->uOwnerAgentId != pAgent->uAgentId)
+        if (pEntry->uOwnerAgentId != pAgent->uAgentId || !xwork__task_access(pAgent, pEntry))
             continue;
         if (pEntry->bNoticeTaken || xwork__task_entry_running(pEntry))
             continue;
@@ -3255,7 +3270,7 @@ bool xworkTaskWatchdog(xwork_agent *pAgent, xwork_watchdog_digest *pDigest)
         xwork_process_entry *pEntry = pRuntime->ppTasks[i];
         if (xwork__atomic_load(&pEntry->iReady) == 0)
             continue;
-        if (pEntry->uOwnerAgentId != 0u && pEntry->uOwnerAgentId != pAgent->uAgentId)
+        if (pEntry->uOwnerAgentId != pAgent->uAgentId || !xwork__task_access(pAgent, pEntry))
             continue;
         bool bRunning = xwork__task_entry_running(pEntry);
         if (bRunning)
@@ -3453,7 +3468,7 @@ static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_e
     xvalue* V=!Entry->Output?xrtValueObject():
         Preview&&Complete&&Entry->eKind==XWORK_TASK_PROCESS?
         xwork__output_snapshot(Entry->Output,true,!Entry->bSuccess,xwork__process_preview_budget(Agent,Context)):
-        xwork__output_snapshot(Entry->Output,false,false,Context?1u:0u);
+        xwork__output_snapshot(Entry->Output,false,false,1u);
     bool Ok=V&&xwork__output_uint(V,"task_id",Entry->uId)&&xwork__output_put(V,"state",xwork__task_state_name(Entry->eState))&&
         xwork__output_put(V,"kind",Entry->eKind==XWORK_TASK_PROCESS?"process":Entry->eKind==XWORK_TASK_AGENT?"agent":"scheduled")&&
         xwork__output_bool(V,"finished",Complete);
@@ -3471,7 +3486,7 @@ static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_e
             if(Entry->Output){xworkProcessOutputWrite(Entry->Output,false,Entry->sResult,Len);xworkProcessOutputFinish(Entry->Output);}
         }
         if(Entry->Output) {
-            xvalue* Output=xwork__output_snapshot(Entry->Output,false,false,Context?1u:0u);
+            xvalue* Output=xwork__output_snapshot(Entry->Output,false,false,1u);
             if(Output)Ok=xrtValueObjectSetNew(V,XRT_STR_LITERAL("result"),Output);else Ok=false;
         } else Ok=xwork__output_put(V,"result",Entry->sResult);
     }
@@ -3484,7 +3499,7 @@ static xvalue* xwork__process_status_snapshot(xwork_agent* Agent,xwork_process_e
 static bool xwork__terminal_assets(xwork_agent *Agent, xwork_process_entry *Entry,
                                     xllm_session_result_ref *Ref)
 {
-    if (!Agent->pArtifactStore || Entry->uOwnerAgentId != Agent->uAgentId) return true;
+    if (!Agent->pArtifactStore || !xwork__task_access(Agent, Entry)) return true;
     if (!xrtMutexLock(Entry->pStateLock)) return false;
     bool ok = Entry->eState >= XWORK_TASK_SUCCEEDED && !Entry->bReportSaveFailed;
     if (ok && Entry->report.uTaskId)
@@ -3509,7 +3524,7 @@ static bool xwork__terminal_assets(xwork_agent *Agent, xwork_process_entry *Entr
 static void xwork__ack_report(xwork_agent* Agent,xwork_process_entry* Entry)
 {
     /* Polling a process must not consume its explicitly requested notification. */
-    if (Entry->uOwnerAgentId != Agent->uAgentId || Entry->eKind == XWORK_TASK_SCHEDULED ||
+    if (!xwork__task_access(Agent, Entry) || Entry->eKind == XWORK_TASK_SCHEDULED ||
         (Entry->eKind == XWORK_TASK_PROCESS && Entry->sNotify && *Entry->sNotify)) return;
     xwork_runtime* Runtime=Agent->pRuntime;
     if(!xrtMutexLock(Runtime->pLock))return;
@@ -3524,9 +3539,6 @@ static void xwork__ack_report(xwork_agent* Agent,xwork_process_entry* Entry)
     xrtMutexUnlock(Runtime->pLock);
 }
 
-static xvalue* xwork__process_status_value(xwork_agent* Agent,xwork_process_entry* Entry)
-{return xwork__process_status_snapshot(Agent,Entry,false,NULL);}
-
 static bool xwork__informational_exit(char** Argv,size_t Argc);
 
 static int32 xwork__process_monitor(void* User)
@@ -3537,7 +3549,7 @@ static int32 xwork__process_monitor(void* User)
     (void)xrtProcessKillTree(Entry->pProcess);
     xwork__process_log_capture_destroy(Entry->LogCapture);Entry->LogCapture=NULL;
     xworkProcessOutputFinish(Entry->Output);
-    xvalue* Summary=xworkProcessOutputSnapshot(Entry->Output,false);
+    xvalue* Summary=xwork__output_snapshot(Entry->Output,false,false,1u);
     if(Summary){char* Json=xrtJsonStringify(Summary,false,NULL);Entry->OutputNotice=Json?xwork__strdup(Json):NULL;if(Json)xrtFree(Json);xrtValueRelease(Summary);}
     xrtMutexLock(Entry->pStateLock);
     xrtProcessDestroy(Entry->pProcess);Entry->pProcess=NULL;
@@ -3711,7 +3723,8 @@ static xwork_result xwork__tool_exec(void* User,const xwork_tool_context* Contex
     xworkProcessOutputFinish(Capture);
     if(!Ran){
         if(xrtMutexLock(Capture->Lock)) {xwork__output_error(Capture,"process_capture_failed");xrtMutexUnlock(Capture->Lock);}
-        xvalue* Partial=xworkProcessOutputSnapshot(Capture,true);char* Json=Partial?xrtJsonStringify(Partial,false,NULL):NULL;
+        xvalue* Partial=xwork__output_snapshot(Capture,true,true,xwork__process_preview_budget(Agent,Context));
+        char* Json=Partial?xrtJsonStringify(Partial,false,NULL):NULL;
         if(Json){xwork_buf Detail={0};
             if(xwork__buf_append_cstr(&Detail,Output->sContent?Output->sContent:"")&&
             xwork__buf_append_char(&Detail,'\n')&&xwork__buf_append_cstr(&Detail,Json))
@@ -3888,7 +3901,6 @@ static xwork_result xwork__tool_stop(void *pUserData, const xwork_tool_context *
     xwork_process_entry *pEntry = NULL;
     xwork_buf tOutput = {0};
     xwork_result eResult = XWORK_RESULT_ERROR;
-    (void)pContext;
     if (!tArgs)
         return xwork__tool_fail(pOutput, "invalid arguments: expected a JSON object");
     uId = xwork__json_u64(tArgs, "task_id", 0u, &bValid);
@@ -3968,7 +3980,7 @@ static xwork_result xwork__tool_stop(void *pUserData, const xwork_tool_context *
     {
         (void)xwork__wait_task(pAgent, pEntry, uWaitMs);
     }
-    if (!xwork__append_process_status(pAgent, &tOutput, pEntry, (uint32_t)uWaitMs, &bRunning))
+    if (!xwork__append_process_status(pAgent, &tOutput, pEntry, pContext, &bRunning))
         goto oom;
     if (!xworkToolOutputSet(pOutput, !bRunning, tOutput.pData))
         goto oom;
@@ -4008,7 +4020,6 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
     size_t i;
     xwork_buf tOutput = {0};
     xwork_result eResult = XWORK_RESULT_ERROR;
-    (void)pContext;
     if (!tArgs)
         return xwork__tool_fail(pOutput, "invalid arguments: expected a JSON object");
     tIds = xwork__json_get(tArgs, "task_ids");

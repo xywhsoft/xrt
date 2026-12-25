@@ -159,6 +159,8 @@ typedef struct xwork_process_entry
     xwork_runtime *pRuntime; /* borrowed from the owning task table */
     uint64_t uId;
     uint64_t uOwnerAgentId;
+    bool bRestored;
+    unsigned char TaskAuthority[32];
     uint64_t uOwnerRunId;
     uint64_t uParentTaskId;
     xwork_task_kind eKind;
@@ -483,6 +485,7 @@ struct xwork_agent
     xllm_session *pSession;
     char *sWorkspaceRoot;
     char *sExecutionScope;
+    unsigned char TaskAuthority[32];
     bool bMcpServerScope;
     char **psMcpServerScope;
     size_t iMcpServerScopeCount;

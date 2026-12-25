@@ -873,6 +873,8 @@ bool xworkRuntimeRestoreTask(xwork_runtime *pRuntime, const xwork_task_info *pIn
         if (!pEntry->sScheduleId)
             goto oom;
     }
+    /* A serialized runtime ID cannot establish a live Agent binding. */
+    pEntry->bRestored = true;
     pEntry->uOwnerAgentId = pInfo->uOwnerAgentId;
     pEntry->uOwnerRunId = pInfo->uOwnerRunId;
     pEntry->uParentTaskId = pInfo->uParentTaskId;
