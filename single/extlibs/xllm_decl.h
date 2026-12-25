@@ -3437,6 +3437,9 @@ XRT_API void xllmResponseDestroy(xllm_response* pResponse);
 /* Deterministic lexical token estimates used by budget governance. */
 XRT_API uint64_t xllmEstimateTextTokens(const char* sText);
 XRT_API uint64_t xllmEstimateMessageTokens(const xllm_message* pMessage);
+/* Local generated output only. Excludes input framing and opaque replay bytes.
+ * Reported reasoning replaces a text estimate. Does not alter usage flags. */
+XRT_API uint64_t xllmEstimateOutputTokens(const xllm_response* pResponse);
 XRT_API uint64_t xllmEstimateToolTokens(const xllm_request* pRequest);
 
 /* Input conditions are stable across ordinary tail appends. Their opaque

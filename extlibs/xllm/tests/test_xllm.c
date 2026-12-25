@@ -2880,8 +2880,35 @@ static void test_request_conditions(void)
     xllmClientDestroy(Client);
 }
 
+static void test_estimated_generation(void)
+{
+    xllm_response reply = {0};
+    xllm_tool_call tool = {0};
+    reply.sResponsesReplay = "opaque continuation must never be billed as prose";
+    CHECK(!xllmEstimateOutputTokens(&reply) && !xllmEstimateOutputTokens(NULL),
+          "no message envelope or hidden replay in output estimate");
+    reply.sContent = "reply";
+    reply.sReasoningContent = "reason";
+    uint64_t text = xllmEstimateTextTokens(reply.sContent);
+    CHECK(xllmEstimateOutputTokens(&reply) == text + xllmEstimateTextTokens("reason"),
+          "count generated reasoning once");
+    reply.tUsage.uReported = XLLM_USAGE_REASONING;
+    CHECK(xllmEstimateOutputTokens(&reply) == text, "reported zero reasoning remains zero");
+    reply.tUsage.uReasoningTokens = 100u;
+    CHECK(xllmEstimateOutputTokens(&reply) == text + 100u, "reported reasoning replaces estimate");
+    reply.pToolCalls = &tool;
+    reply.iToolCallCount = 1;
+    tool.sName = "read";
+    tool.sArgumentsJson = "{}";
+    CHECK(xllmEstimateOutputTokens(&reply) > text + 100u &&
+          reply.tUsage.uReported == XLLM_USAGE_REASONING, "tool generation is estimated without fabricating usage");
+    reply.tUsage.uReasoningTokens = UINT64_MAX;
+    CHECK(xllmEstimateOutputTokens(&reply) == UINT64_MAX, "untrusted usage cannot wrap local budget");
+}
+
 int main(void)
 {
+    test_estimated_generation();
     test_request_conditions();
     printf("xllm v4 tests\n");
     test_exchange_boundary();

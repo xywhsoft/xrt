@@ -878,6 +878,9 @@ XRT_API void xllmResponseDestroy(xllm_response* pResponse);
 /* Deterministic lexical token estimates used by budget governance. */
 XRT_API uint64_t xllmEstimateTextTokens(const char* sText);
 XRT_API uint64_t xllmEstimateMessageTokens(const xllm_message* pMessage);
+/* Local generated output only. Excludes input framing and opaque replay bytes.
+ * Reported reasoning replaces a text estimate. Does not alter usage flags. */
+XRT_API uint64_t xllmEstimateOutputTokens(const xllm_response* pResponse);
 XRT_API uint64_t xllmEstimateToolTokens(const xllm_request* pRequest);
 
 /* Input conditions are stable across ordinary tail appends. Their opaque
@@ -3721,9 +3724,8 @@ uint64_t xllmEstimateToolTokens(const xllm_request *Request)
     return Total;
 }
 
-uint64_t xllmEstimateMessageTokens(const xllm_message *pMessage)
+static uint64_t xllm__message_token_cost(const xllm_message *pMessage, uint64_t uTokens)
 {
-    uint64_t uTokens = 12u;
     size_t i;
     if (!pMessage)
     {
@@ -3750,6 +3752,26 @@ uint64_t xllmEstimateMessageTokens(const xllm_message *pMessage)
                    xllmEstimateTextTokens(pCall->sArgumentsJson);
     }
     return uTokens;
+}
+
+uint64_t xllmEstimateMessageTokens(const xllm_message *pMessage)
+{
+    return xllm__message_token_cost(pMessage, 12u);
+}
+
+uint64_t xllmEstimateOutputTokens(const xllm_response *pResponse)
+{
+    xllm_message view = {0};
+    if (!pResponse) return 0u;
+    view.sContent = pResponse->sContent ? pResponse->sContent : pResponse->sRefusal;
+    view.pToolCalls = pResponse->pToolCalls;
+    view.iToolCallCount = pResponse->iToolCallCount;
+    if (!(pResponse->tUsage.uReported & XLLM_USAGE_REASONING))
+        view.sReasoningContent = pResponse->sReasoningContent;
+    uint64_t visible = xllm__message_token_cost(&view, 0u);
+    uint64_t reasoning = (pResponse->tUsage.uReported & XLLM_USAGE_REASONING)
+        ? pResponse->tUsage.uReasoningTokens : 0u;
+    return reasoning > UINT64_MAX - visible ? UINT64_MAX : visible + reasoning;
 }
 
 /* ------------------------------------------------------------------ */
