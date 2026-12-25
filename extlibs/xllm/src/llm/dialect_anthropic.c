@@ -794,10 +794,10 @@ static bool xllm__anthropic_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON in provider event stream");
         return false;
     }
-    pCall->bSawEvent = true;
     tType = pFields->tEvent.Size ? pFields->tEvent : xllm__json_text(pRoot, "type");
 #define XLLM_IS(name)                                                                              \
     (tType.Size == sizeof(name) - 1u && memcmp(tType.Data, name, sizeof(name) - 1u) == 0)
+    if (!XLLM_IS("error") && !XLLM_IS("ping")) pCall->bSawEvent = true;
     if (XLLM_IS("ping") || XLLM_IS("content_block_stop"))
     {
         goto done;
@@ -1116,11 +1116,6 @@ static void xllm__anthropic_fill_error(xllm_call *pCall, xstrview tBody)
     xrtValueRelease(pRoot);
 }
 
-static bool xllm__anthropic_is_retryable(const xllm_error *pError)
-{
-    return pError && strcmp(pError->sProviderType, "overloaded_error") == 0;
-}
-
 static const xllm_dialect_ops XLLM_ANTHROPIC_DIALECT = {"anthropic",
                                                         "/v1/messages",
                                                         xllm__anthropic_build_auth,
@@ -1128,7 +1123,6 @@ static const xllm_dialect_ops XLLM_ANTHROPIC_DIALECT = {"anthropic",
                                                         NULL,
                                                         xllm__anthropic_decode_sse,
                                                         xllm__anthropic_decode_json,
-                                                        xllm__anthropic_fill_error,
-                                                        xllm__anthropic_is_retryable};
+                                                        xllm__anthropic_fill_error};
 
 const xllm_dialect_ops *xllm__dialect_anthropic(void) { return &XLLM_ANTHROPIC_DIALECT; }

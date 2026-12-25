@@ -311,8 +311,6 @@ typedef struct xllm_dialect_ops
     bool (*DecodeJsonBody)(xllm_call *pCall, xstrview tBody);
     /* Extract provider error details from an error response body. */
     void (*FillProviderError)(xllm_call *pCall, xstrview tBody);
-    /* Provider-specific retry classification beyond the common policy. */
-    bool (*IsRetryableProviderError)(const xllm_error *pError);
 } xllm_dialect_ops;
 
 const xllm_dialect_ops *xllm__dialect_ops_for(xllm_provider eProvider);

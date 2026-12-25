@@ -1121,7 +1121,6 @@ static const xllm_dialect_ops XLLM_COMPLETIONS_DIALECT = {"completions",
                                                           xllm__completions_build_request_cached,
                                                           xllm__completions_decode_sse,
                                                           xllm__completions_decode_json,
-                                                          xllm__completions_fill_error_body,
-                                                          NULL};
+                                                          xllm__completions_fill_error_body};
 
 const xllm_dialect_ops *xllm__dialect_completions(void) { return &XLLM_COMPLETIONS_DIALECT; }

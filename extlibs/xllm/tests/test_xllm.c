@@ -2801,8 +2801,37 @@ static void test_exchange_boundary(void)
           reply && reply->sContent && !strcmp(reply->sContent, "ok") && reply->sRequestId &&
           !strcmp(reply->sRequestId, "fixture-request"), "exchange uses the production SSE parser");
     xllmResponseDestroy(reply);
-    xllmRequestUnit(&request);
     xllmClientDestroy(client);
+    struct refusal { xllm_provider provider; const char *body; bool delivered, retry; };
+    const struct refusal cases[] = {
+        {XLLM_PROVIDER_OPENAI_COMPAT, "data: {\"error\":{\"type\":\"rate_limit_error\"}}\n\n", false, true},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "data: {\"error\":{\"type\":\"rate_limit_error\",\"code\":\"insufficient_quota\"}}\n\n", false, false},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "data: {\"error\":{\"type\":\"opaque\",\"message\":\"rate_limit_error\"}}\n\n", false, false},
+        {XLLM_PROVIDER_OPENAI_RESPONSES, "data: {\"type\":\"response.created\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"server_error\"}}}\n\n", false, true},
+        {XLLM_PROVIDER_OPENAI_RESPONSES, "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\"}\n\n", false, true},
+        {XLLM_PROVIDER_OPENAI_RESPONSES, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}\n\ndata: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\"}\n\n", true, false},
+        {XLLM_PROVIDER_ANTHROPIC, ": keepalive\n\nevent: ping\ndata: {\"type\":\"ping\"}\n\nevent: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n", false, true},
+        {XLLM_PROVIDER_ANTHROPIC, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\"}}\n\n", false, false},
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        config.eProvider = cases[i].provider;
+        client = xllmClientCreate(&config, &error);
+        fixture.calls = 0;
+        fixture.body = cases[i].body;
+        reply = NULL;
+        bool ok = client && xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_ERROR &&
+              !reply && fixture.calls == 1 && error.eCode == XLLM_ERROR_UPSTREAM &&
+              error.tDiagnostics.bModelDataDelivered == cases[i].delivered &&
+              !error.tDiagnostics.bRetryable && error.tDiagnostics.bRetryExhausted == cases[i].retry &&
+              xllmErrorRetryable(&error) == cases[i].retry;
+        if (!ok) fprintf(stderr, "SSE case %zu: calls=%u error=%d type=%s code=%s delivered=%u exhausted=%u\n",
+                         i, fixture.calls, (int)error.eCode, error.sProviderType, error.sProviderCode,
+                         (unsigned)error.tDiagnostics.bModelDataDelivered, (unsigned)error.tDiagnostics.bRetryExhausted);
+        CHECK(ok, "SSE refusals preserve typed retry facts and actual prior delivery");
+        xllmResponseDestroy(reply);
+        xllmClientDestroy(client);
+    }
+    xllmRequestUnit(&request);
 }
 
 static void test_request_conditions(void)

@@ -826,6 +826,23 @@ bool xllm__transport_headers(xllm_call *pCall, const xhttp1head *pHead)
     return bOk;
 }
 
+/* Offline exchanges have no media type. Some gateways also omit it.
+ * Recognize SSE framing, including event-first Anthropic streams and
+ * keepalive comments, without rescanning a growing JSON body. */
+static bool xllm__sse_prefix(const xllm_buf *Body)
+{
+    const char *p = Body->pData;
+    size_t n = Body->iLen;
+    if (!n) return false;
+    for (size_t i = 0; i < 16u && n && (*p == '\n' || *p == '\r'); ++i) {
+        ++p;
+        --n;
+    }
+    return (n && *p == ':') || (n >= 3u && !memcmp(p, "id:", 3u)) ||
+           (n >= 5u && !memcmp(p, "data:", 5u)) ||
+           (n >= 6u && (!memcmp(p, "event:", 6u) || !memcmp(p, "retry:", 6u)));
+}
+
 bool xllm__transport_body(xllm_call *pCall, const void *pData, size_t iLen)
 {
     bool bOk = true;
@@ -856,8 +873,7 @@ bool xllm__transport_body(xllm_call *pCall, const void *pData, size_t iLen)
                                 "failed to buffer provider response");
             }
             else if (!pCall->bSse && pCall->uHttpStatus >= 200u && pCall->uHttpStatus < 300u &&
-                     pCall->bStreamWanted && pCall->tRawBody.iLen >= 5u &&
-                     memcmp(pCall->tRawBody.pData, "data:", 5u) == 0)
+                     pCall->bStreamWanted && xllm__sse_prefix(&pCall->tRawBody))
             {
                 pCall->bSse = true;
                 if (!pCall->bDeferParse)
@@ -1680,8 +1696,7 @@ xllm_result xllmCallWait(xllm_call *pCall, xllm_response **ppResponse, xllm_erro
         xllm__map_http_error(pCall);
         goto done;
     }
-    if (pCall->bOfflineBody && pCall->bStreamWanted && pCall->tRawBody.iLen >= 5u &&
-        memcmp(pCall->tRawBody.pData, "data:", 5u) == 0)
+    if (pCall->bOfflineBody && pCall->bStreamWanted && xllm__sse_prefix(&pCall->tRawBody))
     {
         pCall->bSse = true; /* canned SSE replay parses through the same path */
     }
@@ -1992,10 +2007,7 @@ static xllm_result xllm__client_complete(xllm_client *pClient, const xllm_reques
                        ? XLLM_RESULT_CANCELLED
                        : XLLM_RESULT_TIMEOUT;
         }
-        bCanRetry = !tAttemptError.tDiagnostics.bModelDataDelivered &&
-                    (xllmErrorRetryable(&tAttemptError) ||
-                     (pClient->pDialect->IsRetryableProviderError &&
-                      pClient->pDialect->IsRetryableProviderError(&tAttemptError)));
+        bCanRetry = xllmErrorRetryable(&tAttemptError);
         bWillRetry = bCanRetry && uAttempt < uMaxAttempts;
         if (bWillRetry)
         {

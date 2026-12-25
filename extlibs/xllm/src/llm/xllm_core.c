@@ -646,13 +646,24 @@ bool xllmErrorRetryable(const xllm_error *pError)
     {
         return false;
     }
-    /* Provider policy code 1313 requires an explicit account-side review.
-       Retrying it as a transient 429 only creates avoidable traffic. */
-    if (strcmp(pError->sProviderCode, "1313") == 0)
-    {
+    /* Structured refusals take precedence over a generic rate-limit
+     * envelope. Never classify by matching prose in a provider message. */
+    const char *code = pError->sProviderCode;
+    const char *type = pError->sProviderType;
+    if (!strcmp(code, "1313") || !strcmp(code, "insufficient_quota") ||
+        !strcmp(type, "insufficient_quota") || !strcmp(code, "quota_exceeded") ||
+        !strcmp(type, "quota_exceeded"))
         return false;
-    }
     iHttpStatus = pError->iHttpStatus;
+    /* A stream can reject a request after returning HTTP 200. This same
+     * decision is used by the single-attempt diagnostics and by xwork. */
+    if (pError->eCode == XLLM_ERROR_UPSTREAM &&
+        (!iHttpStatus || (iHttpStatus >= 200 && iHttpStatus < 300))) {
+        const char *tag = *code ? code : type;
+        return !strcmp(tag, "rate_limit_error") || !strcmp(tag, "rate_limit_exceeded") ||
+               !strcmp(tag, "overloaded_error") || !strcmp(tag, "server_error") ||
+               !strcmp(tag, "internal_server_error") || !strcmp(tag, "service_unavailable");
+    }
     if (iHttpStatus == 408 || iHttpStatus == 409 || iHttpStatus == 425 || iHttpStatus == 429 ||
         iHttpStatus == 500 || iHttpStatus == 502 || iHttpStatus == 503 || iHttpStatus == 504)
     {

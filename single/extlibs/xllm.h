@@ -1491,8 +1491,6 @@ typedef struct xllm_dialect_ops
     bool (*DecodeJsonBody)(xllm_call *pCall, xstrview tBody);
     /* Extract provider error details from an error response body. */
     void (*FillProviderError)(xllm_call *pCall, xstrview tBody);
-    /* Provider-specific retry classification beyond the common policy. */
-    bool (*IsRetryableProviderError)(const xllm_error *pError);
 } xllm_dialect_ops;
 
 const xllm_dialect_ops *xllm__dialect_ops_for(xllm_provider eProvider);
@@ -2486,13 +2484,24 @@ bool xllmErrorRetryable(const xllm_error *pError)
     {
         return false;
     }
-    /* Provider policy code 1313 requires an explicit account-side review.
-       Retrying it as a transient 429 only creates avoidable traffic. */
-    if (strcmp(pError->sProviderCode, "1313") == 0)
-    {
+    /* Structured refusals take precedence over a generic rate-limit
+     * envelope. Never classify by matching prose in a provider message. */
+    const char *code = pError->sProviderCode;
+    const char *type = pError->sProviderType;
+    if (!strcmp(code, "1313") || !strcmp(code, "insufficient_quota") ||
+        !strcmp(type, "insufficient_quota") || !strcmp(code, "quota_exceeded") ||
+        !strcmp(type, "quota_exceeded"))
         return false;
-    }
     iHttpStatus = pError->iHttpStatus;
+    /* A stream can reject a request after returning HTTP 200. This same
+     * decision is used by the single-attempt diagnostics and by xwork. */
+    if (pError->eCode == XLLM_ERROR_UPSTREAM &&
+        (!iHttpStatus || (iHttpStatus >= 200 && iHttpStatus < 300))) {
+        const char *tag = *code ? code : type;
+        return !strcmp(tag, "rate_limit_error") || !strcmp(tag, "rate_limit_exceeded") ||
+               !strcmp(tag, "overloaded_error") || !strcmp(tag, "server_error") ||
+               !strcmp(tag, "internal_server_error") || !strcmp(tag, "service_unavailable");
+    }
     if (iHttpStatus == 408 || iHttpStatus == 409 || iHttpStatus == 425 || iHttpStatus == 429 ||
         iHttpStatus == 500 || iHttpStatus == 502 || iHttpStatus == 503 || iHttpStatus == 504)
     {
@@ -6599,8 +6608,7 @@ static const xllm_dialect_ops XLLM_COMPLETIONS_DIALECT = {"completions",
                                                           xllm__completions_build_request_cached,
                                                           xllm__completions_decode_sse,
                                                           xllm__completions_decode_json,
-                                                          xllm__completions_fill_error_body,
-                                                          NULL};
+                                                          xllm__completions_fill_error_body};
 
 const xllm_dialect_ops *xllm__dialect_completions(void) { return &XLLM_COMPLETIONS_DIALECT; }
 #endif
@@ -7406,10 +7414,10 @@ static bool xllm__anthropic_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON in provider event stream");
         return false;
     }
-    pCall->bSawEvent = true;
     tType = pFields->tEvent.Size ? pFields->tEvent : xllm__json_text(pRoot, "type");
 #define XLLM_IS(name)                                                                              \
     (tType.Size == sizeof(name) - 1u && memcmp(tType.Data, name, sizeof(name) - 1u) == 0)
+    if (!XLLM_IS("error") && !XLLM_IS("ping")) pCall->bSawEvent = true;
     if (XLLM_IS("ping") || XLLM_IS("content_block_stop"))
     {
         goto done;
@@ -7728,11 +7736,6 @@ static void xllm__anthropic_fill_error(xllm_call *pCall, xstrview tBody)
     xrtValueRelease(pRoot);
 }
 
-static bool xllm__anthropic_is_retryable(const xllm_error *pError)
-{
-    return pError && strcmp(pError->sProviderType, "overloaded_error") == 0;
-}
-
 static const xllm_dialect_ops XLLM_ANTHROPIC_DIALECT = {"anthropic",
                                                         "/v1/messages",
                                                         xllm__anthropic_build_auth,
@@ -7740,8 +7743,7 @@ static const xllm_dialect_ops XLLM_ANTHROPIC_DIALECT = {"anthropic",
                                                         NULL,
                                                         xllm__anthropic_decode_sse,
                                                         xllm__anthropic_decode_json,
-                                                        xllm__anthropic_fill_error,
-                                                        xllm__anthropic_is_retryable};
+                                                        xllm__anthropic_fill_error};
 
 const xllm_dialect_ops *xllm__dialect_anthropic(void) { return &XLLM_ANTHROPIC_DIALECT; }
 #endif
@@ -8639,10 +8641,12 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON in provider event stream");
         return false;
     }
-    pCall->bSawEvent = true;
     tType = xllm__json_text(pRoot, "type");
 #define XLLM_IS(name)                                                                              \
     (tType.Size == sizeof(name) - 1u && memcmp(tType.Data, name, sizeof(name) - 1u) == 0)
+    if (!XLLM_IS("error") && !XLLM_IS("response.failed") &&
+        !XLLM_IS("response.created") && !XLLM_IS("response.in_progress") &&
+        !XLLM_IS("response.queued")) pCall->bSawEvent = true;
     if (XLLM_IS("response.output_text.delta"))
     {
         if (!xllm__assemble_text(pCall, XLLM_BLOCK_TEXT, xllm__json_text(pRoot, "delta"), NULL))
@@ -8772,6 +8776,9 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         xvalue *pError = xllm__json_get(pResponse, "error");
         xstrview tMessage = xllm__json_text(pError, "message");
         xstrview tCode = xllm__json_text(pError, "code");
+        xstrview tErrorType = xllm__json_text(pError, "type");
+        if (tErrorType.Data)
+            xllm__copy_view(pCall->tError.sProviderType, sizeof(pCall->tError.sProviderType), tErrorType);
         if (tMessage.Data)
             xllm__copy_view(pCall->tError.sProviderMessage, sizeof(pCall->tError.sProviderMessage),
                             tMessage);
@@ -9001,8 +9008,7 @@ static const xllm_dialect_ops XLLM_RESPONSES_DIALECT = {"responses",
                                                         NULL,
                                                         xllm__responses_decode_sse,
                                                         xllm__responses_decode_json,
-                                                        xllm__responses_fill_error,
-                                                        NULL};
+                                                        xllm__responses_fill_error};
 
 const xllm_dialect_ops *xllm__dialect_responses(void) { return &XLLM_RESPONSES_DIALECT; }
 #endif
@@ -11331,6 +11337,23 @@ bool xllm__transport_headers(xllm_call *pCall, const xhttp1head *pHead)
     return bOk;
 }
 
+/* Offline exchanges have no media type. Some gateways also omit it.
+ * Recognize SSE framing, including event-first Anthropic streams and
+ * keepalive comments, without rescanning a growing JSON body. */
+static bool xllm__sse_prefix(const xllm_buf *Body)
+{
+    const char *p = Body->pData;
+    size_t n = Body->iLen;
+    if (!n) return false;
+    for (size_t i = 0; i < 16u && n && (*p == '\n' || *p == '\r'); ++i) {
+        ++p;
+        --n;
+    }
+    return (n && *p == ':') || (n >= 3u && !memcmp(p, "id:", 3u)) ||
+           (n >= 5u && !memcmp(p, "data:", 5u)) ||
+           (n >= 6u && (!memcmp(p, "event:", 6u) || !memcmp(p, "retry:", 6u)));
+}
+
 bool xllm__transport_body(xllm_call *pCall, const void *pData, size_t iLen)
 {
     bool bOk = true;
@@ -11361,8 +11384,7 @@ bool xllm__transport_body(xllm_call *pCall, const void *pData, size_t iLen)
                                 "failed to buffer provider response");
             }
             else if (!pCall->bSse && pCall->uHttpStatus >= 200u && pCall->uHttpStatus < 300u &&
-                     pCall->bStreamWanted && pCall->tRawBody.iLen >= 5u &&
-                     memcmp(pCall->tRawBody.pData, "data:", 5u) == 0)
+                     pCall->bStreamWanted && xllm__sse_prefix(&pCall->tRawBody))
             {
                 pCall->bSse = true;
                 if (!pCall->bDeferParse)
@@ -12185,8 +12207,7 @@ xllm_result xllmCallWait(xllm_call *pCall, xllm_response **ppResponse, xllm_erro
         xllm__map_http_error(pCall);
         goto done;
     }
-    if (pCall->bOfflineBody && pCall->bStreamWanted && pCall->tRawBody.iLen >= 5u &&
-        memcmp(pCall->tRawBody.pData, "data:", 5u) == 0)
+    if (pCall->bOfflineBody && pCall->bStreamWanted && xllm__sse_prefix(&pCall->tRawBody))
     {
         pCall->bSse = true; /* canned SSE replay parses through the same path */
     }
@@ -12497,10 +12518,7 @@ static xllm_result xllm__client_complete(xllm_client *pClient, const xllm_reques
                        ? XLLM_RESULT_CANCELLED
                        : XLLM_RESULT_TIMEOUT;
         }
-        bCanRetry = !tAttemptError.tDiagnostics.bModelDataDelivered &&
-                    (xllmErrorRetryable(&tAttemptError) ||
-                     (pClient->pDialect->IsRetryableProviderError &&
-                      pClient->pDialect->IsRetryableProviderError(&tAttemptError)));
+        bCanRetry = xllmErrorRetryable(&tAttemptError);
         bWillRetry = bCanRetry && uAttempt < uMaxAttempts;
         if (bWillRetry)
         {

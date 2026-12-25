@@ -886,10 +886,12 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON in provider event stream");
         return false;
     }
-    pCall->bSawEvent = true;
     tType = xllm__json_text(pRoot, "type");
 #define XLLM_IS(name)                                                                              \
     (tType.Size == sizeof(name) - 1u && memcmp(tType.Data, name, sizeof(name) - 1u) == 0)
+    if (!XLLM_IS("error") && !XLLM_IS("response.failed") &&
+        !XLLM_IS("response.created") && !XLLM_IS("response.in_progress") &&
+        !XLLM_IS("response.queued")) pCall->bSawEvent = true;
     if (XLLM_IS("response.output_text.delta"))
     {
         if (!xllm__assemble_text(pCall, XLLM_BLOCK_TEXT, xllm__json_text(pRoot, "delta"), NULL))
@@ -1019,6 +1021,9 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         xvalue *pError = xllm__json_get(pResponse, "error");
         xstrview tMessage = xllm__json_text(pError, "message");
         xstrview tCode = xllm__json_text(pError, "code");
+        xstrview tErrorType = xllm__json_text(pError, "type");
+        if (tErrorType.Data)
+            xllm__copy_view(pCall->tError.sProviderType, sizeof(pCall->tError.sProviderType), tErrorType);
         if (tMessage.Data)
             xllm__copy_view(pCall->tError.sProviderMessage, sizeof(pCall->tError.sProviderMessage),
                             tMessage);
@@ -1248,7 +1253,6 @@ static const xllm_dialect_ops XLLM_RESPONSES_DIALECT = {"responses",
                                                         NULL,
                                                         xllm__responses_decode_sse,
                                                         xllm__responses_decode_json,
-                                                        xllm__responses_fill_error,
-                                                        NULL};
+                                                        xllm__responses_fill_error};
 
 const xllm_dialect_ops *xllm__dialect_responses(void) { return &XLLM_RESPONSES_DIALECT; }
