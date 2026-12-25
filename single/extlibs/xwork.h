@@ -194,7 +194,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 18u
+#define XWORK_ABI_VERSION 19u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -569,7 +569,7 @@ typedef struct xwork_tool_output {
     char sImageMime[32];          /* "image/png" etc.; empty when no image */
     /* Optional range in the full text. xwork finalizes a visible reference
      * only against an active complete source with the same authority.
-     * pAssets is internal, owned by xwork and cleared by Set/Unit. */
+     * pAssets and pDeliveries are internal, owned by xwork and cleared by Set/Unit. */
     xllm_session_result_ref tSource;
     bool bRefreshSource;
     bool bFullSource;
@@ -2510,6 +2510,8 @@ typedef struct xwork_process_entry
     xcancel *pChildCancel;
     xthread *pThread;
     xmutex *pStateLock; /* guards state, result, cursors and flags */
+    xllm_session_delivery report;
+    bool bReportSaveFailed;
     char *sReportArtifact; /* retained child output, immutable once terminal */
     char *sResult;      /* final report text (locked by pStateLock) */
     uint64_t uResultBaseOffset;
@@ -3208,6 +3210,11 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
                         xwork_tool_output *Output, bool *Effect, char **Artifact,
                         uint64_t *ArtifactId, xwork_error *Error);
 bool xwork__finalize_image(const xwork_agent *Agent, xwork_tool_output *Output, bool *Attach);
+void xwork__result_ref_unit(xllm_session_result_ref *Ref);
+bool xwork__track_delivery(xllm_session_result_ref *Ref, const xllm_session_delivery *Delivery);
+bool xwork__report_identity(const xwork_agent *Agent, const xllm_session_delivery *Task,
+                            xwork_delivery *Delivery);
+bool xwork__report_text(xwork_buf *Text, const xwork_process_entry *Task);
 bool xwork__track_asset(xllm_session_result_ref *Ref, const char *Key);
 bool xwork__seal_assets(xwork_agent *Agent, xllm_session_result_ref *Ref, const char *Artifact,
                          xwork_error *Error);
@@ -7614,7 +7621,7 @@ void xworkToolOutputUnit(xwork_tool_output *pOutput)
         return;
     free(pOutput->sContent);
     free(pOutput->pImageBytes);
-    free((void *)pOutput->tSource.pAssets);
+    xwork__result_ref_unit(&pOutput->tSource);
     memset(pOutput, 0, sizeof(*pOutput));
 }
 
@@ -7644,8 +7651,7 @@ bool xworkToolOutputSet(xwork_tool_output *pOutput, bool bSuccess, const char *s
     if (!sCopy)
         return false;
     free(pOutput->sContent);
-    free((void *)pOutput->tSource.pAssets);
-    memset(&pOutput->tSource, 0, sizeof(pOutput->tSource));
+    xwork__result_ref_unit(&pOutput->tSource);
     pOutput->bRefreshSource = pOutput->bFullSource = false;
     pOutput->sContent = sCopy;
     pOutput->bSuccess = bSuccess;
@@ -15697,7 +15703,9 @@ static bool xwork__terminal_assets(xwork_agent *Agent, xwork_process_entry *Entr
 {
     if (!Agent->pArtifactStore || Entry->uOwnerAgentId != Agent->uAgentId) return true;
     if (!xrtMutexLock(Entry->pStateLock)) return false;
-    bool ok = Entry->eState >= XWORK_TASK_SUCCEEDED;
+    bool ok = Entry->eState >= XWORK_TASK_SUCCEEDED && !Entry->bReportSaveFailed;
+    if (ok && Entry->report.uTaskId)
+        ok = xwork__track_delivery(Ref, &Entry->report);
     if (ok && Entry->sReportArtifact) {
         char *path = xwork__result_locator(Agent, Entry->sReportArtifact);
         ok = xwork__track_asset(Ref, xwork__result_file_relative(path));
@@ -16320,7 +16328,7 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
     if (!Written)
         goto oom;
     pOutput->tSource = assets;
-    assets.pAssets = NULL;
+    memset(&assets, 0, sizeof(assets));
     for (i = 0; i < iIdCount; ++i)
     {
         if (!Finished[i]) continue;
@@ -16333,7 +16341,7 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
 oom:
     xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to build wait output");
 cleanup:
-    free((void *)assets.pAssets);
+    xwork__result_ref_unit(&assets);
     free(puIds);
     if (tArgs)
         xrtValueRelease(tArgs);
@@ -16751,6 +16759,54 @@ static bool xwork__inspect_asset(xwork_agent *Agent, xllm_session_asset *Asset)
     return xrtClose(File) && Ok;
 }
 
+void xwork__result_ref_unit(xllm_session_result_ref *Ref)
+{
+    free((void *)Ref->pAssets);
+    free((void *)Ref->pDeliveries);
+    memset(Ref, 0, sizeof(*Ref));
+}
+
+bool xwork__track_delivery(xllm_session_result_ref *Ref, const xllm_session_delivery *Delivery)
+{
+    if (!Delivery->uTaskId || Delivery->sId[64] ||
+        strspn(Delivery->sId, "0123456789abcdef") != 64u) return false;
+    for (size_t i = 0; i < Ref->iDeliveryCount; ++i) {
+        const xllm_session_delivery *seen = &Ref->pDeliveries[i];
+        if (!strcmp(Delivery->sId, seen->sId))
+            return seen->bIssued == Delivery->bIssued && seen->uTaskId == Delivery->uTaskId;
+    }
+    if (Ref->iDeliveryCount >= XLLM_SESSION_MAX_DELIVERIES) return false;
+    size_t count = Ref->iDeliveryCount;
+    xllm_session_delivery *next = realloc((void *)Ref->pDeliveries, (count + 1u) * sizeof(*next));
+    if (!next) return false;
+    next[count] = *Delivery;
+    Ref->pDeliveries = next;
+    ++Ref->iDeliveryCount;
+    return true;
+}
+
+/* Capture the operation and scope before starting the child. A worker never
+ * reads the mutating parent ledger. The private report is a separate receipt
+ * from the initial task launch and can never replace it. */
+bool xwork__report_identity(const xwork_agent *Agent, const xllm_session_delivery *Task,
+                            xwork_delivery *Delivery)
+{
+    xwork_buf input = {0};
+    const char *scope = Agent->sExecutionScope ? Agent->sExecutionScope : "";
+    const char *root = Agent->sWorkspaceRoot ? Agent->sWorkspaceRoot : "";
+    const char *branch = xllmSessionBranchId(Agent->pSession);
+    memset(Delivery, 0, sizeof(*Delivery));
+    bool ok = branch && xwork__buf_appendf(&input, "xwork-report-1\n%s:%llu", Task->sId,
+                                          (unsigned long long)Task->uTaskId) &&
+        xwork__source_digest(input.pData, input.iLen, Delivery->Slot) &&
+        xwork__buf_appendf(&input, "\n%s:%zu:%s:%zu:%s", branch, strlen(root), root, strlen(scope), scope) &&
+        xwork__source_digest(input.pData, input.iLen, Delivery->Key);
+    xwork__buf_unit(&input);
+    Delivery->Enabled = Agent->pArtifactStore != NULL;
+    Delivery->Durable = true;
+    return ok;
+}
+
 /* Only xwork allocates the writable storage. Session views borrow immutable
  * copies. Most calls have no assets, including ordinary inline reads. */
 bool xwork__track_asset(xllm_session_result_ref *Ref, const char *Key)
@@ -16810,6 +16866,19 @@ static bool xwork__save_assets(xvalue *Object, const xllm_session_result_ref *Re
     }
     if (Ok) Ok = xrtValueObjectSetTake(Object, xrtStrView("assets"), &Assets);
     xrtValueRelease(Assets);
+    xvalue *list = xrtValueArray();
+    Ok = Ok && list && Ref->iDeliveryCount <= XLLM_SESSION_MAX_DELIVERIES;
+    for (size_t i = 0; Ok && i < Ref->iDeliveryCount; ++i) {
+        const xllm_session_delivery *delivery = &Ref->pDeliveries[i];
+        xvalue *item = xrtValueObject();
+        Ok = item && xwork__receipt_value(item, "id", xrtValueString(xrtStrView(delivery->sId))) &&
+             xwork__receipt_value(item, "task", xrtValueUInt(delivery->uTaskId)) &&
+             xwork__receipt_value(item, "issued", xrtValueBool(delivery->bIssued)) &&
+             xrtValueArrayAppend(list, item);
+        xrtValueRelease(item);
+    }
+    if (Ok) Ok = xrtValueObjectSetTake(Object, xrtStrView("deliveries"), &list);
+    xrtValueRelease(list);
     return Ok;
 }
 
@@ -16844,7 +16913,22 @@ static bool xwork__load_assets(xwork_agent *Agent, xvalue *Object,
         for (size_t j = 0; j < i; ++j)
             if (!strcmp(Key, Ref->pAssets[j].sKey)) return false;
     }
-    return Found;
+    xvalue *list = xwork__json_get(Object, "deliveries");
+    if (!Found || !list || !xrtValueIs(list, XVALUE_ARRAY) ||
+        xrtValueCount(list) > XLLM_SESSION_MAX_DELIVERIES) return false;
+    for (size_t i = 0; i < xrtValueCount(list); ++i) {
+        xvalue *item = xrtValueArrayGet(list, i);
+        xllm_session_delivery delivery = {0};
+        xstrview id;
+        bool valid;
+        delivery.uTaskId = xwork__json_u64(item, "task", 0, &valid);
+        if (!valid || xrtValueCount(item) != 3u ||
+            !xrtValueGetString(xwork__json_get(item, "id"), &id) || id.Size != 64u ||
+            !xrtValueGetBool(xwork__json_get(item, "issued"), &delivery.bIssued)) return false;
+        memcpy(delivery.sId, id.Data, 64);
+        if (!xwork__track_delivery(Ref, &delivery) || Ref->iDeliveryCount != i + 1u) return false;
+    }
+    return true;
 }
 
 /* 0: no committed result; 1: reusable result; -1: damaged receipt. */
@@ -16893,7 +16977,7 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = XWORK_RECEIPT_LIMIT;
     Config.MaxDepth = 5u;
-    Config.MaxValues = 64u + 4u * XLLM_SESSION_MAX_RESULT_ASSETS;
+    Config.MaxValues = 64u + 4u * (XLLM_SESSION_MAX_RESULT_ASSETS + XLLM_SESSION_MAX_DELIVERIES);
     Object = xrtJsonRead(xrtStrViewN(Text, (size_t)Size), &Config);
     StoredKey = xwork__json_text(Object, "key");
     StoredText = xwork__json_text(Object, "text");
@@ -25489,7 +25573,7 @@ tool_ready:
     if (pSource)
     {
         *pSource = tOutput.tSource;
-        tOutput.tSource.pAssets = NULL;
+        memset(&tOutput.tSource, 0, sizeof(tOutput.tSource));
     }
     xworkErrorInit(pError);
     eResult = XWORK_RESULT_OK;
@@ -25907,6 +25991,152 @@ static uint64_t xwork__begin_turn_retained(xwork_agent* Agent,xwork_error* Error
  * the journal as synthetic data, outside the ordered tool/result pairs.
  * Work may continue concurrently. A parent attempting to finish sleeps
  * until an event, cancellation or its own deadline, never a model poll. */
+static bool xwork__append_report(xwork_agent *Agent, uint64_t *Turn, bool *Delivered,
+                                  const xllm_session_delivery *Task, const xwork_process_entry *Live,
+                                  xwork_error *Error)
+{
+    xwork_tool_output output = {0};
+    xwork_buf text = {0};
+    char *artifact = NULL;
+    uint64_t artifactId = 0;
+    bool effect = false, ok = true;
+    const char *body = NULL;
+    if (Task->uTaskId) {
+        xwork_delivery receipt;
+        if (!xwork__report_identity(Agent, Task, &receipt)) goto oom;
+        int loaded = xwork__receipt_load(Agent, &receipt, &output, &effect, &artifact, &artifactId, Error);
+        if (loaded < 0) { ok = false; goto done; }
+        if (loaded) {
+            const xllm_session_delivery *ack = output.tSource.pDeliveries;
+            if (output.tSource.iDeliveryCount != 1u || !ack || ack->bIssued ||
+                ack->uTaskId != Task->uTaskId || strcmp(ack->sId, Task->sId) ||
+                output.iImageSize || output.tSource.sSourceId[0]) {
+                xwork__set_error(Error, XWORK_ERROR_IO, "invalid saved background report");
+                ok = false;
+                goto done;
+            }
+            body = output.sContent;
+        } else if (Live) {
+            xwork__set_error(Error, XWORK_ERROR_IO, "cannot publish missing background report");
+            ok = false;
+            goto done;
+        } else {
+            /* The parent committed the launch, but the previous process might
+             * have died before the child committed a final answer. Never
+             * reconstruct it from UI text or issue the delegated effects again. */
+            xllm_session_delivery ack = *Task;
+            ack.bIssued = false;
+            if (!xwork__track_delivery(&output.tSource, &ack) ||
+                !xwork__buf_appendf(&text, "[background agent interrupted] task_id=%llu state=unknown\n"
+                    "No completed report was retained. Verify external effects before retrying.",
+                    (unsigned long long)Task->uTaskId)) goto oom;
+            body = text.pData;
+        }
+    } else {
+        if (!Live || !xwork__report_text(&text, Live)) goto oom;
+        ok = xwork__seal_assets(Agent, &output.tSource, Live->sReportArtifact, Error);
+        body = text.pData;
+    }
+    if (ok && !*Delivered) ok = (*Turn = xwork__begin_turn_retained(Agent, Error)) != 0;
+    uint32_t attempt = 0;
+    while (ok && !xllmSessionAddReference(Agent->pSession, *Turn, NULL, body,
+               (output.tSource.iAssetCount || output.tSource.iDeliveryCount) ? &output.tSource : NULL))
+        ok = xwork__recover_append(Agent, Error, ++attempt);
+    if (ok) ok = xwork__save(Agent, Error);
+    if (ok) *Delivered = true;
+    goto done;
+oom:
+    xwork__set_error(Error, XWORK_ERROR_OUT_OF_MEMORY, "cannot prepare background report");
+    ok = false;
+done:
+    free(artifact);
+    xwork__buf_unit(&text);
+    xworkToolOutputUnit(&output);
+    return ok;
+}
+
+/* Acknowledgments are committed atomically with the message that delivered
+ * the report, whether that message came from wait, status, stop or a notice.
+ * Only the interrupted user turn can transfer work into the new run. */
+static bool xwork__restore_reports(xwork_agent *Agent, uint64_t *Turn, bool *Delivered,
+                                    xwork_error *Error)
+{
+    size_t count = xllmSessionEntryCount(Agent->pSession), first = count, used = 0, capacity = 0;
+    xllm_session_delivery *pending = NULL;
+    xllm_session_entry_view view = {0};
+    view.iSize = sizeof(view);
+    bool ok = false;
+    while (first) {
+        if (!xllmSessionEntryAt(Agent->pSession, --first, &view)) goto invalid;
+        if (view.pMessage->eRole == XLLM_ROLE_USER && !(view.uFlags & XLLM_SESSION_ENTRY_SYNTHETIC)) break;
+    }
+    for (size_t i = first; i < count; ++i) {
+        if (!xllmSessionEntryAt(Agent->pSession, i, &view)) goto invalid;
+        const xllm_session_result_ref *ref = view.pResultRef;
+        if (!ref) continue;
+        for (size_t j = 0; j < ref->iDeliveryCount; ++j) {
+            const xllm_session_delivery *item = &ref->pDeliveries[j];
+            size_t k = 0;
+            while (k < used && strcmp(item->sId, pending[k].sId)) ++k;
+            if (!item->bIssued) {
+                if (k == used) continue;
+                if (item->uTaskId != pending[k].uTaskId) goto invalid;
+                memmove(pending + k, pending + k + 1u, (used - k - 1u) * sizeof(*pending));
+                --used;
+                continue;
+            }
+            if (k < used) goto invalid;
+            if (used == capacity) {
+                size_t next = capacity ? capacity * 2u : 4u;
+                if (next <= capacity || next > SIZE_MAX / sizeof(*pending)) goto invalid;
+                void *grown = realloc(pending, next * sizeof(*pending));
+                if (!grown) {
+                    xwork__set_error(Error, XWORK_ERROR_OUT_OF_MEMORY, "cannot recover background operations");
+                    goto done;
+                }
+                pending = grown;
+                capacity = next;
+            }
+            pending[used++] = *item;
+        }
+    }
+    for (size_t i = 0; i < used; ++i) {
+        xwork_process_entry *task = xwork__runtime_task_find(Agent->pRuntime, pending[i].uTaskId);
+        bool live = false;
+        if (task) {
+            xrtMutexLock(task->pStateLock);
+            live = task->eKind == XWORK_TASK_AGENT && !strcmp(task->report.sId, pending[i].sId);
+            bool running = live && task->eState < XWORK_TASK_SUCCEEDED;
+            xrtMutexUnlock(task->pStateLock);
+            if (running) {
+                xwork__task_entry_release(task);
+                xwork__set_error(Error, XWORK_ERROR_RECOVERY_REQUIRED, "background report is still running");
+                goto done;
+            }
+        }
+        bool saved = xwork__append_report(Agent, Turn, Delivered, &pending[i], live ? task : NULL, Error);
+        if (saved && live) {
+            xrtMutexLock(Agent->pRuntime->pLock);
+            xrtMutexLock(task->pStateLock);
+            if (!task->bNoticeTaken) {
+                task->bNoticeTaken = true;
+                xwork__task_record_event_locked(task, XWORK_TASK_EVENT_NOTICE_TAKEN);
+            }
+            xrtMutexUnlock(task->pStateLock);
+            xrtMutexUnlock(Agent->pRuntime->pLock);
+        }
+        xwork__task_entry_release(task);
+        if (!saved) goto done;
+    }
+    ok = true;
+    goto done;
+invalid:
+    xwork__set_error(Error, XWORK_ERROR_CONTEXT, "invalid background delivery history");
+done:
+    free(pending);
+    return ok;
+}
+
 static xwork_result xwork__deliver_delegates(xwork_agent *Agent, uint64_t *Turn,
     bool Closing, bool *Delivered, xwork_error *Error)
 {
@@ -25954,31 +26184,7 @@ static xwork_result xwork__deliver_delegates(xwork_agent *Agent, uint64_t *Turn,
         if (Wait) continue;
         if (!Ready) return XWORK_RESULT_OK;
 
-        xwork_buf Text = {0};
-        xrtMutexLock(Ready->pStateLock);
-        const char *Body = Ready->sResult ? Ready->sResult : "";
-        size_t N = strlen(Body), Take = N > 8192u ? 8192u : N;
-        while (Take && ((unsigned char)Body[Take] & 0xc0u) == 0x80u) --Take;
-        const char *State = Ready->eState == XWORK_TASK_SUCCEEDED ? "succeeded" :
-            Ready->eState == XWORK_TASK_TIMED_OUT ? "timed_out" :
-            Ready->eState == XWORK_TASK_CANCELLED ? "cancelled" : "failed";
-        bool Ok = xwork__buf_appendf(&Text,
-            "[background agent completed] task_id=%llu state=%s%s\n",
-            (unsigned long long)Ready->uId, State,
-            Take < N || Ready->bResultDropped ? " truncated (use status for details)" : "") &&
-            xwork__buf_append(&Text, Body, Take);
-        xrtMutexUnlock(Ready->pStateLock);
-        if (!Ok) xwork__set_error(Error, XWORK_ERROR_OUT_OF_MEMORY, "cannot prepare background report");
-        xllm_session_result_ref report = {0};
-        if (Ok) Ok = xwork__seal_assets(Agent, &report, Ready->sReportArtifact, Error);
-        if (Ok && !*Delivered) Ok = (*Turn = xwork__begin_turn_retained(Agent, Error)) != 0;
-        uint32_t Attempt = 0;
-        while (Ok && !xllmSessionAddReference(Agent->pSession, *Turn, NULL, Text.pData,
-                report.iAssetCount ? &report : NULL))
-            Ok = xwork__recover_append(Agent, Error, ++Attempt);
-        free((void *)report.pAssets);
-        xwork__buf_unit(&Text);
-        if (Ok) Ok = xwork__save(Agent, Error);
+        bool Ok = xwork__append_report(Agent, Turn, Delivered, &Ready->report, Ready, Error);
         if (Ok)
         {
             xrtMutexLock(R->pLock);
@@ -26107,6 +26313,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
     uint32_t uVerificationPrompts = 0u;
     bool bNeedNewTurn = false;
     bool bRecoverPendingTools = false;
+    bool restoreReports = bResume;
     bool bWorkspaceChanged = false;
     bool bVerifiedAfterChange = false;
     xwork_resume_state eResumeState;
@@ -26325,7 +26532,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
                                                            sToolResult, pToolImage, iToolImageSize,
                                                            sToolImageMime, Source.iAssetCount ? &Source : NULL))
                     {
-                        free((void *)Source.pAssets);
+                        xwork__result_ref_unit(&Source);
                         free(sToolResult);
                         free(pToolImage);
                         xwork__set_error(pError, XWORK_ERROR_CONTEXT,
@@ -26335,9 +26542,9 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
                     }
                 }
                 else if (!xllmSessionAddToolResult(pAgent->pSession, uTurn, tCall.sId, sToolResult,
-                                                    (Source.sSourceId[0] || Source.iAssetCount) ? &Source : NULL))
+                                                    (Source.sSourceId[0] || Source.iAssetCount || Source.iDeliveryCount) ? &Source : NULL))
                 {
-                    free((void *)Source.pAssets);
+                    xwork__result_ref_unit(&Source);
                     free(sToolResult);
                     free(pToolImage);
                     xwork__set_error(pError, XWORK_ERROR_CONTEXT,
@@ -26345,7 +26552,7 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
                     eResult = XWORK_RESULT_ERROR;
                     goto cleanup;
                 }
-                free((void *)Source.pAssets);
+                xwork__result_ref_unit(&Source);
                 free(sToolResult);
                 free(pToolImage);
                 if (pRecovery->eAction == XWORK_RECOVERY_RETRY ||
@@ -26427,6 +26634,16 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
             eResult = xwork__agent_extension(pAgent, &Context, pError);
             if (eResult != XWORK_RESULT_OK)
                 goto cleanup;
+        }
+        if (restoreReports)
+        {
+            bool delivered = false;
+            if (!xwork__restore_reports(pAgent, &uTurn, &delivered, pError)) {
+                eResult = XWORK_RESULT_ERROR;
+                goto cleanup;
+            }
+            if (delivered) bNeedNewTurn = false;
+            restoreReports = false;
         }
         if (bNeedNewTurn)
         {
@@ -26804,7 +27021,8 @@ retry_ordered_result:
                 {
                     bRecorded = xllmSessionAddToolResult(pAgent->pSession, uTurn, sCallId,
                                                          pOutputs[i].sContent,
-                                                         (pOutputs[i].tSource.sSourceId[0] || pOutputs[i].tSource.iAssetCount) ?
+                                                         (pOutputs[i].tSource.sSourceId[0] || pOutputs[i].tSource.iAssetCount ||
+                                                          pOutputs[i].tSource.iDeliveryCount) ?
                                                          &pOutputs[i].tSource : NULL);
                 }
                 if (!bRecorded)
@@ -27511,7 +27729,7 @@ void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iO
     {
         free(pOutputs[i].sContent);
         free(pOutputs[i].pImageBytes);
-        free((void *)pOutputs[i].tSource.pAssets);
+        xwork__result_ref_unit(&pOutputs[i].tSource);
         memset(&pOutputs[i], 0, sizeof(pOutputs[i]));
     }
 }
@@ -28539,7 +28757,8 @@ typedef struct xwork_delegate_args
     uint64_t uParentTurn; /* delegation origin turn (event tags) */
     uint64_t uParentRunId;
     char *sFinal; /* owned result */
-    xwork_retention *pRetention; /* foreground call only */
+    xwork_retention *pRetention;
+    xwork_delivery reportReceipt;
     xwork_result eResult;
     bool bSuccess;
     struct xwork_process_entry *pEntry; /* background target; NULL = foreground */
@@ -29086,6 +29305,35 @@ cleanup:
 /* Archetype registry and the `agent` tool.                            */
 /* ------------------------------------------------------------------ */
 
+bool xwork__report_text(xwork_buf *Text, const xwork_process_entry *Task)
+{
+    const char *body = Task->sResult ? Task->sResult : "";
+    const char *state = Task->eState == XWORK_TASK_SUCCEEDED ? "succeeded" :
+        Task->eState == XWORK_TASK_TIMED_OUT ? "timed_out" :
+        Task->eState == XWORK_TASK_CANCELLED ? "cancelled" : "failed";
+    return xwork__buf_appendf(Text, "[background agent completed] task_id=%llu state=%s%s\n",
+        (unsigned long long)Task->uId, state, Task->bResultDropped ? " truncated" : "") &&
+        xwork__buf_append_cstr(Text, body);
+}
+
+static bool xwork__save_report(xwork_delegate_args *Args, uint64_t ArtifactId)
+{
+    xwork_process_entry *task = Args->pEntry;
+    if (!task->report.uTaskId) return true;
+    xwork_tool_output output = {0};
+    xwork_buf text = {0};
+    xwork_error error = {0};
+    output.bSuccess = task->eState == XWORK_TASK_SUCCEEDED;
+    bool ok = xwork__report_text(&text, task) &&
+        xwork__track_delivery(&output.tSource, &task->report) &&
+        xwork__seal_assets(Args->pParent, &output.tSource, task->sReportArtifact, &error) &&
+        xwork__receipt_save(Args->pParent, &Args->reportReceipt, text.pData, &output, false, false,
+                            task->sReportArtifact, ArtifactId, &error);
+    xwork__buf_unit(&text);
+    xworkToolOutputUnit(&output);
+    return ok;
+}
+
 static int32_t xwork__delegate_threadProc(ptr pData)
 {
     xwork_delegate_args *pArgs = (xwork_delegate_args *)pData;
@@ -29155,6 +29403,8 @@ static int32_t xwork__delegate_threadProc(ptr pData)
             }
             xwork__task_set_state_locked(pArgs->pEntry, eState);
         }
+        /* Terminal snapshots and notices must never outrun publication. */
+        pEntry->bReportSaveFailed = !xwork__save_report(pArgs, artifactId);
         if (pArgs->pEntry->uExitedUs == 0u)
         {
             pArgs->pEntry->uExitedUs = xllmClockUs();
@@ -29361,6 +29611,19 @@ static xwork_result xwork__tool_agent(void *pUserData, const xwork_tool_context 
         pDelegate->bOwnCancel = false;
         if (!pBackgroundEntry->sCommand || !pBackgroundEntry->sLabel)
             goto entry_fail;
+        if (!xwork__buf_appendf(&tOutput, "task_id: %llu\nstate: running\ndelegation: %s\n",
+                                (unsigned long long)pBackgroundEntry->uId, sName) ||
+            !xworkToolOutputSet(pOutput, true, tOutput.pData))
+            goto entry_fail;
+        if (pContext && pContext->bDurableCall && pAgent->pArtifactStore && pAgent->bAllowArtifactWrites) {
+            xllm_session_delivery issued = {0};
+            issued.uTaskId = pBackgroundEntry->uId;
+            memcpy(issued.sId, pContext->sExecutionId, sizeof(issued.sId));
+            pBackgroundEntry->report = issued;
+            issued.bIssued = true;
+            if (!xwork__report_identity(pAgent, &issued, &pDelegate->reportReceipt) ||
+                !xwork__track_delivery(&pOutput->tSource, &issued)) goto entry_fail;
+        }
         xwork__task_entry_ref(pBackgroundEntry); /* worker keeps stable storage */
         pBackgroundEntry->pThread = xrtThreadCreate(xwork__delegate_threadProc, (ptr)pDelegate, 0u);
         if (!pBackgroundEntry->pThread)
@@ -29372,10 +29635,6 @@ static xwork_result xwork__tool_agent(void *pUserData, const xwork_tool_context 
          * cancel token. */
         pDelegate = NULL;
         xwork__atomic_store(&pBackgroundEntry->iReady, 1);
-        if (!xwork__buf_appendf(&tOutput, "task_id: %llu\nstate: running\ndelegation: %s\n",
-                                (unsigned long long)pBackgroundEntry->uId, sName) ||
-            !xworkToolOutputSet(pOutput, true, tOutput.pData))
-            goto oom;
         eResult = XWORK_RESULT_OK;
         goto cleanup;
     }

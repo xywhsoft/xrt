@@ -128,7 +128,7 @@ void xworkToolOutputUnit(xwork_tool_output *pOutput)
         return;
     free(pOutput->sContent);
     free(pOutput->pImageBytes);
-    free((void *)pOutput->tSource.pAssets);
+    xwork__result_ref_unit(&pOutput->tSource);
     memset(pOutput, 0, sizeof(*pOutput));
 }
 
@@ -158,8 +158,7 @@ bool xworkToolOutputSet(xwork_tool_output *pOutput, bool bSuccess, const char *s
     if (!sCopy)
         return false;
     free(pOutput->sContent);
-    free((void *)pOutput->tSource.pAssets);
-    memset(&pOutput->tSource, 0, sizeof(pOutput->tSource));
+    xwork__result_ref_unit(&pOutput->tSource);
     pOutput->bRefreshSource = pOutput->bFullSource = false;
     pOutput->sContent = sCopy;
     pOutput->bSuccess = bSuccess;

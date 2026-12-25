@@ -3486,7 +3486,9 @@ static bool xwork__terminal_assets(xwork_agent *Agent, xwork_process_entry *Entr
 {
     if (!Agent->pArtifactStore || Entry->uOwnerAgentId != Agent->uAgentId) return true;
     if (!xrtMutexLock(Entry->pStateLock)) return false;
-    bool ok = Entry->eState >= XWORK_TASK_SUCCEEDED;
+    bool ok = Entry->eState >= XWORK_TASK_SUCCEEDED && !Entry->bReportSaveFailed;
+    if (ok && Entry->report.uTaskId)
+        ok = xwork__track_delivery(Ref, &Entry->report);
     if (ok && Entry->sReportArtifact) {
         char *path = xwork__result_locator(Agent, Entry->sReportArtifact);
         ok = xwork__track_asset(Ref, xwork__result_file_relative(path));
@@ -4109,7 +4111,7 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
     if (!Written)
         goto oom;
     pOutput->tSource = assets;
-    assets.pAssets = NULL;
+    memset(&assets, 0, sizeof(assets));
     for (i = 0; i < iIdCount; ++i)
     {
         if (!Finished[i]) continue;
@@ -4122,7 +4124,7 @@ static xwork_result xwork__tool_wait(void *pUserData, const xwork_tool_context *
 oom:
     xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to build wait output");
 cleanup:
-    free((void *)assets.pAssets);
+    xwork__result_ref_unit(&assets);
     free(puIds);
     if (tArgs)
         xrtValueRelease(tArgs);

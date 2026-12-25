@@ -435,7 +435,7 @@ void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iO
     {
         free(pOutputs[i].sContent);
         free(pOutputs[i].pImageBytes);
-        free((void *)pOutputs[i].tSource.pAssets);
+        xwork__result_ref_unit(&pOutputs[i].tSource);
         memset(&pOutputs[i], 0, sizeof(pOutputs[i]));
     }
 }

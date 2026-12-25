@@ -216,6 +216,54 @@ static bool xwork__inspect_asset(xwork_agent *Agent, xllm_session_asset *Asset)
     return xrtClose(File) && Ok;
 }
 
+void xwork__result_ref_unit(xllm_session_result_ref *Ref)
+{
+    free((void *)Ref->pAssets);
+    free((void *)Ref->pDeliveries);
+    memset(Ref, 0, sizeof(*Ref));
+}
+
+bool xwork__track_delivery(xllm_session_result_ref *Ref, const xllm_session_delivery *Delivery)
+{
+    if (!Delivery->uTaskId || Delivery->sId[64] ||
+        strspn(Delivery->sId, "0123456789abcdef") != 64u) return false;
+    for (size_t i = 0; i < Ref->iDeliveryCount; ++i) {
+        const xllm_session_delivery *seen = &Ref->pDeliveries[i];
+        if (!strcmp(Delivery->sId, seen->sId))
+            return seen->bIssued == Delivery->bIssued && seen->uTaskId == Delivery->uTaskId;
+    }
+    if (Ref->iDeliveryCount >= XLLM_SESSION_MAX_DELIVERIES) return false;
+    size_t count = Ref->iDeliveryCount;
+    xllm_session_delivery *next = realloc((void *)Ref->pDeliveries, (count + 1u) * sizeof(*next));
+    if (!next) return false;
+    next[count] = *Delivery;
+    Ref->pDeliveries = next;
+    ++Ref->iDeliveryCount;
+    return true;
+}
+
+/* Capture the operation and scope before starting the child. A worker never
+ * reads the mutating parent ledger. The private report is a separate receipt
+ * from the initial task launch and can never replace it. */
+bool xwork__report_identity(const xwork_agent *Agent, const xllm_session_delivery *Task,
+                            xwork_delivery *Delivery)
+{
+    xwork_buf input = {0};
+    const char *scope = Agent->sExecutionScope ? Agent->sExecutionScope : "";
+    const char *root = Agent->sWorkspaceRoot ? Agent->sWorkspaceRoot : "";
+    const char *branch = xllmSessionBranchId(Agent->pSession);
+    memset(Delivery, 0, sizeof(*Delivery));
+    bool ok = branch && xwork__buf_appendf(&input, "xwork-report-1\n%s:%llu", Task->sId,
+                                          (unsigned long long)Task->uTaskId) &&
+        xwork__source_digest(input.pData, input.iLen, Delivery->Slot) &&
+        xwork__buf_appendf(&input, "\n%s:%zu:%s:%zu:%s", branch, strlen(root), root, strlen(scope), scope) &&
+        xwork__source_digest(input.pData, input.iLen, Delivery->Key);
+    xwork__buf_unit(&input);
+    Delivery->Enabled = Agent->pArtifactStore != NULL;
+    Delivery->Durable = true;
+    return ok;
+}
+
 /* Only xwork allocates the writable storage. Session views borrow immutable
  * copies. Most calls have no assets, including ordinary inline reads. */
 bool xwork__track_asset(xllm_session_result_ref *Ref, const char *Key)
@@ -275,6 +323,19 @@ static bool xwork__save_assets(xvalue *Object, const xllm_session_result_ref *Re
     }
     if (Ok) Ok = xrtValueObjectSetTake(Object, xrtStrView("assets"), &Assets);
     xrtValueRelease(Assets);
+    xvalue *list = xrtValueArray();
+    Ok = Ok && list && Ref->iDeliveryCount <= XLLM_SESSION_MAX_DELIVERIES;
+    for (size_t i = 0; Ok && i < Ref->iDeliveryCount; ++i) {
+        const xllm_session_delivery *delivery = &Ref->pDeliveries[i];
+        xvalue *item = xrtValueObject();
+        Ok = item && xwork__receipt_value(item, "id", xrtValueString(xrtStrView(delivery->sId))) &&
+             xwork__receipt_value(item, "task", xrtValueUInt(delivery->uTaskId)) &&
+             xwork__receipt_value(item, "issued", xrtValueBool(delivery->bIssued)) &&
+             xrtValueArrayAppend(list, item);
+        xrtValueRelease(item);
+    }
+    if (Ok) Ok = xrtValueObjectSetTake(Object, xrtStrView("deliveries"), &list);
+    xrtValueRelease(list);
     return Ok;
 }
 
@@ -309,7 +370,22 @@ static bool xwork__load_assets(xwork_agent *Agent, xvalue *Object,
         for (size_t j = 0; j < i; ++j)
             if (!strcmp(Key, Ref->pAssets[j].sKey)) return false;
     }
-    return Found;
+    xvalue *list = xwork__json_get(Object, "deliveries");
+    if (!Found || !list || !xrtValueIs(list, XVALUE_ARRAY) ||
+        xrtValueCount(list) > XLLM_SESSION_MAX_DELIVERIES) return false;
+    for (size_t i = 0; i < xrtValueCount(list); ++i) {
+        xvalue *item = xrtValueArrayGet(list, i);
+        xllm_session_delivery delivery = {0};
+        xstrview id;
+        bool valid;
+        delivery.uTaskId = xwork__json_u64(item, "task", 0, &valid);
+        if (!valid || xrtValueCount(item) != 3u ||
+            !xrtValueGetString(xwork__json_get(item, "id"), &id) || id.Size != 64u ||
+            !xrtValueGetBool(xwork__json_get(item, "issued"), &delivery.bIssued)) return false;
+        memcpy(delivery.sId, id.Data, 64);
+        if (!xwork__track_delivery(Ref, &delivery) || Ref->iDeliveryCount != i + 1u) return false;
+    }
+    return true;
 }
 
 /* 0: no committed result; 1: reusable result; -1: damaged receipt. */
@@ -358,7 +434,7 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     xrtJsonReadConfigInit(&Config);
     Config.MaxInputBytes = XWORK_RECEIPT_LIMIT;
     Config.MaxDepth = 5u;
-    Config.MaxValues = 64u + 4u * XLLM_SESSION_MAX_RESULT_ASSETS;
+    Config.MaxValues = 64u + 4u * (XLLM_SESSION_MAX_RESULT_ASSETS + XLLM_SESSION_MAX_DELIVERIES);
     Object = xrtJsonRead(xrtStrViewN(Text, (size_t)Size), &Config);
     StoredKey = xwork__json_text(Object, "key");
     StoredText = xwork__json_text(Object, "text");

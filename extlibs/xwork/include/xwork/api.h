@@ -83,7 +83,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 18u
+#define XWORK_ABI_VERSION 19u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -458,7 +458,7 @@ typedef struct xwork_tool_output {
     char sImageMime[32];          /* "image/png" etc.; empty when no image */
     /* Optional range in the full text. xwork finalizes a visible reference
      * only against an active complete source with the same authority.
-     * pAssets is internal, owned by xwork and cleared by Set/Unit. */
+     * pAssets and pDeliveries are internal, owned by xwork and cleared by Set/Unit. */
     xllm_session_result_ref tSource;
     bool bRefreshSource;
     bool bFullSource;
