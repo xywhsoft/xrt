@@ -3057,8 +3057,11 @@ static void test_skill_catalog(void)
     xworkSkillCatalogDestroy(catalog);
 }
 
+#include "continuity_cases.h"
+
 int main(int argc, char** argv)
 {
+    if (argc >= 2 && !strcmp(argv[1], "--continuity")) return continuity_main(argc,argv);
     if ( argc == 2 && strcmp(argv[1], "--mcp-test-server") == 0 ) {
         return run_mcp_test_server();
     }

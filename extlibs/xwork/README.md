@@ -263,6 +263,20 @@ xhttp-client, xllm, xllm-session, xwork. See
 `tests/single/test_single_xwork.c` for a complete example. Never embed another
 old XRT implementation through a transport bridge.
 
+Run the three-protocol crash and compaction probe with each of the two test
+executables below, adding the platform executable suffix where required.
+
+```text
+python extlibs/xwork/tests/continuity.py --exe out/gcc/native/xwork/test_xwork
+python extlibs/xwork/tests/continuity.py --exe out/gcc/native/xwork/test_single_xwork
+```
+
+Each protocol uses a new temporary workspace and loopback HTTP peer. The
+first child deliberately exits with code 77 after durable tool completion.
+Later processes must recover the same ordered results without rerunning the
+command, read the captured stream, preserve the prefix under pressure,
+survive a failed compaction, commit once and respect tool revocation.
+
 `test_single_xwork_mdo` adds the migrated v3 runtime/recovery fault fixtures.
 Its selectors include `--request-tokens`, `--result-files`,
 `--utf8-tool-output`, `--artifact-publication`, `--user-image` and
