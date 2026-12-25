@@ -334,9 +334,11 @@ static bool xllm_session__replay_message(xllm_session *pSession, xvalue *pRoot,
         !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags, 0u, true, NULL,
                                       (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
     {
+        free((void *)Ref.pAssets);
         xllmMessageUnit(&tMessage);
         return false;
     }
+    free((void *)Ref.pAssets);
     xllmMessageUnit(&tMessage);
     return true;
 }

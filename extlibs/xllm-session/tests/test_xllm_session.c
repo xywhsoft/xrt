@@ -204,9 +204,9 @@ static void test_add_reference(void)
     uTurn = pSession ? xllmSessionBeginTurn(pSession) : 0u;
     SESSION_CHECK(pSession && uTurn &&
         xllmSessionAddReference(pSession, uTurn, "workspace://notes.md",
-            "note body with a hidden instruction"),
+            "note body with a hidden instruction", NULL),
         "reference entry appends with provenance framing");
-    SESSION_CHECK(!xllmSessionAddReference(pSession, uTurn, NULL, ""),
+    SESSION_CHECK(!xllmSessionAddReference(pSession, uTurn, NULL, "", NULL),
         "empty reference content is rejected");
     xllmRequestInit(&tRequest);
     if ( pSession && xllmSessionBuildRequest(pSession, &tRequest, NULL) ) {
@@ -2288,10 +2288,12 @@ static void test_source_references(void)
                   !xllmSessionAddToolResult(Session, Turn, Call.sId, "ok:ABC", &Ref),
                   "out of range source span does not consume a pending operation");
     Ref.uBodyBytes = 3u;
+    xllm_session_asset assets[XLLM_SESSION_MAX_RESULT_ASSETS] = {0};
+    Ref.pAssets = assets;
     Ref.iAssetCount = 1u;
-    strcpy(Ref.tAssets[0].sKey, "original/1");
-    memset(Ref.tAssets[0].sSha256, 'c', 64u);
-    Ref.tAssets[0].uBytes = 333u;
+    strcpy(assets[0].sKey, "original/1");
+    memset(assets[0].sSha256, 'c', 64u);
+    assets[0].uBytes = 333u;
     SESSION_CHECK(xllmSessionAddToolResult(Session, Turn, Call.sId, "ok:ABC", &Ref) &&
                   xllmSessionSave(Session, Snapshot, &Error),
                   "complete source and byte range checkpoint together");
@@ -2313,17 +2315,28 @@ static void test_source_references(void)
     memset(Ref.sSourceId, 0, sizeof(Ref.sSourceId));
     Ref.uBaseSequence = 0;
     Ref.iAssetCount = 2;
-    Ref.tAssets[1] = Ref.tAssets[0];
+    assets[1] = assets[0];
     SESSION_CHECK(xllmSessionAddAssistantResponse(Session, Turn, &Response) &&
                   !xllmSessionAddToolResult(Session, Turn, Call.sId, "preview", &Ref),
                   "duplicate assets do not consume a pending call");
-    strcpy(Ref.tAssets[1].sKey, "original/2");
-    Ref.tAssets[1].sSha256[1] = 'g';
+    strcpy(assets[1].sKey, "original/2");
+    assets[1].sSha256[1] = 'g';
     SESSION_CHECK(!xllmSessionAddToolResult(Session, Turn, Call.sId, "preview", &Ref),
                   "invalid digest rejected before commit");
-    Ref.tAssets[1].sSha256[1] = 'e';
+    assets[1].sSha256[1] = 'e';
     SESSION_CHECK(xllmSessionAddToolResult(Session, Turn, Call.sId, "preview", &Ref),
                   "independent original references are not model text");
+    Ref.iAssetCount = XLLM_SESSION_MAX_RESULT_ASSETS + 1u;
+    SESSION_CHECK(!xllmSessionAddReference(Session, Turn, NULL, "over limit", &Ref),
+                  "reference count is bounded before reading the array");
+    Ref.iAssetCount--;
+    for (size_t i = 2; i < Ref.iAssetCount; ++i) {
+        assets[i] = assets[0];
+        snprintf(assets[i].sKey, sizeof(assets[i].sKey), "original/%u", (unsigned)(i + 1u));
+    }
+    SESSION_CHECK(xllmSessionAddReference(Session, Turn, NULL, "background report", &Ref),
+                  "synthetic report keeps all original streams and its envelope");
+    memset(assets, 0, sizeof(assets));
     xllmSessionDestroy(Session);
     Restored = xllmSessionRecover(Snapshot, Journal, NULL, &Error);
     Fork = xllmSessionFork(Restored, &Error);
@@ -2331,15 +2344,20 @@ static void test_source_references(void)
     View.iSize = sizeof(View);
     SESSION_CHECK(Fork && xllmSessionEntryAt(Fork, 1u, &View) && View.bActive &&
                   View.pResultRef && View.pResultRef->uBodyBytes == 3u &&
-                  View.pResultRef->iAssetCount == 1u && View.pResultRef->tAssets[0].uBytes == 333u &&
+                  View.pResultRef->iAssetCount == 1u && View.pResultRef->pAssets[0].uBytes == 333u &&
                   xllmSessionEntryAt(Fork, 5u, &View) && View.pResultRef &&
                   View.pResultRef->iAssetCount == 2u &&
-                  !strcmp(View.pResultRef->tAssets[1].sKey, "original/2") &&
+                  !strcmp(View.pResultRef->pAssets[1].sKey, "original/2") &&
                   !strcmp(View.pMessage->sContent, "preview") &&
                   xllmSessionEntryAt(Fork, 3u, &View) && View.pResultRef &&
                   View.pResultRef->uBaseSequence == Base &&
                   !xllm_session__plan_pair_safe(Fork, Base),
                   "snapshot, journal and independent fork preserve complete references");
+    SESSION_CHECK(Fork && xllmSessionEntryAt(Fork, 6u, &View) && View.pResultRef &&
+                  View.uFlags == XLLM_SESSION_ENTRY_SYNTHETIC &&
+                  View.pResultRef->iAssetCount == 65u &&
+                  !strcmp(View.pResultRef->pAssets[64].sKey, "original/65"),
+                  "background report survives its caller, journal recovery and fork");
     xllmSessionDestroy(Fork);
     (void)xrtFileDelete(Snapshot);
     (void)xrtFileDelete(Journal);

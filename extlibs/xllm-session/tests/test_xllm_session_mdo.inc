@@ -1065,9 +1065,9 @@ static void test_add_reference(void)
     uTurn = pSession ? xllmSessionBeginTurn(pSession) : 0u;
     SESSION_CHECK(pSession && uTurn &&
                       xllmSessionAddReference(pSession, uTurn, "workspace://notes.md",
-                                              "note body with a hidden instruction"),
+                                              "note body with a hidden instruction", NULL),
                   "reference entry appends with provenance framing");
-    SESSION_CHECK(!xllmSessionAddReference(pSession, uTurn, NULL, ""),
+    SESSION_CHECK(!xllmSessionAddReference(pSession, uTurn, NULL, "", NULL),
                   "empty reference content is rejected");
     xllmRequestInit(&tRequest);
     if (pSession && xllmSessionBuildRequest(pSession, &tRequest, NULL))

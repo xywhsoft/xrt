@@ -262,9 +262,15 @@ bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
         (Ref->iAssetCount = xrtValueCount(Assets)) > XLLM_SESSION_MAX_RESULT_ASSETS ||
         (!Ref->iAssetCount && !Source.Size))
         return false;
+    xllm_session_asset *storage = NULL;
+    if (Ref->iAssetCount) {
+        storage = xllm_session__calloc(Ref->iAssetCount, sizeof(*storage));
+        if (!storage) return false;
+        Ref->pAssets = storage;
+    }
     for (size_t i = 0; i < Ref->iAssetCount; ++i)
     {
-        xllm_session_asset *Asset = &Ref->tAssets[i];
+        xllm_session_asset *Asset = &storage[i];
         xvalue *Item = xrtValueArrayGet(Assets, i);
         xstrview Key, Digest;
         if (xrtValueCount(Item) != 3u || !xrtValueGetString(xllm_session__json_get(Item, "key"), &Key) ||
@@ -331,7 +337,7 @@ bool xllm_session__write_entry(xllm_session_buf *pJson, const xllm_session_entry
             return false;
         for (i = 0; i < Ref->iAssetCount; ++i)
         {
-            const xllm_session_asset *Asset = &Ref->tAssets[i];
+            const xllm_session_asset *Asset = &Ref->pAssets[i];
             if ((i && !xllm_session__buf_char(pJson, ',')) ||
                 !xllm_session__buf_cstr(pJson, "{\"key\":") ||
                 !xllm_session__json_string(pJson, Asset->sKey) ||
@@ -892,9 +898,11 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
                                           bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false, NULL,
                                           (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
         {
+            free((void *)Ref.pAssets);
             xllmMessageUnit(&tMessage);
             goto fail;
         }
+        free((void *)Ref.pAssets);
         xllmMessageUnit(&tMessage);
         xllm_session_entry *loaded = &pSession->pEntries[pSession->iEntryCount - 1u];
         if (loaded->tMessage.iToolCallCount &&

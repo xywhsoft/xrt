@@ -2667,7 +2667,7 @@ typedef struct xllm_session_snapshot xllm_session_snapshot;
 #define XLLM_SESSION_VERSION_PRERELEASE ""
 #define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 6u
 #define XLLM_SESSION_VERSION_STRING "4.0.0"
-#define XLLM_SESSION_ABI_VERSION 4u
+#define XLLM_SESSION_ABI_VERSION 5u
 #define XLLM_SESSION_BUDGET_ABI_VERSION 1u
 
 #define XLLM_SESSION_ENTRY_PINNED     0x00000001u
@@ -2830,8 +2830,9 @@ typedef struct xllm_session_tail {
 
 /* Host-scoped immutable originals, independent of the model text. Keys
  * are opaque to the ledger. Hosts must revalidate scope and permissions
- * before resolving them. A result may own a preview file and two streams. */
-#define XLLM_SESSION_MAX_RESULT_ASSETS 3u
+ * before resolving them. A batch can bind 32 pairs of
+ * terminal streams plus its own saved envelope. */
+#define XLLM_SESSION_MAX_RESULT_ASSETS 65u
 typedef struct xllm_session_asset {
     char sKey[256];
     char sSha256[65];
@@ -2847,7 +2848,7 @@ typedef struct xllm_session_result_ref {
     uint64_t uBodyStart;
     uint64_t uBodyBytes;
     size_t iAssetCount;
-    xllm_session_asset tAssets[XLLM_SESSION_MAX_RESULT_ASSETS];
+    const xllm_session_asset* pAssets; /* borrowed on append, ledger-owned on inspection */
 } xllm_session_result_ref;
 
 /* Raw retained ledger view, including entries hidden by compaction.
@@ -3079,9 +3080,10 @@ XRT_API bool xllmSessionAddToolResultWithImage(xllm_session* pSession, uint64_t 
  * as a synthetic user entry wrapped in the untrusted-reference frame, so
  * instructions hidden inside the content cannot override host policy.
  * sSource may be NULL; when present it is recorded as a provenance line.
- * Heritage: xllm-memory RenderContext, retired with that library. */
+ * Optional assets retain original reports independently of the preview.
+ * A reference entry never participates in read-range deduplication. */
 XRT_API bool xllmSessionAddReference(xllm_session* pSession, uint64_t uTurn,
-    const char* sSource, const char* sContent);
+    const char* sSource, const char* sContent, const xllm_session_result_ref* pAssets);
 
 /* Exact-feedback channel: records server usage and refreshes governance.
  * xllmSessionAddAssistantResponse calls this automatically. */

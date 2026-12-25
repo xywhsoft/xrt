@@ -159,7 +159,7 @@ typedef struct xllm_session_snapshot xllm_session_snapshot;
 #define XLLM_SESSION_VERSION_PRERELEASE ""
 #define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 6u
 #define XLLM_SESSION_VERSION_STRING "4.0.0"
-#define XLLM_SESSION_ABI_VERSION 4u
+#define XLLM_SESSION_ABI_VERSION 5u
 #define XLLM_SESSION_BUDGET_ABI_VERSION 1u
 
 #define XLLM_SESSION_ENTRY_PINNED     0x00000001u
@@ -322,8 +322,9 @@ typedef struct xllm_session_tail {
 
 /* Host-scoped immutable originals, independent of the model text. Keys
  * are opaque to the ledger. Hosts must revalidate scope and permissions
- * before resolving them. A result may own a preview file and two streams. */
-#define XLLM_SESSION_MAX_RESULT_ASSETS 3u
+ * before resolving them. A batch can bind 32 pairs of
+ * terminal streams plus its own saved envelope. */
+#define XLLM_SESSION_MAX_RESULT_ASSETS 65u
 typedef struct xllm_session_asset {
     char sKey[256];
     char sSha256[65];
@@ -339,7 +340,7 @@ typedef struct xllm_session_result_ref {
     uint64_t uBodyStart;
     uint64_t uBodyBytes;
     size_t iAssetCount;
-    xllm_session_asset tAssets[XLLM_SESSION_MAX_RESULT_ASSETS];
+    const xllm_session_asset* pAssets; /* borrowed on append, ledger-owned on inspection */
 } xllm_session_result_ref;
 
 /* Raw retained ledger view, including entries hidden by compaction.
@@ -571,9 +572,10 @@ XRT_API bool xllmSessionAddToolResultWithImage(xllm_session* pSession, uint64_t 
  * as a synthetic user entry wrapped in the untrusted-reference frame, so
  * instructions hidden inside the content cannot override host policy.
  * sSource may be NULL; when present it is recorded as a provenance line.
- * Heritage: xllm-memory RenderContext, retired with that library. */
+ * Optional assets retain original reports independently of the preview.
+ * A reference entry never participates in read-range deduplication. */
 XRT_API bool xllmSessionAddReference(xllm_session* pSession, uint64_t uTurn,
-    const char* sSource, const char* sContent);
+    const char* sSource, const char* sContent, const xllm_session_result_ref* pAssets);
 
 /* Exact-feedback channel: records server usage and refreshes governance.
  * xllmSessionAddAssistantResponse calls this automatically. */
@@ -3191,16 +3193,20 @@ static bool xllm_session__reference_valid(const xllm_session *Session,
                                           const xllm_session_result_ref *Ref)
 {
     size_t Bytes, i, j;
-    if (Message->eRole != XLLM_ROLE_TOOL || Ref->iAssetCount > XLLM_SESSION_MAX_RESULT_ASSETS)
+    if (Ref->iAssetCount > XLLM_SESSION_MAX_RESULT_ASSETS ||
+        (Ref->iAssetCount && !Ref->pAssets) ||
+        (Message->eRole != XLLM_ROLE_TOOL &&
+         (Message->eRole != XLLM_ROLE_USER || Ref->sSourceId[0] || !Message->sContent ||
+          !Message->sContent[0] || Message->iPartCount)))
         return false;
     for (i = 0; i < Ref->iAssetCount; ++i)
     {
-        const xllm_session_asset *Asset = &Ref->tAssets[i];
+        const xllm_session_asset *Asset = &Ref->pAssets[i];
         if (!Asset->sKey[0] || !memchr(Asset->sKey, 0, sizeof(Asset->sKey)) ||
             !xrtUtf8Valid(xrtStrView(Asset->sKey), NULL) || !xllm_session__digest_valid(Asset->sSha256))
             return false;
         for (j = 0; j < i; ++j)
-            if (!strcmp(Ref->tAssets[j].sKey, Asset->sKey))
+            if (!strcmp(Ref->pAssets[j].sKey, Asset->sKey))
                 return false;
     }
     if (!Ref->sSourceId[0])
@@ -3253,6 +3259,7 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
     {
         Ref = *pResultRef;
         if ((uFlags & XLLM_SESSION_ENTRY_PINNED) ||
+            (pMessage->eRole == XLLM_ROLE_USER && uFlags != XLLM_SESSION_ENTRY_SYNTHETIC) ||
             !xllm_session__reference_valid(pSession, pMessage, &Ref))
             return false;
     }
@@ -3288,12 +3295,16 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
     pEntry->uSequence = pSession->uNextSequence;
     if (pResultRef)
     {
-        pEntry->pResultRef = xllm_session__calloc(1u, sizeof(Ref));
+        size_t bytes = Ref.iAssetCount * sizeof(xllm_session_asset);
+        pEntry->pResultRef = xllm_session__calloc(1u, sizeof(Ref) + bytes);
         if (!pEntry->pResultRef)
         {
             xllmMessageUnit(&pEntry->tMessage);
             return false;
         }
+        xllm_session_asset *assets = bytes ? (xllm_session_asset *)(pEntry->pResultRef + 1) : NULL;
+        if (bytes) memcpy(assets, Ref.pAssets, bytes);
+        Ref.pAssets = assets;
         *pEntry->pResultRef = Ref;
     }
     pEntry->uIssuedWindow = pSession->uRenderGeneration;
@@ -3716,7 +3727,7 @@ bool xllmSessionAddToolResultWithImage(xllm_session *pSession, uint64_t uTurn,
 }
 
 bool xllmSessionAddReference(xllm_session *pSession, uint64_t uTurn, const char *sSource,
-                             const char *sContent)
+                             const char *sContent, const xllm_session_result_ref *pAssets)
 {
     /* Frame text inherited verbatim from xllm-memory RenderContext; only the
      * tag was generalized from [retrieved-memory] to [retrieved-context]. */
@@ -3753,7 +3764,11 @@ bool xllmSessionAddReference(xllm_session *pSession, uint64_t uTurn, const char 
     {
         return false;
     }
-    bOk = xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, sText, XLLM_SESSION_ENTRY_SYNTHETIC);
+    xllm_message message;
+    xllmMessageInit(&message, XLLM_ROLE_USER);
+    message.sContent = sText;
+    bOk = xllm_session__append_message(pSession, uTurn, &message, XLLM_SESSION_ENTRY_SYNTHETIC,
+                                       0u, true, NULL, pAssets);
     free(sText);
     return bOk;
 oom:
@@ -6726,9 +6741,15 @@ bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
         (Ref->iAssetCount = xrtValueCount(Assets)) > XLLM_SESSION_MAX_RESULT_ASSETS ||
         (!Ref->iAssetCount && !Source.Size))
         return false;
+    xllm_session_asset *storage = NULL;
+    if (Ref->iAssetCount) {
+        storage = xllm_session__calloc(Ref->iAssetCount, sizeof(*storage));
+        if (!storage) return false;
+        Ref->pAssets = storage;
+    }
     for (size_t i = 0; i < Ref->iAssetCount; ++i)
     {
-        xllm_session_asset *Asset = &Ref->tAssets[i];
+        xllm_session_asset *Asset = &storage[i];
         xvalue *Item = xrtValueArrayGet(Assets, i);
         xstrview Key, Digest;
         if (xrtValueCount(Item) != 3u || !xrtValueGetString(xllm_session__json_get(Item, "key"), &Key) ||
@@ -6795,7 +6816,7 @@ bool xllm_session__write_entry(xllm_session_buf *pJson, const xllm_session_entry
             return false;
         for (i = 0; i < Ref->iAssetCount; ++i)
         {
-            const xllm_session_asset *Asset = &Ref->tAssets[i];
+            const xllm_session_asset *Asset = &Ref->pAssets[i];
             if ((i && !xllm_session__buf_char(pJson, ',')) ||
                 !xllm_session__buf_cstr(pJson, "{\"key\":") ||
                 !xllm_session__json_string(pJson, Asset->sKey) ||
@@ -7356,9 +7377,11 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
                                           bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false, NULL,
                                           (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
         {
+            free((void *)Ref.pAssets);
             xllmMessageUnit(&tMessage);
             goto fail;
         }
+        free((void *)Ref.pAssets);
         xllmMessageUnit(&tMessage);
         xllm_session_entry *loaded = &pSession->pEntries[pSession->iEntryCount - 1u];
         if (loaded->tMessage.iToolCallCount &&
@@ -7870,9 +7893,11 @@ static bool xllm_session__replay_message(xllm_session *pSession, xvalue *pRoot,
         !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags, 0u, true, NULL,
                                       (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
     {
+        free((void *)Ref.pAssets);
         xllmMessageUnit(&tMessage);
         return false;
     }
+    free((void *)Ref.pAssets);
     xllmMessageUnit(&tMessage);
     return true;
 }
