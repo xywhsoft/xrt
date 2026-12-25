@@ -4,14 +4,14 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `72` 个函数、`116` 个常量或宏、
-`39` 个公共类型。
+当前登记 `73` 个函数、`116` 个常量或宏、
+`42` 个公共类型。
 
 ## `extlibs/xllm/include/xllm/api.h`
 
 [查看带契约注释的公共头](../../include/xllm/api.h)
 
-### 函数 (72)
+### 函数 (73)
 
 - `xllmCallCancel`
 - `xllmCallDestroy`
@@ -29,6 +29,7 @@
 - `xllmErrorCodeName`
 - `xllmErrorDomainName`
 - `xllmErrorInit`
+- `xllmErrorIsContextLimit`
 - `xllmErrorRetryable`
 - `xllmErrorStageName`
 - `xllmEstimateMessageTokens`
@@ -205,7 +206,7 @@
 - `XLLM_WINDOW_SPLIT_INPUT_OUTPUT`
 - `XLLM_WINDOW_UNSPECIFIED`
 
-### 类型 (39)
+### 类型 (42)
 
 - `xllm_block`
 - `xllm_block_kind`
@@ -222,6 +223,9 @@
 - `xllm_event`
 - `xllm_event_fn`
 - `xllm_event_kind`
+- `xllm_exchange_fn`
+- `xllm_exchange_request`
+- `xllm_exchange_response`
 - `xllm_finish`
 - `xllm_header`
 - `xllm_history`

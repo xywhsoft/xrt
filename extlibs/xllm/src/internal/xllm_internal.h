@@ -99,6 +99,8 @@ struct xllm_client
     uint32_t uMaxOutputTokens;
     uint32_t uTimeoutMs;
     uint32_t uIdleTimeoutMs;
+    xllm_exchange_fn OnExchange;
+    void *pExchangeData;
     uint32_t uMaxAttempts;
     uint32_t uRetryBaseDelayMs;
     uint32_t uRetryMaxDelayMs;
@@ -268,6 +270,7 @@ struct xllm_call
     xvalue *pResponsesItems; /* SSE output_item.done fallback for sparse completed frames */
     uint32_t uHttpStatus;
     uint32_t uAttempt;
+    uint32_t uAttemptLimit;
     uint32_t uRetryAfterMs;
     char sRequestId[160];
     char sContentType[160];

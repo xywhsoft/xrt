@@ -2714,9 +2714,86 @@ static void test_anthropic_cached_context(void)
     }
 }
 
+typedef struct exchange_fixture {
+    unsigned calls;
+    int status;
+    const char *body;
+} exchange_fixture;
+
+static bool test_exchange(void *user, const xllm_exchange_request *request,
+                          xllm_exchange_response *response, xllm_error *error)
+{
+    exchange_fixture *fixture = (exchange_fixture *)user;
+    ++fixture->calls;
+    CHECK(request->iBodySize == strlen(request->sBody) && strstr(request->sBody, "task-input") &&
+          !strstr(request->sBody, "offline-secret"), "transport sees the serialized body without credentials");
+    if (fixture->status == 0)
+    {
+        error->eCode = XLLM_ERROR_CANCELLED;
+        return false;
+    }
+    response->uHttpStatus = (uint32_t)fixture->status;
+    response->sBody = xllm__strdup(fixture->body);
+    response->iBodySize = strlen(fixture->body);
+    strcpy(response->sRequestId, "fixture-request");
+    return response->sBody != NULL;
+}
+
+static void test_exchange_boundary(void)
+{
+    xllm_error error;
+    xllm_client_config config;
+    xllm_request request;
+    xllm_response *reply = NULL;
+    exchange_fixture fixture = {0, 503, "{\"error\":{\"message\":\"temporary\"}}"};
+    xllmClientConfigInit(&config);
+    config.sApiKey = "offline-secret";
+    config.sBaseUrl = "http://127.0.0.1:1/v1";
+    config.sModel = "peer";
+    config.eProvider = XLLM_PROVIDER_OPENAI_COMPAT;
+    config.uMaxAttempts = 3;
+    config.OnExchange = test_exchange;
+    config.pExchangeData = &fixture;
+    xllm_client *client = xllmClientCreate(&config, &error);
+    xllmRequestInit(&request);
+    request.uAttemptLimit = 1;
+    CHECK(client && xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "task-input"),
+          "exchange client and request created");
+    CHECK(xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_ERROR &&
+          !reply && fixture.calls == 1 && error.iHttpStatus == 503 &&
+          error.tDiagnostics.uMaxAttempts == 1, "caller can own exactly one attempt");
+    request.iMaxRequestBodyBytes = 8;
+    CHECK(xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_ERROR &&
+          !reply && fixture.calls == 1 && !error.iHttpStatus && xllmErrorIsContextLimit(&error),
+          "local byte cap is reported before invoking the exchange");
+    request.iMaxRequestBodyBytes = 0;
+    fixture.status = 413;
+    CHECK(xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_ERROR &&
+          !reply && fixture.calls == 2 && error.iHttpStatus == 413 && xllmErrorIsContextLimit(&error),
+          "provider payload rejection retains actual HTTP status");
+    error.tDiagnostics.bModelDataDelivered = true;
+    CHECK(!xllmErrorIsContextLimit(&error), "partial delivery forbids blind context replay");
+    error.tDiagnostics.bModelDataDelivered = false;
+    error.eCode = XLLM_ERROR_OUTPUT_LIMIT;
+    CHECK(!xllmErrorIsContextLimit(&error), "output truncation is not an input failure");
+    fixture.status = 0;
+    CHECK(xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_CANCELLED &&
+          !reply && fixture.calls == 3, "exchange cancellation never falls through to the network");
+    fixture.status = 200;
+    fixture.body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},"
+                   "\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    CHECK(xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_OK &&
+          reply && reply->sContent && !strcmp(reply->sContent, "ok") && reply->sRequestId &&
+          !strcmp(reply->sRequestId, "fixture-request"), "exchange uses the production SSE parser");
+    xllmResponseDestroy(reply);
+    xllmRequestUnit(&request);
+    xllmClientDestroy(client);
+}
+
 int main(void)
 {
-    printf("xllm v2 tests\n");
+    printf("xllm v4 tests\n");
+    test_exchange_boundary();
     test_model_profiles();
     test_build_json();
     test_wire_policy();

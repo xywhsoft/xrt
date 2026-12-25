@@ -82,6 +82,8 @@ static void xllm__capture_diagnostics(xllm_call *pCall, xllm_diagnostics *pOut)
     pHttp = &pCall->tHttpDiagnostics;
     pOut->uAttemptCount = pCall->uAttempt ? pCall->uAttempt : 1u;
     pOut->uMaxAttempts = pCall->pClient ? pCall->pClient->uMaxAttempts : 1u;
+    if (pCall->uAttemptLimit && pCall->uAttemptLimit < pOut->uMaxAttempts)
+        pOut->uMaxAttempts = pCall->uAttemptLimit;
     pOut->uRetryAfterMs = pCall->uRetryAfterMs;
     pOut->bResponseStarted = pCall->uHttpStatus != 0u;
     pOut->bModelDataDelivered =
@@ -548,6 +550,8 @@ xllm_client *xllmClientCreate(const xllm_client_config *pConfig, xllm_error *pEr
                                     : (pProfile ? pProfile->uMaxOutputTokens : 65536u);
     pClient->uTimeoutMs = pConfig->uTimeoutMs;
     pClient->uIdleTimeoutMs = pConfig->uIdleTimeoutMs;
+    pClient->OnExchange = pConfig->OnExchange;
+    pClient->pExchangeData = pConfig->pExchangeData;
     pClient->uMaxAttempts = pConfig->uMaxAttempts ? pConfig->uMaxAttempts : 1u;
     if (pClient->uMaxAttempts > XLLM_MAX_ATTEMPTS)
     {
@@ -964,6 +968,7 @@ bool xllm__request_clone(xllm_request *pDst, const xllm_request *pSrc)
     pDst->bAllowOptionalControls = pSrc->bAllowOptionalControls;
     pDst->bRequireStrictTools = pSrc->bRequireStrictTools;
     pDst->iMaxRequestBodyBytes = pSrc->iMaxRequestBodyBytes;
+    pDst->uAttemptLimit = pSrc->uAttemptLimit;
     pDst->uReasoningBudgetTokens = pSrc->uReasoningBudgetTokens;
     pDst->uMaxOutputTokens = pSrc->uMaxOutputTokens;
     pDst->fTemperature = pSrc->fTemperature;
@@ -1235,6 +1240,7 @@ static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *p
     pCall->bOpMutexInit = xrtMutexInit(&pCall->OpMutex);
     pCall->bTransportMutexInit = xrtMutexInit(&pCall->TransportMutex);
     pCall->uAttempt = uAttempt;
+    pCall->uAttemptLimit = pEffective->uAttemptLimit;
     pCall->bStreamWanted = pEffective->bStream;
     pCall->uMaxHttpHeadBytes = pClient->uMaxHttpHeadBytes;
     pCall->uMaxResponseBodyBytes = pClient->uMaxResponseBodyBytes;
@@ -1282,7 +1288,34 @@ static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *p
         goto oom;
     xllm__free(sBody);
     sBody = NULL;
-    if (pHooks && pHooks->pOnResponseBody)
+    if (pClient->OnExchange)
+    {
+        xllm_exchange_request request = {pCall->sRequestBody, strlen(pCall->sRequestBody),
+                                         pCall->pCancel, pCall->uDeadline, uAttempt};
+        xllm_exchange_response response = {0};
+        bool ok = pClient->OnExchange(pClient->pExchangeData, &request, &response, pError);
+        if (!ok || !response.sBody || response.uHttpStatus < 100 || response.uHttpStatus > 599 ||
+            response.iBodySize > pCall->uMaxResponseBodyBytes ||
+            response.iBodySize != strlen(response.sBody) ||
+            !memchr(response.sRequestId, 0, sizeof(response.sRequestId)))
+        {
+            xllm__free(response.sBody);
+            if (ok || !pError || pError->eCode == XLLM_ERROR_NONE)
+                xllm__error_set(pError, !ok ? XLLM_ERROR_NETWORK :
+                    response.iBodySize > pCall->uMaxResponseBodyBytes ? XLLM_ERROR_LIMIT : XLLM_ERROR_PROTOCOL,
+                    "model exchange failed or returned an invalid response");
+            xllmCallDestroy(pCall);
+            return NULL;
+        }
+        xllm__copy_text(pCall->sRequestId, sizeof(pCall->sRequestId), response.sRequestId);
+        pCall->tRawBody.pData = response.sBody;
+        pCall->tRawBody.iLen = response.iBodySize;
+        pCall->tRawBody.iCap = response.iBodySize + 1u;
+        pCall->uHttpStatus = response.uHttpStatus;
+        pCall->bDeferParse = pCall->bOfflineBody = true;
+        pCall->tHttpDiagnostics.eResult = XLLM_TRANSPORT_OK;
+    }
+    else if (pHooks && pHooks->pOnResponseBody)
     {
         /* Pre-send probe: sBody arrives NULL. Assigning a body short-
          * circuits the network entirely (offline replay); leaving it NULL
@@ -1708,6 +1741,8 @@ static xllm_result xllm__client_complete(xllm_client *pClient, const xllm_reques
     tOperationRequest.pHooks = bHasOperationHooks ? &tOperationHooks : NULL;
     pRequest = &tOperationRequest;
     uMaxAttempts = pClient->uMaxAttempts ? pClient->uMaxAttempts : 1u;
+    if (pRequest->uAttemptLimit && pRequest->uAttemptLimit < uMaxAttempts)
+        uMaxAttempts = pRequest->uAttemptLimit;
     for (uAttempt = 1u; uAttempt <= uMaxAttempts; ++uAttempt)
     {
         uint32_t uDelayMs;
@@ -1725,6 +1760,8 @@ static xllm_result xllm__client_complete(xllm_client *pClient, const xllm_reques
         if (!pCall)
         {
             xllm__error_copy(pError, &tAttemptError);
+            if (tAttemptError.eCode == XLLM_ERROR_CANCELLED) return XLLM_RESULT_CANCELLED;
+            if (tAttemptError.eCode == XLLM_ERROR_TIMEOUT) return XLLM_RESULT_TIMEOUT;
             return XLLM_RESULT_ERROR;
         }
         pCall->uAttempt = uAttempt;

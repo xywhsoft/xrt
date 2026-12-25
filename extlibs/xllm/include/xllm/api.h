@@ -576,6 +576,9 @@ XRT_API bool xllmModelProfileValidateRequest(const xllm_model_profile* pProfile,
     const xllm_request* pRequest, xllm_error* pError);
 
 XRT_API void xllmErrorInit(xllm_error* pError);
+/* A provider input limit or a locally rejected serialized request. Does not
+ * classify an output cap, cancellation or partial response as input pressure. */
+XRT_API bool xllmErrorIsContextLimit(const xllm_error* pError);
 XRT_API const char* xllmErrorCodeName(xllm_error_code eCode);
 XRT_API const char* xllmErrorDomainName(xllm_error_domain eDomain);
 XRT_API const char* xllmErrorStageName(xllm_error_stage eStage);
@@ -647,6 +650,7 @@ typedef struct xllm_request {
     /* Fail if a tool marked bStrict cannot be expressed without changing its
      * schema. Otherwise encode that tool in best-effort mode. */
     bool bRequireStrictTools;
+    uint32_t uAttemptLimit; /* zero inherits the client, one disables internal retries */
     size_t iMaxRequestBodyBytes; /* serialized body cap, zero means unlimited */
     char* sNamedTool;
     uint32_t uReasoningBudgetTokens;   /* thinking budget for dialects that take one */
@@ -792,6 +796,30 @@ XRT_API bool xllmHistoryAppendInto(const xllm_history* pHistory, xllm_request* p
 /* Client lifecycle                                                    */
 /* ------------------------------------------------------------------ */
 
+/* Optional synchronous transport for an embedded endpoint or offline peer.
+ * The exchange receives the final body, never the ledger or HTTP credentials.
+ * It owns no input and must honor cancellation/deadline. The returned body
+ * transfers to xllm (xllmFree-compatible, NUL terminated, exact byte length).
+ * HTTP failures are valid replies. Return false for transport failure only.
+ * A configured exchange never falls through to the network. */
+typedef struct xllm_exchange_request {
+    const char* sBody;
+    size_t iBodySize;
+    xcancel* pCancel;
+    uint64_t uDeadline;
+    uint32_t uAttempt;
+} xllm_exchange_request;
+
+typedef struct xllm_exchange_response {
+    char* sBody;
+    size_t iBodySize;
+    uint32_t uHttpStatus;
+    char sRequestId[160];
+} xllm_exchange_response;
+
+typedef bool (*xllm_exchange_fn)(void* pData, const xllm_exchange_request* pRequest,
+    xllm_exchange_response* pResponse, xllm_error* pError);
+
 typedef struct xllm_client_config {
     const char* sBaseUrl;
     const char* sApiKey;
@@ -836,6 +864,8 @@ typedef struct xllm_client_config {
     uint32_t uMaxResponseBodyBytes;   /* default/hard max: 64 MiB */
     uint32_t uMaxSseLineBytes;        /* default/hard max: 1 MiB */
     uint32_t uMaxSseEventBytes;       /* default/hard max: 16 MiB */
+    xllm_exchange_fn OnExchange;
+    void* pExchangeData; /* borrowed for the client lifetime */
 } xllm_client_config;
 
 XRT_API void xllmClientConfigInit(xllm_client_config* pConfig);

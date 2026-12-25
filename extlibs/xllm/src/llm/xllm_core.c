@@ -325,6 +325,17 @@ void xllm__copy_view(char *sDst, size_t iCap, xstrview tValue)
     sDst[iCopy] = 0;
 }
 
+bool xllmErrorIsContextLimit(const xllm_error *error)
+{
+    if (!error || error->eCode == XLLM_ERROR_CANCELLED || error->eCode == XLLM_ERROR_TIMEOUT ||
+        error->eCode == XLLM_ERROR_OUTPUT_LIMIT || error->tDiagnostics.bModelDataDelivered)
+        return false;
+    return (error->eCode == XLLM_ERROR_LIMIT && !strcmp(error->sProviderCode, "request_too_large")) ||
+           error->iHttpStatus == 413 || !strcmp(error->sProviderCode, "context_length_exceeded") ||
+           !strcmp(error->sProviderCode, "model_context_window_exceeded") ||
+           !strcmp(error->sProviderCode, "context_limit") || !strcmp(error->sProviderCode, "1261");
+}
+
 void xllmErrorInit(xllm_error *pError)
 {
     if (pError)
