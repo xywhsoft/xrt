@@ -2432,6 +2432,95 @@ static void test_portable_skill(void)
           "Skill resource paths are confined before calling the storage provider");
 }
 
+typedef struct skill_policy {
+    bool revoked, no_mcp, revoke_on_read;
+    size_t reads;
+} skill_policy;
+
+static bool skill_allow(void *data, const xwork_skill_selection *selection,
+                        xwork_skill_requirement requirement, const char *name)
+{
+    skill_policy *policy = data;
+    if (policy->revoked || !strcmp(selection->Origin, "untrusted")) return false;
+    if (requirement == XWORK_SKILL_REQUIRE_MCP) return !policy->no_mcp && !strcmp(name, "logs");
+    if (requirement == XWORK_SKILL_REQUIRE_TOOL) return !strcmp(name, "read");
+    if (requirement == XWORK_SKILL_REQUIRE_PERMISSION) return !strcmp(name, "workspace.read");
+    return true;
+}
+
+static bool skill_read(void *data, const xwork_skill_selection *selection, const char *path,
+                       size_t limit, void **buffer, size_t *bytes)
+{
+    skill_policy *policy = data;
+    ++policy->reads;
+    if (strcmp(selection->Id, "inspect") || strcmp(path, "assets/info") || limit < 4) return false;
+    *bytes = 4;
+    *buffer = xrtMalloc(*bytes);
+    if (*buffer) memcpy(*buffer, "a\0bc", *bytes);
+    if (policy->revoke_on_read) policy->revoked = true;
+    return *buffer != NULL;
+}
+
+static void test_skill_catalog(void)
+{
+    const char old[] = "---\nname: check\ndescription: diagnostics\nuser-invocable: false\n---\nold";
+    const char updated[] = "---\nname: inspect\ndescription: diagnostics\ndisable-model-invocation: true\n"
+        "tools: [read]\nmcp: [logs]\npermissions: [workspace.read]\nassets: [assets/info]\n---\nversion 2 $0";
+    xwork_skill_source sources[] = {
+        {"inspect", "trusted", "old", old, sizeof(old)-1, 0},
+        {"public", "trusted", "", old, sizeof(old)-1, 0},
+        {"inspect", "project", "p", updated, sizeof(updated)-1, 1},
+        {"inspect", "other", "o", old, sizeof(old)-1, 1},
+        {"hidden", "trusted", "", old, sizeof(old)-1, 0},
+        {"hidden", "untrusted", "", old, sizeof(old)-1, 2}
+    };
+    xwork_error error;
+    skill_policy policy = {0};
+    xwork_skill_access access = {&policy, skill_allow, skill_read, false};
+    xwork_skill_selection item = {0};
+    size_t cursor = 0;
+    xwork_skill_catalog *catalog = xworkSkillCatalogCreate(sources, 6u, &error);
+    CHECK(catalog && xworkSkillSearch(catalog, &access, "diagnostics", &cursor, &item, 1) == 1 &&
+          !strcmp(item.Id, "public") && !xworkSkillSearch(catalog, &access, NULL, &cursor, &item, 1),
+          "model discovery hides manual and denied sources without falling back to shadows");
+    cursor = 0;
+    access.UserSelected = true;
+    CHECK(xworkSkillSearch(catalog, &access, NULL, &cursor, &item, 1) == 1 && !strcmp(item.Id, "inspect") &&
+          !strcmp(item.Origin, "project") && !xworkSkillSearch(catalog, &access, NULL, &cursor, &item, 1),
+          "user discovery respects user-invocable, host priority, and stable tie order");
+    const char *version = item.Info.Digest;
+    sources[2].Text = old;
+    sources[2].Bytes = sizeof(old)-1;
+    xwork_skill_catalog *next = xworkSkillCatalogCreate(sources, 6, &error);
+    char *body = xworkSkillInvoke(catalog, &access, "inspect", version, "before", &error);
+    CHECK(body && !strcmp(body, "version 2 before"), "active selection pins its original Skill version");
+    xrtFree(body);
+    access.UserSelected = false;
+    CHECK(next && !xworkSkillInvoke(next, &access, "inspect", version, "after", &error) &&
+          !xworkSkillInvoke(catalog, &access, "inspect", version, "", &error),
+          "new source cannot fulfill a stale selection and model cannot invoke manual Skill");
+    access.UserSelected = true;
+    policy.no_mcp = true;
+    CHECK(!xworkSkillInvoke(catalog, &access, "inspect", version, "", &error) && error.eCode == XWORK_ERROR_POLICY,
+          "missing MCP dependency denies already discovered Skill");
+    policy.no_mcp = false;
+    void *buffer = NULL;
+    size_t bytes = 0;
+    CHECK(!xworkSkillRead(catalog, &access, "inspect", version, "../secret", 8, &buffer, &bytes, &error) &&
+          !xworkSkillRead(catalog, &access, "inspect", version, "assets/other", 8, &buffer, &bytes, &error) &&
+          policy.reads == 0, "unlisted and escaping resources never reach host storage");
+    CHECK(xworkSkillRead(catalog, &access, "inspect", version, "assets/info", 8, &buffer, &bytes, &error) &&
+          bytes == 4 && !memcmp(buffer, "a\0bc", bytes), "binary Skill resource is read without executing it");
+    xrtFree(buffer);
+    policy.revoke_on_read = true;
+    CHECK(!xworkSkillRead(catalog, &access, "inspect", version, "assets/info", 8, &buffer, &bytes, &error) &&
+          !buffer && !bytes && error.eCode == XWORK_ERROR_POLICY && policy.reads == 2 &&
+          !xworkSkillInvoke(catalog, &access, "inspect", version, "", &error),
+          "revocation during storage access suppresses resource delivery and later invocation");
+    xworkSkillCatalogDestroy(next);
+    xworkSkillCatalogDestroy(catalog);
+}
+
 int main(int argc, char** argv)
 {
     if ( argc == 2 && strcmp(argv[1], "--mcp-test-server") == 0 ) {
@@ -2443,6 +2532,7 @@ int main(int argc, char** argv)
     test_host_recovery();
     test_context_rejection_recovery();
     test_portable_skill();
+    test_skill_catalog();
     test_context_recovery_retry_budget();
     test_compaction_without_safe_history();
     test_path_boundaries();

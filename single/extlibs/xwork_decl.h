@@ -3794,6 +3794,58 @@ XRT_API bool xworkSkillResourcePathValid(const char *Path);
 XRT_API char *xworkSkillRender(const xwork_skill_document *Document, const char *Directory,
                                const char *Arguments, xwork_error *Error);
 
+/* Sources are supplied in host preference order. Higher priority wins,
+ * ties keep the first source. A catalog copies all input and owns its
+ * documents. Replacing it does not change an outstanding selection. */
+typedef struct xwork_skill_source {
+    const char *Id, *Origin, *Directory, *Text;
+    size_t Bytes;
+    int32_t Priority;
+} xwork_skill_source;
+
+typedef struct xwork_skill_selection {
+    const char *Id, *Origin, *Directory;
+    xwork_skill_info Info;
+} xwork_skill_selection;
+
+typedef enum xwork_skill_requirement {
+    XWORK_SKILL_ACCESS,
+    XWORK_SKILL_REQUIRE_TOOL,
+    XWORK_SKILL_REQUIRE_MCP,
+    XWORK_SKILL_REQUIRE_PERMISSION,
+    XWORK_SKILL_READ_RESOURCE
+} xwork_skill_requirement;
+
+/* The host checks current authorization (including source/version) on
+ * every access. OnRead must open only a confined regular resource of the
+ * requested version. It transfers an xrtFree-owned buffer, including on
+ * failure. No script is executed by these interfaces. */
+typedef bool (*xwork_skill_allow_fn)(void *Data, const xwork_skill_selection *Selection,
+                                      xwork_skill_requirement Requirement, const char *Name);
+typedef bool (*xwork_skill_read_fn)(void *Data, const xwork_skill_selection *Selection,
+                                     const char *Path, size_t Limit, void **Buffer, size_t *Bytes);
+typedef struct xwork_skill_access {
+    void *Data;
+    xwork_skill_allow_fn OnAllow;
+    xwork_skill_read_fn OnRead;
+    bool UserSelected;
+} xwork_skill_access;
+
+XRT_API xwork_skill_catalog *xworkSkillCatalogCreate(const xwork_skill_source *Sources, size_t Count,
+                                                     xwork_error *Error);
+XRT_API void xworkSkillCatalogDestroy(xwork_skill_catalog *Catalog);
+/* Search returns the number stored, in stable ID order. Cursor is the
+ * next index. Selection strings are borrowed for the catalog lifetime. */
+XRT_API size_t xworkSkillSearch(const xwork_skill_catalog *Catalog, const xwork_skill_access *Access,
+                                const char *Query, size_t *Cursor, xwork_skill_selection *Items,
+                                size_t Capacity);
+XRT_API char *xworkSkillInvoke(const xwork_skill_catalog *Catalog, const xwork_skill_access *Access,
+                               const char *Id, const char *ExpectedDigest, const char *Arguments,
+                               xwork_error *Error);
+XRT_API bool xworkSkillRead(const xwork_skill_catalog *Catalog, const xwork_skill_access *Access,
+                            const char *Id, const char *ExpectedDigest, const char *Path,
+                            size_t Limit, void **Buffer, size_t *Bytes, xwork_error *Error);
+
 /* Tool effects are a bitset. A descriptor may declare every externally
  * visible effect that one invocation can exercise. Permission policy must
  * never reduce this trusted declaration from untrusted runtime metadata. */

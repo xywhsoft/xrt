@@ -393,7 +393,7 @@ static bool xwork__skill_option(const xvalue *Object, const char *Key, bool Defa
     return true;
 }
 
-static bool xwork__skill_identifier(xstrview Name, bool Argument)
+bool xwork__skill_identifier(xstrview Name, bool Argument)
 {
     if (!Name.Size || Name.Size > 64u || Name.Data[0] == '.' || Name.Data[Name.Size-1] == '.')
         return false;

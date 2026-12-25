@@ -855,6 +855,7 @@ bool xwork__process_output_read(xwork_process_output *O, bool Err, uint64_t Offs
                                 unsigned char **Bytes, size_t *Size, uint64_t *Next, bool *Dropped);
 xwork_result xwork__tool_spawn(void *User, const xwork_tool_context *Context, const char *Arguments,
                                xwork_tool_output *Output, xwork_error *Error);
+bool xwork__skill_identifier(xstrview Name, bool Argument);
 bool xwork__source_digest(const void *Data, size_t Length, char Hex[65]);
 bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value);
 typedef struct xwork_delivery
