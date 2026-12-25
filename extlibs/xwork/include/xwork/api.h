@@ -249,10 +249,16 @@ XRT_API xwork_skill_document *xworkSkillParse(const char *Text, size_t Bytes, xw
 XRT_API void xworkSkillDestroy(xwork_skill_document *Document);
 XRT_API bool xworkSkillInfo(const xwork_skill_document *Document, xwork_skill_info *Info);
 XRT_API bool xworkSkillResourcePathValid(const char *Path);
-/* Render returns XRT-owned UTF-8. The caller releases it with xrtFree.
- * This low-level operation performs no capability checks or command execution. */
-XRT_API char *xworkSkillRender(const xwork_skill_document *Document, const char *Directory,
-                               const char *Arguments, xwork_error *Error);
+/* Host storage may read the header in pages and defer fetching the body.
+ * Return zero until a complete header is present. Bytes include both markers.
+ * Set EndOfFile only when the entire source was read. */
+#define XWORK_SKILL_HEADER_LIMIT (64u * 1024u)
+XRT_API size_t xworkSkillHeaderBytes(const char *Text, size_t Bytes, bool EndOfFile);
+/* Expand host-prepared text after local settings have been resolved.
+ * The result belongs to the caller (xrtFree). Only xworkSkillInvoke
+ * performs catalog authorization. Expansion only substitutes literal text. */
+XRT_API char *xworkSkillExpand(const char *Text, const char *Directory, const char *Arguments,
+                                const char *const *Names, size_t NameCount, xwork_error *Error);
 
 /* Sources are supplied in host preference order. Higher priority wins,
  * ties keep the first source. A catalog copies all input and owns its

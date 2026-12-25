@@ -142,7 +142,7 @@ char *xworkSkillInvoke(const xwork_skill_catalog *Catalog, const xwork_skill_acc
 {
     xwork_skill_selection Selection;
     const xwork_skill_entry *Entry = xwork__skill_select(Catalog, Access, Id, ExpectedDigest, &Selection, Error);
-    return Entry ? xworkSkillRender(Entry->Document, Entry->Directory, Arguments, Error) : NULL;
+    return Entry ? xwork__skill_invoke_document(Entry->Document, Entry->Directory, Arguments, Error) : NULL;
 }
 
 static bool xwork__skill_resource_allowed(const xwork_skill_selection *Selection, const char *Path)

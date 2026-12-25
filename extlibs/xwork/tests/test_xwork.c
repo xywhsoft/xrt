@@ -2406,13 +2406,19 @@ static void test_portable_skill(void)
     xwork_skill_info info;
     xwork_skill_document *doc = xworkSkillParse(source, sizeof(source)-1u, &e);
     if (!doc) fprintf(stderr, "Skill parse: %s\n", e.sMessage);
+    size_t header = (size_t)(strstr(source, "$file|") - source);
+    CHECK(xworkSkillHeaderBytes(source, header-2, false) == 0 &&
+          xworkSkillHeaderBytes(source, header-2, true) == header-2 &&
+          xworkSkillHeaderBytes(source, sizeof(source)-1, true) == header &&
+          xworkSkillHeaderBytes(source, header, false) == header,
+          "Skill header pages cannot mistake a partial closing delimiter for EOF");
     memset(source, '!', sizeof(source));
     CHECK(doc && xworkSkillInfo(doc, &info) && !strcmp(info.Name, "Diagnose") &&
           !strcmp(info.Description, "inspect diagnostics") && !info.AutoInvoke && info.UserInvocable &&
           !info.AutoResources && info.Scripts.Count == 1 && info.Tools.Count == 2 &&
           info.Mcp.Count == 1 && info.Permissions.Count == 1 && strlen(info.Digest) == 64,
           "immutable Skill metadata survives release of the source buffer");
-    char *body = xworkSkillRender(doc, "/root dir", "\"a b\" $file", &e);
+    char *body = doc ? xwork__skill_invoke_document(doc, "/root dir", "\"a b\" $file", &e) : NULL;
     CHECK(body && !strcmp(body, "a b|$file|$file|$file|/root dir|$(touch never)|!echo"),
           "Skill parameters expand once, without command or recursive substitution");
     xrtFree(body);
@@ -2422,7 +2428,9 @@ static void test_portable_skill(void)
         snprintf(text, sizeof(text), "---\nname: n\ndescription: d\n%s\n---\nworkflow", invalid[i]);
         doc = xworkSkillParse(text, strlen(text), &e);
         if (doc) fprintf(stderr, "unexpected Skill metadata: %s\n", invalid[i]);
-        CHECK(!doc && e.eCode != XWORK_ERROR_NONE, "unsafe or ambiguous Skill header rejected");
+        CHECK(!doc && e.eCode != XWORK_ERROR_NONE &&
+              (strncmp(invalid[i], "arguments:", 10) || strstr(e.sMessage, "arguments")),
+              "unsafe or ambiguous Skill header identifies invalid arguments");
         xworkSkillDestroy(doc);
     }
     CHECK(xworkSkillResourcePathValid("references/build.md") &&

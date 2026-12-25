@@ -360,10 +360,16 @@ XRT_API xwork_skill_document *xworkSkillParse(const char *Text, size_t Bytes, xw
 XRT_API void xworkSkillDestroy(xwork_skill_document *Document);
 XRT_API bool xworkSkillInfo(const xwork_skill_document *Document, xwork_skill_info *Info);
 XRT_API bool xworkSkillResourcePathValid(const char *Path);
-/* Render returns XRT-owned UTF-8. The caller releases it with xrtFree.
- * This low-level operation performs no capability checks or command execution. */
-XRT_API char *xworkSkillRender(const xwork_skill_document *Document, const char *Directory,
-                               const char *Arguments, xwork_error *Error);
+/* Host storage may read the header in pages and defer fetching the body.
+ * Return zero until a complete header is present. Bytes include both markers.
+ * Set EndOfFile only when the entire source was read. */
+#define XWORK_SKILL_HEADER_LIMIT (64u * 1024u)
+XRT_API size_t xworkSkillHeaderBytes(const char *Text, size_t Bytes, bool EndOfFile);
+/* Expand host-prepared text after local settings have been resolved.
+ * The result belongs to the caller (xrtFree). Only xworkSkillInvoke
+ * performs catalog authorization. Expansion only substitutes literal text. */
+XRT_API char *xworkSkillExpand(const char *Text, const char *Directory, const char *Arguments,
+                                const char *const *Names, size_t NameCount, xwork_error *Error);
 
 /* Sources are supplied in host preference order. Higher priority wins,
  * ties keep the first source. A catalog copies all input and owns its
@@ -3092,6 +3098,8 @@ xwork_result xwork__tool_spawn(void *User, const xwork_tool_context *Context, co
                                xwork_tool_output *Output, xwork_error *Error);
 bool xwork__mcp_advertise(const xwork_agent *Agent, const xwork_tool_entry *Tool,
                            bool *Visible, xwork_error *Error);
+char *xwork__skill_invoke_document(const xwork_skill_document *D, const char *Directory,
+                                    const char *Arguments, xwork_error *Error);
 bool xwork__skill_identifier(xstrview Name, bool Argument);
 bool xwork__source_digest(const void *Data, size_t Length, char Hex[65]);
 bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value);
@@ -16933,6 +16941,29 @@ static xvalue* xwork__skill_scalar(xstrview Text)
     return xrtValueString(Text);
 }
 
+size_t xworkSkillHeaderBytes(const char *Text, size_t Bytes, bool EndOfFile)
+{
+    size_t Start = 0u;
+    if (!Text || !Bytes) return 0u;
+    if (Bytes > XWORK_SKILL_HEADER_LIMIT) {
+        EndOfFile = false;
+        Bytes = XWORK_SKILL_HEADER_LIMIT;
+    }
+    if (Bytes >= 3u && !memcmp(Text, "\xef\xbb\xbf", 3u)) Start = 3u;
+    for (size_t Line = 0; Start < Bytes; ++Line) {
+        const char *Newline = memchr(Text + Start, '\n', Bytes - Start);
+        if (!Newline && !EndOfFile) return 0u;
+        size_t End = Newline ? (size_t)(Newline - Text) : Bytes;
+        size_t Length = End - Start;
+        if (Length && Text[End - 1u] == '\r') --Length;
+        bool Marker = Length == 3u && !memcmp(Text + Start, "---", 3u);
+        if (!Line && !Marker) return 0u;
+        if (Line && Marker) return End + (Newline != NULL);
+        Start = End + 1u;
+    }
+    return 0u;
+}
+
 static xvalue* xwork__skill_parse(cstr Text,
     char* Error, size_t Capacity)
 {
@@ -16943,7 +16974,7 @@ static xvalue* xwork__skill_parse(cstr Text,
     char* Block = NULL;
     size_t BlockSize = 0u, BlockIndent = 0u;
     bool Fold = false, IgnoredBlock = false, FoundEnd = false;
-    bool ListField = false;
+    bool ListField = false, ArgumentList = false;
     cstr Failure = "Invalid Markdown frontmatter, duplicate field, or text limit";
     if (Error != NULL && Capacity != 0u) Error[0] = '\0';
     if (Text == NULL || strlen(Text) > XWORK_SKILL_TEXT_LIMIT ||
@@ -16956,7 +16987,7 @@ static xvalue* xwork__skill_parse(cstr Text,
     } else {
         Line = strchr(Line, '\n') + 1;
         while (*Line != '\0') {
-            if (Line - Text > 65536) goto failed;
+            if (Line - Text > (ptrdiff_t)XWORK_SKILL_HEADER_LIMIT) goto failed;
             const char* End = strchr(Line, '\n');
             xstrview Raw = xrtStrViewN(Line, End != NULL ? (size_t)(End - Line) : strlen(Line));
             xstrview Trimmed = xrtStrTrim(Raw);
@@ -17004,7 +17035,8 @@ static xvalue* xwork__skill_parse(cstr Text,
                     xrtValueRelease(Item);
                     if (!Ok) goto failed;
                 } else if (ListField) {
-                    Failure = "Skill metadata requires a list of strings";
+                    Failure = ArgumentList ? "Skill arguments require a list of identifiers" :
+                                             "Skill metadata requires a list of strings";
                     goto failed;
                 } else if (!IgnoredBlock) goto failed;
                 Line = End != NULL ? End + 1 : Line + Raw.Size; continue;
@@ -17035,7 +17067,8 @@ static xvalue* xwork__skill_parse(cstr Text,
                         xrtValueRelease(Value); goto failed;
                     }
                     if (Input.Size == 0u) { Active = Value; IgnoredBlock = true;
-                        ListField = xrtStrEqual(Key, XRT_STR_LITERAL("arguments")) ||
+                        ArgumentList = xrtStrEqual(Key, XRT_STR_LITERAL("arguments"));
+                        ListField = ArgumentList ||
                             xrtStrEqual(Key, XRT_STR_LITERAL("allowed-tools")) ||
                             xrtStrEqual(Key, XRT_STR_LITERAL("tools")) ||
                             xrtStrEqual(Key, XRT_STR_LITERAL("mcp")) ||
@@ -17049,7 +17082,8 @@ static xvalue* xwork__skill_parse(cstr Text,
             Line = End != NULL ? End + 1 : Line + Raw.Size;
         }
     }
-    if (!FoundEnd || Block != NULL || Line - Text > 65536) goto failed;
+    if (!FoundEnd || Block != NULL || (size_t)(Line - Text) !=
+        xworkSkillHeaderBytes(Text, strlen(Text), true)) goto failed;
     {
         xvalue* Body = xrtValueString(xrtStrView(Line));
         bool Ok = Body != NULL && xrtValueObjectSet(Object, XRT_STR_LITERAL("prompt"), Body);
@@ -17525,19 +17559,32 @@ bool xworkSkillInfo(const xwork_skill_document *D, xwork_skill_info *Info)
     return true;
 }
 
-char *xworkSkillRender(const xwork_skill_document *D, const char *Directory,
-                        const char *Arguments, xwork_error *Error)
+char *xworkSkillExpand(const char *Text, const char *Directory, const char *Arguments,
+                        const char *const *Names, size_t NameCount, xwork_error *Error)
 {
     xworkErrorInit(Error);
-    if (!D || !Directory || strlen(Directory) > 4096u || !xrtUtf8Valid(xrtStrView(Directory), NULL) ||
-        (Arguments && !xrtUtf8Valid(xrtStrView(Arguments), NULL))) {
-        xwork__set_error(Error, XWORK_ERROR_INVALID_ARGUMENT, "Invalid Skill rendering inputs");
-        return NULL;
+    if (!Text || !Directory || NameCount > 128u || (NameCount && !Names) ||
+        strlen(Text) >= XWORK_SKILL_RENDER_BYTES || !xrtUtf8Valid(xrtStrView(Text), NULL) ||
+        strlen(Directory) > 4096u || !xrtUtf8Valid(xrtStrView(Directory), NULL) ||
+        (Arguments && !xrtUtf8Valid(xrtStrView(Arguments), NULL))) goto invalid;
+    for (size_t i = 0; i < NameCount; ++i) {
+        if (!Names[i] || !xwork__skill_identifier(xrtStrView(Names[i]), true)) goto invalid;
+        for (size_t j = 0; j < i; ++j)
+            if (!strcmp(Names[i], Names[j])) goto invalid;
     }
-    xwork_skill_strings Names = xwork__skill_strings(&D->Lists[XWORK_SKILL_ARGUMENTS]);
-    char *Result = xwork__skill_render_arguments(D->Body, Directory, Arguments, Names.Items, Names.Count);
+    char *Result = xwork__skill_render_arguments(Text, Directory, Arguments, Names, NameCount);
     if (!Result) xwork__set_error(Error, XWORK_ERROR_LIMIT, "Skill arguments or expanded text exceed available capacity");
     return Result;
+invalid:
+    xwork__set_error(Error, XWORK_ERROR_INVALID_ARGUMENT, "Invalid Skill rendering inputs");
+    return NULL;
+}
+
+char *xwork__skill_invoke_document(const xwork_skill_document *D, const char *Directory,
+                                    const char *Arguments, xwork_error *Error)
+{
+    xwork_skill_strings Names = xwork__skill_strings(&D->Lists[XWORK_SKILL_ARGUMENTS]);
+    return xworkSkillExpand(D->Body, Directory, Arguments, Names.Items, Names.Count, Error);
 }
 #endif
 
@@ -17690,7 +17737,7 @@ char *xworkSkillInvoke(const xwork_skill_catalog *Catalog, const xwork_skill_acc
 {
     xwork_skill_selection Selection;
     const xwork_skill_entry *Entry = xwork__skill_select(Catalog, Access, Id, ExpectedDigest, &Selection, Error);
-    return Entry ? xworkSkillRender(Entry->Document, Entry->Directory, Arguments, Error) : NULL;
+    return Entry ? xwork__skill_invoke_document(Entry->Document, Entry->Directory, Arguments, Error) : NULL;
 }
 
 static bool xwork__skill_resource_allowed(const xwork_skill_selection *Selection, const char *Path)

@@ -857,6 +857,8 @@ xwork_result xwork__tool_spawn(void *User, const xwork_tool_context *Context, co
                                xwork_tool_output *Output, xwork_error *Error);
 bool xwork__mcp_advertise(const xwork_agent *Agent, const xwork_tool_entry *Tool,
                            bool *Visible, xwork_error *Error);
+char *xwork__skill_invoke_document(const xwork_skill_document *D, const char *Directory,
+                                    const char *Arguments, xwork_error *Error);
 bool xwork__skill_identifier(xstrview Name, bool Argument);
 bool xwork__source_digest(const void *Data, size_t Length, char Hex[65]);
 bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value);
