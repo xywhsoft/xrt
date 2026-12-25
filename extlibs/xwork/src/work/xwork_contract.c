@@ -172,6 +172,19 @@ bool xworkToolResultWriterWriteText(xwork_tool_result_writer *pWriter, const cha
     return sText && xworkToolResultWriterWrite(pWriter, sText, strlen(sText));
 }
 
+bool xworkToolResultWriterSetPreview(xwork_tool_result_writer *Writer, const char *Text)
+{
+    if (!Writer || Writer->uMagic != XWORK_RESULT_WRITER_MAGIC || Writer->bFailed ||
+        Writer->sPreview || !Text || !*Text)
+        return false;
+    size_t Length = 0;
+    while (Length <= 8192u && Text[Length]) ++Length;
+    if (Length > 8192u || !xrtUtf8Valid(xrtStrViewN(Text, Length), NULL))
+        return false;
+    Writer->sPreview = xwork__strdup(Text);
+    return Writer->sPreview != NULL;
+}
+
 bool xworkToolResultWriterSetImage(xwork_tool_result_writer *pWriter, const unsigned char *pData,
                                    size_t iSize, const char *sMime)
 {
@@ -240,6 +253,7 @@ void xwork__result_writer_unit(xwork_tool_result_writer *pWriter)
         return;
     pWriter->uMagic = 0u;
     free(pWriter->sArtifactPath);
+    free(pWriter->sPreview);
     xwork__buf_unit(&pWriter->tText);
     memset(pWriter, 0, sizeof(*pWriter));
 }

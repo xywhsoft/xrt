@@ -83,7 +83,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 13u
+#define XWORK_ABI_VERSION 14u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -854,7 +854,8 @@ typedef void (*xwork_agent_owner_release_fn)(void* pUserData);
 /* Host-owned role hooks. Values are borrowed only for the callback. The
  * callback owner is pinned by the normal Agent owner callbacks. */
 typedef enum xwork_agent_extension_phase {
-    XWORK_AGENT_EXTENSION_RUN = 1,
+    XWORK_AGENT_EXTENSION_RUN_PREPARE = 1,
+    XWORK_AGENT_EXTENSION_RUN_FINISHED,
     XWORK_AGENT_EXTENSION_CHILD,
     XWORK_AGENT_EXTENSION_BEFORE_TOOL,
     XWORK_AGENT_EXTENSION_AFTER_TOOL,
@@ -863,9 +864,6 @@ typedef enum xwork_agent_extension_phase {
     XWORK_AGENT_EXTENSION_CHILD_READY,
     XWORK_AGENT_EXTENSION_RECOVERY
 } xwork_agent_extension_phase;
-struct xwork_run_result;
-typedef xwork_result (*xwork_agent_default_run_fn)(xwork_agent*,const char*,
-    const xllm_message*,bool,const xwork_resume_options*,struct xwork_run_result*,xwork_error*);
 typedef struct xwork_agent_extension_context {
     xwork_agent_extension_phase ePhase;
     xwork_agent* pAgent;
@@ -878,13 +876,13 @@ typedef struct xwork_agent_extension_context {
     uint64_t uDeadline;
     const xwork_hook_event* pToolEvent;
     xwork_tool_output* pToolOutput;
-    const char* sPrompt;
-    const xllm_message* pUserMessage;
+    /* Each PREPARE is paired with FINISHED on the same thread, including
+     * setup failures. A host may bind run-local state and veto preparation.
+     * FINISHED observes the outcome and cannot replace it or run the loop. */
     bool bResume;
-    const xwork_resume_options* pResumeOptions;
-    struct xwork_run_result* pResult;
-    xwork_agent_default_run_fn DefaultRun;
-    bool bHandled;
+    void* pRunData;
+    xwork_result eRunResult;
+    const xwork_error* pRunError;
     const xwork_tool_catalog* pDelegationTools;
     const void* pDelegationToolOwner;
     bool bOverrideDelegationApproval;
@@ -1206,6 +1204,10 @@ XRT_API bool xworkToolResultWriterWrite(
     xwork_tool_result_writer* pWriter, const char* pText, size_t iLength);
 XRT_API bool xworkToolResultWriterWriteText(
     xwork_tool_result_writer* pWriter, const char* sText);
+/* Optional, copied UTF-8 preview for a successful text result that would
+ * otherwise exceed its inline budget. At most 8192 bytes. A failed offer
+ * leaves capture intact. xwork always owns the final status and locator. */
+XRT_API bool xworkToolResultWriterSetPreview(xwork_tool_result_writer* pWriter, const char* sText);
 XRT_API bool xworkToolResultWriterSetImage(
     xwork_tool_result_writer* pWriter,
     const unsigned char* pData, size_t iSize, const char* sMime);

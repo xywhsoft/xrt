@@ -7084,7 +7084,7 @@ static void test_utf8_tool_output(void)
         char *EventText;
         Agent.ResultLimits.MaxBytes = Limit == 160u ? 12u * 1024u : Limit;
         CHECK(
-            xwork__spill_tool_output(&Agent, "web_search", Text, Agent.ResultLimits.MaxBytes, &Inline, &Artifact, &Id, &Error) &&
+            xwork__spill_tool_output(&Agent, "web_search", Text, NULL, Agent.ResultLimits.MaxBytes, &Inline, &Artifact, &Id, &Error) &&
                 Inline && xrtUtf8Valid(xrtStrView(Inline), NULL),
             "spill preserves complete UTF-8 scalars");
         EventText = xwork__observability_copy_text(Text, strlen(Text), Limit, &Truncated, NULL);

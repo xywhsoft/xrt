@@ -55,6 +55,7 @@ struct xwork_tool_result_writer
     char *sArtifactPath;
     uint64_t uArtifactId;
     xwork_tool_output *pOutput;
+    char *sPreview;
     xwork_buf tText;
     size_t iMaxBytes;
     size_t iImageBytes;

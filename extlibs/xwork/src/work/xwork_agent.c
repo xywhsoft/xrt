@@ -119,7 +119,7 @@ static bool xwork__stream_event(void *pUserData, const xllm_event *pModelEvent)
 }
 
 static bool xwork__spill_tool_output(xwork_agent *pAgent, const char *sToolName,
-                                     const char *sContent, size_t Inline, char **ppInline,
+                                     const char *sContent, const char *Preview, size_t Inline, char **ppInline,
                                      char **ppArtifact,
                                      uint64_t *puArtifactId, xwork_error *pError)
 {
@@ -134,7 +134,8 @@ static bool xwork__spill_tool_output(xwork_agent *pAgent, const char *sToolName,
             xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to copy tool output");
         return *ppInline != NULL;
     }
-    *ppInline=xwork__retained_preview(pAgent,sToolName,sContent,iLength,sContent,iLength,
+    *ppInline=xwork__retained_preview(pAgent,sToolName,sContent,iLength,
+                                      Preview ? Preview : sContent, Preview ? strlen(Preview) : iLength,
                                       Inline,false,ppArtifact,puArtifactId);
     if (!*ppInline) xwork__set_error(pError,XWORK_ERROR_OUT_OF_MEMORY,"cannot build result preview");
     return *ppInline!=NULL;
@@ -542,6 +543,7 @@ bool xwork__finalize_image(const xwork_agent *Agent, xwork_tool_output *Output, 
     static const unsigned char Header[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
     const unsigned char *Bytes = Output->pImageBytes;
     size_t Count = Output->iImageSize;
+    *Attach = false;
     if (!Bytes || !Count) return true;
     bool Invalid = !strcmp(Output->sImageMime, "image/png") &&
         (Count < 33u || memcmp(Bytes, Header, sizeof(Header) - 1u) ||
@@ -595,6 +597,7 @@ xwork_result xwork__execute_tool_prepared(
     xwork_result eResult = XWORK_RESULT_ERROR;
     size_t iResultLimit = 0u;
     bool AttachImage = false;
+    char *Preview = NULL;
     uint64_t uAgentDeadline;
     uint32_t uResultRecoveries=0;
     xwork_error tPermissionError;
@@ -845,6 +848,12 @@ xwork_result xwork__execute_tool_prepared(
             sArtifact = tResultWriter.sArtifactPath;
             tResultWriter.sArtifactPath = NULL;
             uArtifactId = tResultWriter.uArtifactId;
+            if (eResult == XWORK_RESULT_OK && tOutput.bSuccess && !tOutput.iImageSize &&
+                !sArtifact && tOutput.sContent && strlen(tOutput.sContent) > tContext.iInlineBytes)
+            {
+                Preview = tResultWriter.sPreview;
+                tResultWriter.sPreview = NULL;
+            }
             xwork__result_writer_unit(&tResultWriter);
         }
         else
@@ -1018,7 +1027,9 @@ tool_ready:
             goto oom;
     }
     else if (!xwork__spill_tool_output(pAgent, pCall->sName ? pCall->sName : "tool",
-                                       tOutput.sContent ? tOutput.sContent : "", tContext.iInlineBytes, &sInline,
+                                       tOutput.sContent ? tOutput.sContent : "",
+                                       tOutput.bSuccess && !tOutput.iImageSize ? Preview : NULL,
+                                       tContext.iInlineBytes, &sInline,
                                        &sArtifact, &uArtifactId, pError))
         goto cleanup;
     if (!xwork__buf_appendf(&tSession, "status: %s\ntool: %s\n",
@@ -1109,6 +1120,7 @@ cleanup:
         *ppSessionContent = NULL;
     }
     xworkToolOutputUnit(&tOutput);
+    free(Preview);
     xwork__result_writer_unit(&tResultWriter);
     free(sInline);
     free(sArtifact);
@@ -1674,7 +1686,7 @@ static bool xwork__resume_may_have_written(xwork_agent *pAgent, bool *pChanged, 
     return true;
 }
 
-static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sPrompt,
+static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPrompt,
                                              const xllm_message *pUserMessage, bool bResume,
                                              const xwork_resume_options *pResumeOptions,
                                              xwork_run_result *pResult, xwork_error *pError)
@@ -2542,28 +2554,30 @@ xwork_result xwork__agent_run_claimed(xwork_agent *Agent, const char *Prompt,
                                       const xwork_resume_options *ResumeOptions,
                                       xwork_run_result *Result, xwork_error *Error)
 {
+    xwork_agent_extension_context Context = {0};
+    Context.ePhase = XWORK_AGENT_EXTENSION_RUN_PREPARE;
+    Context.bResume = Resume;
+    if (Result) memset(Result, 0, sizeof(*Result));
+    xwork_result Status = xwork__agent_extension(Agent, &Context, Error);
+    if (Status == XWORK_RESULT_OK)
+        Status = xwork__agent_execute(Agent, Prompt, UserMessage, Resume, ResumeOptions, Result, Error);
+    else if (Error && Error->eCode == XWORK_ERROR_CANCELLED)
+        Status = XWORK_RESULT_CANCELLED;
+    else if (Error && Error->eCode == XWORK_ERROR_TIMEOUT)
+        Status = XWORK_RESULT_TIMEOUT;
     if (Agent && Agent->OnExtension)
     {
-        xwork_agent_extension_context Context = {0};
-        Context.ePhase = XWORK_AGENT_EXTENSION_RUN;
-        Context.sPrompt = Prompt;
-        Context.pUserMessage = UserMessage;
-        Context.bResume = Resume;
-        Context.pResumeOptions = ResumeOptions;
-        Context.pResult = Result;
-        Context.DefaultRun = xwork__agent_run_default;
-        if (Result)
-            memset(Result, 0, sizeof(*Result));
-        xwork_result Status = xwork__agent_extension(Agent, &Context, Error);
-        if (Status != XWORK_RESULT_OK || Context.bHandled)
-        {
-            if (Status == XWORK_RESULT_OK && !xwork__checkpoint(Agent, Error))
-                return XWORK_RESULT_ERROR;
-            return Status;
-        }
+        xwork_agent_extension_context Finished = {0};
+        xwork_error Ignored;
+        xworkErrorInit(&Ignored);
+        Finished.ePhase = XWORK_AGENT_EXTENSION_RUN_FINISHED;
+        Finished.bResume = Resume;
+        Finished.pRunData = Context.pRunData;
+        Finished.eRunResult = Status;
+        Finished.pRunError = Error;
+        (void)xwork__agent_extension(Agent, &Finished, &Ignored);
     }
-    return xwork__agent_run_default(Agent, Prompt, UserMessage, Resume, ResumeOptions, Result,
-                                    Error);
+    return Status;
 }
 
 xwork_result xworkAgentRun(xwork_agent *pAgent, const char *sPrompt, xwork_run_result *pResult,

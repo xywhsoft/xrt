@@ -1030,8 +1030,31 @@ static bool restart_exchange(void *data, const xllm_exchange_request *request,
 }
 
 typedef struct finish_fixture {
-    unsigned mode, attempts;
+    unsigned mode, attempts, prepares, finishes;
+    xwork_result outcome;
 } finish_fixture;
+
+static bool recovery_owner_retain(void *Data);
+static void recovery_owner_release(void *Data);
+static xwork_result finish_lifecycle(void *Data, xwork_agent_extension_context *Context, xwork_error *Error)
+{
+    finish_fixture *f = Data;
+    if (Context->ePhase == XWORK_AGENT_EXTENSION_RUN_PREPARE) {
+        ++f->prepares;
+        Context->pRunData = f;
+        if (f->mode == 5) {
+            Error->eCode = XWORK_ERROR_CANCELLED;
+            return XWORK_RESULT_CANCELLED;
+        }
+    } else if (Context->ePhase == XWORK_AGENT_EXTENSION_RUN_FINISHED) {
+        CHECK(Context->pRunData == f && Context->pRunError, "finished receives its prepared run state");
+        ++f->finishes;
+        f->outcome = Context->eRunResult;
+        Error->eCode = XWORK_ERROR_TOOL;
+        return XWORK_RESULT_ERROR; /* observations cannot overwrite a settled result */
+    }
+    return XWORK_RESULT_OK;
+}
 
 static bool finish_exchange(void *data, const xllm_exchange_request *request,
                             xllm_exchange_response *reply, xllm_error *error)
@@ -1060,18 +1083,22 @@ static bool finish_exchange(void *data, const xllm_exchange_request *request,
 
 static void test_finish_policy(void)
 {
-    for (unsigned i=0; i<5; ++i) {
+    for (unsigned i=0; i<6; ++i) {
         xllm_session_config sc;
         xllm_client_config client;
         xwork_agent_config config;
         xwork_error error;
         xwork_run_result result = {0};
-        finish_fixture f = {i, 0};
+        finish_fixture f = {.mode = i};
         xllmSessionConfigInit(&sc);
         xworkAgentConfigInit(&config);
         config.pSession = xllmSessionCreate(&sc, NULL);
         config.sWorkspaceRoot = ".";
         config.uModelRetries = i == 4 ? 0 : 3;
+        config.pOwnerUserData = config.pExtensionUserData = &f;
+        config.OnOwnerRetain = recovery_owner_retain;
+        config.OnOwnerRelease = recovery_owner_release;
+        config.OnExtension = finish_lifecycle;
         xllmClientConfigInit(&client);
         client.sBaseUrl = "http://127.0.0.1:1/v1";
         client.sModel = "finish";
@@ -1082,7 +1109,12 @@ static void test_finish_policy(void)
         config.pClient = xllmClientCreate(&client, NULL);
         xwork_agent *agent = xworkAgentCreate(&config, &error);
         xwork_result r = xworkAgentRun(agent, "Run once", &result, &error);
-        CHECK(r == (i == 2 ? XWORK_RESULT_OK : XWORK_RESULT_ERROR) &&
+        CHECK(f.prepares == 1 && f.finishes == 1 && r == f.outcome && error.eCode != XWORK_ERROR_TOOL,
+              "run lifecycle is paired and observation cannot replace the result");
+        if (i == 5)
+            CHECK(!f.attempts && r == XWORK_RESULT_CANCELLED && !xllmSessionEntryCount(config.pSession),
+                  "prepare veto runs no model and appends no message");
+        else CHECK(r == (i == 2 ? XWORK_RESULT_OK : XWORK_RESULT_ERROR) &&
               f.attempts == (i == 2 || i == 3 ? 2u : 1u) &&
               result.uToolCalls == 0 && !xllmSessionPendingToolCallCount(config.pSession) &&
               (i == 2 || xllmSessionGetState(config.pSession) == XLLM_SESSION_STATE_USER_APPENDED),
@@ -1740,6 +1772,23 @@ static xllm_result delegate_model_call(void* pUserData, const xllm_request* pReq
 /* payload, the session records it as an IMAGE part on the tool result. */
 /* ------------------------------------------------------------------ */
 
+static xwork_result preview_tool(void *Data, const xwork_tool_context *Context, const char *Args,
+                                 xwork_tool_result_writer *Writer, xwork_error *Error)
+{
+    char Preview[] = "3 failing tests: verify module A";
+    char Long[16384];
+    (void)Data; (void)Context; (void)Args; (void)Error;
+    memset(Long, 'x', sizeof(Long));
+    Long[sizeof(Long)-1] = 0;
+    CHECK(!xworkToolResultWriterSetPreview(Writer, Long) &&
+          xworkToolResultWriterSetPreview(Writer, Preview) &&
+          !xworkToolResultWriterSetPreview(Writer, "replacement"),
+          "one bounded optional preview can be offered without invalidating capture");
+    memset(Preview, 'y', sizeof(Preview));
+    return xworkToolResultWriterSetSuccess(Writer, true) &&
+           xworkToolResultWriterWriteText(Writer, Long) ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
+}
+
 static void test_image_passthrough(void)
 {
     static const char sWorkspace[] = "tests/tmp_xwork_image";
@@ -1807,6 +1856,15 @@ static void test_image_passthrough(void)
               "short PNG header is retained privately but never enters a model request");
         xworkToolOutputUnit(&Short);
     }
+    {
+        xwork_tool_definition Tool = {0};
+        Tool.sName = "preview";
+        Tool.sDescription = "custom preview test";
+        Tool.sParametersJson = "{\"type\":\"object\"}";
+        Tool.uEffects = XWORK_TOOL_EFFECT_READ_ONLY;
+        Tool.OnExecuteV2 = preview_tool;
+        CHECK(xworkAgentRegisterTool(pAgent, &Tool, &tError), "preview callback registered");
+    }
     /* Full chain: executor forwards the image; the session tool message
      * carries it as an IMAGE part. */
     if ( pAgent && xworkExecutorBind(&tExecutor, pAgent, &tError) ) {
@@ -1845,6 +1903,14 @@ static void test_image_passthrough(void)
             CHECK(xllmSessionPendingToolCallCount(pSession) == 0u,
                 "the image result resolves its pending call");
         }
+        tCall.sId = (char*)"preview-1";
+        tCall.sName = (char*)"preview";
+        tCall.sArgumentsJson = (char*)"{}";
+        memset(&tEResult, 0, sizeof(tEResult));
+        CHECK(tExecutor.pExecute(tExecutor.pUserData, &tCall, &tECtx, &tEResult) &&
+            tEResult.sContent && strstr(tEResult.sContent, "3 failing tests: verify module A") &&
+            !strstr(tEResult.sContent, "xxxxxxxxxx"),
+            "executor adopts a copied domain preview for oversized text only");
         xworkExecutorUnbind(&tExecutor);
     }
     else {
