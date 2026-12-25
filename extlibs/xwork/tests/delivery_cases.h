@@ -251,3 +251,110 @@ done:
     if (Probe.Root) (void)xrtRootClose(Probe.Root);
     (void)xrtDirRemoveAll(Base);
 }
+
+/* Only persisted inputs survive the boundary between the first agent and
+ * its successor. Neither a task table nor product-side UI events exist. */
+static void test_report_delivery(void)
+{
+    static const char base[] = "tests/tmp_xwork_reports";
+    static const char snapshot[] = "tests/tmp_xwork_reports/session.json";
+    for (int mode = 0; mode < 5; ++mode) {
+        (void)xrtDirRemoveAll(base);
+        CHECK(xrtDirCreateAll(base), "create an isolated report store");
+        xroot root = xrtRootOpen(base);
+        xwork_error error = {0};
+        xllm_error model = {0};
+        xwork_agent_config config;
+        xworkAgentConfigInit(&config);
+        t1_script script = {0};
+        script.bFinalOnly = true;
+        config.pSession = xllmSessionCreate(NULL, &model);
+        config.pArtifactStore = xworkArtifactStoreCreate(root, &error);
+        config.sWorkspaceRoot = base;
+        config.sExecutionScope = "member-a";
+        config.OnAcquireModel = acquire_t1_script_call;
+        config.pModelUserData = &script;
+        config.bRequireVerificationAfterWrite = false;
+        xwork_agent *agent = xworkAgentCreate(&config, &error);
+        xllm_session_delivery issued = {0};
+        issued.uTaskId = 17u;
+        issued.bIssued = true;
+        memset(issued.sId, 'c', 64u);
+        xllm_session_result_ref launch = {0};
+        launch.pDeliveries = &issued;
+        launch.iDeliveryCount = 1u;
+        xllm_response reply = {0};
+        xllm_tool_call call = {0};
+        call.sName = "agent";
+        call.sId = "delegate";
+        call.sArgumentsJson = "{\"background\":true}";
+        reply.iToolCallCount = 1u;
+        reply.pToolCalls = &call;
+        uint64_t turn = xllmSessionBeginTurn(config.pSession);
+        xwork_delivery receipt = {0};
+        CHECK(agent && xllmSessionAddText(config.pSession, turn, XLLM_ROLE_USER, "review", 0u) &&
+              xllmSessionAddAssistantResponse(config.pSession, turn, &reply) &&
+              xllmSessionAddToolResult(config.pSession, turn, call.sId, "task started", &launch) &&
+              xwork__report_identity(agent, &issued, &receipt), "issue a durable background operation");
+        xwork_tool_output output = {0};
+        output.bSuccess = true;
+        issued.bIssued = false;
+        CHECK(xwork__track_delivery(&output.tSource, &issued), "prepare a unique report acknowledgment");
+        if (mode != 1)
+            CHECK(xwork__receipt_save(agent, &receipt, "final-report-body", &output,
+                  false, false, NULL, 0, &error), "publish a report independently of the parent request");
+        if (mode == 2) {
+            call.sName = "wait";
+            call.sId = "explicit-wait";
+            call.sArgumentsJson = "{\"task_ids\":[17]}";
+            turn = xllmSessionBeginTurn(config.pSession);
+            CHECK(xllmSessionAddAssistantResponse(config.pSession, turn, &reply) &&
+                  xllmSessionAddToolResult(config.pSession, turn, call.sId, "received explicitly", &output.tSource),
+                  "an explicit wait commits its own delivery acknowledgment");
+        }
+        if (mode == 3) {
+            char path[160];
+            snprintf(path, sizeof(path), "%s/completed/%s.receipt", base, receipt.Slot);
+            CHECK(xrtFileWriteAtomic(path, (xbytesview){(const uint8 *)"bad", 3u}),
+                  "substitute a corrupt report before recovery");
+        }
+        CHECK(xllmSessionSave(config.pSession, snapshot, &model), "save the parent after launch");
+        xworkToolOutputUnit(&output);
+        xworkAgentDestroy(agent);
+        xllmSessionDestroy(config.pSession);
+        xworkArtifactStoreRelease(config.pArtifactStore);
+        config.pArtifactStore = xworkArtifactStoreCreate(root, &error);
+        config.pSession = xllmSessionLoad(snapshot, &model);
+        if (mode == 4) config.sExecutionScope = "member-b";
+        agent = xworkAgentCreate(&config, &error);
+        xwork_run_result run = {0};
+        size_t before = xllmSessionEntryCount(config.pSession);
+        xwork_result result = xworkAgentResume(agent, &run, &error);
+        if (mode >= 3) {
+            CHECK(result == XWORK_RESULT_ERROR && error.eCode == XWORK_ERROR_IO && !script.iCalls &&
+                  before == xllmSessionEntryCount(config.pSession),
+                  "damaged or cross-authority reports stop before model delivery");
+        } else {
+            size_t reports = 0;
+            xllm_session_entry_view view = {0};
+            view.iSize = sizeof(view);
+            for (size_t i = 0; i < xllmSessionEntryCount(config.pSession); ++i) {
+                if (!xllmSessionEntryAt(config.pSession, i, &view) || !view.pResultRef ||
+                    !view.pResultRef->iDeliveryCount || view.pResultRef->pDeliveries[0].bIssued) continue;
+                ++reports;
+                const char *expected = mode == 0 ? "final-report-body" :
+                    mode == 1 ? "state=unknown" : "received explicitly";
+                CHECK(view.pMessage->sContent && strstr(view.pMessage->sContent, expected),
+                      "resume distinguishes confirmed, missing and explicitly consumed reports");
+            }
+            CHECK(result == XWORK_RESULT_OK && reports == 1 && script.iCalls == 1,
+                  "resume delivers a report exactly once and never recreates the child");
+        }
+        xworkRunResultUnit(&run);
+        xworkAgentDestroy(agent);
+        xllmSessionDestroy(config.pSession);
+        xworkArtifactStoreRelease(config.pArtifactStore);
+        if (root) (void)xrtRootClose(root);
+        (void)xrtDirRemoveAll(base);
+    }
+}

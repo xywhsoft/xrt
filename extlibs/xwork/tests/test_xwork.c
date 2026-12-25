@@ -2805,6 +2805,7 @@ int main(int argc, char** argv)
     test_agent_tool_chain();
     test_run_window_and_durable_recovery();
     test_write_delivery();
+    test_report_delivery();
     test_result_budget();
     test_read_references();
     printf("xwork agent: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
