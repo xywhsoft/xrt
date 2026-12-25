@@ -178,6 +178,14 @@ static size_t *xllm_session__pair_limits(const xllm_session *pSession)
     for (size_t i = 0u; i < n; ++i)
     {
         const xllm_session_entry *e = &pSession->pEntries[i];
+        if (e->pResultRef && e->pResultRef->uBaseSequence)
+        {
+            size_t base = xllm_session__reference_index(pSession, e->pResultRef->uBaseSequence);
+            if (base >= i)
+                goto invalid;
+            if (limits[base] < i)
+                limits[base] = i;
+        }
         if (e->tMessage.eRole == XLLM_ROLE_ASSISTANT)
         {
             for (size_t j = 0u; j < e->tMessage.iToolCallCount; ++j)

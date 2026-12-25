@@ -919,6 +919,8 @@ bool xllmSessionEntryAt(const xllm_session *pSession, size_t iIndex,
     pEntry->uTurn = pSource->uTurn;
     pEntry->uFlags = pSource->uFlags;
     pEntry->pMessage = &pSource->tMessage;
+    pEntry->bActive = xllm_session__entry_is_active(pSession, pSource);
+    pEntry->pResultRef = pSource->pResultRef;
     return true;
 }
 
@@ -1080,6 +1082,7 @@ void xllm_session__truncate_apply(xllm_session *pSession, uint64_t uThroughSeque
     }
     for (i = iKeep; i < pSession->iEntryCount; ++i)
     {
+        free(pSession->pEntries[i].pResultRef);
         xllmMessageUnit(&pSession->pEntries[i].tMessage);
         memset(&pSession->pEntries[i], 0, sizeof(pSession->pEntries[i]));
     }
@@ -1175,8 +1178,9 @@ xllm_session *xllmSessionForkAt(const xllm_session *pSession, uint64_t uThroughS
         {
             break;
         }
-        if (!xllmSessionAddMessage(pFork, pSourceEntry->uTurn, &pSourceEntry->tMessage,
-                                   pSourceEntry->uFlags))
+        if (!xllm_session__append_message(pFork, pSourceEntry->uTurn, &pSourceEntry->tMessage,
+                                           pSourceEntry->uFlags, 0u, true, NULL,
+                                           pSourceEntry->pResultRef))
         {
             goto oom;
         }
@@ -1376,6 +1380,7 @@ void xllmSessionDestroy(xllm_session *pSession)
     }
     for (i = 0u; i < pSession->iEntryCount; ++i)
     {
+        free(pSession->pEntries[i].pResultRef);
         xllmMessageUnit(&pSession->pEntries[i].tMessage);
     }
     free(pSession->pEntries);
@@ -1628,12 +1633,61 @@ static bool xllm_session__message_pairs_valid(const xllm_session *pSession, uint
     return pMessage->sToolCallId == NULL;
 }
 
+size_t xllm_session__reference_index(const xllm_session *Session, uint64_t Sequence)
+{
+    size_t Lo = 0, Hi = Session->iEntryCount;
+    while (Lo < Hi)
+    {
+        size_t Mid = Lo + (Hi - Lo) / 2u;
+        if (Session->pEntries[Mid].uSequence < Sequence)
+            Lo = Mid + 1u;
+        else
+            Hi = Mid;
+    }
+    return Lo < Session->iEntryCount && Session->pEntries[Lo].uSequence == Sequence ?
+           Lo : SIZE_MAX;
+}
+
+static bool xllm_session__reference_valid(const xllm_session *Session,
+                                          const xllm_message *Message,
+                                          const xllm_session_result_ref *Ref)
+{
+    size_t Bytes, i;
+    if (Message->eRole != XLLM_ROLE_TOOL || !Message->sContent || Message->iPartCount ||
+        Ref->sSourceId[64] != 0)
+        return false;
+    for (i = 0; i < 64u; ++i)
+    {
+        char C = Ref->sSourceId[i];
+        if (!((C >= '0' && C <= '9') || (C >= 'a' && C <= 'f')))
+            return false;
+    }
+    if (Ref->uBaseSequence)
+    {
+        const xllm_session_entry *Base;
+        i = xllm_session__reference_index(Session, Ref->uBaseSequence);
+        if (i == SIZE_MAX || Ref->uBodyStart || Ref->uBodyBytes)
+            return false;
+        Base = &Session->pEntries[i];
+        return xllm_session__entry_is_active(Session, Base) && Base->pResultRef &&
+               !Base->pResultRef->uBaseSequence &&
+               !strcmp(Ref->sSourceId, Base->pResultRef->sSourceId);
+    }
+    Bytes = strlen(Message->sContent);
+    return Ref->uBodyBytes && Ref->uBodyStart <= Bytes &&
+           Ref->uBodyBytes <= Bytes - Ref->uBodyStart &&
+           xrtUtf8Valid(xrtStrViewN(Message->sContent + Ref->uBodyStart,
+                                    (size_t)Ref->uBodyBytes), NULL);
+}
+
 bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
                                    const xllm_message *pMessage, uint32_t uFlags,
                                    size_t iFirstPairCandidate, bool bUpdateState,
-                                   const xllm_usage *pUsage)
+                                   const xllm_usage *pUsage,
+                                   const xllm_session_result_ref *pResultRef)
 {
     xllm_session_entry *pNew;
+    xllm_session_result_ref Ref = {0};
     xllm_session_entry *pEntry;
     size_t iCap;
     if (!pSession || !pMessage || uTurn > pSession->uCurrentTurn ||
@@ -1648,6 +1702,13 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
     if (!xllm_session__state_can_append(pSession, pMessage))
     {
         return false;
+    }
+    if (pResultRef)
+    {
+        Ref = *pResultRef;
+        if ((uFlags & XLLM_SESSION_ENTRY_PINNED) ||
+            !xllm_session__reference_valid(pSession, pMessage, &Ref))
+            return false;
     }
     if (!xllm_session__message_pairs_valid(pSession, uTurn, pMessage, iFirstPairCandidate))
     {
@@ -1679,12 +1740,23 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
         return false;
     }
     pEntry->uSequence = pSession->uNextSequence;
+    if (pResultRef)
+    {
+        pEntry->pResultRef = xllm_session__calloc(1u, sizeof(Ref));
+        if (!pEntry->pResultRef)
+        {
+            xllmMessageUnit(&pEntry->tMessage);
+            return false;
+        }
+        *pEntry->pResultRef = Ref;
+    }
     pEntry->uIssuedWindow = pSession->uRenderGeneration;
     pEntry->uTurn = uTurn;
     pEntry->uFlags = uFlags;
     pEntry->uEstimatedTokens = xllmEstimateMessageTokens(&pEntry->tMessage);
     if (!xllm_session__journal_append_entry(pSession, pEntry, pUsage))
     {
+        free(pEntry->pResultRef);
         xllmMessageUnit(&pEntry->tMessage);
         memset(pEntry, 0, sizeof(*pEntry));
         return false;
@@ -1713,7 +1785,7 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
 bool xllmSessionAddMessage(xllm_session *pSession, uint64_t uTurn, const xllm_message *pMessage,
                            uint32_t uFlags)
 {
-    return xllm_session__append_message(pSession, uTurn, pMessage, uFlags, 0u, true, NULL);
+    return xllm_session__append_message(pSession, uTurn, pMessage, uFlags, 0u, true, NULL, NULL);
 }
 
 void xllm_session__finish_snapshot_entries(xllm_session *pSession)
@@ -1983,7 +2055,7 @@ bool xllmSessionAddAssistantResponse(xllm_session *pSession, uint64_t uTurn,
     if (!tMessage.iPartCount && !tMessage.sContent && !xllmMessageSetContent(&tMessage, ""))
         goto done;
     /* The assistant and its usage are one write-ahead record. */
-    bOk = xllm_session__append_message(pSession, uTurn, &tMessage, 0u, 0u, true, &pResponse->tUsage);
+    bOk = xllm_session__append_message(pSession, uTurn, &tMessage, 0u, 0u, true, &pResponse->tUsage, NULL);
 done:
     xllmMessageUnit(&tMessage);
     return bOk;
@@ -2044,7 +2116,7 @@ static bool xllm_session__pending_tool_matches(const xllm_session *Session, uint
 }
 
 bool xllmSessionAddToolResult(xllm_session *pSession, uint64_t uTurn, const char *sToolCallId,
-                              const char *sContent)
+                              const char *sContent, const xllm_session_result_ref *pResultRef)
 {
     xllm_message tMessage;
     bool bOk;
@@ -2056,7 +2128,7 @@ bool xllmSessionAddToolResult(xllm_session *pSession, uint64_t uTurn, const char
     xllmMessageInit(&tMessage, XLLM_ROLE_TOOL);
     bOk = xllmMessageSetToolCallId(&tMessage, sToolCallId) &&
           xllmMessageSetContent(&tMessage, sContent ? sContent : "") &&
-          xllmSessionAddMessage(pSession, uTurn, &tMessage, 0u);
+          xllm_session__append_message(pSession, uTurn, &tMessage, 0u, 0u, true, NULL, pResultRef);
     xllmMessageUnit(&tMessage);
     return bOk;
 }

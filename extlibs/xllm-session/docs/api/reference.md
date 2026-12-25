@@ -5,7 +5,7 @@
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
 当前登记 `77` 个函数、`48` 个常量或宏、
-`29` 个公共类型。
+`30` 个公共类型。
 
 ## `extlibs/xllm-session/include/xllm-session/api.h`
 
@@ -142,7 +142,7 @@
 - `XLLM_SESSION_VERSION_PRERELEASE`
 - `XLLM_SESSION_VERSION_STRING`
 
-### 类型 (29)
+### 类型 (30)
 
 - `xllm_compaction`
 - `xllm_compaction_ops`
@@ -166,6 +166,7 @@
 - `xllm_session_hooks`
 - `xllm_session_pressure`
 - `xllm_session_restore_options`
+- `xllm_session_result_ref`
 - `xllm_session_snapshot`
 - `xllm_session_state`
 - `xllm_session_stats`

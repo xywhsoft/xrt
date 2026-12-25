@@ -51,7 +51,7 @@ static bool add_tool_round(xllm_session* pSession, uint64_t uTurn, unsigned iRou
     tResponse.iToolCallCount = 1u;
     return xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, sUser, 0u) &&
         xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
-        xllmSessionAddToolResult(pSession, uTurn, sCallId, sOutput);
+        xllmSessionAddToolResult(pSession, uTurn, sCallId, sOutput, NULL);
 }
 
 static bool request_has_text(const xllm_request* pRequest, const char* sNeedle)
@@ -116,7 +116,7 @@ static void test_compaction_user_bridge(void)
     tResponse.iToolCallCount = 1u;
     uTurn = xllmSessionBeginTurn(pSession);
     SESSION_CHECK(xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
-        xllmSessionAddToolResult(pSession, uTurn, tCall.sId, "status: success"),
+        xllmSessionAddToolResult(pSession, uTurn, tCall.sId, "status: success", NULL),
         "bridge test retains an assistant/tool-only agent turn");
 
     pCompaction = xllmSessionPrepareCompaction(pSession, true, &tError);
@@ -529,7 +529,7 @@ static void test_journal_checkpoint_recovery(void)
             "interrupted parallel tool batch is journaled");
         SESSION_CHECK(xllmSessionCheckpoint(pRecovered, sSnapshotPath, &tError),
             "assistant tool batch is checkpointed before simulated crash");
-        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_done", "listed"),
+        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_done", "listed", NULL),
             "first tool result is journaled before simulated crash");
         pStale = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
         SESSION_CHECK(pStale && xllmSessionPendingToolCallCount(pStale) == 1u &&
@@ -554,7 +554,7 @@ static void test_journal_checkpoint_recovery(void)
             "pending tool view rejects an out-of-range index");
         xllmSessionDestroy(pStale);
         pStale = NULL;
-        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_pending", "verified"),
+        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_pending", "verified", NULL),
             "remaining tool call resolves before the recovery fixture closes");
         SESSION_CHECK(xllmSessionCheckpoint(pRecovered, sSnapshotPath, &tError),
             "tool recovery fixture establishes a clean checkpoint");
@@ -627,7 +627,7 @@ static void test_split_turn(void)
         tResponse.pToolCalls = &tCall;
         tResponse.iToolCallCount = 1u;
         SESSION_CHECK(xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
-            xllmSessionAddToolResult(pSession, uTurn, "split_c1", "build ok"),
+            xllmSessionAddToolResult(pSession, uTurn, "split_c1", "build ok", NULL),
             "split fixture: complete tool pair inside the fat turn");
     }
     SESSION_CHECK(xllmSessionAddText(pSession, uTurn, XLLM_ROLE_ASSISTANT, sFatLate, 0u),
@@ -933,7 +933,7 @@ static void test_ops_and_hooks(void)
     tResponse.pToolCalls = &tCall;
     tResponse.iToolCallCount = 1u;
     (void)xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse);
-    (void)xllmSessionAddToolResult(pSession, uTurn, "pair_call", "pair result");
+    (void)xllmSessionAddToolResult(pSession, uTurn, "pair_call", "pair result", NULL);
 
     /* default-equivalence: NULL ops and the default table produce identical prompts */
     pA = xllmSessionPrepareCompaction(pSession, true, &tError);
@@ -1229,7 +1229,7 @@ static void test_journal_roundtrip_property(void)
     tResponse.iToolCallCount = 1u;
     SESSION_CHECK(xllmSessionAddAssistantResponse(pOriginal, uTurn, &tResponse) &&
         xllmSessionAddToolResult(pOriginal, uTurn, "rt-\"1\"",
-            "status: success\ntool: \"quoted\" name\nbody \\ \n \x1f end"),
+            "status: success\ntool: \"quoted\" name\nbody \\ \n \x1f end", NULL),
         "adversarial tool call and result recorded");
     iAdded += 2u;
     {
@@ -2239,8 +2239,72 @@ static void test_large_local_snapshot(void)
     (void)xrtFileDelete(sPath);
 }
 
+static void test_source_references(void)
+{
+    const char *Snapshot = "tests/tmp_result_ref.json";
+    const char *Journal = "tests/tmp_result_ref.log";
+    xllm_session_config Config;
+    xllm_session *Session, *Restored, *Fork;
+    xllm_tool_call Call = {0};
+    xllm_response Response = {0};
+    xllm_session_result_ref Ref = {0};
+    xllm_session_entry_view View = {0};
+    xllm_error Error;
+    uint64_t Turn, Base;
+    (void)xrtFileDelete(Snapshot);
+    (void)xrtFileDelete(Journal);
+    memset(Ref.sSourceId, 'a', 64u);
+    xllmSessionConfigInit(&Config);
+    Session = xllmSessionCreate(&Config, &Error);
+    Call.sName = "read";
+    Call.sArgumentsJson = "{}";
+    Call.sId = "read-1";
+    Response.pToolCalls = &Call;
+    Response.iToolCallCount = 1u;
+    SESSION_CHECK(Session && xllmSessionEnableJournal(Session, Journal, &Error),
+                  "source reference journal attaches");
+    Turn = xllmSessionBeginTurn(Session);
+    Ref.uBodyStart = 3u;
+    Ref.uBodyBytes = 12u;
+    SESSION_CHECK(xllmSessionAddAssistantResponse(Session, Turn, &Response) &&
+                  !xllmSessionAddToolResult(Session, Turn, Call.sId, "ok:ABC", &Ref),
+                  "out of range source span does not consume a pending operation");
+    Ref.uBodyBytes = 3u;
+    SESSION_CHECK(xllmSessionAddToolResult(Session, Turn, Call.sId, "ok:ABC", &Ref) &&
+                  xllmSessionSave(Session, Snapshot, &Error),
+                  "complete source and byte range checkpoint together");
+    Base = xllmSessionLastSequence(Session);
+    Call.sId = "read-2";
+    Ref.uBodyStart = Ref.uBodyBytes = 0u;
+    Ref.uBaseSequence = Base;
+    Ref.sSourceId[0] = 'f';
+    SESSION_CHECK(xllmSessionAddAssistantResponse(Session, Turn, &Response) &&
+                  !xllmSessionAddToolResult(Session, Turn, Call.sId, "same", &Ref),
+                  "source mismatch cannot refer to an unrelated result");
+    Ref.sSourceId[0] = 'a';
+    SESSION_CHECK(xllmSessionAddToolResult(Session, Turn, Call.sId, "same", &Ref) &&
+                  !xllm_session__plan_pair_safe(Session, Base) &&
+                  xllm_session__plan_pair_safe(Session, xllmSessionLastSequence(Session)),
+                  "compaction can remove both source and reference but cannot separate them");
+    xllmSessionDestroy(Session);
+    Restored = xllmSessionRecover(Snapshot, Journal, NULL, &Error);
+    Fork = xllmSessionFork(Restored, &Error);
+    xllmSessionDestroy(Restored);
+    View.iSize = sizeof(View);
+    SESSION_CHECK(Fork && xllmSessionEntryAt(Fork, 1u, &View) && View.bActive &&
+                  View.pResultRef && View.pResultRef->uBodyBytes == 3u &&
+                  xllmSessionEntryAt(Fork, 3u, &View) && View.pResultRef &&
+                  View.pResultRef->uBaseSequence == Base &&
+                  !xllm_session__plan_pair_safe(Fork, Base),
+                  "snapshot, journal and independent fork preserve complete references");
+    xllmSessionDestroy(Fork);
+    (void)xrtFileDelete(Snapshot);
+    (void)xrtFileDelete(Journal);
+}
+
 int main(void)
 {
+    test_source_references();
     if ( !xrtDirCreateAll("out/xllm-session-tests") ) { return 1; }
     printf("xllm-session v4 tests\n");
     test_tool_image_text();

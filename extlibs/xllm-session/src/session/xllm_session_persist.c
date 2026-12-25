@@ -229,6 +229,24 @@ static bool xllm_session__write_u64_array(xllm_session_buf *pJson, const char *s
     return xllm_session__buf_char(pJson, ']');
 }
 
+bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
+{
+    xstrview Source;
+    xvalue *Object = xrtValueObjectGet(Entry, xrtStrView("result_ref"));
+    memset(Ref, 0, sizeof(*Ref));
+    if (!Object)
+        return true;
+    if (!xrtValueIs(Object, XVALUE_OBJECT) ||
+        !xrtValueGetString(xllm_session__json_get(Object, "source"), &Source) ||
+        Source.Size != 64u || memchr(Source.Data, 0, Source.Size) ||
+        !xllm_session__json_uint(Object, "base", &Ref->uBaseSequence) ||
+        !xllm_session__json_uint(Object, "start", &Ref->uBodyStart) ||
+        !xllm_session__json_uint(Object, "bytes", &Ref->uBodyBytes))
+        return false;
+    memcpy(Ref->sSourceId, Source.Data, Source.Size);
+    return true;
+}
+
 bool xllm_session__write_entry(xllm_session_buf *pJson, const xllm_session_entry *pEntry)
 {
     size_t i;
@@ -267,6 +285,20 @@ bool xllm_session__write_entry(xllm_session_buf *pJson, const xllm_session_entry
     }
     else if (!xllm_session__buf_cstr(pJson, "null"))
         return false;
+    if (pEntry->pResultRef)
+    {
+        const xllm_session_result_ref *Ref = pEntry->pResultRef;
+        if (!xllm_session__buf_cstr(pJson, ",\"result_ref\":{\"source\":") ||
+            !xllm_session__json_string(pJson, Ref->sSourceId) ||
+            !xllm_session__buf_cstr(pJson, ",\"base\":") ||
+            !xllm_session__buf_u64(pJson, Ref->uBaseSequence) ||
+            !xllm_session__buf_cstr(pJson, ",\"start\":") ||
+            !xllm_session__buf_u64(pJson, Ref->uBodyStart) ||
+            !xllm_session__buf_cstr(pJson, ",\"bytes\":") ||
+            !xllm_session__buf_u64(pJson, Ref->uBodyBytes) ||
+            !xllm_session__buf_char(pJson, '}'))
+            return false;
+    }
     if (pEntry->tMessage.iToolCallCount &&
         (!xllm_session__buf_cstr(pJson, ",\"issued_window\":") ||
          !xllm_session__buf_u64(pJson, pEntry->uIssuedWindow)))
@@ -784,8 +816,12 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
                 iFirstTurnEntry = pSession->iEntryCount;
             }
         }
-        if (!xllm_session__append_message(pSession, uTurn, &tMessage, uFlags,
-                                         bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false, NULL))
+        xllm_session_result_ref Ref;
+        if (!xllm_session__load_reference(pEntry, &Ref) ||
+            (uSequence > uSavedCompacted && Ref.uBaseSequence && Ref.uBaseSequence <= uSavedCompacted) ||
+            !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags,
+                                          bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false, NULL,
+                                          Ref.sSourceId[0] ? &Ref : NULL))
         {
             xllmMessageUnit(&tMessage);
             goto fail;

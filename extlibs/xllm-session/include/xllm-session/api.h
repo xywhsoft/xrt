@@ -216,6 +216,16 @@ typedef struct xllm_session_tail {
     bool bHasMessage;
 } xllm_session_tail;
 
+/* Optional provenance for tool text, never sent as a provider field. A
+ * complete source stores its byte span in sContent. A shorter reference
+ * points directly to one active complete source and has an empty span. */
+typedef struct xllm_session_result_ref {
+    char sSourceId[65]; /* lowercase SHA-256 of the host-defined source and range */
+    uint64_t uBaseSequence; /* zero identifies a complete source */
+    uint64_t uBodyStart;
+    uint64_t uBodyBytes;
+} xllm_session_result_ref;
+
 /* Raw retained ledger view, including entries hidden by compaction.
  * Initialize iSize. Strings, parts and tool calls are borrowed and must not be
  * modified. Every view is invalidated by any session mutation or destruction.
@@ -226,6 +236,8 @@ typedef struct xllm_session_entry_view {
     uint64_t uTurn;
     uint32_t uFlags;
     const xllm_message* pMessage;
+    bool bActive;
+    const xllm_session_result_ref* pResultRef;
 } xllm_session_entry_view;
 
 /* Rolling summary object (Pi CompactionEntry with exact meta-call usage). */
@@ -425,7 +437,8 @@ XRT_API const char* xllmSessionGetSystemPrompt(const xllm_session* pSession);
  * without stacking blocks. The host owns identity; nothing here injects one. */
 XRT_API bool xllmSessionSetSystemPrompt(xllm_session* pSession, const char* sText, xllm_error* pError);
 XRT_API bool xllmSessionAddAssistantResponse(xllm_session* pSession, uint64_t uTurn, const xllm_response* pResponse);
-XRT_API bool xllmSessionAddToolResult(xllm_session* pSession, uint64_t uTurn, const char* sToolCallId, const char* sContent);
+XRT_API bool xllmSessionAddToolResult(xllm_session* pSession, uint64_t uTurn, const char* sToolCallId,
+    const char* sContent, const xllm_session_result_ref* pResultRef);
 /* Tool result with an image attachment (read passthrough): the text stays
  * the tool message content, the image rides as an IMAGE part. */
 XRT_API bool xllmSessionAddToolResultWithImage(xllm_session* pSession, uint64_t uTurn,

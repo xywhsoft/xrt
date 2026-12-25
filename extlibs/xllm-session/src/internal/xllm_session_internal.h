@@ -15,6 +15,7 @@ typedef struct xllm_session_entry
     uint64_t uSequence;
     uint64_t uTurn;
     uint64_t uIssuedWindow;
+    xllm_session_result_ref *pResultRef;
     uint64_t uEstimatedTokens;
     uint32_t uFlags;
     xllm_message tMessage;
@@ -185,7 +186,10 @@ void xllm_session__state_set(xllm_session *pSession, xllm_session_state eState);
 bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
                                    const xllm_message *pMessage, uint32_t uFlags,
                                    size_t iFirstPairCandidate, bool bUpdateState,
-                                   const xllm_usage *pUsage);
+                                   const xllm_usage *pUsage,
+                                   const xllm_session_result_ref *pResultRef);
+bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref);
+size_t xllm_session__reference_index(const xllm_session *Session, uint64_t Sequence);
 void xllm_session__finish_snapshot_entries(xllm_session *pSession);
 uint64_t xllm_session__input_budget(const xllm_session *pSession);
 bool xllm_session__entry_is_active(const xllm_session *pSession, const xllm_session_entry *pEntry);

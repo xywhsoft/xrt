@@ -57,7 +57,7 @@ static bool add_tool_round(xllm_session *pSession, uint64_t uTurn, unsigned iRou
     tResponse.iToolCallCount = 1u;
     return xllmSessionAddText(pSession, uTurn, XLLM_ROLE_USER, sUser, 0u) &&
            xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
-           xllmSessionAddToolResult(pSession, uTurn, sCallId, sOutput);
+           xllmSessionAddToolResult(pSession, uTurn, sCallId, sOutput, NULL);
 }
 
 static bool request_has_text(const xllm_request *pRequest, const char *sNeedle)
@@ -262,7 +262,7 @@ static void test_tool_pair_invariants(void)
     tResponse.pToolCalls = aCalls;
     tResponse.iToolCallCount = 1u;
     SESSION_CHECK(xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
-                      xllmSessionAddToolResult(pSession, uTurn, "pair-a", "reused") &&
+                      xllmSessionAddToolResult(pSession, uTurn, "pair-a", "reused", NULL) &&
                       xllmSessionAddText(pSession, uTurn, XLLM_ROLE_ASSISTANT, "done again", 0u),
                   "provider ids may be reused in a later turn");
 
@@ -274,7 +274,7 @@ static void test_tool_pair_invariants(void)
                   "snapshot records an unresolved pair without cutting it");
     pLoaded = xllmSessionLoad(sSnapshot, &tError);
     SESSION_CHECK(pLoaded && xllmSessionPendingToolCallCount(pLoaded) == 1u &&
-                      xllmSessionAddToolResult(pLoaded, uTurn, "persist-call", "restored"),
+                      xllmSessionAddToolResult(pLoaded, uTurn, "persist-call", "restored", NULL),
                   "snapshot restore preserves the pending pair exactly");
     (void)xrtFileDelete((str)sSnapshot);
 
@@ -302,7 +302,7 @@ static void test_tool_pair_invariants(void)
         SESSION_CHECK(xllmSessionPrepareCompaction(pCompact, true, &tError) == NULL &&
                           tError.eCode == XLLM_ERROR_PROTOCOL,
                       "custom plan cannot capture an unresolved call");
-        (void)xllmSessionAddToolResult(pCompact, uTurn, "cut-call", "complete");
+        (void)xllmSessionAddToolResult(pCompact, uTurn, "cut-call", "complete", NULL);
         (void)xllmSessionAddText(pCompact, uTurn, XLLM_ROLE_ASSISTANT, "finished", 0u);
         SESSION_CHECK(xllmSessionPrepareCompaction(pCompact, true, &tError) == NULL &&
                           tError.eCode == XLLM_ERROR_PROTOCOL,
@@ -319,7 +319,7 @@ static void test_tool_pair_invariants(void)
             (void)xllmSessionAddText(pRender, uTurn, XLLM_ROLE_USER, "same id", 0u);
             aCalls[0].sId = "provider-reused";
             (void)xllmSessionAddAssistantResponse(pRender, uTurn, &tResponse);
-            (void)xllmSessionAddToolResult(pRender, uTurn, "provider-reused", "ok");
+            (void)xllmSessionAddToolResult(pRender, uTurn, "provider-reused", "ok", NULL);
             (void)xllmSessionAddText(pRender, uTurn, XLLM_ROLE_ASSISTANT, "done", 0u);
         }
         xllmRequestInit(&tRequest);
@@ -578,7 +578,7 @@ static void test_compaction_transaction_recovery(void)
         tResponse.iToolCallCount = 1u;
         (void)xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse);
         uThrough = pSession->pEntries[pSession->iEntryCount - 1u].uSequence;
-        (void)xllmSessionAddToolResult(pSession, uTurn, "redo-pair", "complete");
+        (void)xllmSessionAddToolResult(pSession, uTurn, "redo-pair", "complete", NULL);
         (void)xllmSessionAddText(pSession, uTurn, XLLM_ROLE_ASSISTANT, "pair done", 0u);
         SESSION_CHECK(xllm_session__journal_append_compaction(
                           pSession, uThrough, pSession->uSummaryGeneration + 1u, 10u, 5u,
@@ -662,13 +662,13 @@ static void test_session_state_machine(void)
     SESSION_CHECK(xllmSessionBeginTurn(pSession) == 0u &&
                       !xllmSessionBeginModelCall(pSession, &tError),
                   "pending tools block new turns and model calls");
-    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn, "state-call-1", "one") &&
+    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn, "state-call-1", "one", NULL) &&
                       xllmSessionGetState(pSession) == XLLM_SESSION_STATE_TOOLS_PARTIAL,
                   "first result enters tools-partial");
-    SESSION_CHECK(!xllmSessionAddToolResult(pSession, uTurn, "state-call-1", "duplicate") &&
-                      !xllmSessionAddToolResult(pSession, uTurn, "unknown", "invalid"),
+    SESSION_CHECK(!xllmSessionAddToolResult(pSession, uTurn, "state-call-1", "duplicate", NULL) &&
+                      !xllmSessionAddToolResult(pSession, uTurn, "unknown", "invalid", NULL),
                   "duplicate and unknown tool results are rejected");
-    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn, "state-call-2", "two") &&
+    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn, "state-call-2", "two", NULL) &&
                       xllmSessionGetState(pSession) == XLLM_SESSION_STATE_USER_APPENDED,
                   "resolved tool batch returns to model-ready");
 
@@ -970,7 +970,7 @@ static void test_compaction_user_bridge(void)
     tResponse.iToolCallCount = 1u;
     uTurn = xllmSessionBeginTurn(pSession);
     SESSION_CHECK(xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
-                      xllmSessionAddToolResult(pSession, uTurn, tCall.sId, "status: success"),
+                      xllmSessionAddToolResult(pSession, uTurn, tCall.sId, "status: success", NULL),
                   "bridge test retains an assistant/tool-only agent turn");
 
     pCompaction = xllmSessionPrepareCompaction(pSession, true, &tError);
@@ -1455,7 +1455,7 @@ static void test_journal_checkpoint_recovery(void)
                       "interrupted parallel tool batch is journaled");
         SESSION_CHECK(xllmSessionCheckpoint(pRecovered, sSnapshotPath, &tError),
                       "assistant tool batch is checkpointed before simulated crash");
-        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_done", "listed"),
+        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_done", "listed", NULL),
                       "first tool result is journaled before simulated crash");
         pStale = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
         SESSION_CHECK(pStale && xllmSessionPendingToolCallCount(pStale) == 1u &&
@@ -1473,7 +1473,7 @@ static void test_journal_checkpoint_recovery(void)
                       "pending tool view rejects an out-of-range index");
         xllmSessionDestroy(pStale);
         pStale = NULL;
-        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_pending", "verified"),
+        SESSION_CHECK(xllmSessionAddToolResult(pRecovered, uTurn, "recovered_pending", "verified", NULL),
                       "remaining tool call resolves before the recovery fixture closes");
         SESSION_CHECK(xllmSessionCheckpoint(pRecovered, sSnapshotPath, &tError),
                       "tool recovery fixture establishes a clean checkpoint");
@@ -1739,7 +1739,7 @@ static void test_split_turn(void)
         tResponse.pToolCalls = &tCall;
         tResponse.iToolCallCount = 1u;
         SESSION_CHECK(xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse) &&
-                          xllmSessionAddToolResult(pSession, uTurn, "split_c1", "build ok"),
+                          xllmSessionAddToolResult(pSession, uTurn, "split_c1", "build ok", NULL),
                       "split fixture: complete tool pair inside the fat turn");
     }
     SESSION_CHECK(xllmSessionAddText(pSession, uTurn, XLLM_ROLE_ASSISTANT, sFatLate, 0u),
@@ -2011,7 +2011,7 @@ static void test_ops_and_hooks(void)
     tResponse.pToolCalls = &tCall;
     tResponse.iToolCallCount = 1u;
     (void)xllmSessionAddAssistantResponse(pSession, uTurn, &tResponse);
-    (void)xllmSessionAddToolResult(pSession, uTurn, "pair_call", "pair result");
+    (void)xllmSessionAddToolResult(pSession, uTurn, "pair_call", "pair result", NULL);
 
     /* default-equivalence: NULL ops and the default table produce identical prompts */
     pA = xllmSessionPrepareCompaction(pSession, true, &tError);
@@ -2345,7 +2345,7 @@ static void test_journal_roundtrip_property(void)
     SESSION_CHECK(
         xllmSessionAddAssistantResponse(pOriginal, uTurn, &tResponse) &&
             xllmSessionAddToolResult(pOriginal, uTurn, "rt-\"1\"",
-                                     "status: success\ntool: \"quoted\" name\nbody \\ \n \x1f end"),
+                                     "status: success\ntool: \"quoted\" name\nbody \\ \n \x1f end", NULL),
         "adversarial tool call and result recorded");
     iAdded += 2u;
     SESSION_CHECK(iAdded >= sizeof(sCorpus) / sizeof(sCorpus[0]) + 32u,
@@ -2941,7 +2941,7 @@ static void test_immutable_snapshot(void)
         xrtThreadYield();
     }
 
-    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn, "snapshot-call", "frozen body") &&
+    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn, "snapshot-call", "frozen body", NULL) &&
                       xllmSessionBeginModelCall(pSession, &tError),
                   "writer advances independently after snapshot publication");
     SESSION_CHECK(xllmSessionSnapshotCreate(pSession, &tError) == NULL &&
@@ -3092,7 +3092,7 @@ static void test_branch_rewrite_contract(void)
     SESSION_CHECK(xllmSessionAddAssistantResponse(pSession, uTurn2, &tResponse),
                   "branch tool call appends");
     uCallSequence = xllmSessionLastSequence(pSession);
-    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn2, "branch-call", "old file body"),
+    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn2, "branch-call", "old file body", NULL),
                   "branch tool result appends");
     uResultSequence = xllmSessionLastSequence(pSession);
     memset(&tResponse, 0, sizeof(tResponse));
@@ -4021,7 +4021,7 @@ static void test_signed_assistant_persistence(void)
                       xllmSessionBeginTurn(pSource) == 1u &&
                       xllmSessionAddText(pSource, 1u, XLLM_ROLE_USER, "Question", 0u) &&
                       xllmSessionAddAssistantResponse(pSource, 1u, &tResponse) &&
-                      xllmSessionAddToolResult(pSource, 1u, "signed-call", "Done"),
+                      xllmSessionAddToolResult(pSource, 1u, "signed-call", "Done", NULL),
                   "session adds a real signed assistant response and tool pair");
     /* Source views are mutable and outlive neither the API call nor restart. */
     sReasoning[0] = sSignature[0] = sText[0] = 'X';
@@ -4194,7 +4194,7 @@ static void test_context_refresh_tail(void)
                       xllmSessionPendingToolCallCount(pSession) == 1u &&
                       xllmSessionGetState(pSession) == XLLM_SESSION_STATE_TOOLS_PENDING,
                   "context refresh preserves pending tool identity");
-    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn, tCall.sId, "result") &&
+    SESSION_CHECK(xllmSessionAddToolResult(pSession, uTurn, tCall.sId, "result", NULL) &&
                       xllmSessionSetSystemPrompt(pSession, "after-tool context", &tError) &&
                       xllmSessionGetTail(pSession, &tTail) && tTail.bHasMessage &&
                       tTail.eRole == XLLM_ROLE_TOOL && tTail.uTurn == uTurn,
