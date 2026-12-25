@@ -323,12 +323,6 @@ bool xllmSessionSetHooks(xllm_session *pSession, const xllm_session_hooks *pHook
     {
         return false;
     }
-    if (pSession->pHooks != pHooks)
-    {
-        /* Render hooks reshape request bytes; cached wire prefixes built
-         * under the previous hooks must not survive the swap. */
-        ++pSession->uRenderGeneration;
-    }
     pSession->pHooks = pHooks;
     return true;
 }

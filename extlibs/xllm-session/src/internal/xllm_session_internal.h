@@ -84,6 +84,7 @@ struct xllm_session
     uint64_t uCompactionCount;
     uint64_t uJournalSequence;
     char *sSummary;
+    xllm_message tSummaryMessage; /* committed bridge, including the asset list at commit */
     char *sJournalPath;
     char *sCheckpointPath; /* baseline for this journal */
     uint64_t uJournalBytes;
@@ -195,8 +196,6 @@ const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session 
 bool xllm_session__entry_is_rendered(const xllm_session *pSession,
                                     const xllm_session_entry *pEntry,
                                     const xllm_session_entry *pLatestSystem);
-bool xllm_session__should_prune_tool(const xllm_session *pSession,
-                                     const xllm_session_entry *pEntry);
 uint32_t xllm_session__pending_tool_calls(const xllm_session *pSession);
 bool xllm_session__journal_append_turn(xllm_session *pSession, uint64_t uTurn);
 bool xllm_session__journal_append_entry(xllm_session *pSession, const xllm_session_entry *pEntry);
@@ -271,7 +270,9 @@ bool xllm_session__plan_pair_safe(const xllm_session *pSession, uint64_t uThroug
 bool xllm_session__auto_compact(xllm_session *pSession, xllm_error *pError);
 
 /* render (render.c) */
-char *xllm_session__pruned_content(const xllm_session *pSession, const xllm_session_entry *pEntry);
+bool xllm_session__freeze_summary(const xllm_session *session, const char *summary,
+                                   uint64_t through, const char *assets, xllm_message *message);
+const char *xllm_session__summary_assets(const xllm_session *session);
 
 /* easy layer (easy.c) */
 bool xllm_session__client_summarize(xllm_session *pSession, const char *sPrompt, char **psSummary,

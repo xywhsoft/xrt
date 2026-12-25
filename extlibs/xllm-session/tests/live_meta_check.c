@@ -41,7 +41,6 @@ int main(void)
     tCfg.uKeepRecentTokens = 600u;
     tCfg.uUserMessageCapBytes = 4096u;
     tCfg.uSummaryMaxTokens = 2048u;
-    tCfg.fPruneTrigger = 0.60;
     tCfg.fCompactTrigger = 0.70;
     pSession = xllmSessionCreateBound(&tCfg, pClient, &tError);
     if ( !pSession ) { printf("session FAILED: %s\n", tError.sMessage); return 1; }

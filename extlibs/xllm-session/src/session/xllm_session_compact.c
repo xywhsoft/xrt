@@ -1284,9 +1284,12 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
                             "compaction generation or count is exhausted");
         return false;
     }
+    xllm_message bridge;
     sCopy = xllm_session__strdup(sSummary);
-    if (!sCopy)
+    if (!sCopy || !xllm_session__freeze_summary(pSession, sSummary,
+                                                pCompaction->uThroughSequence, NULL, &bridge))
     {
+        free(sCopy);
         xllm_session__error(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to store compaction summary");
         return false;
     }
@@ -1294,12 +1297,15 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
             pSession, pCompaction->uThroughSequence, pSession->uSummaryGeneration + 1u,
             pCompaction->uUsagePromptTokens, pCompaction->uUsageOutputTokens, sSummary))
     {
+        xllmMessageUnit(&bridge);
         free(sCopy);
         xllm_session__storage_error_copy(pSession, pError, XLLM_ERROR_NETWORK,
                                          "failed to append compaction to the session journal");
         return false;
     }
     xllm_session__state_set(pSession, XLLM_SESSION_STATE_COMPACTION_COMMITTING);
+    xllmMessageUnit(&pSession->tSummaryMessage);
+    pSession->tSummaryMessage = bridge;
     free(pSession->sSummary);
     pSession->sSummary = sCopy;
     pSession->uCompactedThrough = pCompaction->uThroughSequence;

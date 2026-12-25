@@ -346,6 +346,14 @@ static bool xllm_session__replay_compaction(xllm_session *pSession, xvalue *pRoo
     {
         return false;
     }
+    xllm_message bridge;
+    if (!xllm_session__freeze_summary(pSession, sSummary, uThrough, NULL, &bridge))
+    {
+        free(sCopy);
+        return false;
+    }
+    xllmMessageUnit(&pSession->tSummaryMessage);
+    pSession->tSummaryMessage = bridge;
     free(pSession->sSummary);
     pSession->sSummary = sCopy;
     pSession->uCompactedThrough = uThrough;

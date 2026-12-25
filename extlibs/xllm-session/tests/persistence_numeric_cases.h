@@ -34,7 +34,7 @@ static void test_persistence_numeric_types(void)
 {
     static const char* aNarrow[] = {
         "max_output_tokens", "output_reserve_tokens", "safety_reserve_tokens",
-        "recent_turns_to_keep", "tool_prune_bytes", "summary_max_tokens", "summary_min_tokens",
+        "recent_turns_to_keep", "summary_max_tokens", "summary_min_tokens",
         "compaction_required_sections", "keep_recent_tokens", "summary_max_bytes",
         "user_message_cap_bytes", "tool_result_cap_bytes", "tool_result_total_cap_bytes"
     };
@@ -45,7 +45,7 @@ static void test_persistence_numeric_types(void)
         "\"config\":{\"tool_result_cap_bytes\":null},\"entries\":[]",
         "\"config\":{\"tool_result_cap_bytes\":true},\"entries\":[]",
         "\"config\":{\"tool_result_cap_bytes\":1.5},\"entries\":[]",
-        "\"config\":{\"prune_trigger\":\"0.5\"},\"entries\":[]",
+        "\"config\":{\"compact_trigger\":\"0.5\"},\"entries\":[]",
         "\"config\":{\"max_output_tokens\":4294967295},\"entries\":[]",
         "\"config\":{\"summary_style\":123},\"entries\":[]",
         "\"summary\":123,\"entries\":[]",

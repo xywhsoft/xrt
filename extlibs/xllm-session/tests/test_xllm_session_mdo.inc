@@ -168,25 +168,6 @@ static bool test_plan_through_call(xllm_session *pSession, uint64_t uPrevThrough
     return false;
 }
 
-static xllm_render_action test_cross_turn_pair_skip(xllm_session *pSession, uint64_t uSequence,
-                                                    uint64_t uTurn, uint32_t uFlags,
-                                                    xllm_message *pWork, void *pUserData)
-{
-    (void)pSession;
-    (void)uSequence;
-    (void)uFlags;
-    (void)pUserData;
-    if (uTurn == 1u && pWork->eRole == XLLM_ROLE_TOOL)
-    {
-        return XLLM_RENDER_SKIP;
-    }
-    if (uTurn == 2u && pWork->eRole == XLLM_ROLE_ASSISTANT && pWork->iToolCallCount != 0u)
-    {
-        return XLLM_RENDER_SKIP;
-    }
-    return XLLM_RENDER_KEEP;
-}
-
 static void test_tool_pair_invariants(void)
 {
     static const char sSnapshot[] = "out/mdo-integration/fixtures/pair_snapshot.json";
@@ -201,7 +182,6 @@ static void test_tool_pair_invariants(void)
     xllm_response tResponse;
     xllm_compaction *pCompaction = NULL;
     xllm_compaction_ops tOps;
-    xllm_session_hooks tHooks;
     xllm_request tRequest;
     uint64_t uTurn;
     size_t iBefore;
@@ -362,13 +342,12 @@ static void test_tool_pair_invariants(void)
             (void)xllmSessionAddToolResult(pRender, uTurn, "provider-reused", "ok");
             (void)xllmSessionAddText(pRender, uTurn, XLLM_ROLE_ASSISTANT, "done", 0u);
         }
-        memset(&tHooks, 0, sizeof(tHooks));
-        tHooks.pRenderMessage = test_cross_turn_pair_skip;
-        (void)xllmSessionSetHooks(pRender, &tHooks);
         xllmRequestInit(&tRequest);
-        SESSION_CHECK(!xllmSessionBuildRequest(pRender, &tRequest, &tError) &&
-                          tError.eCode == XLLM_ERROR_PROTOCOL,
-                      "render pairing is scoped by turn and cannot cross-cancel reused ids");
+        SESSION_CHECK(xllmSessionBuildRequestView(pRender, &tRequest, &tError) &&
+                      tRequest.iMessageCount == 8u &&
+                      !strcmp(tRequest.pMessages[2].sToolCallId, "provider-reused") &&
+                      !strcmp(tRequest.pMessages[6].sToolCallId, "provider-reused"),
+                      "both results survive call id reuse across turns");
         xllmRequestUnit(&tRequest);
     }
 
@@ -961,7 +940,6 @@ static void test_budget_and_profile(void)
                       xllmSessionRecordUsage(pSession, &tUsage) &&
                       xllmSessionGetStats(pSession, &tStats) && tStats.uFillExact == UINT64_MAX &&
                       tStats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW &&
-                      tStats.uPruneThresholdTokens <= tStats.uInputBudgetTokens &&
                       tStats.uCompactThresholdTokens <= tStats.uInputBudgetTokens,
                   "maximum token values saturate without integer wraparound");
     xllmSessionDestroy(pSession);
@@ -1158,13 +1136,11 @@ static void test_budget_compaction_persistence(void)
     uint64_t uThrough = 0u;
 
     xllmSessionConfigInit(&tConfig);
-    tConfig.uContextWindowTokens = 2600u;
+    tConfig.uContextWindowTokens = 3200u;
     tConfig.uMaxOutputTokens = 300u;
     tConfig.uSafetyReserveTokens = 100u;
     tConfig.uRecentTurnsToKeep = 2u;
-    tConfig.uToolPruneBytes = 256u;
     tConfig.uSummaryMaxTokens = 256u;
-    tConfig.fPruneTrigger = 0.25;
     tConfig.fCompactTrigger = 0.90;
     pSession = xllmSessionCreate(&tConfig, &tError);
     SESSION_CHECK(pSession != NULL, "small deterministic session creates");
@@ -1185,21 +1161,23 @@ static void test_budget_compaction_persistence(void)
     }
     SESSION_CHECK(xllmSessionGetStats(pSession, &tBefore), "session pressure stats available");
     SESSION_CHECK(tBefore.uPendingToolCalls == 0u, "completed tool rounds have no pending calls");
-    SESSION_CHECK(tBefore.ePressure == XLLM_SESSION_PRESSURE_PRUNE ||
-                      tBefore.ePressure == XLLM_SESSION_PRESSURE_COMPACT,
-                  "large history activates offline pressure policy");
-    SESSION_CHECK(tBefore.uRenderedActiveTokens < tBefore.uRawActiveTokens,
-                  "old large tool outputs are soft-pruned");
-
+    printf("    visible=%llu budget=%llu\n", (unsigned long long)tBefore.uActiveTokens,
+           (unsigned long long)tBefore.uInputBudgetTokens);
+    SESSION_CHECK(tBefore.uActiveTokens > tBefore.uInputBudgetTokens * 3u / 4u &&
+                  tBefore.ePressure != XLLM_SESSION_PRESSURE_OVERFLOW,
+                  "large history crosses the old pressure threshold within the budget");
     xllmRequestInit(&tRequest);
     SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError),
                   "active request renders before compaction");
     SESSION_CHECK(tRequest.uMaxOutputTokens == 300u,
                   "session output budget propagates to model request");
-    SESSION_CHECK(request_has_text(&tRequest, "older tool output pruned"),
-                  "rendered request marks pruned tool output");
-    SESSION_CHECK(tRequest.iMessageCount == 19u,
-                  "soft pruning preserves message and tool-call structure");
+    SESSION_CHECK(tRequest.iMessageCount == 19u, "all six batches remain paired");
+    uint64_t visible = 0u;
+    for (size_t n = 0; n < tRequest.iMessageCount; ++n)
+        visible += xllmEstimateMessageTokens(&tRequest.pMessages[n]);
+    SESSION_CHECK(visible == tBefore.uActiveTokens, "the budget counts exactly the visible entries");
+    for (i = 0; i < 6; ++i)
+        SESSION_CHECK(request_has_text(&tRequest, psOutputs[i]), "old and recent tool bytes are identical");
     xllmRequestUnit(&tRequest);
 
     pCompaction = xllmSessionPrepareCompaction(pSession, true, &tError);
@@ -1221,7 +1199,7 @@ static void test_budget_compaction_persistence(void)
     SESSION_CHECK(xllmSessionGetStats(pSession, &tAfter), "post-compaction stats available");
     SESSION_CHECK(tAfter.uCompactionCount == 1u && tAfter.uCompactedThroughSequence == uThrough,
                   "compaction checkpoint advances exactly once");
-    SESSION_CHECK(tAfter.uRawActiveTokens < tBefore.uRawActiveTokens,
+    SESSION_CHECK(tAfter.uActiveTokens < tBefore.uActiveTokens,
                   "compaction reduces active token ledger");
 
     xllmRequestInit(&tRequest);
@@ -1724,7 +1702,6 @@ static void test_split_turn(void)
     tConfig.uOutputReserveTokens = 200u;
     tConfig.uSafetyReserveTokens = 200u;
     tConfig.uKeepRecentTokens = 800u;
-    tConfig.uToolPruneBytes = 1024u * 1024u; /* keep the fixture verbatim */
     pSession = xllmSessionCreate(&tConfig, &tError);
     SESSION_CHECK(pSession != NULL, "split-turn session creates");
     if (!pSession || !sFatEarly || !sFatLate)
@@ -1958,54 +1935,6 @@ static bool test_has_event(const test_event_sink *pSink, xllm_session_event_type
     return false;
 }
 
-static xllm_render_action test_skip_users(xllm_session *pSession, uint64_t uSequence,
-                                          uint64_t uTurn, uint32_t uFlags, xllm_message *pWork,
-                                          void *pUserData)
-{
-    (void)pSession;
-    (void)uSequence;
-    (void)uTurn;
-    (void)pWork;
-    (void)pUserData;
-    return (uFlags & XLLM_SESSION_ENTRY_PINNED) == 0u && pWork->eRole == XLLM_ROLE_USER
-               ? XLLM_RENDER_SKIP
-               : XLLM_RENDER_KEEP;
-}
-
-static xllm_render_action test_skip_assistant(xllm_session *pSession, uint64_t uSequence,
-                                              uint64_t uTurn, uint32_t uFlags, xllm_message *pWork,
-                                              void *pUserData)
-{
-    (void)pSession;
-    (void)uSequence;
-    (void)uTurn;
-    (void)uFlags;
-    (void)pUserData;
-    return pWork->eRole == XLLM_ROLE_ASSISTANT && pWork->iToolCallCount > 0u ? XLLM_RENDER_SKIP
-                                                                             : XLLM_RENDER_KEEP;
-}
-
-static bool test_summary_as_system(xllm_session *pSession, const xllm_session_summary *pSummary,
-                                   xllm_message *pWork, void *pUserData)
-{
-    (void)pSession;
-    (void)pSummary;
-    (void)pUserData;
-    if (pWork->eRole != XLLM_ROLE_USER)
-    {
-        return true;
-    }
-    pWork->eRole = XLLM_ROLE_SYSTEM;
-    return xllmMessageSetContent(pWork, "[summary]");
-}
-
-static bool test_append_marker(xllm_session *pSession, xllm_request *pRequest, void *pUserData)
-{
-    (void)pSession;
-    (void)pUserData;
-    return xllmRequestAddTextMessage(pRequest, XLLM_ROLE_USER, "ephemeral tail context");
-}
-
 static bool test_serialize_wrapped(xllm_session *pSession, uint64_t uFrom, uint64_t uTo,
                                    char **psText, void *pUserData)
 {
@@ -2097,46 +2026,27 @@ static void test_ops_and_hooks(void)
     xllmCompactionDestroy(pA);
     SESSION_CHECK(xllmSessionSetCompactionOps(pSession, NULL), "ops reset to default");
 
-    /* render hooks: SKIP a plain user entry, then verify pairing protection */
-    memset(&tHooks, 0, sizeof(tHooks));
-    tHooks.pRenderMessage = test_skip_users;
-    SESSION_CHECK(xllmSessionSetHooks(pSession, &tHooks), "render hooks install");
     xllmRequestInit(&tRequest);
-    SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError) &&
-                      !request_has_text(&tRequest, "old user drop me") &&
-                      request_has_text(&tRequest, "pair result"),
-                  "SKIP removes a user entry from the render");
+    SESSION_CHECK(xllmSessionBuildRequestView(pSession, &tRequest, &tError) &&
+                  request_has_text(&tRequest, "old user drop me") &&
+                  request_has_text(&tRequest, "pair result") &&
+                  tRequest.iStableMessages == tRequest.iMessageCount,
+                  "render preserves the complete committed prefix");
     xllmRequestUnit(&tRequest);
-    tHooks.pRenderMessage = test_skip_assistant;
-    xllmRequestInit(&tRequest);
-    SESSION_CHECK(!xllmSessionBuildRequest(pSession, &tRequest, &tError) &&
-                      tError.eCode == XLLM_ERROR_PROTOCOL,
-                  "SKIP breaking a tool pair fails the render");
-    xllmRequestUnit(&tRequest);
-    xrtClearError();
-
-    /* summary hook: switch the bridge to a system message; completion hook appends */
     pA = xllmSessionPrepareCompaction(pSession, true, &tError);
     SESSION_CHECK(
         pA && xllmSessionCommitCompaction(pSession, pA, test_pi_summary("hook coverage"), &tError),
         "compaction for the summary hook commits");
     xllmCompactionDestroy(pA);
     pA = NULL;
-    tHooks.pRenderMessage = NULL;
-    tHooks.pRenderSummary = test_summary_as_system;
-    tHooks.pRenderComplete = test_append_marker;
     xllmRequestInit(&tRequest);
-    SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError) &&
-                      tRequest.iMessageCount >= 2u &&
-                      tRequest.pMessages[1].eRole == XLLM_ROLE_SYSTEM &&
-                      strcmp(tRequest.pMessages[1].sContent, "[summary]") == 0 &&
-                      request_has_text(&tRequest, "ephemeral tail context"),
-                  "summary and completion hooks reshape the request");
+    SESSION_CHECK(xllmSessionBuildRequestView(pSession, &tRequest, &tError) &&
+                  request_has_text(&tRequest, "hook coverage") &&
+                  tRequest.iStableMessages == tRequest.iMessageCount,
+                  "summary is part of the new stable prefix");
     xllmRequestUnit(&tRequest);
-
-    /* event stream: mutations emit the documented lifecycle */
-    tHooks.pRenderSummary = NULL;
-    tHooks.pRenderComplete = NULL;
+    memset(&tHooks, 0, sizeof(tHooks));
+    SESSION_CHECK(xllmSessionSetHooks(pSession, &tHooks), "event observer installs");
     tHooks.pOnEvent = test_on_event;
     tHooks.pUserData = &tSink;
     uTurn = xllmSessionBeginTurn(pSession);
@@ -2171,7 +2081,6 @@ static void test_ladder_and_guard(void)
     tConfig.uMaxOutputTokens = 100u;
     tConfig.uOutputReserveTokens = 100u;
     tConfig.uSafetyReserveTokens = 50u;
-    tConfig.fPruneTrigger = 0.10;
     tConfig.fCompactTrigger = 0.20;
     pSession = xllmSessionCreate(&tConfig, &tError);
     SESSION_CHECK(pSession != NULL, "ladder session creates");
@@ -3474,9 +3383,9 @@ static bool test_snapshot_read_once(const test_snapshot_worker *pWorker)
           strcmp(tLedger.psReadFiles[0], "src/frozen.c") == 0 &&
           strcmp(tLedger.psModifiedFiles[0], "src/frozen.c") == 0 &&
           xllmSessionSnapshotBuildRequest(pWorker->pSnapshot, &tRequest, &tError) &&
-          request_has_text(&tRequest, "snapshot hook marker") &&
-          !request_has_text(&tRequest, "post-snapshot response") && tRequest.sModel &&
-          strcmp(tRequest.sModel, "snapshot-model") == 0 && tRequest.iToolCount == 1u &&
+          request_has_text(&tRequest, "inspect frozen.c") &&
+          !request_has_text(&tRequest, "post-snapshot response") && !tRequest.sModel &&
+          tRequest.iToolCount == 0u && !tRequest.sReasoningEffort &&
           tRequest.pExtraHeaders == NULL && tRequest.iExtraHeaderCount == 0u &&
           tRequest.pCancel == NULL && tRequest.uDeadline == UINT64_MAX && tRequest.pHooks == NULL &&
           tRequest.pStablePrefixOwner == NULL;
@@ -3512,25 +3421,6 @@ static int32 test_snapshot_reader_thread(ptr pData)
     return 0;
 }
 
-static bool test_snapshot_render_complete(xllm_session *pSession, xllm_request *pRequest,
-                                          void *pUserData)
-{
-    static const xllm_header tHeader = {"x-snapshot-runtime", "borrowed"};
-    (void)pUserData;
-    pRequest->pExtraHeaders = &tHeader;
-    pRequest->iExtraHeaderCount = 1u;
-    pRequest->pCancel = (xcancel *)pSession;
-    pRequest->uDeadline = 123u;
-    pRequest->pHooks = (const xllm_hooks *)pSession;
-    return xllmRequestSetModel(pRequest, "snapshot-model") &&
-           xllmRequestSetReasoningEffort(pRequest, "medium") &&
-           xllmRequestSetExtraBody(pRequest, "{\"snapshot\":true}") &&
-           xllmRequestAddTool(pRequest, "read_file", "Read a file", "{\"type\":\"object\"}",
-                              true) &&
-           xllmRequestSetToolChoice(pRequest, XLLM_TOOL_CHOICE_NAMED, "read_file") &&
-           xllmRequestAddTextMessage(pRequest, XLLM_ROLE_USER, "snapshot hook marker");
-}
-
 static void test_immutable_snapshot(void)
 {
     enum
@@ -3541,7 +3431,6 @@ static void test_immutable_snapshot(void)
     xllm_session *pSession = NULL;
     xllm_session_snapshot *pSnapshot = NULL;
     xllm_compaction *pCompaction = NULL;
-    xllm_session_hooks tHooks;
     xllm_tool_call tCall;
     xllm_response tResponse;
     xllm_error tError;
@@ -3613,9 +3502,6 @@ static void test_immutable_snapshot(void)
                       xllmSessionNoteFileRead(pSession, "src/frozen.c") &&
                       xllmSessionNoteFileModified(pSession, "src/frozen.c"),
                   "snapshot source pending turn and ledger prepare");
-    memset(&tHooks, 0, sizeof(tHooks));
-    tHooks.pRenderComplete = test_snapshot_render_complete;
-    SESSION_CHECK(xllmSessionSetHooks(pSession, &tHooks), "snapshot render hook installs");
     pSnapshot = xllmSessionSnapshotCreate(pSession, &tError);
     SESSION_CHECK(pSnapshot != NULL, "stable writer publishes immutable snapshot");
     if (!pSnapshot)
@@ -3694,7 +3580,7 @@ static void test_immutable_snapshot(void)
                       xllmMessageSetContent(&tRequestA.pMessages[0], "caller mutation") &&
                       xllmSessionSnapshotBuildRequest(pSnapshot, &tRequestB, &tError) &&
                       !request_has_text(&tRequestB, "caller mutation") &&
-                      request_has_text(&tRequestB, "snapshot hook marker"),
+                      request_has_text(&tRequestB, "inspect frozen.c"),
                   "snapshot request clones are owned and isolated");
     xllmRequestUnit(&tRequestA);
     xllmRequestUnit(&tRequestB);

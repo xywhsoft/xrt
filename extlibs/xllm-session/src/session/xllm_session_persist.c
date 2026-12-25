@@ -317,16 +317,12 @@ bool xllmSessionSave(const xllm_session *pSession, const char *sPath, xllm_error
         !xllm_session__buf_u64(&tJson, pSession->tConfig.uSafetyReserveTokens) ||
         !xllm_session__buf_cstr(&tJson, ",\"recent_turns_to_keep\":") ||
         !xllm_session__buf_u64(&tJson, pSession->tConfig.uRecentTurnsToKeep) ||
-        !xllm_session__buf_cstr(&tJson, ",\"tool_prune_bytes\":") ||
-        !xllm_session__buf_u64(&tJson, pSession->tConfig.uToolPruneBytes) ||
         !xllm_session__buf_cstr(&tJson, ",\"summary_max_tokens\":") ||
         !xllm_session__buf_u64(&tJson, pSession->tConfig.uSummaryMaxTokens) ||
         !xllm_session__buf_cstr(&tJson, ",\"summary_min_tokens\":") ||
         !xllm_session__buf_u64(&tJson, pSession->tConfig.uSummaryMinTokens) ||
         !xllm_session__buf_cstr(&tJson, ",\"compaction_required_sections\":") ||
         !xllm_session__buf_u64(&tJson, pSession->tConfig.uCompactionRequiredSections) ||
-        !xllm_session__buf_cstr(&tJson, ",\"prune_trigger\":") ||
-        !xllm_session__buf_double(&tJson, pSession->tConfig.fPruneTrigger) ||
         !xllm_session__buf_cstr(&tJson, ",\"compact_trigger\":") ||
         !xllm_session__buf_double(&tJson, pSession->tConfig.fCompactTrigger) ||
         !xllm_session__buf_cstr(&tJson, ",\"keep_recent_tokens\":") ||
@@ -399,7 +395,9 @@ bool xllmSessionSave(const xllm_session *pSession, const char *sPath, xllm_error
         goto oom;
     if (pSession->sSummary)
     {
-        if (!xllm_session__json_string(&tJson, pSession->sSummary))
+        if (!xllm_session__json_string(&tJson, pSession->sSummary) ||
+            !xllm_session__buf_cstr(&tJson, ",\"summary_assets\":") ||
+            !xllm_session__json_string(&tJson, xllm_session__summary_assets(pSession)))
             goto oom;
     }
     else if (!xllm_session__buf_cstr(&tJson, "null"))
@@ -513,12 +511,12 @@ static bool xllm_session__snapshot_fields_valid(xvalue* pRoot)
     };
     static const char* const aConfig32[] = {
         "max_output_tokens", "output_reserve_tokens", "safety_reserve_tokens", "recent_turns_to_keep",
-        "tool_prune_bytes", "summary_max_tokens", "summary_min_tokens", "compaction_required_sections",
+        "summary_max_tokens", "summary_min_tokens", "compaction_required_sections",
         "keep_recent_tokens", "summary_max_bytes", "user_message_cap_bytes", "tool_result_cap_bytes",
         "tool_result_total_cap_bytes"
     };
     static const char* const aConfig64[] = { "context_window_tokens", "journal_max_bytes" };
-    static const char* const aThresholds[] = { "prune_trigger", "compact_trigger" };
+    static const char* const aThresholds[] = { "compact_trigger" };
     xvalue* pConfig = xrtValueObjectGet(pRoot, xrtStrView("config"));
     const char* sText;
     size_t i;
@@ -691,16 +689,12 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
         (uint32_t)xllm_session__json_u64(pConfig, "safety_reserve_tokens", 0u);
     tSessionConfig.uRecentTurnsToKeep = (uint32_t)xllm_session__json_u64(
         pConfig, "recent_turns_to_keep", tSessionConfig.uRecentTurnsToKeep);
-    tSessionConfig.uToolPruneBytes = (uint32_t)xllm_session__json_u64(
-        pConfig, "tool_prune_bytes", tSessionConfig.uToolPruneBytes);
     tSessionConfig.uSummaryMaxTokens = (uint32_t)xllm_session__json_u64(
         pConfig, "summary_max_tokens", tSessionConfig.uSummaryMaxTokens);
     tSessionConfig.uSummaryMinTokens = (uint32_t)xllm_session__json_u64(
         pConfig, "summary_min_tokens", tSessionConfig.uSummaryMinTokens);
     tSessionConfig.uCompactionRequiredSections = (uint32_t)xllm_session__json_u64(
         pConfig, "compaction_required_sections", tSessionConfig.uCompactionRequiredSections);
-    tSessionConfig.fPruneTrigger =
-        xllm_session__json_double(pConfig, "prune_trigger", tSessionConfig.fPruneTrigger);
     tSessionConfig.fCompactTrigger =
         xllm_session__json_double(pConfig, "compact_trigger", tSessionConfig.fCompactTrigger);
     /* v3 fields: zero keeps the Create-time derivation (v1 snapshots). */
@@ -740,7 +734,10 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     if (sSummary)
     {
         pSession->sSummary = xllm_session__strdup(sSummary);
-        if (!pSession->sSummary)
+        const char *assets = NULL;
+        if (!pSession->sSummary || !xllm_session__load_text(pRoot, "summary_assets", &assets) ||
+            !assets || !xllm_session__freeze_summary(pSession, sSummary, uSavedCompacted,
+                                                      assets, &pSession->tSummaryMessage))
             goto fail;
     }
     pEntries = xllm_session__json_get(pRoot, "entries");

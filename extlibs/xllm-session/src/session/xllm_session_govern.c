@@ -31,7 +31,7 @@ uint64_t xllm_session__usage_growth(const xllm_session *pSession)
 {
     uint64_t uPrefix =
         pSession->sSummary
-            ? xllm_session__govern_sat_add(24u, xllmEstimateTextTokens(pSession->sSummary))
+            ? xllmEstimateMessageTokens(&pSession->tSummaryMessage)
             : 0u;
     uint64_t uGrowth = 0u;
     const xllm_session_entry *pLatestSystem = xllm_session__latest_pinned_system(pSession);
@@ -105,7 +105,6 @@ xllm_session_pressure xllm_session__pressure_exact(const xllm_session *pSession)
 {
     uint64_t uBudget;
     uint64_t uSoft;
-    uint64_t uPrune;
     uint64_t uLoad;
     if (!pSession || !pSession->bFillExactValid)
     {
@@ -113,7 +112,6 @@ xllm_session_pressure xllm_session__pressure_exact(const xllm_session *pSession)
     }
     uBudget = xllm_session__input_budget(pSession);
     uSoft = xllm_session__govern_ratio(uBudget, pSession->tConfig.fCompactTrigger);
-    uPrune = xllm_session__govern_ratio(uBudget, pSession->tConfig.fPruneTrigger);
     /* Next-call input approximates this call's prompt+output plus the bounded
      * increment, so the fill used here is prompt+output, not prompt alone. */
     uLoad =
@@ -125,10 +123,6 @@ xllm_session_pressure xllm_session__pressure_exact(const xllm_session *pSession)
     if (uLoad >= uSoft)
     {
         return XLLM_SESSION_PRESSURE_COMPACT;
-    }
-    if (uLoad >= uPrune)
-    {
-        return XLLM_SESSION_PRESSURE_PRUNE;
     }
     return XLLM_SESSION_PRESSURE_NONE;
 }
@@ -149,14 +143,14 @@ bool xllm_session__record_usage(xllm_session *pSession, const xllm_usage *pUsage
         return false;
     uFill = xllm_session__govern_sat_add(pUsage->uInputTokens, pUsage->uOutputTokens);
     uSequence = xllmSessionLastSequence(pSession);
-    if (!xllm_session__journal_append_usage(pSession, uFill, tStats.uRawActiveTokens, uSequence,
+    if (!xllm_session__journal_append_usage(pSession, uFill, tStats.uActiveTokens, uSequence,
                                             pUsage->uCachedInputTokens))
         return false;
     pSession->bFillSeen = true;
     pSession->bFillExactValid = true;
     pSession->uFillExact = uFill;
     pSession->uFillSequence = uSequence;
-    pSession->uFillEstimate = tStats.uRawActiveTokens;
+    pSession->uFillEstimate = tStats.uActiveTokens;
     pSession->uCachedInputTokens = pUsage->uCachedInputTokens;
     pSession->uIncrementMax = 0u;
     pSession->bStatsDirty = true;

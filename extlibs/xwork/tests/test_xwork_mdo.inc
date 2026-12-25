@@ -1657,9 +1657,7 @@ static void test_agent_loop(void)
     tSessionConfig.uMaxOutputTokens = 600u;
     tSessionConfig.uSafetyReserveTokens = 100u;
     tSessionConfig.uRecentTurnsToKeep = 1u;
-    tSessionConfig.uToolPruneBytes = 512u;
     tSessionConfig.uSummaryMaxTokens = 400u;
-    tSessionConfig.fPruneTrigger = 0.20;
     tSessionConfig.fCompactTrigger = 0.50;
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     CHECK(pSession != NULL, "small session created for deterministic compaction");

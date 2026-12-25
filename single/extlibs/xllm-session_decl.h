@@ -2667,7 +2667,7 @@ typedef struct xllm_session_snapshot xllm_session_snapshot;
 #define XLLM_SESSION_VERSION_PRERELEASE "dev"
 #define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 4u
 #define XLLM_SESSION_VERSION_STRING "3.0.0-dev"
-#define XLLM_SESSION_ABI_VERSION 2u
+#define XLLM_SESSION_ABI_VERSION 3u
 #define XLLM_SESSION_BUDGET_ABI_VERSION 1u
 
 #define XLLM_SESSION_ENTRY_PINNED     0x00000001u
@@ -2711,11 +2711,9 @@ typedef struct xllm_session_config {
     uint32_t uOutputReserveTokens;
     uint32_t uSafetyReserveTokens;
     uint32_t uRecentTurnsToKeep;
-    uint32_t uToolPruneBytes;
     uint32_t uSummaryMaxTokens;
     uint32_t uSummaryMinTokens;
     uint32_t uCompactionRequiredSections;
-    double fPruneTrigger;           /* finite; 0 < prune < compact <= 1 */
     double fCompactTrigger;         /* NaN and infinity reject session creation */
     /* --- v3 additions (appended; ConfigInit assigns defaults) --- */
     uint32_t uKeepRecentTokens;      /* tail-window cut budget; 0 = derived min(20000, window/4) */
@@ -2750,7 +2748,6 @@ typedef struct xllm_session_budget {
 
 typedef enum xllm_session_pressure {
     XLLM_SESSION_PRESSURE_NONE = 0,
-    XLLM_SESSION_PRESSURE_PRUNE,
     XLLM_SESSION_PRESSURE_COMPACT,
     XLLM_SESSION_PRESSURE_OVERFLOW
 } xllm_session_pressure;
@@ -2777,9 +2774,7 @@ typedef struct xllm_session_stats {
     uint64_t uContextWindowTokens;
     uint64_t uInputBudgetTokens;
     uint64_t uOutputReserveTokens;
-    uint64_t uRawActiveTokens;
-    uint64_t uRenderedActiveTokens;
-    uint64_t uPruneThresholdTokens;
+    uint64_t uActiveTokens;
     uint64_t uCompactThresholdTokens;
     uint64_t uCompactedThroughSequence;
     uint64_t uCurrentTurn;
@@ -2833,7 +2828,7 @@ typedef struct xllm_session_tail {
     bool bHasMessage;
 } xllm_session_tail;
 
-/* Raw retained ledger view, including entries hidden by compaction/pruning.
+/* Raw retained ledger view, including entries hidden by compaction.
  * Initialize iSize. Strings, parts and tool calls are borrowed and must not be
  * modified. Every view is invalidated by any session mutation or destruction.
  * This is a writer-thread inspection surface, not a cross-thread snapshot. */
@@ -2927,14 +2922,8 @@ XRT_API const xllm_compaction_ops* xllmSessionDefaultCompactionOps(void);
 XRT_API bool xllmSessionSetCompactionOps(xllm_session*, const xllm_compaction_ops* pOps /* NULL = default */);
 
 /* ------------------------------------------------------------------ */
-/* Render and event hooks (D11). Borrowed; not persisted; fork inherits. */
+/* Observation hooks. Borrowed; not persisted; fork inherits. */
 /* ------------------------------------------------------------------ */
-
-typedef enum xllm_render_action {
-    XLLM_RENDER_KEEP = 0,
-    XLLM_RENDER_MODIFIED,
-    XLLM_RENDER_SKIP
-} xllm_render_action;
 
 typedef enum xllm_session_event_type {
     XLLM_SESSION_EVENT_TURN_BEGIN = 1,
@@ -2968,18 +2957,6 @@ typedef struct xllm_session_event {
 } xllm_session_event;
 
 typedef struct xllm_session_hooks {
-    /* Per-entry transform on a cloned work message. Same entry should map to
-     * the same output (violations cost cache hits, not correctness). SKIPping
-     * an entry that breaks tool-call pairing fails the render. */
-    xllm_render_action (*pRenderMessage)(xllm_session*, uint64_t uSequence,
-        uint64_t uTurn, uint32_t uEntryFlags, xllm_message* pWork, void* pUserData);
-    /* Summary message construction; pWork arrives pre-filled with the default
-     * user-bridge form. Return false to omit the summary this render. */
-    bool (*pRenderSummary)(xllm_session*, const xllm_session_summary*,
-        xllm_message* pWork, void* pUserData);
-    /* Final request post-processing (ephemeral content allowed; append at the
-     * end to protect prefix caching). Return false to fail the render. */
-    bool (*pRenderComplete)(xllm_session*, xllm_request* pRequest, void* pUserData);
     /* Pure observation; return value ignored. */
     void (*pOnEvent)(xllm_session*, const xllm_session_event* pEvent, void* pUserData);
     void* pUserData;
@@ -3102,7 +3079,7 @@ XRT_API bool xllmSessionGetStats(const xllm_session* pSession, xllm_session_stat
 XRT_API bool xllmSessionBuildRequest(const xllm_session* pSession, xllm_request* pRequest, xllm_error* pError);
 /* Borrowed-view variant (改造 A): plain ledger entries enter the request as
  * shallow copies pointing into the ledger — zero per-message allocations.
- * Hooks, pruned tool output, and the summary bridge still take owned clones.
+ * Messages, including the frozen summary, borrow immutable storage.
  * The request must not outlive the session or span a session mutation. */
 XRT_API bool xllmSessionBuildRequestView(const xllm_session* pSession, xllm_request* pRequest, xllm_error* pError);
 XRT_API bool xllmSessionGetSummary(const xllm_session* pSession, xllm_session_summary* pSummary);
