@@ -405,7 +405,9 @@ bool xllm__replay_scope(const xllm_client *pClient, const char *sModel, const ch
     size_t i;
     if (!pClient || !pClient->sBaseUrl || !pClient->sApiKey || !sModel) return false;
     xrtSha256Init(&tHash);
-    if (!xrtSha256Update(&tHash, pClient->sBaseUrl, strlen(pClient->sBaseUrl) + 1u) ||
+    unsigned char Provider = (unsigned char)pClient->eProvider;
+    if (!xrtSha256Update(&tHash, &Provider, 1u) ||
+        !xrtSha256Update(&tHash, pClient->sBaseUrl, strlen(pClient->sBaseUrl) + 1u) ||
         !xrtSha256Update(&tHash, sModel, strlen(sModel) + 1u) ||
         (identity && identity[0]
              ? (!memchr(identity, 0, 65u) || !xrtSha256Update(&tHash, "\0host\0", 6u) ||
@@ -915,6 +917,24 @@ uint64_t xllmEstimateTextTokens(const char *sText)
         }
     }
     return (uAscii + 3u) / 4u + uNonAscii;
+}
+
+uint64_t xllmEstimateToolTokens(const xllm_request *Request)
+{
+    uint64_t Total = 0u;
+    if (!Request || (Request->iToolCount && !Request->pTools))
+        return 0u;
+    for (size_t i = 0; i < Request->iToolCount; ++i)
+    {
+        const xllm_tool *Tool = &Request->pTools[i];
+        uint64_t Cost = 16u + xllmEstimateTextTokens(Tool->sName) +
+                        xllmEstimateTextTokens(Tool->sDescription) +
+                        xllmEstimateTextTokens(Tool->sParametersJson);
+        if (Cost > UINT64_MAX - Total)
+            return UINT64_MAX;
+        Total += Cost;
+    }
+    return Total;
 }
 
 uint64_t xllmEstimateMessageTokens(const xllm_message *pMessage)

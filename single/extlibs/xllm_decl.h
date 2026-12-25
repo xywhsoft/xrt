@@ -3402,7 +3402,9 @@ typedef struct xllm_request {
     uint64_t uStablePrefixStamp;
     size_t iStableMessages;
     /* Optional host-supplied non-secret identity digest for per-request
-     * authentication. Empty uses the configured API key. Never serialized. */
+     * authentication. Empty scopes standard authentication headers or the
+     * configured API key. Custom credentials need an explicit identity.
+     * Never serialized. */
     char sReplayIdentity[65];
 } xllm_request;
 
@@ -3434,6 +3436,19 @@ XRT_API void xllmResponseDestroy(xllm_response* pResponse);
 /* Deterministic lexical token estimates used by budget governance. */
 XRT_API uint64_t xllmEstimateTextTokens(const char* sText);
 XRT_API uint64_t xllmEstimateMessageTokens(const xllm_message* pMessage);
+XRT_API uint64_t xllmEstimateToolTokens(const xllm_request* pRequest);
+
+/* Input conditions are stable across ordinary tail appends. Their opaque
+ * digest binds the provider, model, authority, options, system and ordered
+ * tool definitions. It contains no credential or provider-native payload.
+ * The separate content digest includes messages, native replay and media. */
+typedef struct xllm_request_conditions {
+    uint64_t uFingerprint;
+    uint64_t uToolTokens;
+} xllm_request_conditions;
+XRT_API bool xllmClientRequestConditions(xllm_client* pClient, const xllm_request* pRequest,
+    xllm_request_conditions* pConditions, xllm_error* pError);
+XRT_API uint64_t xllmRequestFingerprint(const xllm_request* pRequest);
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle hooks: mutable data seams around one model call          */

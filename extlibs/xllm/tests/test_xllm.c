@@ -1025,6 +1025,16 @@ static void test_scoped_reasoning_replay(void)
             CHECK(body && strstr(body, "edited") && !strstr(body, "sig1") && !strstr(body, "opaque"),
                 "another endpoint does not receive reasoning state");
             xllmFree(body);
+            const xllm_header Header = {"AUTHORIZATION", "synthetic-override"};
+            req.pExtraHeaders = &Header;
+            req.iExtraHeaderCount = 1u;
+            body = xllmClientBuildRequestJson(client, &req, &err);
+            CHECK(body && !strstr(body, "sig1") && !strstr(body, "opaque") &&
+                  !strstr(body, "synthetic-override"),
+                  "per-call authorization excludes the previous credential's cached signatures");
+            xllmFree(body);
+            req.pExtraHeaders = NULL;
+            req.iExtraHeaderCount = 0u;
             client->sApiKey[0] = 'X';
             body = xllmClientBuildRequestJson(client, &req, &err);
             CHECK(body && !strstr(body, "sig1") && !strstr(body, "opaque"), "credential rotation invalidates replay");
@@ -2790,8 +2800,84 @@ static void test_exchange_boundary(void)
     xllmClientDestroy(client);
 }
 
+static void test_request_conditions(void)
+{
+    xllm_error Error;
+    xllm_client_config Config;
+    xllm_request Request;
+    xllm_request_conditions First, Next;
+    xllm_header Headers[] = {{"Authorization", "synthetic-A"}, {"X-Request-ID", "id-A"}};
+    xllm_message Message;
+    xllm_part Part;
+    const unsigned char Image[] = {0x89, 0, 0x50, 0x4e, 0x47};
+    xllmClientConfigInit(&Config);
+    Config.sApiKey = "synthetic";
+    Config.sBaseUrl = "http://127.0.0.1:1/v1";
+    Config.sModel = "fixture";
+    Config.eProvider = XLLM_PROVIDER_OPENAI_RESPONSES;
+    xllm_client *Client = xllmClientCreate(&Config, &Error);
+    xllmRequestInit(&Request);
+    Request.pExtraHeaders = Headers;
+    Request.iExtraHeaderCount = 2u;
+    CHECK(Client && xllmRequestAddTextMessage(&Request, XLLM_ROLE_SYSTEM, "system A") &&
+          xllmRequestAddTool(&Request, "read", "read file", "{\"type\":\"object\"}", false) &&
+          xllmRequestAddTool(&Request, "list", "list files", "{\"type\":\"object\"}", false) &&
+          xllmClientRequestConditions(Client, &Request, &First, &Error) &&
+          First.uToolTokens > 32u && First.uFingerprint, "route and ordered tools have a stable identity");
+    uint64_t Stamp = xllmRequestFingerprint(&Request);
+    Headers[1].sValue = "id-B";
+    Request.uDeadline = 117u;
+    CHECK(xllmRequestAddTextMessage(&Request, XLLM_ROLE_USER, "suffix") &&
+          xllmClientRequestConditions(Client, &Request, &Next, &Error) &&
+          Next.uFingerprint == First.uFingerprint && xllmRequestFingerprint(&Request) != Stamp,
+          "appends and volatile transport fields do not rotate request conditions");
+    Headers[0].sValue = "synthetic-B";
+    CHECK(xllmClientRequestConditions(Client, &Request, &Next, &Error) &&
+          Next.uFingerprint != First.uFingerprint, "changing auth headers isolates the next request");
+    strcpy(Request.sReplayIdentity, "member-1");
+    CHECK(xllmClientRequestConditions(Client, &Request, &First, &Error),
+          "a non-secret stable host identity can represent a rotating access token");
+    Headers[0].sValue = "synthetic-C";
+    CHECK(xllmClientRequestConditions(Client, &Request, &Next, &Error) &&
+          Next.uFingerprint == First.uFingerprint, "token rotation within one identity is stable");
+    if (Request.iToolCount == 2u)
+    {
+        xllm_tool Swap = Request.pTools[0];
+        Request.pTools[0] = Request.pTools[1];
+        Request.pTools[1] = Swap;
+        CHECK(xllmClientRequestConditions(Client, &Request, &Next, &Error) &&
+              Next.uFingerprint != First.uFingerprint && Next.uToolTokens == First.uToolTokens,
+              "changing tool order rotates the conditions even at equal token cost");
+        First = Next;
+        Request.pTools[0].bStrict = true;
+        CHECK(xllmClientRequestConditions(Client, &Request, &Next, &Error) &&
+              Next.uFingerprint != First.uFingerprint, "tool strictness participates in the identity");
+    }
+    First = Next;
+    CHECK(xllmMessageSetContent(&Request.pMessages[0], "system B") &&
+          xllmClientRequestConditions(Client, &Request, &Next, &Error) &&
+          Next.uFingerprint != First.uFingerprint, "system instruction changes rotate conditions");
+    xllmMessageInit(&Message, XLLM_ROLE_USER);
+    xllmPartInit(&Part, XLLM_PART_IMAGE);
+    CHECK(xllmPartSetImageData(&Part, Image, sizeof(Image), "image/png") &&
+          xllmMessageAddPart(&Message, &Part) && xllmRequestAddMessage(&Request, &Message),
+          "binary content fixture constructed");
+    xllmPartUnit(&Part);
+    xllmMessageUnit(&Message);
+    Stamp = xllmRequestFingerprint(&Request);
+    if (Request.iMessageCount == 3u && Request.pMessages[2].iPartCount)
+        Request.pMessages[2].pParts[0].pData[4] ^= 1u;
+    CHECK(xllmRequestFingerprint(&Request) != Stamp, "media bytes after NUL affect the content fingerprint");
+    Stamp = xllmRequestFingerprint(&Request);
+    CHECK(xllmMessageSetNative(&Request.pMessages[1], "{\"opaque\":\"sample\"}") &&
+          xllmRequestFingerprint(&Request) != Stamp, "native payload changes affect the content fingerprint");
+    xllmRequestUnit(&Request);
+    xllmClientDestroy(Client);
+}
+
 int main(void)
 {
+    test_request_conditions();
     printf("xllm v4 tests\n");
     test_exchange_boundary();
     test_model_profiles();

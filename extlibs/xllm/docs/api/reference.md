@@ -4,14 +4,14 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `73` 个函数、`116` 个常量或宏、
-`42` 个公共类型。
+当前登记 `76` 个函数、`116` 个常量或宏、
+`43` 个公共类型。
 
 ## `extlibs/xllm/include/xllm/api.h`
 
 [查看带契约注释的公共头](../../include/xllm/api.h)
 
-### 函数 (73)
+### 函数 (76)
 
 - `xllmCallCancel`
 - `xllmCallDestroy`
@@ -23,6 +23,7 @@
 - `xllmClientCreate`
 - `xllmClientDestroy`
 - `xllmClientGetModelProfile`
+- `xllmClientRequestConditions`
 - `xllmClientSetHooks`
 - `xllmClientSetModelProfile`
 - `xllmClientStart`
@@ -34,6 +35,7 @@
 - `xllmErrorStageName`
 - `xllmEstimateMessageTokens`
 - `xllmEstimateTextTokens`
+- `xllmEstimateToolTokens`
 - `xllmFinishReasonName`
 - `xllmFree`
 - `xllmHistoryAdd`
@@ -74,6 +76,7 @@
 - `xllmRequestAddTextMessage`
 - `xllmRequestAddTool`
 - `xllmRequestAddToolResult`
+- `xllmRequestFingerprint`
 - `xllmRequestInit`
 - `xllmRequestSetCancel`
 - `xllmRequestSetDeadline`
@@ -206,7 +209,7 @@
 - `XLLM_WINDOW_SPLIT_INPUT_OUTPUT`
 - `XLLM_WINDOW_UNSPECIFIED`
 
-### 类型 (42)
+### 类型 (43)
 
 - `xllm_block`
 - `xllm_block_kind`
@@ -238,6 +241,7 @@
 - `xllm_provider`
 - `xllm_proxy_kind`
 - `xllm_request`
+- `xllm_request_conditions`
 - `xllm_response`
 - `xllm_result`
 - `xllm_role`
