@@ -55,7 +55,7 @@ const xllm_model_profile *xllmModelProfileBuiltin(const char *sIdOrModel)
 
 bool xllmModelProfileValidate(const xllm_model_profile *pProfile, xllm_error *pError)
 {
-    const xllm_capability_flags uBasic = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT | XLLM_CAP_STREAM;
+    const xllm_capability_flags uBasic = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT;
     if (pError)
         xllmErrorInit(pError);
     if (!pProfile || !pProfile->sId || !pProfile->sId[0] || !pProfile->sModel ||
@@ -95,7 +95,7 @@ bool xllmModelProfileSupports(const xllm_model_profile *pProfile, xllm_capabilit
 bool xllmModelProfileValidateRequest(const xllm_model_profile *pProfile,
                                      const xllm_request *pRequest, xllm_error *pError)
 {
-    xllm_capability_flags uRequired = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT | XLLM_CAP_STREAM;
+    xllm_capability_flags uRequired = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT;
     uint32_t uOutput;
     size_t i;
     if (pError)
@@ -116,9 +116,14 @@ bool xllmModelProfileValidateRequest(const xllm_model_profile *pProfile,
     if (pRequest->iToolCount != 0u || pRequest->eToolChoice == XLLM_TOOL_CHOICE_REQUIRED ||
         pRequest->eToolChoice == XLLM_TOOL_CHOICE_NAMED)
         uRequired |= XLLM_CAP_TOOL_CALL_OUT;
-    if (pRequest->bParallelToolCalls)
+    if (pRequest->bStream)
+        uRequired |= XLLM_CAP_STREAM;
+    if (pRequest->bParallelToolCalls && !pRequest->bAllowOptionalControls)
         uRequired |= XLLM_CAP_PARALLEL_TOOL_CALL;
-    if (pRequest->sReasoningEffort && pRequest->sReasoningEffort[0])
+    const char *effort = pRequest->sReasoningEffort;
+    if (pRequest->uReasoningBudgetTokens ||
+        (effort && *effort && strcmp(effort, "default") &&
+         !(pRequest->bAllowOptionalControls && (!strcmp(effort, "none") || !strcmp(effort, "off")))))
         uRequired |= XLLM_CAP_REASONING_CONTROL;
     for (i = 0u; i < pRequest->iMessageCount; ++i)
     {

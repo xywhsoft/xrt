@@ -411,13 +411,10 @@ static bool xllm__append_tools(xllm_buf *pBuf, const xllm_completions_dialect *p
         const xllm_tool *pTool = &pRequest->pTools[i];
         const char *sSchema = pTool->sParametersJson ? pTool->sParametersJson
                                                      : "{\"type\":\"object\",\"properties\":{}}";
-        if (!pTool->sName || !pTool->sName[0] ||
-            !xrtJsonValid((xstrview){sSchema, strlen(sSchema)}))
-        {
-            xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT,
-                            "tool has an invalid name or JSON parameter schema");
+        bool strict;
+        if (!xllm__tool_mode(pTool, sSchema, pFlags->bStrictSchemaField,
+                             pRequest->bRequireStrictTools, &strict, pError))
             return false;
-        }
         if (i && !xllm__buf_append_char(pBuf, ','))
             return false;
         if (!xllm__buf_append_cstr(pBuf, "{\"type\":\"function\",\"function\":{\"name\":") ||
@@ -428,7 +425,7 @@ static bool xllm__append_tools(xllm_buf *pBuf, const xllm_completions_dialect *p
             !xllm__buf_append_cstr(pBuf, sSchema))
             return false;
         if (pTool->bStrict && pFlags->bStrictSchemaField &&
-            !xllm__buf_append_cstr(pBuf, ",\"strict\":true"))
+            !xllm__buf_append_cstr(pBuf, strict ? ",\"strict\":true" : ",\"strict\":false"))
             return false;
         if (!xllm__buf_append_cstr(pBuf, "}}"))
             return false;
@@ -595,15 +592,14 @@ static char *xllm__completions_build_request_cached(xllm_client *pClient,
             goto oom;
     }
 
-    sEffort = (pRequest->sReasoningEffort && pRequest->sReasoningEffort[0])
-                  ? pRequest->sReasoningEffort
-                  : pClient->sReasoningEffort;
-    if (sEffort && sEffort[0] && strcmp(sEffort, "off") != 0)
+    sEffort = xllm__effort(pClient, pRequest);
+    if (sEffort)
     {
         if (tFlags.bThinkingObject)
         {
             if (!xllm__buf_append_cstr(
-                    &tBody, ",\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}"))
+                    &tBody, !strcmp(sEffort, "none") ? ",\"thinking\":{\"type\":\"disabled\"}"
+                        : ",\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}"))
                 goto oom;
         }
         else
@@ -705,19 +701,17 @@ static void xllm__completions_fill_usage(xllm_usage *pUsage, xvalue *pUsageObjec
     {
         return;
     }
-    pUsage->uInputTokens = xllm__json_u64(pUsageObject, "prompt_tokens");
-    pUsage->uOutputTokens = xllm__json_u64(pUsageObject, "completion_tokens");
-    pUsage->uTotalTokens = xllm__json_u64(pUsageObject, "total_tokens");
+    pUsage->uInputTokens = xllm__usage_read(pUsage, XLLM_USAGE_INPUT, pUsageObject, "prompt_tokens");
+    pUsage->uOutputTokens = xllm__usage_read(pUsage, XLLM_USAGE_OUTPUT, pUsageObject, "completion_tokens");
+    pUsage->uTotalTokens = xllm__usage_read(pUsage, XLLM_USAGE_TOTAL, pUsageObject, "total_tokens");
     pPromptDetails = xllm__json_get(pUsageObject, "prompt_tokens_details");
     pCompletionDetails = xllm__json_get(pUsageObject, "completion_tokens_details");
-    pUsage->uCachedInputTokens = xllm__json_get(pPromptDetails, "cached_tokens")
-        ? xllm__json_u64(pPromptDetails, "cached_tokens")
-        : xllm__json_u64(pUsageObject, "prompt_cache_hit_tokens");
-    pUsage->uReasoningTokens = xllm__json_u64(pCompletionDetails, "reasoning_tokens");
-    if (pUsage->uReasoningTokens == 0u)
-    {
-        pUsage->uReasoningTokens = xllm__json_u64(pUsageObject, "reasoning_tokens");
-    }
+    pUsage->uCachedInputTokens = xllm__usage_read(pUsage, XLLM_USAGE_CACHE_READ, pPromptDetails, "cached_tokens");
+    if (!(pUsage->uReported & XLLM_USAGE_CACHE_READ))
+        pUsage->uCachedInputTokens = xllm__usage_read(pUsage, XLLM_USAGE_CACHE_READ, pUsageObject, "prompt_cache_hit_tokens");
+    pUsage->uReasoningTokens = xllm__usage_read(pUsage, XLLM_USAGE_REASONING, pCompletionDetails, "reasoning_tokens");
+    if (!(pUsage->uReported & XLLM_USAGE_REASONING))
+        pUsage->uReasoningTokens = xllm__usage_read(pUsage, XLLM_USAGE_REASONING, pUsageObject, "reasoning_tokens");
 }
 
 static void xllm__completions_fill_provider_error(xllm_call *pCall, xvalue *pRoot)
@@ -1052,7 +1046,7 @@ static bool xllm__completions_decode_root(xllm_call *pCall, xvalue *pRoot)
     }
     memset(&tUsage, 0, sizeof(tUsage));
     xllm__completions_fill_usage(&tUsage, xllm__json_get(pRoot, "usage"));
-    if (tUsage.uTotalTokens || tUsage.uInputTokens || tUsage.uOutputTokens)
+    if (tUsage.uReported)
     {
         if (!xllm__assemble_usage(pCall, &tUsage))
         {

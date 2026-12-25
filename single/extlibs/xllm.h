@@ -275,8 +275,8 @@
 extern "C" {
 #endif
 
-#define XLLM_VERSION_MAJOR 3
-#define XLLM_VERSION_MINOR 2
+#define XLLM_VERSION_MAJOR 4
+#define XLLM_VERSION_MINOR 0
 #define XLLM_VERSION_PATCH 0
 
 /* Compatibility APIs remain source compatible in 3.1. Define
@@ -543,6 +543,18 @@ typedef enum xllm_tool_choice {
 /* Usage, finish, response                                             */
 /* ------------------------------------------------------------------ */
 
+/* A missing field is unknown, even when its storage is zero. Normalized
+ * input includes cache reads and writes. Output includes reasoning. Total
+ * may be computed locally when both inclusive counts are known. */
+typedef enum xllm_usage_field {
+    XLLM_USAGE_INPUT       = 1u << 0,
+    XLLM_USAGE_OUTPUT      = 1u << 1,
+    XLLM_USAGE_TOTAL       = 1u << 2,
+    XLLM_USAGE_CACHE_READ  = 1u << 3,
+    XLLM_USAGE_CACHE_WRITE = 1u << 4,
+    XLLM_USAGE_REASONING   = 1u << 5
+} xllm_usage_field;
+
 typedef struct xllm_usage {
     uint64_t uInputTokens; /* inclusive input: cache reads/writes are subsets */
     uint64_t uOutputTokens;
@@ -550,6 +562,7 @@ typedef struct xllm_usage {
     uint64_t uCachedInputTokens;
     uint64_t uCacheWriteTokens;
     uint64_t uReasoningTokens;
+    uint32_t uReported; /* bit set for each provider-reported counter */
 } xllm_usage;
 
 typedef enum xllm_finish {
@@ -785,7 +798,16 @@ typedef struct xllm_request {
     bool* pbMessageBorrowed;           /* parallel to pMessages; may be NULL */
     bool* pbToolBorrowed;              /* parallel to pTools; may be NULL */
     char* sModel;
+    /* Empty inherits the client, "default" leaves the control to the
+     * provider, "none" explicitly disables reasoning where supported. */
     char* sReasoningEffort;
+    /* Resolve an unavailable parallel preference or neutral "none" without
+     * rejecting the request. Explicit positive efforts still require support. */
+    bool bAllowOptionalControls;
+    /* Fail if a tool marked bStrict cannot be expressed without changing its
+     * schema. Otherwise encode that tool in best-effort mode. */
+    bool bRequireStrictTools;
+    size_t iMaxRequestBodyBytes; /* serialized body cap, zero means unlimited */
     char* sNamedTool;
     uint32_t uReasoningBudgetTokens;   /* thinking budget for dialects that take one */
     uint32_t uMaxOutputTokens;
@@ -1549,6 +1571,8 @@ typedef struct xllm_dialect_ops
 } xllm_dialect_ops;
 
 const xllm_dialect_ops *xllm__dialect_ops_for(xllm_provider eProvider);
+bool xllm__tool_mode(const xllm_tool *, const char *, bool, bool, bool *, xllm_error *);
+const char *xllm__effort(const xllm_client *, const xllm_request *);
 const xllm_dialect_ops *xllm__dialect_completions(void);
 const xllm_dialect_ops *xllm__dialect_anthropic(void);
 const xllm_dialect_ops *xllm__dialect_responses(void);
@@ -1641,6 +1665,7 @@ void xllm__assemble_first_token(xllm_call *pCall);
 /* Generic helpers shared by dialect decoders (JSON navigation on xvalue). */
 xvalue *xllm__json_get(xvalue *pObject, const char *sKey);
 xstrview xllm__json_text(xvalue *pObject, const char *sKey);
+uint64_t xllm__usage_read(xllm_usage *, xllm_usage_field, xvalue *, const char *);
 uint64_t xllm__json_u64(xvalue *pObject, const char *sKey);
 
 /* ------------------------------------------------------------------ */
@@ -2712,7 +2737,7 @@ const xllm_model_profile *xllmModelProfileBuiltin(const char *sIdOrModel)
 
 bool xllmModelProfileValidate(const xllm_model_profile *pProfile, xllm_error *pError)
 {
-    const xllm_capability_flags uBasic = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT | XLLM_CAP_STREAM;
+    const xllm_capability_flags uBasic = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT;
     if (pError)
         xllmErrorInit(pError);
     if (!pProfile || !pProfile->sId || !pProfile->sId[0] || !pProfile->sModel ||
@@ -2752,7 +2777,7 @@ bool xllmModelProfileSupports(const xllm_model_profile *pProfile, xllm_capabilit
 bool xllmModelProfileValidateRequest(const xllm_model_profile *pProfile,
                                      const xllm_request *pRequest, xllm_error *pError)
 {
-    xllm_capability_flags uRequired = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT | XLLM_CAP_STREAM;
+    xllm_capability_flags uRequired = XLLM_CAP_TEXT_IN | XLLM_CAP_TEXT_OUT;
     uint32_t uOutput;
     size_t i;
     if (pError)
@@ -2773,9 +2798,14 @@ bool xllmModelProfileValidateRequest(const xllm_model_profile *pProfile,
     if (pRequest->iToolCount != 0u || pRequest->eToolChoice == XLLM_TOOL_CHOICE_REQUIRED ||
         pRequest->eToolChoice == XLLM_TOOL_CHOICE_NAMED)
         uRequired |= XLLM_CAP_TOOL_CALL_OUT;
-    if (pRequest->bParallelToolCalls)
+    if (pRequest->bStream)
+        uRequired |= XLLM_CAP_STREAM;
+    if (pRequest->bParallelToolCalls && !pRequest->bAllowOptionalControls)
         uRequired |= XLLM_CAP_PARALLEL_TOOL_CALL;
-    if (pRequest->sReasoningEffort && pRequest->sReasoningEffort[0])
+    const char *effort = pRequest->sReasoningEffort;
+    if (pRequest->uReasoningBudgetTokens ||
+        (effort && *effort && strcmp(effort, "default") &&
+         !(pRequest->bAllowOptionalControls && (!strcmp(effort, "none") || !strcmp(effort, "off")))))
         uRequired |= XLLM_CAP_REASONING_CONTROL;
     for (i = 0u; i < pRequest->iMessageCount; ++i)
     {
@@ -4265,6 +4295,16 @@ uint64_t xllm__json_u64(xvalue *pObject, const char *sKey)
     return (uint64_t)iValue;
 }
 
+uint64_t xllm__usage_read(xllm_usage *usage, xllm_usage_field field,
+                          xvalue *object, const char *key)
+{
+    int64 value;
+    if (!xrtValueGetInt(xllm__json_get(object, key), &value) || value < 0)
+        return 0u;
+    usage->uReported |= (uint32_t)field;
+    return (uint64_t)value;
+}
+
 bool xllm__emit(xllm_call *pCall, const xllm_event *pEvent)
 {
     if (!pCall || !pEvent || !pCall->tCallbacks.OnEvent)
@@ -4809,10 +4849,32 @@ bool xllm__assemble_usage(xllm_call *pCall, const xllm_usage *pUsage)
     {
         return false;
     }
-    pResponse->tUsage = *pUsage;
+    /* SSE updates can carry only the counters that changed. A reported
+     * zero replaces an earlier value. Omission preserves it. */
+    xllm_usage merged = pResponse->tUsage;
+    if (!pUsage->uReported)
+        return true;
+    if (pUsage->uReported & XLLM_USAGE_INPUT) merged.uInputTokens = pUsage->uInputTokens;
+    if (pUsage->uReported & XLLM_USAGE_OUTPUT) merged.uOutputTokens = pUsage->uOutputTokens;
+    if (pUsage->uReported & XLLM_USAGE_CACHE_READ) merged.uCachedInputTokens = pUsage->uCachedInputTokens;
+    if (pUsage->uReported & XLLM_USAGE_CACHE_WRITE) merged.uCacheWriteTokens = pUsage->uCacheWriteTokens;
+    if (pUsage->uReported & XLLM_USAGE_REASONING) merged.uReasoningTokens = pUsage->uReasoningTokens;
+    if (pUsage->uReported & XLLM_USAGE_TOTAL) merged.uTotalTokens = pUsage->uTotalTokens;
+    merged.uReported |= pUsage->uReported;
+    if (!(merged.uReported & XLLM_USAGE_TOTAL) &&
+        (merged.uReported & XLLM_USAGE_INPUT) && (merged.uReported & XLLM_USAGE_OUTPUT))
+    {
+        if (merged.uInputTokens > UINT64_MAX - merged.uOutputTokens)
+        {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL, "token usage overflows");
+            return false;
+        }
+        merged.uTotalTokens = merged.uInputTokens + merged.uOutputTokens;
+    }
+    pResponse->tUsage = merged;
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = XLLM_EVENT_USAGE;
-    tEvent.as.tUsage = *pUsage;
+    tEvent.as.tUsage = merged;
     return xllm__emit(pCall, &tEvent);
 }
 
@@ -5307,6 +5369,128 @@ const xllm_dialect_ops *xllm__dialect_ops_for(xllm_provider eProvider)
         return NULL;
     }
 }
+
+/* Provider strict mode has a narrower contract than a tool's JSON Schema.
+ * Keep optional fields optional: do not invent required/null arguments or
+ * rewrite schemas that the local tool validator and executor already use. */
+static bool xllm__strict_schema(const xvalue* Schema, unsigned Depth)
+{
+    if (!Schema || xrtValueType(Schema) != XVALUE_OBJECT || Depth > 48u) return false;
+    const xvalue* Type = xrtValueObjectGet(Schema, XRT_STR_LITERAL("type"));
+    xstrview Name = {0}; bool Object = false, Array = false;
+    if (xrtValueGetString(Type, &Name)) {
+        Object = Name.Size == 6u && !memcmp(Name.Data, "object", 6u);
+        Array = Name.Size == 5u && !memcmp(Name.Data, "array", 5u);
+    } else if (xrtValueType(Type) == XVALUE_ARRAY) {
+        if (!xrtValueCount(Type)) return false;
+        for (size_t i = 0u; i < xrtValueCount(Type); ++i) {
+            if (!xrtValueGetString(xrtValueArrayGet(Type, i), &Name)) return false;
+            Object |= Name.Size == 6u && !memcmp(Name.Data, "object", 6u);
+            Array |= Name.Size == 5u && !memcmp(Name.Data, "array", 5u);
+        }
+    } else if (!xrtValueObjectGet(Schema, XRT_STR_LITERAL("$ref")) &&
+        !xrtValueObjectGet(Schema, XRT_STR_LITERAL("anyOf"))) return false;
+    if (Object) {
+        const xvalue* Properties = xrtValueObjectGet(Schema, XRT_STR_LITERAL("properties"));
+        const xvalue* Required = xrtValueObjectGet(Schema, XRT_STR_LITERAL("required"));
+        bool Additional = true;
+        if (xrtValueType(Properties) != XVALUE_OBJECT || xrtValueType(Required) != XVALUE_ARRAY ||
+            xrtValueCount(Properties) != xrtValueCount(Required) ||
+            !xrtValueGetBool(xrtValueObjectGet(Schema, XRT_STR_LITERAL("additionalProperties")), &Additional) || Additional) return false;
+        for (size_t i = 0u; i < xrtValueCount(Properties); ++i) {
+            xstrview Key = {0}; const xvalue* Property = xrtValueObjectAt(Properties, i, &Key); size_t Matches = 0u;
+            for (size_t j = 0u; j < xrtValueCount(Required); ++j) {
+                xstrview Field = {0};
+                if (!xrtValueGetString(xrtValueArrayGet(Required, j), &Field)) return false;
+                if (Field.Size == Key.Size && !memcmp(Field.Data, Key.Data, Key.Size)) ++Matches;
+            }
+            if (Matches != 1u || !xllm__strict_schema(Property, Depth + 1u)) return false;
+        }
+    }
+    if (Array && !xllm__strict_schema(xrtValueObjectGet(Schema, XRT_STR_LITERAL("items")), Depth + 1u)) return false;
+    /* A conservative subset. An unsupported strict keyword still keeps its
+     * original best-effort schema and local validation; only strict is false. */
+    static const char* const Unsupported[] = {"allOf", "oneOf", "not", "if", "then", "else",
+        "dependentRequired", "dependentSchemas", "patternProperties", "prefixItems", "default"};
+    for (size_t i = 0u; i < sizeof(Unsupported) / sizeof(Unsupported[0]); ++i)
+        if (xrtValueObjectGet(Schema, xrtStrView(Unsupported[i]))) return false;
+    const xvalue* Any = xrtValueObjectGet(Schema, XRT_STR_LITERAL("anyOf"));
+    if (Any) {
+        if (xrtValueType(Any) != XVALUE_ARRAY || !xrtValueCount(Any)) return false;
+        for (size_t i = 0u; i < xrtValueCount(Any); ++i)
+            if (!xllm__strict_schema(xrtValueArrayGet(Any, i), Depth + 1u)) return false;
+    }
+    const xvalue* Defs = xrtValueObjectGet(Schema, XRT_STR_LITERAL("$defs"));
+    if (Defs) {
+        if (xrtValueType(Defs) != XVALUE_OBJECT) return false;
+        for (size_t i = 0u; i < xrtValueCount(Defs); ++i)
+            if (!xllm__strict_schema(xrtValueObjectAt(Defs, i, NULL), Depth + 1u)) return false;
+    }
+    return true;
+}
+
+static bool xllm__strict_root(const xvalue* Schema)
+{
+    xstrview RootType = {0};
+    return Schema && !xrtValueObjectGet(Schema, XRT_STR_LITERAL("anyOf")) &&
+        xrtValueGetString(xrtValueObjectGet(Schema, XRT_STR_LITERAL("type")), &RootType) &&
+        RootType.Size == 6u && !memcmp(RootType.Data, "object", 6u) && xllm__strict_schema(Schema, 0u);
+}
+
+/* Validate before the original bytes are copied. A false strict flag is
+ * never permission to mutate required, nullability or property types. */
+bool xllm__tool_mode(const xllm_tool *tool, const char *schema, bool supported,
+                     bool required, bool *strict, xllm_error *error)
+{
+    xstrview text = xrtStrView(schema);
+    *strict = false;
+    if (!tool->sName || !*tool->sName || !xrtJsonValid(text))
+        goto invalid;
+    if (tool->bStrict && supported)
+    {
+        xvalue *root = xrtJsonParse(text);
+        if (!root)
+        {
+            xllm__error_set(error, XLLM_ERROR_OUT_OF_MEMORY, "cannot inspect tool schema");
+            return false;
+        }
+        *strict = xllm__strict_root(root);
+        xrtValueRelease(root);
+    }
+    if (tool->bStrict && required && !*strict)
+    {
+        xllm__error_set(error, XLLM_ERROR_INVALID_ARGUMENT,
+                        "strict tool schema cannot be represented by the selected provider");
+        return false;
+    }
+    return true;
+invalid:
+    xllm__error_set(error, XLLM_ERROR_INVALID_ARGUMENT,
+                    "tool has an invalid name or JSON parameter schema");
+    return false;
+}
+
+const char *xllm__effort(const xllm_client *client, const xllm_request *request)
+{
+    const char *value = request->sReasoningEffort;
+    if (!value || !*value)
+    {
+        if (client->bHasModelProfile &&
+            !(client->tModelProfile.uCapabilities & XLLM_CAP_REASONING_CONTROL))
+            return NULL;
+        value = client->sReasoningEffort;
+    }
+    if (!value || !*value || !strcmp(value, "default"))
+        return NULL;
+    if (!strcmp(value, "off") || !strcmp(value, "none"))
+    {
+        if (client->bHasModelProfile && request->bAllowOptionalControls &&
+            !(client->tModelProfile.uCapabilities & XLLM_CAP_REASONING_CONTROL))
+            return NULL;
+        return "none";
+    }
+    return value;
+}
 #endif
 
 
@@ -5727,13 +5911,10 @@ static bool xllm__append_tools(xllm_buf *pBuf, const xllm_completions_dialect *p
         const xllm_tool *pTool = &pRequest->pTools[i];
         const char *sSchema = pTool->sParametersJson ? pTool->sParametersJson
                                                      : "{\"type\":\"object\",\"properties\":{}}";
-        if (!pTool->sName || !pTool->sName[0] ||
-            !xrtJsonValid((xstrview){sSchema, strlen(sSchema)}))
-        {
-            xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT,
-                            "tool has an invalid name or JSON parameter schema");
+        bool strict;
+        if (!xllm__tool_mode(pTool, sSchema, pFlags->bStrictSchemaField,
+                             pRequest->bRequireStrictTools, &strict, pError))
             return false;
-        }
         if (i && !xllm__buf_append_char(pBuf, ','))
             return false;
         if (!xllm__buf_append_cstr(pBuf, "{\"type\":\"function\",\"function\":{\"name\":") ||
@@ -5744,7 +5925,7 @@ static bool xllm__append_tools(xllm_buf *pBuf, const xllm_completions_dialect *p
             !xllm__buf_append_cstr(pBuf, sSchema))
             return false;
         if (pTool->bStrict && pFlags->bStrictSchemaField &&
-            !xllm__buf_append_cstr(pBuf, ",\"strict\":true"))
+            !xllm__buf_append_cstr(pBuf, strict ? ",\"strict\":true" : ",\"strict\":false"))
             return false;
         if (!xllm__buf_append_cstr(pBuf, "}}"))
             return false;
@@ -5911,15 +6092,14 @@ static char *xllm__completions_build_request_cached(xllm_client *pClient,
             goto oom;
     }
 
-    sEffort = (pRequest->sReasoningEffort && pRequest->sReasoningEffort[0])
-                  ? pRequest->sReasoningEffort
-                  : pClient->sReasoningEffort;
-    if (sEffort && sEffort[0] && strcmp(sEffort, "off") != 0)
+    sEffort = xllm__effort(pClient, pRequest);
+    if (sEffort)
     {
         if (tFlags.bThinkingObject)
         {
             if (!xllm__buf_append_cstr(
-                    &tBody, ",\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}"))
+                    &tBody, !strcmp(sEffort, "none") ? ",\"thinking\":{\"type\":\"disabled\"}"
+                        : ",\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}"))
                 goto oom;
         }
         else
@@ -6021,19 +6201,17 @@ static void xllm__completions_fill_usage(xllm_usage *pUsage, xvalue *pUsageObjec
     {
         return;
     }
-    pUsage->uInputTokens = xllm__json_u64(pUsageObject, "prompt_tokens");
-    pUsage->uOutputTokens = xllm__json_u64(pUsageObject, "completion_tokens");
-    pUsage->uTotalTokens = xllm__json_u64(pUsageObject, "total_tokens");
+    pUsage->uInputTokens = xllm__usage_read(pUsage, XLLM_USAGE_INPUT, pUsageObject, "prompt_tokens");
+    pUsage->uOutputTokens = xllm__usage_read(pUsage, XLLM_USAGE_OUTPUT, pUsageObject, "completion_tokens");
+    pUsage->uTotalTokens = xllm__usage_read(pUsage, XLLM_USAGE_TOTAL, pUsageObject, "total_tokens");
     pPromptDetails = xllm__json_get(pUsageObject, "prompt_tokens_details");
     pCompletionDetails = xllm__json_get(pUsageObject, "completion_tokens_details");
-    pUsage->uCachedInputTokens = xllm__json_get(pPromptDetails, "cached_tokens")
-        ? xllm__json_u64(pPromptDetails, "cached_tokens")
-        : xllm__json_u64(pUsageObject, "prompt_cache_hit_tokens");
-    pUsage->uReasoningTokens = xllm__json_u64(pCompletionDetails, "reasoning_tokens");
-    if (pUsage->uReasoningTokens == 0u)
-    {
-        pUsage->uReasoningTokens = xllm__json_u64(pUsageObject, "reasoning_tokens");
-    }
+    pUsage->uCachedInputTokens = xllm__usage_read(pUsage, XLLM_USAGE_CACHE_READ, pPromptDetails, "cached_tokens");
+    if (!(pUsage->uReported & XLLM_USAGE_CACHE_READ))
+        pUsage->uCachedInputTokens = xllm__usage_read(pUsage, XLLM_USAGE_CACHE_READ, pUsageObject, "prompt_cache_hit_tokens");
+    pUsage->uReasoningTokens = xllm__usage_read(pUsage, XLLM_USAGE_REASONING, pCompletionDetails, "reasoning_tokens");
+    if (!(pUsage->uReported & XLLM_USAGE_REASONING))
+        pUsage->uReasoningTokens = xllm__usage_read(pUsage, XLLM_USAGE_REASONING, pUsageObject, "reasoning_tokens");
 }
 
 static void xllm__completions_fill_provider_error(xllm_call *pCall, xvalue *pRoot)
@@ -6368,7 +6546,7 @@ static bool xllm__completions_decode_root(xllm_call *pCall, xvalue *pRoot)
     }
     memset(&tUsage, 0, sizeof(tUsage));
     xllm__completions_fill_usage(&tUsage, xllm__json_get(pRoot, "usage"));
-    if (tUsage.uTotalTokens || tUsage.uInputTokens || tUsage.uOutputTokens)
+    if (tUsage.uReported)
     {
         if (!xllm__assemble_usage(pCall, &tUsage))
         {
@@ -6983,13 +7161,10 @@ static char *xllm__anthropic_build_request(xllm_client *pClient, const xllm_requ
             const char *sSchema = pTool->sParametersJson
                                       ? pTool->sParametersJson
                                       : "{\"type\":\"object\",\"properties\":{}}";
-            if (!pTool->sName || !pTool->sName[0] ||
-                !xrtJsonValid((xstrview){sSchema, strlen(sSchema)}))
-            {
-                xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT,
-                                "tool has an invalid name or JSON parameter schema");
+            bool strict;
+            if (!xllm__tool_mode(pTool, sSchema, false, pRequest->bRequireStrictTools,
+                                 &strict, pError))
                 goto fail;
-            }
             if (i && !xllm__buf_append_char(&tBody, ','))
                 goto oom;
             if (!xllm__buf_append_cstr(&tBody, "{\"name\":") ||
@@ -7059,10 +7234,7 @@ static char *xllm__anthropic_build_request(xllm_client *pClient, const xllm_requ
     }
     /* A provider-specific extra_body takes precedence. Preserve the
      * explicit budget API for manual thinking on older Messages models. */
-    const char *effort = pRequest->sReasoningEffort && pRequest->sReasoningEffort[0]
-                           ? pRequest->sReasoningEffort :
-                         (pClient->tModelProfile.uCapabilities & XLLM_CAP_REASONING_CONTROL)
-                           ? pClient->sReasoningEffort : NULL;
+    const char *effort = xllm__effort(pClient, pRequest);
     bool hasThinking = false, hasOutput = false;
     uint32_t budget = pRequest->uReasoningBudgetTokens;
     if (pRequest->sExtraBodyJson && pRequest->sExtraBodyJson[0])
@@ -7073,9 +7245,9 @@ static char *xllm__anthropic_build_request(xllm_client *pClient, const xllm_requ
         hasOutput = xllm__json_get(extra, "output_config") != NULL;
         xrtValueRelease(extra);
     }
-    if (!hasThinking && !budget && effort && *effort && strcmp(effort, "default"))
+    if (!hasThinking && !budget && effort)
     {
-        if (!strcmp(effort, "off") || !strcmp(effort, "none"))
+        if (!strcmp(effort, "none"))
         {
             if (!xllm__buf_append_cstr(&tBody, ",\"thinking\":{\"type\":\"disabled\"}")) goto oom;
         }
@@ -7183,13 +7355,13 @@ static bool xllm__anthropic_usage_in(xllm_call *pCall, xvalue *pUsage)
         tUsage.uCacheWriteTokens > tUsage.uInputTokens - tUsage.uCachedInputTokens)
         goto overflow;
     uint64_t uUncached = tUsage.uInputTokens - tUsage.uCachedInputTokens - tUsage.uCacheWriteTokens;
-    uint64_t uValue = xllm__json_u64(pUsage, "input_tokens");
+    uint64_t uValue = xllm__usage_read(&tUsage, XLLM_USAGE_INPUT, pUsage, "input_tokens");
     if (uValue > uUncached) uUncached = uValue;
-    uValue = xllm__json_u64(pUsage, "cache_read_input_tokens");
+    uValue = xllm__usage_read(&tUsage, XLLM_USAGE_CACHE_READ, pUsage, "cache_read_input_tokens");
     if (uValue > tUsage.uCachedInputTokens) tUsage.uCachedInputTokens = uValue;
-    uValue = xllm__json_u64(pUsage, "cache_creation_input_tokens");
+    uValue = xllm__usage_read(&tUsage, XLLM_USAGE_CACHE_WRITE, pUsage, "cache_creation_input_tokens");
     if (uValue > tUsage.uCacheWriteTokens) tUsage.uCacheWriteTokens = uValue;
-    uValue = xllm__json_u64(pUsage, "output_tokens");
+    uValue = xllm__usage_read(&tUsage, XLLM_USAGE_OUTPUT, pUsage, "output_tokens");
     if (uValue > tUsage.uOutputTokens) tUsage.uOutputTokens = uValue;
     if (uUncached > UINT64_MAX - tUsage.uCachedInputTokens ||
         uUncached + tUsage.uCachedInputTokens > UINT64_MAX - tUsage.uCacheWriteTokens)
@@ -8101,10 +8273,8 @@ static char *xllm__responses_build_request(xllm_client *pClient, const xllm_requ
         if (!xllm__buf_append_cstr(&tBody, ",\"top_p\":") || !xllm__buf_append_cstr(&tBody, sValue))
             goto oom;
     }
-    sEffort = (pRequest->sReasoningEffort && pRequest->sReasoningEffort[0])
-                  ? pRequest->sReasoningEffort
-                  : pClient->sReasoningEffort;
-    if (sEffort && sEffort[0] && strcmp(sEffort, "off") != 0)
+    sEffort = xllm__effort(pClient, pRequest);
+    if (sEffort)
     {
         if (!xllm__buf_append_cstr(&tBody, ",\"reasoning\":{\"effort\":") ||
             !xllm__json_string(&tBody, sEffort) || !xllm__buf_append_char(&tBody, '}'))
@@ -8125,13 +8295,10 @@ static char *xllm__responses_build_request(xllm_client *pClient, const xllm_requ
             const char *sSchema = pTool->sParametersJson
                                       ? pTool->sParametersJson
                                       : "{\"type\":\"object\",\"properties\":{}}";
-            if (!pTool->sName || !pTool->sName[0] ||
-                !xrtJsonValid((xstrview){sSchema, strlen(sSchema)}))
-            {
-                xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT,
-                                "tool has an invalid name or JSON parameter schema");
+            bool strict;
+            if (!xllm__tool_mode(pTool, sSchema, true,
+                                 pRequest->bRequireStrictTools, &strict, pError))
                 goto fail;
-            }
             if (i && !xllm__buf_append_char(&tBody, ','))
                 goto oom;
             if (!xllm__buf_append_cstr(&tBody, "{\"type\":\"function\",\"name\":") ||
@@ -8143,7 +8310,7 @@ static char *xllm__responses_build_request(xllm_client *pClient, const xllm_requ
                 goto oom;
             /* Preserve the caller's mode instead of requesting implicit strict normalization. */
             if (!xllm__buf_append_cstr(&tBody,
-                                       pTool->bStrict ? ",\"strict\":true" : ",\"strict\":false"))
+                                       strict ? ",\"strict\":true" : ",\"strict\":false"))
                 goto oom;
             if (!xllm__buf_append_char(&tBody, '}'))
                 goto oom;
@@ -8259,16 +8426,16 @@ static void xllm__responses_fill_usage(xllm_usage *pUsage, xvalue *pUsageObject)
     {
         return;
     }
-    pUsage->uInputTokens = xllm__json_u64(pUsageObject, "input_tokens");
-    pUsage->uOutputTokens = xllm__json_u64(pUsageObject, "output_tokens");
-    pUsage->uTotalTokens = xllm__json_u64(pUsageObject, "total_tokens");
+    pUsage->uInputTokens = xllm__usage_read(pUsage, XLLM_USAGE_INPUT, pUsageObject, "input_tokens");
+    pUsage->uOutputTokens = xllm__usage_read(pUsage, XLLM_USAGE_OUTPUT, pUsageObject, "output_tokens");
+    pUsage->uTotalTokens = xllm__usage_read(pUsage, XLLM_USAGE_TOTAL, pUsageObject, "total_tokens");
     {
         xvalue *pDetails = xllm__json_get(pUsageObject, "input_tokens_details");
-        pUsage->uCachedInputTokens = xllm__json_u64(pDetails, "cached_tokens");
+        pUsage->uCachedInputTokens = xllm__usage_read(pUsage, XLLM_USAGE_CACHE_READ, pDetails, "cached_tokens");
     }
     {
         xvalue *pDetails = xllm__json_get(pUsageObject, "output_tokens_details");
-        pUsage->uReasoningTokens = xllm__json_u64(pDetails, "reasoning_tokens");
+        pUsage->uReasoningTokens = xllm__usage_read(pUsage, XLLM_USAGE_REASONING, pDetails, "reasoning_tokens");
     }
 }
 
@@ -8590,7 +8757,7 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         pCall->pResponsesItems = NULL;
         memset(&tUsage, 0, sizeof(tUsage));
         xllm__responses_fill_usage(&tUsage, xllm__json_get(pResponse, "usage"));
-        if (tUsage.uTotalTokens || tUsage.uInputTokens || tUsage.uOutputTokens)
+        if (tUsage.uReported)
         {
             if (!xllm__assemble_usage(pCall, &tUsage))
             {
@@ -8605,7 +8772,7 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         xllm_usage tUsage;
         memset(&tUsage, 0, sizeof(tUsage));
         xllm__responses_fill_usage(&tUsage, xllm__json_get(pResponse, "usage"));
-        if (tUsage.uTotalTokens || tUsage.uInputTokens || tUsage.uOutputTokens)
+        if (tUsage.uReported)
         {
             if (!xllm__assemble_usage(pCall, &tUsage))
             {
@@ -10814,8 +10981,7 @@ void xllmClientConfigInit(xllm_client_config *pConfig)
         return;
     }
     memset(pConfig, 0, sizeof(*pConfig));
-    pConfig->sReasoningEffort = "max";
-    pConfig->sUserAgent = "xllm/3.0";
+    pConfig->sUserAgent = "xllm/4.0";
     pConfig->uMaxOutputTokens = 65536u;
     pConfig->uTimeoutMs = 30u * 60u * 1000u;
     pConfig->uIdleTimeoutMs = 5u * 60u * 1000u;
@@ -10903,7 +11069,7 @@ xllm_client *xllmClientCreate(const xllm_client_config *pConfig, xllm_error *pEr
     pClient->sModel = xllm__strdup(sModel);
     pClient->sReasoningEffort =
         xllm__strdup(pConfig->sReasoningEffort ? pConfig->sReasoningEffort : "");
-    pClient->sUserAgent = xllm__strdup(pConfig->sUserAgent ? pConfig->sUserAgent : "xllm/3.0");
+    pClient->sUserAgent = xllm__strdup(pConfig->sUserAgent ? pConfig->sUserAgent : "xllm/4.0");
     pClient->uMaxOutputTokens = pConfig->uMaxOutputTokens
                                     ? pConfig->uMaxOutputTokens
                                     : (pProfile ? pProfile->uMaxOutputTokens : 65536u);
@@ -11322,6 +11488,9 @@ bool xllm__request_clone(xllm_request *pDst, const xllm_request *pSrc)
     pDst->uStablePrefixStamp = 0u;
     pDst->iStableMessages = 0u;
     memcpy(pDst->sReplayIdentity, pSrc->sReplayIdentity, sizeof(pDst->sReplayIdentity));
+    pDst->bAllowOptionalControls = pSrc->bAllowOptionalControls;
+    pDst->bRequireStrictTools = pSrc->bRequireStrictTools;
+    pDst->iMaxRequestBodyBytes = pSrc->iMaxRequestBodyBytes;
     pDst->uReasoningBudgetTokens = pSrc->uReasoningBudgetTokens;
     pDst->uMaxOutputTokens = pSrc->uMaxOutputTokens;
     pDst->fTemperature = pSrc->fTemperature;
@@ -11376,6 +11545,22 @@ static bool xllm__wire_valid(const xllm_wire *pWire)
            pWire->sBody[pWire->iBodySize] == '\0';
 }
 
+static bool xllm__body_fits(const char *body, size_t limit, xllm_error *error)
+{
+    char message[128];
+    if (!limit || strlen(body) <= limit)
+        return true;
+    snprintf(message, sizeof(message), "serialized model request exceeds the limit of %zu bytes", limit);
+    xllm__error_set(error, XLLM_ERROR_LIMIT, message);
+    if (error)
+    {
+        xllm__copy_text(error->sProviderCode, sizeof(error->sProviderCode), "request_too_large");
+        xllm__error_cause_set(error, XLLM_ERROR_DOMAIN_RESOURCE, XLLM_ERROR_STAGE_BUILD_REQUEST,
+                              0, 0, 0, "serialize", message);
+    }
+    return false;
+}
+
 static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *pRequest,
                                      const xllm_stream_callbacks *pCallbacks, uint32_t uAttempt,
                                      xllm_error *pError);
@@ -11389,6 +11574,14 @@ char *xllm__client_serialize_body(xllm_client *pClient, const xllm_request *pReq
                                   xllm_error *pError)
 {
     char *sBody;
+    xllm_request view;
+    if (pRequest->bAllowOptionalControls && pClient->bHasModelProfile &&
+        !(pClient->tModelProfile.uCapabilities & XLLM_CAP_PARALLEL_TOOL_CALL))
+    {
+        view = *pRequest;
+        view.bParallelToolCalls = false;
+        pRequest = &view;
+    }
     if (pClient->pDialect->BuildRequestCached && pRequest->pStablePrefixOwner)
     {
         char scope[65] = {0};
@@ -11550,6 +11743,16 @@ static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *p
             xllm__free(sBody);
             sBody = tWire.sBody;
         }
+    }
+    if (!xllm__body_fits(sBody, pRequest->iMaxRequestBodyBytes, pError))
+    {
+        xllm__free(sBody);
+        if (pClone)
+        {
+            xllmRequestUnit(pClone);
+            xllm__free(pClone);
+        }
+        return NULL;
     }
     pCall = (xllm_call *)xllm__calloc(1u, sizeof(*pCall));
     if (!pCall)
@@ -12142,6 +12345,11 @@ char *xllmClientBuildRequestJson(xllm_client *pClient, const xllm_request *pRequ
     }
     sBody = xllm__client_serialize_body(pClient, pRequest, pError);
     (void)xrtMutexUnlock(&pClient->ConfigMutex);
+    if (sBody && !xllm__body_fits(sBody, pRequest->iMaxRequestBodyBytes, pError))
+    {
+        xllm__free(sBody);
+        return NULL;
+    }
     if (!sBody && pError && pError->eCode == XLLM_ERROR_NONE)
     {
         xllm__error_set(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to serialize model request");

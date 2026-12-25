@@ -33,6 +33,16 @@ uint64_t xllm__json_u64(xvalue *pObject, const char *sKey)
     return (uint64_t)iValue;
 }
 
+uint64_t xllm__usage_read(xllm_usage *usage, xllm_usage_field field,
+                          xvalue *object, const char *key)
+{
+    int64 value;
+    if (!xrtValueGetInt(xllm__json_get(object, key), &value) || value < 0)
+        return 0u;
+    usage->uReported |= (uint32_t)field;
+    return (uint64_t)value;
+}
+
 bool xllm__emit(xllm_call *pCall, const xllm_event *pEvent)
 {
     if (!pCall || !pEvent || !pCall->tCallbacks.OnEvent)
@@ -577,10 +587,32 @@ bool xllm__assemble_usage(xllm_call *pCall, const xllm_usage *pUsage)
     {
         return false;
     }
-    pResponse->tUsage = *pUsage;
+    /* SSE updates can carry only the counters that changed. A reported
+     * zero replaces an earlier value. Omission preserves it. */
+    xllm_usage merged = pResponse->tUsage;
+    if (!pUsage->uReported)
+        return true;
+    if (pUsage->uReported & XLLM_USAGE_INPUT) merged.uInputTokens = pUsage->uInputTokens;
+    if (pUsage->uReported & XLLM_USAGE_OUTPUT) merged.uOutputTokens = pUsage->uOutputTokens;
+    if (pUsage->uReported & XLLM_USAGE_CACHE_READ) merged.uCachedInputTokens = pUsage->uCachedInputTokens;
+    if (pUsage->uReported & XLLM_USAGE_CACHE_WRITE) merged.uCacheWriteTokens = pUsage->uCacheWriteTokens;
+    if (pUsage->uReported & XLLM_USAGE_REASONING) merged.uReasoningTokens = pUsage->uReasoningTokens;
+    if (pUsage->uReported & XLLM_USAGE_TOTAL) merged.uTotalTokens = pUsage->uTotalTokens;
+    merged.uReported |= pUsage->uReported;
+    if (!(merged.uReported & XLLM_USAGE_TOTAL) &&
+        (merged.uReported & XLLM_USAGE_INPUT) && (merged.uReported & XLLM_USAGE_OUTPUT))
+    {
+        if (merged.uInputTokens > UINT64_MAX - merged.uOutputTokens)
+        {
+            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL, "token usage overflows");
+            return false;
+        }
+        merged.uTotalTokens = merged.uInputTokens + merged.uOutputTokens;
+    }
+    pResponse->tUsage = merged;
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = XLLM_EVENT_USAGE;
-    tEvent.as.tUsage = *pUsage;
+    tEvent.as.tUsage = merged;
     return xllm__emit(pCall, &tEvent);
 }
 

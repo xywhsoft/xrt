@@ -527,13 +527,10 @@ static char *xllm__anthropic_build_request(xllm_client *pClient, const xllm_requ
             const char *sSchema = pTool->sParametersJson
                                       ? pTool->sParametersJson
                                       : "{\"type\":\"object\",\"properties\":{}}";
-            if (!pTool->sName || !pTool->sName[0] ||
-                !xrtJsonValid((xstrview){sSchema, strlen(sSchema)}))
-            {
-                xllm__error_set(pError, XLLM_ERROR_INVALID_ARGUMENT,
-                                "tool has an invalid name or JSON parameter schema");
+            bool strict;
+            if (!xllm__tool_mode(pTool, sSchema, false, pRequest->bRequireStrictTools,
+                                 &strict, pError))
                 goto fail;
-            }
             if (i && !xllm__buf_append_char(&tBody, ','))
                 goto oom;
             if (!xllm__buf_append_cstr(&tBody, "{\"name\":") ||
@@ -603,10 +600,7 @@ static char *xllm__anthropic_build_request(xllm_client *pClient, const xllm_requ
     }
     /* A provider-specific extra_body takes precedence. Preserve the
      * explicit budget API for manual thinking on older Messages models. */
-    const char *effort = pRequest->sReasoningEffort && pRequest->sReasoningEffort[0]
-                           ? pRequest->sReasoningEffort :
-                         (pClient->tModelProfile.uCapabilities & XLLM_CAP_REASONING_CONTROL)
-                           ? pClient->sReasoningEffort : NULL;
+    const char *effort = xllm__effort(pClient, pRequest);
     bool hasThinking = false, hasOutput = false;
     uint32_t budget = pRequest->uReasoningBudgetTokens;
     if (pRequest->sExtraBodyJson && pRequest->sExtraBodyJson[0])
@@ -617,9 +611,9 @@ static char *xllm__anthropic_build_request(xllm_client *pClient, const xllm_requ
         hasOutput = xllm__json_get(extra, "output_config") != NULL;
         xrtValueRelease(extra);
     }
-    if (!hasThinking && !budget && effort && *effort && strcmp(effort, "default"))
+    if (!hasThinking && !budget && effort)
     {
-        if (!strcmp(effort, "off") || !strcmp(effort, "none"))
+        if (!strcmp(effort, "none"))
         {
             if (!xllm__buf_append_cstr(&tBody, ",\"thinking\":{\"type\":\"disabled\"}")) goto oom;
         }
@@ -727,13 +721,13 @@ static bool xllm__anthropic_usage_in(xllm_call *pCall, xvalue *pUsage)
         tUsage.uCacheWriteTokens > tUsage.uInputTokens - tUsage.uCachedInputTokens)
         goto overflow;
     uint64_t uUncached = tUsage.uInputTokens - tUsage.uCachedInputTokens - tUsage.uCacheWriteTokens;
-    uint64_t uValue = xllm__json_u64(pUsage, "input_tokens");
+    uint64_t uValue = xllm__usage_read(&tUsage, XLLM_USAGE_INPUT, pUsage, "input_tokens");
     if (uValue > uUncached) uUncached = uValue;
-    uValue = xllm__json_u64(pUsage, "cache_read_input_tokens");
+    uValue = xllm__usage_read(&tUsage, XLLM_USAGE_CACHE_READ, pUsage, "cache_read_input_tokens");
     if (uValue > tUsage.uCachedInputTokens) tUsage.uCachedInputTokens = uValue;
-    uValue = xllm__json_u64(pUsage, "cache_creation_input_tokens");
+    uValue = xllm__usage_read(&tUsage, XLLM_USAGE_CACHE_WRITE, pUsage, "cache_creation_input_tokens");
     if (uValue > tUsage.uCacheWriteTokens) tUsage.uCacheWriteTokens = uValue;
-    uValue = xllm__json_u64(pUsage, "output_tokens");
+    uValue = xllm__usage_read(&tUsage, XLLM_USAGE_OUTPUT, pUsage, "output_tokens");
     if (uValue > tUsage.uOutputTokens) tUsage.uOutputTokens = uValue;
     if (uUncached > UINT64_MAX - tUsage.uCachedInputTokens ||
         uUncached + tUsage.uCachedInputTokens > UINT64_MAX - tUsage.uCacheWriteTokens)

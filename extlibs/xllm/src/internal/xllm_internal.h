@@ -313,6 +313,8 @@ typedef struct xllm_dialect_ops
 } xllm_dialect_ops;
 
 const xllm_dialect_ops *xllm__dialect_ops_for(xllm_provider eProvider);
+bool xllm__tool_mode(const xllm_tool *, const char *, bool, bool, bool *, xllm_error *);
+const char *xllm__effort(const xllm_client *, const xllm_request *);
 const xllm_dialect_ops *xllm__dialect_completions(void);
 const xllm_dialect_ops *xllm__dialect_anthropic(void);
 const xllm_dialect_ops *xllm__dialect_responses(void);
@@ -405,6 +407,7 @@ void xllm__assemble_first_token(xllm_call *pCall);
 /* Generic helpers shared by dialect decoders (JSON navigation on xvalue). */
 xvalue *xllm__json_get(xvalue *pObject, const char *sKey);
 xstrview xllm__json_text(xvalue *pObject, const char *sKey);
+uint64_t xllm__usage_read(xllm_usage *, xllm_usage_field, xvalue *, const char *);
 uint64_t xllm__json_u64(xvalue *pObject, const char *sKey);
 
 /* ------------------------------------------------------------------ */

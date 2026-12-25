@@ -2834,8 +2834,8 @@
 extern "C" {
 #endif
 
-#define XLLM_VERSION_MAJOR 3
-#define XLLM_VERSION_MINOR 2
+#define XLLM_VERSION_MAJOR 4
+#define XLLM_VERSION_MINOR 0
 #define XLLM_VERSION_PATCH 0
 
 /* Compatibility APIs remain source compatible in 3.1. Define
@@ -3102,6 +3102,18 @@ typedef enum xllm_tool_choice {
 /* Usage, finish, response                                             */
 /* ------------------------------------------------------------------ */
 
+/* A missing field is unknown, even when its storage is zero. Normalized
+ * input includes cache reads and writes. Output includes reasoning. Total
+ * may be computed locally when both inclusive counts are known. */
+typedef enum xllm_usage_field {
+    XLLM_USAGE_INPUT       = 1u << 0,
+    XLLM_USAGE_OUTPUT      = 1u << 1,
+    XLLM_USAGE_TOTAL       = 1u << 2,
+    XLLM_USAGE_CACHE_READ  = 1u << 3,
+    XLLM_USAGE_CACHE_WRITE = 1u << 4,
+    XLLM_USAGE_REASONING   = 1u << 5
+} xllm_usage_field;
+
 typedef struct xllm_usage {
     uint64_t uInputTokens; /* inclusive input: cache reads/writes are subsets */
     uint64_t uOutputTokens;
@@ -3109,6 +3121,7 @@ typedef struct xllm_usage {
     uint64_t uCachedInputTokens;
     uint64_t uCacheWriteTokens;
     uint64_t uReasoningTokens;
+    uint32_t uReported; /* bit set for each provider-reported counter */
 } xllm_usage;
 
 typedef enum xllm_finish {
@@ -3344,7 +3357,16 @@ typedef struct xllm_request {
     bool* pbMessageBorrowed;           /* parallel to pMessages; may be NULL */
     bool* pbToolBorrowed;              /* parallel to pTools; may be NULL */
     char* sModel;
+    /* Empty inherits the client, "default" leaves the control to the
+     * provider, "none" explicitly disables reasoning where supported. */
     char* sReasoningEffort;
+    /* Resolve an unavailable parallel preference or neutral "none" without
+     * rejecting the request. Explicit positive efforts still require support. */
+    bool bAllowOptionalControls;
+    /* Fail if a tool marked bStrict cannot be expressed without changing its
+     * schema. Otherwise encode that tool in best-effort mode. */
+    bool bRequireStrictTools;
+    size_t iMaxRequestBodyBytes; /* serialized body cap, zero means unlimited */
     char* sNamedTool;
     uint32_t uReasoningBudgetTokens;   /* thinking budget for dialects that take one */
     uint32_t uMaxOutputTokens;

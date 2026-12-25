@@ -1,10 +1,19 @@
-# xllm v3.2
+# xllm v4.0
 
 `xllm` 是纯 C 的单次模型调用层。它负责把统一请求转换为提供方请求，通过 xrt HTTP/1.1 客户端传输，增量解析 SSE，并将文本、推理内容、多工具调用和 token usage 归一化。
 
 它不执行工具、不维护会话、不压缩上下文，也不运行 Agent 循环。这些职责分别属于 `xwork` 与 `xllm-session`。
 
-## 当前能力（v3）
+## v4 调用契约
+
+更新所有消费者并一起重编。请求、用量、包含它们的事件和回调参数布局已变化。
+
+- 空推理档位继承客户端配置。客户端初始值为空。`default` 始终交给供应商选择，`none` 显式关闭思考。发现型模型可以设置 `bAllowOptionalControls`，缺少能力时允许省略中性档位和关闭并行。显式正档位仍要求相应能力。
+- `bStrict` 表示希望工具启用严格模式。编码器直接检查原始参数 schema，遇到可选字段等不支持的结构时降为尽力匹配。若要求严格匹配，设置 `bRequireStrictTools`，无法表达时发送前报错。Responses 的非严格工具始终发出显式 false。
+- `iMaxRequestBodyBytes` 按序列化后的正文字节数执行。超限返回本地 `XLLM_ERROR_LIMIT` 和 `request_too_large`，HTTP 状态保持为空。
+- `xllm_usage.uReported` 标记供应商明确返回的字段。读取计数前检查对应的 `XLLM_USAGE_*` 位。输入含缓存读写，输出含推理，不能重复相加。两个总量都已知时可以推算合计，推算不会设置上游报告位。
+
+## 当前能力（v4）
 
 - 三方言一套 API：Chat Completions（含 GLM 子方言）、OpenAI Responses、Anthropic Messages
 - 多模态内容部件：文本 / 图像（字节或 URL）/ 音频 / 文件 / provider 原生块

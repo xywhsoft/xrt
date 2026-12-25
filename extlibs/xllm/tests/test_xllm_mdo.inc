@@ -237,7 +237,7 @@ static void test_release_metadata(void)
           strspn(version+strlen(expected),"\r\n")==strlen(version+strlen(expected)),
           "VERSION matches the public header");
     CHECK(manifest && xrtJsonValid(xllm__sv(manifest)) && strstr(manifest,"xllm") && strstr(manifest,"future_bridge"), "modular manifest declares native transport dependencies");
-    CHECK(readme && strstr(readme,"xllm v3.2") && strstr(readme,"xllmRequestSetTimeout"), "README documents current native budget compatibility");
+    CHECK(readme && strstr(readme,"xllm v4.0") && strstr(readme,"xllmRequestSetTimeout"), "README documents current native budget compatibility");
     CHECK(migration && strstr(migration,"xllm-session") && strstr(migration,"rebuild"), "migration guide records the consumer rebuild requirement");
     free(migration);free(readme);free(manifest);free(version);
 }
@@ -602,6 +602,7 @@ static xllm_client *test_make_client(const char *sBaseUrl, xllm_provider eProvid
     xllm_error tError;
     xllmClientConfigInit(&tConfig);
     tConfig.sBaseUrl = sBaseUrl;
+    if (eProvider == XLLM_PROVIDER_GLM) tConfig.sReasoningEffort = "max";
     tConfig.sApiKey = "test-key";
     tConfig.sModel = "glm-test";
     tConfig.eProvider = eProvider;
@@ -633,6 +634,8 @@ static void test_provider_golden(void)
         tConfig.sBaseUrl = "http://127.0.0.1:1";
         tConfig.sApiKey = "fixture-key";
         tConfig.sModel = "golden-model";
+        /* The fixture specifies max on the three OpenAI-family wires. */
+        if (pGolden->eProvider != XLLM_PROVIDER_ANTHROPIC) tConfig.sReasoningEffort = "max";
         tConfig.uMaxOutputTokens = 32u;
         tConfig.eProvider = pGolden->eProvider;
         tConfig.bVerifyPeer = false;
@@ -790,7 +793,7 @@ static void test_build_json(void)
     CHECK(xllmRequestAddToolResult(&tRequest, "call_old", "file contents"), "add tool result");
     CHECK(xllmRequestAddTool(&tRequest, "read_file", "Read one file",
                              "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},"
-                             "\"required\":[\"path\"]}",
+                             "\"required\":[\"path\"],\"additionalProperties\":false}",
                              true),
           "add strict tool schema");
     sJson = xllmClientBuildRequestJson(pClient, &tRequest, &tError);
@@ -1148,7 +1151,7 @@ static void test_dialect_responses(void)
     xllmRequestInit(&tRequest);
     CHECK(xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_SYSTEM, "Be terse.") &&
               xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_USER, "Hi") &&
-              xllmRequestAddTool(&tRequest, "read_file", "Read one file", "{\"type\":\"object\"}",
+              xllmRequestAddTool(&tRequest, "read_file", "Read one file", "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}",
                                  true) &&
               xllmRequestSetReasoningEffort(&tRequest, "low"),
           "responses request inputs");

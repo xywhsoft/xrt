@@ -64,6 +64,18 @@ static void test_model_profiles(void)
         xllmRequestAddTool(&tRequest, "read_file", "Read a file", "{\"type\":\"object\"}", true) &&
         xllmModelProfileValidateRequest(pProfile, &tRequest, &tError),
         "profile accepts a declared coding-agent request");
+    tInvalid = *pProfile;
+    tInvalid.uCapabilities &= ~(XLLM_CAP_REASONING_CONTROL | XLLM_CAP_PARALLEL_TOOL_CALL | XLLM_CAP_STREAM);
+    tRequest.bAllowOptionalControls = true;
+    tRequest.bStream = false;
+    CHECK(!xllmModelProfileValidateRequest(&tInvalid, &tRequest, &tError),
+          "positive effort still requires reasoning control");
+    CHECK(xllmRequestSetReasoningEffort(&tRequest, "none") &&
+          xllmModelProfileValidateRequest(&tInvalid, &tRequest, &tError),
+          "neutral preferences may be dropped on a non-streaming profile");
+    tRequest.bStream = true;
+    CHECK(!xllmModelProfileValidateRequest(&tInvalid, &tRequest, &tError),
+          "streaming requires stream support");
     tRequest.uMaxOutputTokens = 131073u;
     CHECK(!xllmModelProfileValidateRequest(pProfile, &tRequest, &tError) &&
         tError.eCode == XLLM_ERROR_INVALID_ARGUMENT,
@@ -408,6 +420,7 @@ static xllm_client* test_make_client(const char* sBaseUrl, xllm_provider eProvid
     xllm_error tError;
     xllmClientConfigInit(&tConfig);
     tConfig.sBaseUrl = sBaseUrl;
+    if (eProvider == XLLM_PROVIDER_GLM) tConfig.sReasoningEffort = "max";
     tConfig.sApiKey = "test-key";
     tConfig.sModel = "glm-test";
     tConfig.eProvider = eProvider;
@@ -438,7 +451,7 @@ static void test_build_json(void)
     CHECK(xllmMessageAddToolCall(&tAssistant, "call_old", "read_file", "{\"path\":\"old.c\"}"), "add assistant tool call");
     CHECK(xllmRequestAddMessage(&tRequest, &tAssistant), "add assistant tool-call message");
     CHECK(xllmRequestAddToolResult(&tRequest, "call_old", "file contents"), "add tool result");
-    CHECK(xllmRequestAddTool(&tRequest, "read_file", "Read one file", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}", true), "add strict tool schema");
+    CHECK(xllmRequestAddTool(&tRequest, "read_file", "Read one file", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}", true), "add strict tool schema");
     sJson = xllmClientBuildRequestJson(pClient, &tRequest, &tError);
     CHECK(sJson != NULL && xrtJsonValid(xrtStrView(sJson)), "request JSON is valid");
     CHECK(sJson && strstr(sJson, "\"max_tokens\":131072"), "configured output token budget serialized");
@@ -711,7 +724,7 @@ static void test_dialect_responses(void)
     xllmRequestInit(&tRequest);
     CHECK(xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_SYSTEM, "Be terse.") &&
         xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_USER, "Hi") &&
-        xllmRequestAddTool(&tRequest, "read_file", "Read one file", "{\"type\":\"object\"}", true) &&
+        xllmRequestAddTool(&tRequest, "read_file", "Read one file", "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}", true) &&
         xllmRequestSetReasoningEffort(&tRequest, "low"), "responses request inputs");
     sJson = xllmClientBuildRequestJson(pClient, &tRequest, &tError);
     CHECK(sJson != NULL && xrtJsonValid(xrtStrView(sJson)), "responses request JSON is valid");
@@ -2312,6 +2325,123 @@ static void test_stream_terminal_contract(void)
     }
 }
 
+static void test_wire_policy(void)
+{
+    static const char optional[] =
+        "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},"
+        "\"args\":{\"type\":\"array\",\"items\":{\"type\":\"object\",\"properties\":{"
+        "\"flag\":{\"type\":\"boolean\"}},\"required\":[],\"additionalProperties\":false}}},"
+        "\"required\":[\"path\",\"args\"],\"additionalProperties\":false}";
+    static const xllm_provider providers[] = {
+        XLLM_PROVIDER_OPENAI_COMPAT, XLLM_PROVIDER_OPENAI_RESPONSES,
+        XLLM_PROVIDER_ANTHROPIC, XLLM_PROVIDER_GLM
+    };
+    for (size_t i = 0; i < sizeof(providers)/sizeof(providers[0]); ++i) {
+        xllm_client_config config;
+        xllm_request request;
+        xllm_error error;
+        xllmClientConfigInit(&config);
+        CHECK(!config.sReasoningEffort, "no implicit reasoning effort");
+        config.sModel = "fixture";
+        config.eProvider = providers[i];
+        config.sApiKey = "test";
+        config.sBaseUrl = "http://127.0.0.1:1/v1";
+        config.sReasoningEffort = "high";
+        xllm_client *client = xllmClientCreate(&config, &error);
+        CHECK(client, "provider client created");
+        if (!client) continue;
+        xllmRequestInit(&request);
+        CHECK(xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "read") &&
+              xllmRequestAddTool(&request, "read", "", optional, true), "wire policy input");
+        char *body = xllmClientBuildRequestJson(client, &request, &error);
+        CHECK(body && strstr(body, i == 3 ? "\"enabled\"" : "\"high\""), "inherit configured effort");
+        xllmFree(body);
+        CHECK(xllmRequestSetReasoningEffort(&request, "default"), "select provider default");
+        body = xllmClientBuildRequestJson(client, &request, &error);
+        CHECK(body && !strstr(body, "\"effort\"") && !strstr(body, "\"reasoning_effort\"") &&
+              !strstr(body, "\"thinking\""), "provider default overrides positive client setting");
+        CHECK(body && strstr(body, optional) && request.pTools[0].bStrict &&
+              (i < 2 ? strstr(body, "\"strict\":false") != NULL : !strstr(body, "\"strict\"")),
+              "nested optional field preserved verbatim without strict normalization");
+        if (body) {
+            request.iMaxRequestBodyBytes = strlen(body);
+            char *same = xllmClientBuildRequestJson(client, &request, &error);
+            CHECK(same && !strcmp(same, body), "request byte cap includes exact fit");
+            xllmFree(same);
+            --request.iMaxRequestBodyBytes;
+            same = xllmClientBuildRequestJson(client, &request, &error);
+            CHECK(!same && error.eCode == XLLM_ERROR_LIMIT && error.iHttpStatus == 0 &&
+                  error.tCause.eStage == XLLM_ERROR_STAGE_BUILD_REQUEST &&
+                  !strcmp(error.sProviderCode, "request_too_large"), "local cap is not a fabricated HTTP response");
+            xllmFree(same);
+            xllm_response *response = NULL;
+            CHECK(xllmClientComplete(client, &request, NULL, &response, &error) == XLLM_RESULT_ERROR &&
+                  !response && error.eCode == XLLM_ERROR_LIMIT, "reject oversized call before transport");
+            xllmResponseDestroy(response);
+            request.iMaxRequestBodyBytes = 0;
+        }
+        xllmFree(body);
+        request.bRequireStrictTools = true;
+        body = xllmClientBuildRequestJson(client, &request, &error);
+        CHECK(!body && error.eCode == XLLM_ERROR_INVALID_ARGUMENT, "required strict rejects unsupported schema");
+        xllmFree(body);
+        request.bRequireStrictTools = false;
+        CHECK(xllmRequestSetReasoningEffort(&request, "none"), "disable reasoning");
+        body = xllmClientBuildRequestJson(client, &request, &error);
+        CHECK(body && strstr(body, i < 2 ? "\"none\"" : "\"disabled\"") &&
+              !strstr(body, "\"enabled\""), "disable distinct from omission");
+        xllmFree(body);
+        xllmRequestUnit(&request);
+        xllmClientDestroy(client);
+    }
+}
+
+static void test_usage_presence(void)
+{
+    static const struct {
+        xllm_provider provider;
+        const char *body;
+        uint32_t fields;
+    } cases[] = {
+        {XLLM_PROVIDER_OPENAI_COMPAT,
+         "{\"choices\":[{\"message\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],"
+         "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"reasoning_tokens\":2,"
+         "\"completion_tokens_details\":{\"reasoning_tokens\":0},\"prompt_tokens_details\":{\"cached_tokens\":0}}}",
+         XLLM_USAGE_CACHE_READ | XLLM_USAGE_REASONING},
+        {XLLM_PROVIDER_OPENAI_RESPONSES,
+         "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],"
+         "\"usage\":{\"input_tokens\":12,\"output_tokens\":3,\"input_tokens_details\":{\"cached_tokens\":null}}}",
+         0u},
+        {XLLM_PROVIDER_ANTHROPIC,
+         "{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],"
+         "\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":12,\"output_tokens\":3,"
+         "\"cache_read_input_tokens\":0,\"cache_creation_input_tokens\":0}}",
+         XLLM_USAGE_CACHE_READ | XLLM_USAGE_CACHE_WRITE}
+    };
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        xllm_client *client = test_make_client("http://127.0.0.1:1/v1", cases[i].provider);
+        test_hook_state state = {0};
+        xllm_hooks hooks = {0};
+        xllm_request request;
+        xllm_error error;
+        xllm_response *response = NULL;
+        state.sRawPre = cases[i].body;
+        hooks.pOnResponseBody = test_hook_on_raw;
+        hooks.pUserData = &state;
+        xllmClientSetHooks(client, &hooks);
+        xllmRequestInit(&request);
+        request.bStream = false;
+        CHECK(xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "usage") &&
+              xllmClientComplete(client, &request, NULL, &response, &error) == XLLM_RESULT_OK &&
+              response && response->tUsage.uReported == (XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT | cases[i].fields) &&
+              response->tUsage.uTotalTokens == 15u && !response->tUsage.uCachedInputTokens &&
+              !response->tUsage.uReasoningTokens, "distinguish zero, absent and derived usage");
+        xllmResponseDestroy(response);
+        xllmRequestUnit(&request);
+        xllmClientDestroy(client);
+    }
+}
+
 static void test_responses_incomplete_json(void)
 {
     static const char *details[] = {
@@ -2589,6 +2719,8 @@ int main(void)
     printf("xllm v2 tests\n");
     test_model_profiles();
     test_build_json();
+    test_wire_policy();
+    test_usage_presence();
     test_v3_model();
     test_v3_blocks_and_refusal();
     test_dialect_anthropic();
@@ -2614,6 +2746,6 @@ int main(void)
     test_responses_incomplete_json();
     test_output_limit_contract();
     test_transport();
-    printf("xllm v2: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
+    printf("xllm v4: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
     return g_iFailures ? 1 : 0;
 }

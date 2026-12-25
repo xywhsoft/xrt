@@ -454,8 +454,7 @@ void xllmClientConfigInit(xllm_client_config *pConfig)
         return;
     }
     memset(pConfig, 0, sizeof(*pConfig));
-    pConfig->sReasoningEffort = "max";
-    pConfig->sUserAgent = "xllm/3.0";
+    pConfig->sUserAgent = "xllm/4.0";
     pConfig->uMaxOutputTokens = 65536u;
     pConfig->uTimeoutMs = 30u * 60u * 1000u;
     pConfig->uIdleTimeoutMs = 5u * 60u * 1000u;
@@ -543,7 +542,7 @@ xllm_client *xllmClientCreate(const xllm_client_config *pConfig, xllm_error *pEr
     pClient->sModel = xllm__strdup(sModel);
     pClient->sReasoningEffort =
         xllm__strdup(pConfig->sReasoningEffort ? pConfig->sReasoningEffort : "");
-    pClient->sUserAgent = xllm__strdup(pConfig->sUserAgent ? pConfig->sUserAgent : "xllm/3.0");
+    pClient->sUserAgent = xllm__strdup(pConfig->sUserAgent ? pConfig->sUserAgent : "xllm/4.0");
     pClient->uMaxOutputTokens = pConfig->uMaxOutputTokens
                                     ? pConfig->uMaxOutputTokens
                                     : (pProfile ? pProfile->uMaxOutputTokens : 65536u);
@@ -962,6 +961,9 @@ bool xllm__request_clone(xllm_request *pDst, const xllm_request *pSrc)
     pDst->uStablePrefixStamp = 0u;
     pDst->iStableMessages = 0u;
     memcpy(pDst->sReplayIdentity, pSrc->sReplayIdentity, sizeof(pDst->sReplayIdentity));
+    pDst->bAllowOptionalControls = pSrc->bAllowOptionalControls;
+    pDst->bRequireStrictTools = pSrc->bRequireStrictTools;
+    pDst->iMaxRequestBodyBytes = pSrc->iMaxRequestBodyBytes;
     pDst->uReasoningBudgetTokens = pSrc->uReasoningBudgetTokens;
     pDst->uMaxOutputTokens = pSrc->uMaxOutputTokens;
     pDst->fTemperature = pSrc->fTemperature;
@@ -1016,6 +1018,22 @@ static bool xllm__wire_valid(const xllm_wire *pWire)
            pWire->sBody[pWire->iBodySize] == '\0';
 }
 
+static bool xllm__body_fits(const char *body, size_t limit, xllm_error *error)
+{
+    char message[128];
+    if (!limit || strlen(body) <= limit)
+        return true;
+    snprintf(message, sizeof(message), "serialized model request exceeds the limit of %zu bytes", limit);
+    xllm__error_set(error, XLLM_ERROR_LIMIT, message);
+    if (error)
+    {
+        xllm__copy_text(error->sProviderCode, sizeof(error->sProviderCode), "request_too_large");
+        xllm__error_cause_set(error, XLLM_ERROR_DOMAIN_RESOURCE, XLLM_ERROR_STAGE_BUILD_REQUEST,
+                              0, 0, 0, "serialize", message);
+    }
+    return false;
+}
+
 static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *pRequest,
                                      const xllm_stream_callbacks *pCallbacks, uint32_t uAttempt,
                                      xllm_error *pError);
@@ -1029,6 +1047,14 @@ char *xllm__client_serialize_body(xllm_client *pClient, const xllm_request *pReq
                                   xllm_error *pError)
 {
     char *sBody;
+    xllm_request view;
+    if (pRequest->bAllowOptionalControls && pClient->bHasModelProfile &&
+        !(pClient->tModelProfile.uCapabilities & XLLM_CAP_PARALLEL_TOOL_CALL))
+    {
+        view = *pRequest;
+        view.bParallelToolCalls = false;
+        pRequest = &view;
+    }
     if (pClient->pDialect->BuildRequestCached && pRequest->pStablePrefixOwner)
     {
         char scope[65] = {0};
@@ -1190,6 +1216,16 @@ static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *p
             xllm__free(sBody);
             sBody = tWire.sBody;
         }
+    }
+    if (!xllm__body_fits(sBody, pRequest->iMaxRequestBodyBytes, pError))
+    {
+        xllm__free(sBody);
+        if (pClone)
+        {
+            xllmRequestUnit(pClone);
+            xllm__free(pClone);
+        }
+        return NULL;
     }
     pCall = (xllm_call *)xllm__calloc(1u, sizeof(*pCall));
     if (!pCall)
@@ -1782,6 +1818,11 @@ char *xllmClientBuildRequestJson(xllm_client *pClient, const xllm_request *pRequ
     }
     sBody = xllm__client_serialize_body(pClient, pRequest, pError);
     (void)xrtMutexUnlock(&pClient->ConfigMutex);
+    if (sBody && !xllm__body_fits(sBody, pRequest->iMaxRequestBodyBytes, pError))
+    {
+        xllm__free(sBody);
+        return NULL;
+    }
     if (!sBody && pError && pError->eCode == XLLM_ERROR_NONE)
     {
         xllm__error_set(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to serialize model request");
