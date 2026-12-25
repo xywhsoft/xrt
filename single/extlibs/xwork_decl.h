@@ -5721,6 +5721,14 @@ XRT_API bool xworkRecoverySnapshotAt(const xwork_recovery_snapshot* pSnapshot,
 XRT_API bool xworkRecoverySnapshotValidate(const xwork_recovery_snapshot* pSnapshot,
     const xwork_resume_options* pOptions, xwork_error* pError);
 
+/* Abandon one exact interrupted tail while idle. No model, tool, permission
+ * prompt or saved result read. Pair remaining calls as uncertain, append a
+ * synthetic assistant boundary and checkpoint a managed session. Each append
+ * is durable independently. After failure inspect the tail again before retrying.
+ * Use ResumeWithOptions instead to deliver an authorized saved result. */
+XRT_API bool xworkAgentFinishInterrupted(xwork_agent* pAgent, uint64_t uExpectedSequence,
+    uint64_t* pFinishedSequence, xwork_error* pError);
+
 /* Resume without appending another user prompt. Model-only interruptions are
  * retried normally. Pending tools are preflighted as one batch before any are
  * executed: DEFAULT automatically retries only known read-only tools; every

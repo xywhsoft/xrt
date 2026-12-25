@@ -165,6 +165,41 @@ static void test_write_delivery(void)
         xworkToolOutputUnit(&In);
         xworkToolOutputUnit(&Out);
     }
+    {
+        /* Abandon is intentionally separate from resume. Even with a receipt
+         * and a revoked permission it cannot deliver a private result. */
+        xwork_agent_config Closed = Config;
+        xllm_session *Copy = xllmSessionLoad(Snapshot, &Detail);
+        Closed.pSession = Copy;
+        Closed.sSessionPath = "tests/tmp_xwork_delivery/closed.json";
+        Closed.eApprovalMode = XWORK_APPROVAL_READ_ONLY;
+        xwork_agent *Idle = xworkAgentCreate(&Closed, &Error);
+        uint64_t Before = xllmSessionLastSequence(Copy), After = 1u;
+        CHECK(Idle && xworkAgentRunBegin(Idle, &Error) &&
+              !xworkAgentFinishInterrupted(Idle, Before, &After, &Error) && !After,
+              "abandon refuses an active run");
+        xworkAgentRunEnd(Idle);
+        CHECK(Idle && !xworkAgentFinishInterrupted(Idle, Before + 1u, &After, &Error) &&
+              !After && xllmSessionPendingToolCallCount(Copy) == 1u &&
+              xworkAgentFinishInterrupted(Idle, Before, &After, &Error) && After == Before + 2u &&
+              !xllmSessionPendingToolCallCount(Copy) && !Probe.bRestored && !Probe.bResolved &&
+              !xworkAgentFinishInterrupted(Idle, After, &Before, &Error) && !Before,
+              "abandon checks the original sequence, closes exactly once and dispatches nothing");
+        xworkAgentDestroy(Idle);
+        xllmSessionDestroy(Copy);
+        Copy = xllmSessionLoad(Closed.sSessionPath, &Detail);
+        xllm_session_entry_view Entry = {0};
+        Entry.iSize = sizeof(Entry);
+        CHECK(Copy && xllmSessionEntryCount(Copy) >= 2u &&
+              xllmSessionEntryAt(Copy, xllmSessionEntryCount(Copy)-2u, &Entry) &&
+              Entry.pMessage->eRole == XLLM_ROLE_TOOL && strstr(Entry.pMessage->sContent,"not_retried") &&
+              !strstr(Entry.pMessage->sContent, Probe.sText) &&
+              xllmSessionEntryAt(Copy, xllmSessionEntryCount(Copy)-1u, &Entry) &&
+              Entry.pMessage->eRole == XLLM_ROLE_ASSISTANT && (Entry.uFlags & XLLM_SESSION_ENTRY_SYNTHETIC) &&
+              Entry.uSequence == After && xllmSessionPendingToolCallCount(Session) == 1u,
+              "abandon checkpoints uncertainty and a synthetic boundary without changing the original");
+        xllmSessionDestroy(Copy);
+    }
     Other = Delivery;
     CHECK(xwork__delivery_claim(Agent, &Delivery, true, &Error) &&
           !xwork__delivery_claim(Agent, &Other, true, &Error) &&

@@ -2292,6 +2292,14 @@ XRT_API bool xworkRecoverySnapshotAt(const xwork_recovery_snapshot* pSnapshot,
 XRT_API bool xworkRecoverySnapshotValidate(const xwork_recovery_snapshot* pSnapshot,
     const xwork_resume_options* pOptions, xwork_error* pError);
 
+/* Abandon one exact interrupted tail while idle. No model, tool, permission
+ * prompt or saved result read. Pair remaining calls as uncertain, append a
+ * synthetic assistant boundary and checkpoint a managed session. Each append
+ * is durable independently. After failure inspect the tail again before retrying.
+ * Use ResumeWithOptions instead to deliver an authorized saved result. */
+XRT_API bool xworkAgentFinishInterrupted(xwork_agent* pAgent, uint64_t uExpectedSequence,
+    uint64_t* pFinishedSequence, xwork_error* pError);
+
 /* Resume without appending another user prompt. Model-only interruptions are
  * retried normally. Pending tools are preflighted as one batch before any are
  * executed: DEFAULT automatically retries only known read-only tools; every
@@ -26385,6 +26393,72 @@ cleanup:
     return eResult;
 }
 
+/* The paired tool message already carries its call ID. Never echo untrusted
+ * arguments or infer an outcome from an abandoned receipt. */
+static const char xwork__uncertain_result[] =
+    "status: uncertain\nrecovery: not_retried\n"
+    "The previous call may have had external effects. No result was delivered "
+    "and the call was not repeated. Inspect external state before retrying.";
+
+bool xworkAgentFinishInterrupted(xwork_agent *Agent, uint64_t Expected,
+                                 uint64_t *Finished, xwork_error *Error)
+{
+    xllm_session *Session;
+    xllm_session_tail Tail;
+    xllm_error Detail;
+    bool Ok = false;
+    if (Finished) *Finished = 0u;
+    if (!Expected || !Finished)
+    {
+        xwork__set_error(Error, XWORK_ERROR_INVALID_ARGUMENT, "an exact interrupted sequence is required");
+        return false;
+    }
+    if (!xworkAgentRunBegin(Agent, Error)) return false;
+    Session = Agent->pSession;
+    if (!Session || xllmSessionLastSequence(Session) != Expected ||
+        !xllmSessionGetTail(Session, &Tail) || !Tail.bHasMessage ||
+        (!xllmSessionPendingToolCallCount(Session) &&
+         Tail.eRole != XLLM_ROLE_USER && Tail.eRole != XLLM_ROLE_TOOL))
+    {
+        xwork__set_error(Error, XWORK_ERROR_CONTEXT, "the interrupted turn changed or is already complete");
+        goto done;
+    }
+    xllmErrorInit(&Detail);
+    while (xllmSessionPendingToolCallCount(Session))
+    {
+        xllm_pending_tool_call Call;
+        if (!xllmSessionPendingToolCallAt(Session, 0u, &Call) ||
+            !xllmSessionAddToolResult(Session, Call.uTurn, Call.sId, xwork__uncertain_result, NULL))
+            goto append_failed;
+    }
+    if (!xllmSessionAddText(Session, Tail.uTurn, XLLM_ROLE_ASSISTANT,
+            "[Previous response ended before completion. Follow the latest "
+            "user message using the existing conversation. Any partial "
+            "output may already be visible to the user.]",
+            XLLM_SESSION_ENTRY_SYNTHETIC)) goto append_failed;
+    /* A caller can hold a product transaction. Never invoke recovery callbacks
+     * or wait for storage while the caller owns that transaction. */
+    if (Agent->bAutoSaveSession && Agent->sSessionPath && Agent->sSessionPath[0] &&
+        !xllmSessionCheckpoint(Session, Agent->sSessionPath, &Detail))
+        goto storage_failed;
+    *Finished = xllmSessionLastSequence(Session);
+    Ok = true;
+    goto done;
+append_failed:
+    if (!xllmSessionGetLastPersistenceError(Session, &Detail))
+    {
+        xwork__set_error(Error, XWORK_ERROR_CONTEXT, "cannot close the interrupted turn");
+        goto done;
+    }
+storage_failed:
+    xwork__set_error(Error, XWORK_ERROR_IO,
+                     Detail.sMessage[0] ? Detail.sMessage : "cannot persist the interrupted turn");
+    if (Error) Error->tModelError = Detail;
+done:
+    xworkAgentRunEnd(Agent);
+    return Ok;
+}
+
 /* Scalar session mutators journal before changing their in-memory state.
  * Retry only when the journal outcome is known, with the original input held. */
 static bool xwork__recover_append(xwork_agent* Agent,xwork_error* Error,uint32_t Attempt)
@@ -26924,23 +26998,14 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
                 }
                 else
                 {
-                    xwork_buf tUncertain = {0};
-                    if (!xwork__buf_appendf(&tUncertain,
-                                            "status: uncertain\nrecovery: not_retried\n"
-                                            "tool: %s\ncall_id: %s\n"
-                                            "message: The previous process may have completed "
-                                            "this call before its durable result was recorded. "
-                                            "xwork did not execute it again. Inspect external "
-                                            "state before relying on the result.",
-                                            tCall.sName, tCall.sId))
+                    sToolResult = xwork__strdup(xwork__uncertain_result);
+                    if (!sToolResult)
                     {
-                        xwork__buf_unit(&tUncertain);
                         xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
                                          "failed to build an uncertain recovery result");
                         eResult = XWORK_RESULT_ERROR;
                         goto cleanup;
                     }
-                    sToolResult = xwork__buf_detach(&tUncertain);
                 }
                 if (pToolImage && iToolImageSize && sToolImageMime[0])
                 {

@@ -1,5 +1,9 @@
 # xwork 4.0
 
+For an independent [C consumer](tests/package/test_consumer.c), run
+`python tools/package.py --compiler gcc --manifest extlibs/xwork/config/modules.json --suite xwork --kind static --verify`
+from the repository root.
+
 ## Offline Skill and MCP example
 
 From the repository root run `python tools/build.py --compiler gcc --manifest extlibs/xwork/config/modules.json --suite xwork --jobs 8`.
@@ -18,6 +22,17 @@ resource version and confine opens to the authorized root. A tool requirement
 never grants permission to execute it. MCP selection storage is scoped by
 project and connection identity. Restore performs discovery and checks the
 current wire name, definition, effects and schema size before publication.
+
+## Interrupted turns
+
+Use `xworkAgentResumeWithOptions` for delivery. The current permission check
+precedes loading a saved receipt. A changed authority or a damaged receipt
+cannot authorize a new execution. When the user discards a turn instead,
+`xworkAgentFinishInterrupted` claims an idle agent and checks the exact tail
+sequence. It closes missing pairs as uncertain, never opens a result or runs
+a tool, and checkpoints the synthetic boundary when autosave is configured.
+After an I/O failure inspect the current sequence again. Earlier successful
+journal appends remain committed.
 
 ## Model attempts
 
