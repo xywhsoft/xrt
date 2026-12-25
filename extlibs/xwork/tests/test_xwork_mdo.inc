@@ -1205,7 +1205,7 @@ static xllm_result lazy_mcp_complete(void *pUserData, const xllm_request *pReque
                 pRequest->pTools[i].sParametersJson &&
                 strstr(pRequest->pTools[i].sParametersJson, "required"))
             {
-                pModel->bSawLoadedSchema = true;
+                pModel->bSawLoadedSchema = !request_has_text(pRequest, "input_schema=");
                 break;
             }
         }
@@ -2286,6 +2286,27 @@ static void test_lazy_mcp_runtime(void)
               xworkAgentToolCount(pAgent) == 16u,
           "explicit MCP load is idempotent between runs");
 
+    xwork_mcp_selection saved, stale;
+    CHECK(xworkAgentMcpSelection(pAgent, "mcp__lazy__echo", &saved) &&
+              !strcmp(saved.Server, "lazy") && !strcmp(saved.Remote, "echo") &&
+              strlen(saved.Definition) == 64 && !strstr(saved.Definition, "properties") &&
+              xworkAgentUnregisterTool(pAgent, saved.Wire, &tError),
+          "MCP loaded selection contains identities and a digest, no tool body");
+    stale = saved;
+    stale.Definition[0] = saved.Definition[0] == 'a' ? 'b' : 'a';
+    CHECK(!xworkAgentRestoreMcpTool(pAgent, &stale, XWORK_TOOL_EFFECT_ALL, 65536, NULL,
+                                    XLLM_DEADLINE_NEVER, &tError) && tError.eCode == XWORK_ERROR_POLICY &&
+          !xworkAgentRestoreMcpTool(pAgent, &saved, XWORK_TOOL_EFFECT_READ_ONLY, 65536, NULL,
+                                    XLLM_DEADLINE_NEVER, &tError) && tError.eCode == XWORK_ERROR_POLICY &&
+          !xworkAgentRestoreMcpTool(pAgent, &saved, XWORK_TOOL_EFFECT_ALL, 2, NULL,
+                                    XLLM_DEADLINE_NEVER, &tError) && tError.eCode == XWORK_ERROR_POLICY &&
+          !xwork__find_tool(pAgent, saved.Wire),
+          "stale selection, reduced permissions and exhausted schema budget never publish");
+    CHECK(xworkAgentRestoreMcpTool(pAgent, &saved, XWORK_TOOL_EFFECT_ALL, 65536, NULL,
+                                  XLLM_DEADLINE_NEVER, &tError) &&
+          xworkAgentToolCount(pAgent) == 16u,
+          "restoring a valid selection rediscovers the current definition");
+
     pEcho = xwork__find_tool(pAgent, "mcp__lazy__echo");
     CHECK(xworkRuntimeSetMcpServerEnabled(pRuntime, "lazy", false, &tError) &&
               xworkRuntimeMcpServerGetInfo(pRuntime, "lazy", &tServerInfo) &&
@@ -2307,6 +2328,27 @@ static void test_lazy_mcp_runtime(void)
               tOutput.bSuccess && tOutput.sContent && strstr(tOutput.sContent, "echo: hello mcp"),
           "loaded proxy reconnects the server on its next real call");
     xworkToolOutputUnit(&tOutput);
+    {
+        xwork_mcp_client *client = xwork__runtime_mcp_find(pRuntime, "lazy");
+        bool visible = true;
+        CHECK(client && client->iToolCount == 1 && pEcho &&
+              pEcho->pUserData != client->pTools &&
+              xwork__mcp_advertise(pAgent, pEcho, &visible, &tError) && visible,
+              "unchanged schema reconnected with a fresh proxy");
+        if (client && client->iToolCount == 1 && pEcho) {
+            uint64_t requests = client->uRequestsCompleted;
+            xwork_mcp_tool_proxy *current = client->pTools;
+            current->uEffects = XWORK_TOOL_EFFECT_READ_ONLY;
+            xworkToolOutputInit(&tOutput);
+            CHECK(xwork__mcp_definition(current) &&
+                  xwork__mcp_advertise(pAgent, pEcho, &visible, &tError) && !visible &&
+                  test_entry_execute(pEcho, pEcho->pUserData, &tContext, "{\"text\":\"stale\"}",
+                                      &tOutput, &tError) == XWORK_RESULT_ERROR &&
+                  tError.eCode == XWORK_ERROR_POLICY && client->uRequestsCompleted == requests,
+                  "changed effect under an identical MCP tool name is hidden and never sent");
+            xworkToolOutputUnit(&tOutput);
+        }
+    }
     CHECK(xworkRuntimeUnregisterMcpServer(pRuntime, "lazy", &tError) &&
               xworkRuntimeMcpServerCount(pRuntime) == 0u &&
               !xworkRuntimeMcpServerGetInfo(pRuntime, "lazy", &tServerInfo),

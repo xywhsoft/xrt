@@ -48,6 +48,7 @@ typedef struct xwork_mcp_tool_proxy
     char *sParametersJson;
     char *sOriginalParametersJson;
     xwork_tool_effects uEffects;
+    char Definition[65];
     bool bPublished;
 } xwork_mcp_tool_proxy;
 
@@ -2722,6 +2723,43 @@ static bool xwork__mcp_proxy_remote_exists(const xwork_mcp_tool_proxy *pTools, s
     return false;
 }
 
+/* Include both the public projection and the provider schema, since the
+ * latter controls routing and validation. Never hash transport credentials. */
+static bool xwork__mcp_definition(xwork_mcp_tool_proxy *Tool)
+{
+    xwork_mcp_client *Client = Tool->pClient;
+    const char *Fields[] = {
+        Client->sServerName, Client->sRegistrySource ? Client->sRegistrySource : "",
+        Client->sToolSource, Tool->sRemoteName, Tool->sWireName, Tool->sDescription,
+        Tool->sParametersJson, Tool->sOriginalParametersJson
+    };
+    xsha256 Hash;
+    unsigned char Digest[32];
+    char Effects[24];
+    static const char Hex[] = "0123456789abcdef";
+    xrtSha256Init(&Hash);
+    for (size_t i = 0; i < sizeof(Fields)/sizeof(*Fields); ++i)
+        if (!Fields[i] || !xrtSha256Update(&Hash, Fields[i], strlen(Fields[i])+1u)) return false;
+    snprintf(Effects, sizeof(Effects), "%llu", (unsigned long long)Tool->uEffects);
+    if (!xrtSha256Update(&Hash, Effects, strlen(Effects)) || !xrtSha256Final(&Hash, Digest))
+        return false;
+    for (size_t i = 0; i < sizeof(Digest); ++i) {
+        Tool->Definition[i*2] = Hex[Digest[i] >> 4];
+        Tool->Definition[i*2+1] = Hex[Digest[i] & 15];
+    }
+    Tool->Definition[64] = 0;
+    return true;
+}
+
+/* The client lock covers comparison and dispatch. A reconnect with the
+ * same contract is allowed. Reusing a name with different behavior is not. */
+static bool xwork__mcp_matches(const xwork_mcp_tool_proxy *Expected,
+                                const xwork_mcp_tool_proxy *Known)
+{
+    return Expected && Known && Expected->pClient == Known->pClient &&
+           !strcmp(Expected->Definition, Known->Definition);
+}
+
 static bool xwork__mcp_append_proxy(xwork_mcp_client *pClient, xwork_mcp_tool_proxy **ppTools,
                                     size_t *piCount, size_t *piCap, xvalue *tTool,
                                     xwork_error *pError)
@@ -2833,7 +2871,8 @@ static bool xwork__mcp_append_proxy(xwork_mcp_client *pClient, xwork_mcp_tool_pr
     pProxy->uEffects =
         bValid && bReadOnly ? XWORK_TOOL_EFFECT_READ_ONLY : pClient->uDefaultToolEffects;
     if (!pProxy->sRemoteName || !pProxy->sWireName || !pProxy->sDescription ||
-        !pProxy->sParametersJson || !pProxy->sOriginalParametersJson)
+        !pProxy->sParametersJson || !pProxy->sOriginalParametersJson ||
+        !xwork__mcp_definition(pProxy))
     {
         xwork__mcp_proxy_unit(pProxy);
         xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "failed to copy MCP tool definition");
@@ -2982,7 +3021,7 @@ static bool xwork__mcp_discover_tools(xwork_mcp_client *pClient, xwork_mcp_tool_
 
 static xwork_result xwork__mcp_call_tool(xwork_mcp_client *, const char *, const char *, xcancel *,
                                          uint64_t, xwork_tool_output *, char **,
-                                         const xwork_tool_context *, xwork_error *);
+                                         const xwork_tool_context *, const xwork_mcp_tool_proxy *, xwork_error *);
 
 static xwork_result xwork__mcp_tool_execute(void *pUserData, const xwork_tool_context *pContext,
                                             const char *sArgumentsJson, xwork_tool_output *pOutput,
@@ -3007,7 +3046,7 @@ static xwork_result xwork__mcp_tool_execute(void *pUserData, const xwork_tool_co
     }
     return xwork__mcp_call_tool(pProxy->pClient, pProxy->sRemoteName, sArgumentsJson,
                                 pOperationCancel, uOperationDeadline, pOutput, NULL, pContext,
-                                pError);
+                                pProxy, pError);
 }
 
 static xwork_result xwork__mcp_tool_execute_v2(void *Data, const xwork_tool_context *Context,
@@ -3030,7 +3069,7 @@ static xwork_result xwork__mcp_tool_execute_v2(void *Data, const xwork_tool_cont
     char *Raw = NULL;
     xwork_result Result =
         xwork__mcp_call_tool(Proxy->pClient, Proxy->sRemoteName, Arguments, Context->pCancel,
-                             Deadline, &Output, &Raw, Context, Error);
+                             Deadline, &Output, &Raw, Context, Proxy, Error);
     if (Result == XWORK_RESULT_OK)
     {
         bool Ok = xworkToolResultWriterSetSuccess(Writer, Output.bSuccess) &&
@@ -3626,7 +3665,7 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
                                          const char *sArgumentsJson, xcancel *pCancel,
                                          uint64_t uDeadline, xwork_tool_output *pOutput,
                                          char **psRawResult, const xwork_tool_context *pContext,
-                                         xwork_error *pError)
+                                         const xwork_mcp_tool_proxy *Expected, xwork_error *pError)
 {
     if (psRawResult)
         *psRawResult = NULL;
@@ -3673,6 +3712,14 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
         goto cleanup;
     }
     const xwork_mcp_tool_proxy *pKnown = xwork__mcp_http_tool_schema(pClient, sRemoteToolName);
+    if (!xwork__mcp_tool_permitted(pClient, sRemoteToolName) ||
+        (Expected && (!pClient->bToolsDiscovered || pClient->bSchemaDirty ||
+                      !xwork__mcp_matches(Expected, pKnown))) ||
+        (!Expected && pClient->bToolsDiscovered && !pKnown))
+    {
+        xwork__set_error(pError, XWORK_ERROR_POLICY, "MCP definition changed or was revoked; reload the tool");
+        goto cleanup;
+    }
     if (pKnown)
     {
         xvalue *Schema = xwork__json_parse_object(pKnown->sOriginalParametersJson);
@@ -3724,6 +3771,14 @@ static xwork_result xwork__mcp_call_tool(xwork_mcp_client *pClient, const char *
         xworkErrorInit(pError);
         if (xwork__mcp_refresh_cache_locked(pClient, pCancel, uDeadline, pError))
         {
+            const xwork_mcp_tool_proxy *Current = xwork__mcp_http_tool_schema(pClient, sRemoteToolName);
+            if (!Current || (Expected && !xwork__mcp_matches(Expected, Current)) ||
+                !xwork__mcp_tool_permitted(pClient, sRemoteToolName) ||
+                !xwork__atomic_load(&pClient->iEnabled))
+            {
+                xwork__set_error(pError, XWORK_ERROR_POLICY, "MCP definition changed during refresh");
+                goto cleanup;
+            }
             tRoot = xwork__mcp_request(pClient, "tools/call", tParams.pData, pCancel, uDeadline,
                                        pClient->uRequestTimeoutMs, true, pError);
         }
@@ -3893,7 +3948,7 @@ xwork_result xworkMcpClientCallTool(xwork_mcp_client *Client, const char *Name,
                                     xwork_tool_output *Output, xwork_error *Error)
 {
     return xwork__mcp_call_tool(Client, Name, Arguments, Cancel, Deadline, Output, NULL, NULL,
-                                Error);
+                                NULL, Error);
 }
 
 bool xworkMcpClientGetInfo(const xwork_mcp_client *pClient, xwork_mcp_info *pInfo)
@@ -4984,6 +5039,59 @@ static bool xwork__mcp_append_compact_text(xwork_buf *pOut, const char *sText, s
     return true;
 }
 
+static bool xwork__mcp_select(const xwork_mcp_tool_proxy *Proxy, xwork_mcp_selection *Selection)
+{
+    const char *Server = Proxy->pClient->sServerName;
+    if (strlen(Server) >= sizeof(Selection->Server) ||
+        strlen(Proxy->sRemoteName) >= sizeof(Selection->Remote) ||
+        strlen(Proxy->sWireName) >= sizeof(Selection->Wire)) return false;
+    strcpy(Selection->Server, Server);
+    strcpy(Selection->Remote, Proxy->sRemoteName);
+    strcpy(Selection->Wire, Proxy->sWireName);
+    memcpy(Selection->Definition, Proxy->Definition, sizeof(Selection->Definition));
+    return true;
+}
+
+bool xworkAgentMcpSelection(xwork_agent *Agent, const char *Wire, xwork_mcp_selection *Selection)
+{
+    if (Selection) memset(Selection, 0, sizeof(*Selection));
+    if (!Agent || !Wire || !Selection) return false;
+    bool Ok = false;
+    xwork_tool_catalog *Catalog = xworkAgentToolCatalogSnapshot(Agent);
+    for (size_t i = 0; Catalog && i < Catalog->iToolCount; ++i) {
+        const xwork_tool_entry *Tool = &Catalog->pTools[i];
+        if (Tool->OnExecuteV2 != xwork__mcp_tool_execute_v2 || strcmp(Tool->sName, Wire)) continue;
+        const xwork_mcp_tool_proxy *Proxy = Tool->pUserData;
+        Ok = Proxy && xwork__mcp_visible(Agent, Proxy->pClient->sServerName) &&
+             xwork__atomic_load(&Proxy->pClient->iEnabled) && xwork__mcp_select(Proxy, Selection);
+        break;
+    }
+    xworkToolCatalogRelease(Catalog);
+    return Ok;
+}
+
+/* Suppress revoked tools in the next request. An expired, unchanged
+ * selection can be rediscovered on demand. A busy connection cannot
+ * silently flip the visible schema set. */
+bool xwork__mcp_advertise(const xwork_agent *Agent, const xwork_tool_entry *Tool,
+                           bool *Visible, xwork_error *Error)
+{
+    *Visible = true;
+    if (Tool->OnExecuteV2 != xwork__mcp_tool_execute_v2) return true;
+    const xwork_mcp_tool_proxy *Proxy = Tool->pUserData;
+    xwork_mcp_client *Client = Proxy->pClient;
+    *Visible = false;
+    if (!xwork__mcp_visible(Agent, Client->sServerName) || !xwork__atomic_load(&Client->iEnabled))
+        return true;
+    if (!xwork__mcp_lock_scoped(Client, xwork__active_cancel(Agent), xwork__active_deadline(Agent), Error))
+        return false;
+    *Visible = xwork__atomic_load(&Client->iEnabled) && Client->bToolsDiscovered &&
+               !Client->bSchemaDirty &&
+               xwork__mcp_matches(Proxy, xwork__mcp_http_tool_schema(Client, Proxy->sRemoteName));
+    xwork__mcp_unlock(Client);
+    return true;
+}
+
 static bool xwork__agent_publish_mcp_tool(xwork_agent *pAgent,
                                           const xwork_tool_definition *pDefinition,
                                           bool bAllowDuringRun, xwork_error *pError)
@@ -5009,7 +5117,9 @@ static bool xwork__agent_publish_mcp_tool(xwork_agent *pAgent,
         const xwork_tool_entry *pTool = &pAgent->pToolCatalog->pTools[i];
         if (strcmp(pTool->sName, pDefinition->sName) != 0)
             continue;
-        if (strcmp(pTool->sSource, pDefinition->sSource) == 0)
+        if (strcmp(pTool->sSource, pDefinition->sSource) == 0 &&
+            pTool->OnExecuteV2 == xwork__mcp_tool_execute_v2 &&
+            xwork__mcp_matches(pTool->pUserData, pDefinition->pUserData))
         {
             (void)xrtMutexUnlock(pAgent->pStateLock);
             return true;
@@ -5047,7 +5157,9 @@ static bool xwork__agent_publish_mcp_tool(xwork_agent *pAgent,
 static bool xwork__agent_load_mcp_tool_scoped(xwork_agent *pAgent, const char *sServerId,
                                               const char *sRemoteToolName, bool bAllowDuringRun,
                                               const xcancel *pCancel, uint64_t uDeadline,
-                                              xwork_buf *pReport, xwork_error *pError)
+                                              xwork_buf *pReport, const xwork_mcp_selection *Expected,
+                                              xwork_tool_effects AllowedEffects, size_t MaxSchemaBytes,
+                                              xwork_error *pError)
 {
     xwork_mcp_client *pClient;
     xwork_tool_definition tDefinition;
@@ -5068,7 +5180,7 @@ static bool xwork__agent_load_mcp_tool_scoped(xwork_agent *pAgent, const char *s
             "MCP server is outside this project's scope; use tools to discover available servers");
         return false;
     }
-    if (!xwork__mcp_prepare_lazy(pClient, false, pCancel, uDeadline, pError))
+    if (!xwork__mcp_prepare_lazy(pClient, Expected != NULL, pCancel, uDeadline, pError))
         return false;
     if (!xwork__mcp_lock_scoped(pClient, pCancel, uDeadline, pError))
         return false;
@@ -5086,33 +5198,46 @@ static bool xwork__agent_load_mcp_tool_scoped(xwork_agent *pAgent, const char *s
                          "MCP server does not expose the requested allowed tool");
         goto cleanup;
     }
+    if (!xwork__atomic_load(&pClient->iEnabled) || !pClient->bToolsDiscovered ||
+        pClient->bSchemaDirty || !xwork__mcp_tool_permitted(pClient, sRemoteToolName) ||
+        (Expected && (strcmp(pProxy->sWireName, Expected->Wire) ||
+                      strcmp(pProxy->Definition, Expected->Definition) ||
+                      (pProxy->uEffects & ~AllowedEffects) ||
+                      strlen(pProxy->sParametersJson) > MaxSchemaBytes)))
+    {
+        xwork__set_error(pError, XWORK_ERROR_POLICY, "MCP selection is stale, unavailable or over budget");
+        goto cleanup;
+    }
     memset(&tDefinition, 0, sizeof(tDefinition));
     tDefinition.sName = pProxy->sWireName;
     tDefinition.sDescription = pProxy->sDescription;
     tDefinition.sParametersJson = pProxy->sParametersJson;
     tDefinition.bStrict = false;
     tDefinition.uEffects = pProxy->uEffects;
+    for (size_t n = 0; n < 16u; ++n) {
+        char Digit = pProxy->Definition[n];
+        tDefinition.uImplementationVersion = tDefinition.uImplementationVersion * 16u +
+            (uint64_t)(Digit <= '9' ? Digit - '0' : Digit - 'a' + 10);
+    }
     tDefinition.OnExecute = NULL;
     tDefinition.OnExecuteV2 = xwork__mcp_tool_execute_v2;
     tDefinition.pUserData = pProxy;
     tDefinition.sSource = pClient->sToolSource;
     tDefinition.OnDescribePermissions = xwork__mcp_describe_permissions;
-    if (!xwork__agent_publish_mcp_tool(pAgent, &tDefinition, bAllowDuringRun, pError))
-        goto cleanup;
-    pProxy->bPublished = true;
     if (pReport && (!xwork__buf_append_cstr(pReport, "loaded=") ||
                     !xwork__buf_append_cstr(pReport, pProxy->sWireName) ||
                     !xwork__buf_append_cstr(pReport, "\nserver=") ||
                     !xwork__buf_append_cstr(pReport, pClient->sServerName) ||
                     !xwork__buf_append_cstr(pReport, "\nremote_tool=") ||
-                    !xwork__buf_append_cstr(pReport, pProxy->sRemoteName) ||
-                    !xwork__buf_append_cstr(pReport, "\ninput_schema=") ||
-                    !xwork__buf_append_cstr(pReport, pProxy->sParametersJson)))
+                    !xwork__buf_append_cstr(pReport, pProxy->sRemoteName)))
     {
         xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
                          "failed to report the loaded MCP schema");
         goto cleanup;
     }
+    if (!xwork__agent_publish_mcp_tool(pAgent, &tDefinition, bAllowDuringRun, pError))
+        goto cleanup;
+    pProxy->bPublished = true;
     bOk = true;
 cleanup:
     xwork__mcp_unlock(pClient);
@@ -5124,7 +5249,24 @@ bool xworkAgentLoadMcpTool(xwork_agent *pAgent, const char *sServerId, const cha
 {
     xworkErrorInit(pError);
     return xwork__agent_load_mcp_tool_scoped(pAgent, sServerId, sRemoteToolName, false, NULL,
-                                             XLLM_DEADLINE_NEVER, NULL, pError);
+                                             XLLM_DEADLINE_NEVER, NULL, NULL, 0, 0, pError);
+}
+
+bool xworkAgentRestoreMcpTool(xwork_agent *Agent, const xwork_mcp_selection *Selection,
+                              xwork_tool_effects AllowedEffects, size_t MaxSchemaBytes,
+                              const xcancel *Cancel, uint64_t Deadline, xwork_error *Error)
+{
+    xworkErrorInit(Error);
+    if (!Selection || !MaxSchemaBytes || !memchr(Selection->Server, 0, sizeof(Selection->Server)) ||
+        !memchr(Selection->Remote, 0, sizeof(Selection->Remote)) ||
+        !memchr(Selection->Wire, 0, sizeof(Selection->Wire)) ||
+        Selection->Definition[64] || strlen(Selection->Definition) != 64u) {
+        xwork__set_error(Error, XWORK_ERROR_INVALID_ARGUMENT, "Invalid MCP selection");
+        return false;
+    }
+    return xwork__agent_load_mcp_tool_scoped(Agent, Selection->Server, Selection->Remote, false,
+                                             Cancel, Deadline, NULL, Selection, AllowedEffects,
+                                             MaxSchemaBytes, Error);
 }
 
 static xwork_result xwork__mcp_discovery_permissions(void *pUserData,
@@ -5323,7 +5465,7 @@ static xwork_result xwork__tool_mcp_load(void *pUserData, const xwork_tool_conte
     if (xwork__agent_load_mcp_tool_scoped(
             pAgent, sServer, sTool, true, pContext ? pContext->pCancel : NULL,
             pContext && pContext->uDeadline ? pContext->uDeadline : XLLM_DEADLINE_NEVER, &tReport,
-            pError) &&
+            NULL, 0, 0, pError) &&
         xworkToolOutputSet(pOutput, true, tReport.pData ? tReport.pData : "MCP tool loaded"))
     {
         eResult = XWORK_RESULT_OK;

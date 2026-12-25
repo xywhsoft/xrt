@@ -5085,6 +5085,24 @@ XRT_API bool xworkRuntimeMcpRead(xwork_runtime* Runtime,const char* Server,const
 XRT_API char* xworkRuntimeMcpDescribe(xwork_runtime* Runtime,const char* Server,xwork_error* Error);
 XRT_API bool xworkAgentRegisterMcpDiscoveryTools(
     xwork_agent* pAgent, xwork_error* pError);
+/* A selection is a non-authoritative hint. No arguments, headers, server
+ * addresses, tool descriptions or schemas belong in its persisted form.
+ * Host storage must isolate it by project and connection identity. */
+typedef struct xwork_mcp_selection {
+    char Server[97];
+    char Remote[257];
+    char Wire[129];
+    char Definition[65];
+} xwork_mcp_selection;
+
+XRT_API bool xworkAgentMcpSelection(xwork_agent *Agent, const char *Wire,
+                                    xwork_mcp_selection *Selection);
+/* Resolves a current allowed descriptor before publishing, without making
+ * a tools/call request. The caller checks its own connection and project
+ * policy before restore. Zero schema allowance permits no tool. */
+XRT_API bool xworkAgentRestoreMcpTool(xwork_agent *Agent, const xwork_mcp_selection *Selection,
+                                      xwork_tool_effects AllowedEffects, size_t MaxSchemaBytes,
+                                      const xcancel *Cancel, uint64_t Deadline, xwork_error *Error);
 XRT_API bool xworkAgentLoadMcpTool(xwork_agent* pAgent,
     const char* sServerId, const char* sRemoteToolName,
     xwork_error* pError);

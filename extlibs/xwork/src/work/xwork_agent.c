@@ -1977,6 +1977,16 @@ retry_request_build:
         for (i = 0u; i < pAgent->iToolCount; ++i)
         {
             const xwork_tool_entry *pTool = &pAgent->pTools[i];
+            bool Visible;
+            if (!xwork__mcp_advertise(pAgent, pTool, &Visible, pError))
+            {
+                xllmRequestUnit(&tRequest);
+                eResult = xwork__is_cancelled(pAgent) ? XWORK_RESULT_CANCELLED :
+                          pError && pError->eCode == XWORK_ERROR_TIMEOUT ? XWORK_RESULT_TIMEOUT :
+                          XWORK_RESULT_ERROR;
+                goto cleanup;
+            }
+            if (!Visible) continue;
             if (!xllmRequestAddTool(&tRequest, pTool->sName, pTool->sDescription,
                                     pTool->sParametersJson, pTool->bStrict))
             {
