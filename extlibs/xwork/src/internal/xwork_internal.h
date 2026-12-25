@@ -428,6 +428,7 @@ struct xwork_agent_definition
     uint32_t uMaxConcurrentSubagents;
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
+    uint32_t uModelRetries;
     size_t iMaxInlineToolBytes;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
@@ -497,7 +498,7 @@ struct xwork_agent
     xwork_eol_policy eEolPolicy;
     xwork_event_fn OnEvent;
     void *pEventUserData;
-    xwork_model_complete_fn OnModelComplete;
+    xwork_model_acquire_fn OnAcquireModel;
     void *pModelUserData;
     xwork_agent_extension_fn OnExtension;
     void *pExtensionUserData;
@@ -516,6 +517,7 @@ struct xwork_agent
     uint32_t uMaxConcurrentSubagents;
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
+    uint32_t uModelRetries;
     size_t iMaxInlineToolBytes;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
@@ -709,7 +711,9 @@ bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls
                                xwork_error *pError);
 void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iOutputCount);
 
-xllm_result xwork__model_complete(xwork_agent *pAgent, const xllm_request *pRequest,
+xllm_result xwork__model_complete(xwork_agent *pAgent, xwork_run_result *run,
+                                  xwork_model_purpose purpose,
+                                  const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError);
 

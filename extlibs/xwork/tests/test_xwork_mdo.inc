@@ -1,3 +1,19 @@
+#include "model_peer.h"
+TEST_PEER(agent_owner_complete)
+TEST_PEER(batch_schedule_model)
+TEST_PEER(blocking_subagent_complete)
+TEST_PEER(configurable_subagent_complete)
+TEST_PEER(delegate_model_call)
+TEST_PEER(lazy_mcp_complete)
+TEST_PEER(mock_complete)
+TEST_PEER(nested_subagent_complete)
+TEST_PEER(style_summary_complete)
+TEST_PEER(subagent_complete)
+TEST_PEER(t1_script_call)
+TEST_PEER(user_image_complete)
+TEST_PEER(v3_cancel_complete)
+TEST_PEER(v3_final_complete)
+
 #include <inttypes.h>
 
 static int test_task_id(const char* text, void* id)
@@ -268,12 +284,11 @@ static xllm_result user_image_complete(void *pUserData, const xllm_request *pReq
     for (i = 0u; i < pRequest->iMessageCount; ++i)
     {
         const xllm_message *pMessage = &pRequest->pMessages[i];
-        if (pMessage->eRole == XLLM_ROLE_USER && pMessage->iPartCount == 2u &&
-            pMessage->pParts[0].eKind == XLLM_PART_TEXT && pMessage->pParts[0].sText &&
-            strcmp(pMessage->pParts[0].sText, "Describe this image") == 0 &&
-            pMessage->pParts[1].eKind == XLLM_PART_IMAGE && pMessage->pParts[1].sMediaType &&
-            strcmp(pMessage->pParts[1].sMediaType, "image/png") == 0 &&
-            pMessage->pParts[1].iDataSize == 4u && pMessage->pParts[1].pData[0] == 0x89u)
+        /* The peer receives a complete text/image array and the exact PNG bytes. */
+        if (pMessage->eRole == XLLM_ROLE_USER && pMessage->sContent &&
+            strstr(pMessage->sContent, "\"text\":\"Describe this image\"") &&
+            strstr(pMessage->sContent, "\"type\":\"image_url\"") &&
+            strstr(pMessage->sContent, "data:image/png;base64,iVBORw=="))
             pFixture->bSawImage = true;
     }
     *ppResponse = mock_response("image received", 0u);
@@ -1474,7 +1489,7 @@ static bool on_event(void *pUserData, const xwork_event *pEvent)
             pEvent->sProviderRequestId &&
             strcmp(pEvent->sProviderRequestId, "mock-request-id") == 0 && pEvent->sFinishReason &&
             pEvent->uHttpStatus == 200u && pEvent->tDiagnostics.uAttemptCount == 1u &&
-            pEvent->tDiagnostics.uTotalDurationMs == 7u)
+            pEvent->tDiagnostics.uMaxAttempts == 1u)
         {
             pEvents->bResponseMetadata = true;
         }
@@ -1684,7 +1699,7 @@ static void test_agent_loop(void)
     tAgentConfig.sReasoningEffort = "high";
     pCancel = xrtCancelCreate();
     tAgentConfig.pCancel = pCancel;
-    tAgentConfig.OnModelComplete = mock_complete;
+    tAgentConfig.OnAcquireModel = acquire_mock_complete;
     tAgentConfig.pModelUserData = &tMock;
     tAgentConfig.OnEvent = on_event;
     tAgentConfig.pEventUserData = &tEvents;
@@ -2210,7 +2225,7 @@ static void test_lazy_mcp_runtime(void)
     xworkAgentOptionsInit(&tOptions);
     tOptions.pSession = pSession;
     tOptions.sWorkspaceRoot = sWorkspace;
-    tOptions.OnModelComplete = lazy_mcp_complete;
+    tOptions.OnAcquireModel = acquire_lazy_mcp_complete;
     tOptions.pModelUserData = &tModel;
     pAgent = xworkAgentCreateWithRuntime(pRuntime, pDefinition, &tOptions, &tError);
     CHECK(pAgent && xworkAgentToolCount(pAgent) == 15u && xwork__find_tool(pAgent, "tool_search") &&
@@ -2518,7 +2533,7 @@ static void test_readonly_subagent(void)
     xworkAgentConfigInit(&tAgentConfig);
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
-    tAgentConfig.OnModelComplete = subagent_complete;
+    tAgentConfig.OnAcquireModel = acquire_subagent_complete;
     tAgentConfig.pModelUserData = &tMock;
     tAgentConfig.bRegisterBuiltinTools = false;
     tAgentConfig.iMaxInlineToolBytes = 128u;
@@ -2592,7 +2607,7 @@ static void test_agent_context_deadline(void)
     tAgentConfig.pSession = pSession;
     tAgentConfig.uDeadline = xllmDeadlineAfterUs(0u);
     tAgentConfig.sWorkspaceRoot = sWorkspace;
-    tAgentConfig.OnModelComplete = mock_complete;
+    tAgentConfig.OnAcquireModel = acquire_mock_complete;
     tAgentConfig.pModelUserData = &tMock;
     pAgent = xworkAgentCreate(&tAgentConfig, &tError);
     CHECK(pSession && pAgent, "deadline-scoped agent creates");
@@ -2982,7 +2997,7 @@ static void test_command_context_deadline(void)
     tAgentConfig.pSession = pSession;
     tAgentConfig.uDeadline = xllmDeadlineAfterUs(UINT64_C(300000));
     tAgentConfig.sWorkspaceRoot = sWorkspace;
-    tAgentConfig.OnModelComplete = mock_complete;
+    tAgentConfig.OnAcquireModel = acquire_mock_complete;
     tAgentConfig.pModelUserData = &tMock;
     pAgent = xworkAgentCreate(&tAgentConfig, &tError);
     pExecTool = pAgent ? xwork__find_tool(pAgent, "exec") : NULL;
@@ -3014,7 +3029,7 @@ static void test_command_context_deadline(void)
 
 /* ------------------------------------------------------------------ */
 /* Executor adapter: the registry behind the xllm contract, and the    */
-/* flagship T1 chain (session test driver -> RunWithTools -> executor)  */
+/* Agent chain through the in-process HTTP body exchange  */
 /* with the built-in xwork loop completely out of the picture.          */
 /* ------------------------------------------------------------------ */
 
@@ -3253,7 +3268,7 @@ static void test_parallel_tool_schedule(void)
     pSession =
         xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = batch_schedule_model;
+    tAgentConfig.OnAcquireModel = acquire_batch_schedule_model;
     tAgentConfig.pModelUserData = &tFixture;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
@@ -3794,7 +3809,7 @@ static void test_subagent_delegation(void)
     xllmSessionConfigInit(&tSessionConfig);
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = delegate_model_call;
+    tAgentConfig.OnAcquireModel = acquire_delegate_model_call;
     tAgentConfig.pModelUserData = &tScript;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
@@ -4114,7 +4129,7 @@ static void test_configurable_subagent_policy(void)
     tSessionConfig.uMaxOutputTokens = 512u;
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = configurable_subagent_complete;
+    tAgentConfig.OnAcquireModel = acquire_configurable_subagent_complete;
     tAgentConfig.pModelUserData = &tModel;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
@@ -4185,7 +4200,7 @@ static void test_configurable_subagent_policy(void)
     memset(&tEvents, 0, sizeof(tEvents));
     tEvents.bParentRunPreserved = true;
     tEvents.bDelegationIdsPresent = true;
-    pAgent->OnModelComplete = nested_subagent_complete;
+    pAgent->OnAcquireModel = acquire_nested_subagent_complete;
     xworkSubagentDefinitionConfigInit(&arrDefinitions[0]);
     arrDefinitions[0].sName = "nested";
     arrDefinitions[0].sDescription = "Delegate one bounded child level.";
@@ -4223,7 +4238,7 @@ static void test_configurable_subagent_policy(void)
     pSession =
         xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = blocking_subagent_complete;
+    tAgentConfig.OnAcquireModel = acquire_blocking_subagent_complete;
     tAgentConfig.pModelUserData = &tModel;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
@@ -4366,7 +4381,7 @@ static void test_agent_tool_chain(void)
     xllmSessionConfigInit(&tSessionConfig);
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = t1_script_call;
+    tAgentConfig.OnAcquireModel = acquire_t1_script_call;
     tAgentConfig.pModelUserData = &tScript;
     tAgentConfig.bRequireVerificationAfterWrite = false;
     tAgentConfig.pSession = pSession;
@@ -4421,7 +4436,7 @@ static void test_run_window_and_durable_recovery(void)
     xllmSessionConfigInit(&tSessionConfig);
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = t1_script_call;
+    tAgentConfig.OnAcquireModel = acquire_t1_script_call;
     tAgentConfig.pModelUserData = &tScript;
     tAgentConfig.bRequireVerificationAfterWrite = false;
     tAgentConfig.pSession = pSession;
@@ -4447,11 +4462,11 @@ static void test_run_window_and_durable_recovery(void)
     CHECK(pAgent && xworkAgentRegisterTool(pAgent, &tDynamic, &tError),
           "registry mutation works after the window closes");
     memset(&tResult, 0, sizeof(tResult));
-    pAgent->OnModelComplete = NULL;
+    pAgent->OnAcquireModel = NULL;
     CHECK(xworkAgentRun(pAgent, "no boundary", &tResult, &tError) == XWORK_RESULT_ERROR &&
           tError.eCode == XWORK_ERROR_INVALID_ARGUMENT,
           "agent without a model refuses to run");
-    pAgent->OnModelComplete = t1_script_call;
+    pAgent->OnAcquireModel = acquire_t1_script_call;
     xworkAgentUnregisterTool(pAgent, "window_probe", &tError);
 
     /* Durable chain: journal on -> run stopped mid-batch (pending write) ->
@@ -4480,7 +4495,7 @@ static void test_run_window_and_durable_recovery(void)
     pSession = xllmSessionRecover(sSnapshot, sJournal, NULL, &tLlmError);
     CHECK(pSession != NULL, "session recovers from snapshot plus journal");
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = t1_script_call;
+    tAgentConfig.OnAcquireModel = acquire_t1_script_call;
     tAgentConfig.pModelUserData = &tScript;
     tAgentConfig.bRequireVerificationAfterWrite = false;
     tAgentConfig.pSession = pSession;
@@ -4636,7 +4651,7 @@ static void test_agent_dependency_owner_lifetime(void)
     xworkAgentOptionsInit(&tOptions);
     tOptions.pSession = pSession;
     tOptions.sWorkspaceRoot = sWorkspace;
-    tOptions.OnModelComplete = agent_owner_complete;
+    tOptions.OnAcquireModel = acquire_agent_owner_complete;
     tOptions.pModelUserData = &tOwner;
     tOptions.pOwnerUserData = &tOwner;
     tOptions.OnOwnerRetain = agent_owner_retain;
@@ -4668,7 +4683,7 @@ static void test_agent_dependency_owner_lifetime(void)
     xworkAgentOptionsInit(&tOptions);
     tOptions.pSession = pSession;
     tOptions.sWorkspaceRoot = sWorkspace;
-    tOptions.OnModelComplete = agent_owner_complete;
+    tOptions.OnAcquireModel = acquire_agent_owner_complete;
     tOptions.pModelUserData = &tOwner;
     tOptions.pOwnerUserData = &tOwner;
     tOptions.OnOwnerRetain = agent_owner_retain;
@@ -4740,7 +4755,7 @@ static void test_v3_runtime_lifetimes(void)
     xworkAgentOptionsInit(&tAgentOptions);
     tAgentOptions.pSession = pSessionA;
     tAgentOptions.sWorkspaceRoot = sWorkspace;
-    tAgentOptions.OnModelComplete = v3_final_complete;
+    tAgentOptions.OnAcquireModel = acquire_v3_final_complete;
     tAgentOptions.pModelUserData = &uModelCalls;
     pAgentA = xworkAgentCreateWithRuntime(pRuntime, pDefinition, &tAgentOptions, &tError);
     CHECK(pRuntime && pDefinition && pSessionA && pSessionB && pCancelSession && pAgentA,
@@ -4768,7 +4783,7 @@ static void test_v3_runtime_lifetimes(void)
 
     memset(&tCancelModel, 0, sizeof(tCancelModel));
     tAgentOptions.pSession = pCancelSession;
-    tAgentOptions.OnModelComplete = v3_cancel_complete;
+    tAgentOptions.OnAcquireModel = acquire_v3_cancel_complete;
     tAgentOptions.pModelUserData = &tCancelModel;
     pCancelAgent = xworkAgentCreateWithRuntime(pRuntime, pDefinition, &tAgentOptions, &tError);
     xworkRunConfigInit(&tRunConfig);
@@ -4798,7 +4813,7 @@ static void test_v3_runtime_lifetimes(void)
     pCancelAgent = NULL;
 
     tAgentOptions.pSession = pSessionA;
-    tAgentOptions.OnModelComplete = v3_final_complete;
+    tAgentOptions.OnAcquireModel = acquire_v3_final_complete;
     tAgentOptions.pModelUserData = &uModelCalls;
 
     /* A runtime-owned process remains addressable after replacing the
@@ -4995,7 +5010,7 @@ static void test_runtime_observability(void)
     xworkAgentOptionsInit(&tAgentOptions);
     tAgentOptions.pSession = pSession;
     tAgentOptions.sWorkspaceRoot = sWorkspace;
-    tAgentOptions.OnModelComplete = v3_final_complete;
+    tAgentOptions.OnAcquireModel = acquire_v3_final_complete;
     tAgentOptions.pModelUserData = &uModelCalls;
     pAgent =
         pArtifactRuntime && pDefinition && pSession
@@ -5175,7 +5190,7 @@ static void test_artifact_publication(void)
     xworkAgentOptionsInit(&tOptions);
     tOptions.sWorkspaceRoot = sWorkspace;
     tOptions.sArtifactDirectory = "artifacts";
-    tOptions.OnModelComplete = v3_final_complete;
+    tOptions.OnAcquireModel = acquire_v3_final_complete;
     tOptions.pModelUserData = &uModelCalls;
     for (i = 0u; i < 2u; ++i)
     {
@@ -5386,7 +5401,7 @@ static void test_artifact_store(void)
     tOptions.sWorkspaceRoot = sWorkspace;
     tOptions.sArtifactDirectory = "../ignored-by-explicit-store";
     tOptions.pArtifactStore = pStore;
-    tOptions.OnModelComplete = v3_final_complete;
+    tOptions.OnAcquireModel = acquire_v3_final_complete;
     tOptions.pModelUserData = &uModelCalls;
     pAgent = pRuntime && pDefinition && pSession && pStore
                  ? xworkAgentCreateWithRuntime(pRuntime, pDefinition, &tOptions, &tError)
@@ -6391,7 +6406,7 @@ static void test_user_image_run(void)
     xworkAgentOptionsInit(&tOptions);
     tOptions.pSession = pSession;
     tOptions.sWorkspaceRoot = sWorkspace;
-    tOptions.OnModelComplete = user_image_complete;
+    tOptions.OnAcquireModel = acquire_user_image_complete;
     tOptions.pModelUserData = &tFixture;
     pAgent = pRuntime && pDefinition && pSession
                  ? xworkAgentCreateWithRuntime(pRuntime, pDefinition, &tOptions, &tError)
@@ -6449,7 +6464,7 @@ static void test_resume_workspace_effects(void)
     xllmSessionConfigInit(&config);
     session = xllmSessionCreate(&config, &llm_error);
     xworkAgentConfigInit(&agent_config);
-    agent_config.OnModelComplete = t1_script_call;
+    agent_config.OnAcquireModel = acquire_t1_script_call;
     agent_config.pModelUserData = &script;
     agent_config.bRequireVerificationAfterWrite = false;
     agent_config.pSession = session;
@@ -6684,7 +6699,7 @@ static void test_compaction_styles(void)
         tAgentConfig.pSession = pSession;
         tAgentConfig.sModel = "mock-model";
         tAgentConfig.sWorkspaceRoot = ".";
-        tAgentConfig.OnModelComplete = style_summary_complete;
+        tAgentConfig.OnAcquireModel = acquire_style_summary_complete;
         pAgent = xworkAgentCreate(&tAgentConfig, &tError);
         eResult = pAgent ? xworkAgentCompact(pAgent, &tError) : XWORK_RESULT_ERROR;
         if (eResult != XWORK_RESULT_OK)
@@ -6820,7 +6835,7 @@ static void test_result_file_pages(void)
     Options.pSession = Session;
     Options.sWorkspaceRoot = "tests/tmp_xwork_result_pages/workspace";
     Options.pArtifactStore = Store;
-    Options.OnModelComplete = v3_final_complete;
+    Options.OnAcquireModel = acquire_v3_final_complete;
     Options.OnPermission = result_file_permission;
     Options.OnEvent = result_file_event;
     Options.pModelUserData = &ModelCalls;
@@ -7306,7 +7321,7 @@ int main(int argc, char **argv)
     }
     setvbuf(stdout, NULL, _IONBF, 0);
     g_sSelfPath = argc > 0 ? argv[0] : NULL;
-    printf("xwork v3 tests\n");
+    printf("xwork v4 tests\n");
     test_task_stop_failure();
     test_process_text_normalization();
     test_v3_tool_contract();
@@ -7339,6 +7354,6 @@ int main(int argc, char **argv)
     test_agent_tool_chain();
     test_resume_workspace_effects();
     test_run_window_and_durable_recovery();
-    printf("xwork v3: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
+    printf("xwork v4: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
     return g_iFailures ? 1 : 0;
 }

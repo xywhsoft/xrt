@@ -4,8 +4,8 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `199` 个函数、`150` 个常量或宏、
-`116` 个公共类型。
+当前登记 `199` 个函数、`152` 个常量或宏、
+`119` 个公共类型。
 
 ## `extlibs/xwork/include/xwork/api.h`
 
@@ -213,7 +213,7 @@
 - `xworkToolResultWriterWrite`
 - `xworkToolResultWriterWriteText`
 
-### 常量与宏 (150)
+### 常量与宏 (152)
 
 - `XWORK_ABI_VERSION`
 - `XWORK_AGENT_EXTENSION_AFTER_TOOL`
@@ -284,6 +284,8 @@
 - `XWORK_MCP_TRANSPORT_SSE`
 - `XWORK_MCP_TRANSPORT_STDIO`
 - `XWORK_MCP_TRANSPORT_STREAMABLE_HTTP`
+- `XWORK_MODEL_AGENT`
+- `XWORK_MODEL_SUMMARY`
 - `XWORK_PERMISSION_ALLOW`
 - `XWORK_PERMISSION_DEFAULT`
 - `XWORK_PERMISSION_DENY`
@@ -366,7 +368,7 @@
 - `XWORK_VERSION_PATCH`
 - `XWORK_VERSION_TEXT`
 
-### 类型 (116)
+### 类型 (119)
 
 - `xwork_agent`
 - `xwork_agent_config`
@@ -413,7 +415,10 @@
 - `xwork_mcp_server_state`
 - `xwork_mcp_stdio_config`
 - `xwork_mcp_transport`
-- `xwork_model_complete_fn`
+- `xwork_model_acquire_fn`
+- `xwork_model_attempt`
+- `xwork_model_purpose`
+- `xwork_model_route`
 - `xwork_permission_decision`
 - `xwork_permission_fn`
 - `xwork_permission_request`

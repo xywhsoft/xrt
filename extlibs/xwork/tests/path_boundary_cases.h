@@ -1,3 +1,6 @@
+#include "model_peer.h"
+TEST_PEER(path_alias_complete)
+
 #ifndef XWORK_TEST_PATH_BOUNDARY_CASES_H
 #define XWORK_TEST_PATH_BOUNDARY_CASES_H
 
@@ -62,7 +65,7 @@ static void test_path_boundaries(void)
     xworkAgentConfigInit(&config);
     config.pSession = session;
     config.sWorkspaceRoot = root;
-    config.OnModelComplete = path_alias_complete;
+    config.OnAcquireModel = acquire_path_alias_complete;
     config.pModelUserData = &model;
     agent = xworkAgentCreate(&config, &error);
     CHECK(agent && inside_real && outside_real, "path boundary agent created");

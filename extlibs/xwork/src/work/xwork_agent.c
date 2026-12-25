@@ -4,7 +4,6 @@ typedef struct xwork_stream_bridge
 {
     xwork_agent *pAgent;
     uint64_t uTurn;
-    bool bStreamOutput;
 } xwork_stream_bridge;
 
 static bool xwork__usable_model_response(const xllm_response *pResponse)
@@ -104,29 +103,12 @@ static bool xwork__stream_event(void *pUserData, const xllm_event *pModelEvent)
     tEvent.uAgentTurn = pBridge->uTurn;
     switch (pModelEvent->eKind)
     {
-    case XLLM_EVENT_RESPONSE_START:
-        /* A host may recover an interrupted generation before returning
-         * from OnModelComplete. Completed tool batches are outside this
-         * boundary. Tell projections to replace only this turn's draft. */
-        if (pModelEvent->as.tResponse.uHttpStatus >= 200u &&
-            pModelEvent->as.tResponse.uHttpStatus < 300u && pBridge->bStreamOutput)
-        {
-            pBridge->bStreamOutput = false;
-            tEvent.eKind = XWORK_EVENT_MODEL_START;
-            tEvent.sText = "stream_restart";
-            tEvent.iTextLength = sizeof("stream_restart") - 1u;
-            return xwork__emit(pBridge->pAgent, &tEvent);
-        }
-        return !xwork__is_cancelled(pBridge->pAgent);
-
     case XLLM_EVENT_TEXT_DELTA:
-        pBridge->bStreamOutput = true;
         tEvent.eKind = XWORK_EVENT_MODEL_TEXT_DELTA;
         tEvent.sText = pModelEvent->as.tText.sData;
         tEvent.iTextLength = pModelEvent->as.tText.iLen;
         return xwork__emit(pBridge->pAgent, &tEvent);
     case XLLM_EVENT_REASONING_DELTA:
-        pBridge->bStreamOutput = true;
         tEvent.eKind = XWORK_EVENT_MODEL_REASONING_DELTA;
         tEvent.sText = pModelEvent->as.tText.sData;
         tEvent.iTextLength = pModelEvent->as.tText.iLen;
@@ -962,16 +944,6 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
                                         ppImageBytes, piImageSize, psImageMime, pError);
 }
 
-static bool xwork__context_rejected(const xllm_error *pError)
-{
-    if (!pError || pError->eCode == XLLM_ERROR_CANCELLED || pError->eCode == XLLM_ERROR_TIMEOUT ||
-        pError->tDiagnostics.bModelDataDelivered) return false;
-    return (pError->eCode == XLLM_ERROR_LIMIT && !strcmp(pError->sProviderCode, "request_too_large")) ||
-        pError->iHttpStatus == 413 || !strcmp(pError->sProviderCode, "context_length_exceeded") ||
-        !strcmp(pError->sProviderCode, "context_limit") ||
-        !strcmp(pError->sProviderCode, "1261");
-}
-
 static uint64_t xwork__request_input_tokens(const xllm_request *pRequest)
 {
     uint64_t uTotal = 0u;
@@ -1136,9 +1108,8 @@ retry_summary_request:
         }
         xllmErrorInit(&tModelError);
         uint64_t uRejectedRequestTokens=xwork__request_input_tokens(&tRequest);
-        eModelResult = xwork__model_complete(pAgent, &tRequest, NULL, &pResponse, &tModelError);
+        eModelResult = xwork__model_complete(pAgent, pRun, XWORK_MODEL_SUMMARY, &tRequest, NULL, &pResponse, &tModelError);
         xllmRequestUnit(&tRequest);
-        ++pRun->uModelCalls;
         if (eModelResult == XLLM_RESULT_TIMEOUT ||
             xwork__operation_status(pAgent) == XWORK_OPERATION_TIMED_OUT)
         {
@@ -1164,7 +1135,7 @@ retry_summary_request:
         if (eModelResult != XLLM_RESULT_OK || !pResponse)
         {
             xwork__copy_model_error(pError, &tModelError);
-            if (!pResponse && xwork__context_rejected(&tModelError))
+            if (!pResponse && xllmErrorIsContextLimit(&tModelError))
             {
                 xllmCompactionDestroy(pCompaction); pCompaction=NULL;
                 free(sRejectedSummary); sRejectedSummary=NULL;
@@ -1515,11 +1486,10 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                                  : "agent, prompt, and result are required");
         return XWORK_RESULT_ERROR;
     }
-    if (!pAgent->pClient && !pAgent->OnModelComplete)
+    if (!pAgent->pClient && !pAgent->OnAcquireModel)
     {
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
-                         "the built-in loop requires a bound client or a model callback; "
-                         "executor-only agents drive the model through the session instead");
+                         "a model client or route selector is required");
         return XWORK_RESULT_ERROR;
     }
     xwork__atomic_store(&pAgent->iCancelled, 0);
@@ -1907,10 +1877,9 @@ retry_request_build:
         tCallbacks.pUserData = &tBridge;
         tCallbacks.OnEvent = xwork__stream_event;
         eModelResult =
-            xwork__model_complete(pAgent, &tRequest, &tCallbacks, &pResponse, &tModelError);
+            xwork__model_complete(pAgent, &tRun, XWORK_MODEL_AGENT, &tRequest, &tCallbacks, &pResponse, &tModelError);
         xllmRequestUnit(&tRequest);
         ++tRun.uAgentTurns;
-        ++tRun.uModelCalls;
         if (eModelResult == XLLM_RESULT_TIMEOUT ||
             xwork__operation_status(pAgent) == XWORK_OPERATION_TIMED_OUT)
         {
@@ -1938,7 +1907,7 @@ retry_request_build:
         if (eModelResult != XLLM_RESULT_OK || !pResponse)
         {
             xwork__copy_model_error(pError, &tModelError);
-            if (!pResponse && xwork__context_rejected(&tModelError))
+            if (!pResponse && xllmErrorIsContextLimit(&tModelError))
             {
                 (void)xllmSessionAbortModelCall(pAgent->pSession, NULL);
                 bModelClaimed = false;
@@ -2369,7 +2338,7 @@ xwork_result xworkAgentCompact(xwork_agent *pAgent, xwork_error *pError)
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT, "agent is null");
         return XWORK_RESULT_ERROR;
     }
-    if (!pAgent->pClient && !pAgent->OnModelComplete)
+    if (!pAgent->pClient && !pAgent->OnAcquireModel)
     {
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
                          "forced compaction requires a bound client or a model callback");

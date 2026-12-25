@@ -4177,14 +4177,42 @@ typedef xwork_permission_decision (*xwork_permission_fn)(
  * the tool result failed because an already-completed side effect cannot be undone. */
 typedef xwork_hook_action (*xwork_hook_fn)(void* pUserData, const xwork_hook_event* pEvent);
 
-/* Injectable model boundary used by tests and offline hosts. */
-typedef xllm_result (*xwork_model_complete_fn)(
-    void* pUserData,
-    const xllm_request* pRequest,
-    const xllm_stream_callbacks* pCallbacks,
-    xllm_response** ppResponse,
-    xllm_error* pError
-);
+/* Resolve one model attempt. The host lends a configured client and auth
+ * headers. It cannot replace the committed messages, schema or wire bytes.
+ * The route is zeroed on entry and the default client is supplied if present.
+ * Release runs exactly once after acquisition (including partial failure).
+ * Only usage and error facts are exposed at settlement. */
+typedef enum xwork_model_purpose {
+    XWORK_MODEL_AGENT,
+    XWORK_MODEL_SUMMARY
+} xwork_model_purpose;
+
+typedef struct xwork_model_attempt {
+    xwork_agent* pAgent;
+    xwork_model_purpose ePurpose;
+    const char* sModel;
+    const char* sReasoningEffort;
+    uint32_t uMaxOutputTokens;
+    uint64_t uEstimatedInputTokens;
+    xcancel* pCancel;
+    uint64_t uDeadline;
+} xwork_model_attempt;
+
+typedef struct xwork_model_route {
+    xllm_client* pClient;
+    const xllm_header* pHeaders;
+    size_t iHeaderCount;
+    const char* sReplayIdentity; /* at most 64 bytes, non-secret */
+    size_t iMaxRequestBodyBytes;
+    bool bAllowOptionalControls;
+    bool bRequireStrictTools;
+    void* pLease;
+    void (*Release)(void* pLease, xllm_result eResult,
+        const xllm_usage* pUsage, const xllm_error* pError);
+} xwork_model_route;
+
+typedef bool (*xwork_model_acquire_fn)(void* pUserData, const xwork_model_attempt* pAttempt,
+    xwork_model_route* pRoute, xllm_error* pError);
 
 /* Optional lifetime pin for every borrowed agent dependency: session, model
  * client, callback user data, and host policy state.  The retain callback is
@@ -4290,7 +4318,7 @@ typedef struct xwork_agent_config {
     xwork_event_fn OnEvent;
     void* pEventUserData;
 
-    xwork_model_complete_fn OnModelComplete;
+    xwork_model_acquire_fn OnAcquireModel;
     void* pModelUserData;
     xwork_agent_extension_fn OnExtension;
     void* pExtensionUserData;
@@ -4302,6 +4330,7 @@ typedef struct xwork_agent_config {
     uint32_t uMaxManagedProcesses;
     uint32_t uCompletionVerificationRetries; /* Premature final answers after a write; default 2. */
     uint32_t uCompactionQualityRetries;       /* Retries after a structurally rejected summary. */
+    uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
     size_t iMaxInlineToolBytes;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
@@ -4327,7 +4356,8 @@ typedef struct xwork_agent_config {
 typedef struct xwork_run_result {
     char* sFinalText;
     uint64_t uAgentTurns;
-    uint64_t uModelCalls;
+    uint64_t uModelCalls; /* includes retries and summary calls */
+    uint64_t uModelRetries;
     uint64_t uToolCalls;
     uint64_t uCompactions;
     uint64_t uRejectedCompactionSummaries;
@@ -4370,6 +4400,7 @@ typedef struct xwork_agent_definition_config {
     uint32_t uMaxManagedTasks;
     uint32_t uCompletionVerificationRetries;
     uint32_t uCompactionQualityRetries;
+    uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
     size_t iMaxInlineToolBytes;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
@@ -4405,7 +4436,7 @@ typedef struct xwork_agent_options {
     void* pHookUserData;
     xwork_event_fn OnEvent;
     void* pEventUserData;
-    xwork_model_complete_fn OnModelComplete;
+    xwork_model_acquire_fn OnAcquireModel;
     void* pModelUserData;
     xwork_agent_extension_fn OnExtension;
     void* pExtensionUserData;

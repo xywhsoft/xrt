@@ -799,6 +799,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     tDefinitionConfig.uCompletionVerificationRetries =
         pArgs->pParent->uCompletionVerificationRetries;
     tDefinitionConfig.uCompactionQualityRetries = pArgs->pParent->uCompactionQualityRetries;
+    tDefinitionConfig.uModelRetries = pArgs->pParent->uModelRetries;
     tDefinitionConfig.iMaxInlineToolBytes = pArgs->pParent->iMaxInlineToolBytes;
     tDefinitionConfig.ProcessLimits = pArgs->pParent->ProcessLimits;
     tDefinitionConfig.ReadRecovery = pArgs->pParent->ReadRecovery;
@@ -830,7 +831,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     tOptions.pHookUserData = pArgs->pParent->pHookUserData;
     tOptions.OnEvent = pArgs->pParent->OnEvent;
     tOptions.pEventUserData = pArgs->pParent->pEventUserData;
-    tOptions.OnModelComplete = pArgs->pParent->OnModelComplete;
+    tOptions.OnAcquireModel = pArgs->pParent->OnAcquireModel;
     tOptions.pModelUserData = pArgs->pParent->pModelUserData;
     tOptions.OnExtension = pArgs->pParent->OnExtension;
     tOptions.pExtensionUserData = pArgs->pParent->pExtensionUserData;
@@ -1117,7 +1118,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     tAgentConfig.pPermissionUserData = &tPolicy;
     tAgentConfig.OnEvent = pConfig->OnEvent;
     tAgentConfig.pEventUserData = pConfig->pEventUserData;
-    tAgentConfig.OnModelComplete = pParent->OnModelComplete;
+    tAgentConfig.OnAcquireModel = pParent->OnAcquireModel;
     tAgentConfig.pModelUserData = pParent->pModelUserData;
     tAgentConfig.pOwnerUserData = pParent->pOwnerUserData;
     tAgentConfig.OnOwnerRetain = pParent->OnOwnerRetain;
@@ -1129,6 +1130,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     tAgentConfig.uMaxManagedProcesses = 1u;
     tAgentConfig.uCompletionVerificationRetries = 1u;
     tAgentConfig.uCompactionQualityRetries = pParent->uCompactionQualityRetries;
+    tAgentConfig.uModelRetries = pParent->uModelRetries;
     tAgentConfig.iMaxInlineToolBytes = pParent->iMaxInlineToolBytes;
     tAgentConfig.ProcessLimits = pParent->ProcessLimits;
     tAgentConfig.ReadRecovery = pParent->ReadRecovery;

@@ -386,6 +386,7 @@ void xworkAgentDefinitionConfigInit(xwork_agent_definition_config *pConfig)
     pConfig->uMaxConcurrentSubagents = 4u;
     pConfig->uCompletionVerificationRetries = 2u;
     pConfig->uCompactionQualityRetries = 1u;
+    pConfig->uModelRetries = 2u;
     pConfig->iMaxInlineToolBytes = 64u * 1024u;
     pConfig->iMaxCapturedCommandBytes = 8u * 1024u * 1024u;
     pConfig->bRegisterBuiltinTools = true;
@@ -439,6 +440,7 @@ xwork_agent_definition *xworkAgentDefinitionCreate(const xwork_agent_definition_
     pDefinition->uCompletionVerificationRetries =
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
     pDefinition->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
+    pDefinition->uModelRetries = pConfig->uModelRetries;
     pDefinition->iMaxInlineToolBytes =
         pConfig->iMaxInlineToolBytes ? pConfig->iMaxInlineToolBytes : 64u * 1024u;
     pDefinition->ProcessLimits = pConfig->ProcessLimits;
@@ -518,7 +520,7 @@ static void xwork__definition_to_legacy(const xwork_agent_definition *pDefinitio
     pConfig->eEolPolicy = pDefinition->eEolPolicy;
     pConfig->OnEvent = pOptions->OnEvent;
     pConfig->pEventUserData = pOptions->pEventUserData;
-    pConfig->OnModelComplete = pOptions->OnModelComplete;
+    pConfig->OnAcquireModel = pOptions->OnAcquireModel;
     pConfig->pModelUserData = pOptions->pModelUserData;
     pConfig->OnExtension = pOptions->OnExtension;
     pConfig->pExtensionUserData = pOptions->pExtensionUserData;
@@ -535,6 +537,7 @@ static void xwork__definition_to_legacy(const xwork_agent_definition *pDefinitio
     pConfig->uMaxConcurrentSubagents = pDefinition->uMaxConcurrentSubagents;
     pConfig->uCompletionVerificationRetries = pDefinition->uCompletionVerificationRetries;
     pConfig->uCompactionQualityRetries = pDefinition->uCompactionQualityRetries;
+    pConfig->uModelRetries = pDefinition->uModelRetries;
     pConfig->iMaxInlineToolBytes = pDefinition->iMaxInlineToolBytes;
     pConfig->ProcessLimits = pDefinition->ProcessLimits;
     pConfig->ReadRecovery = pDefinition->ReadRecovery;
@@ -600,6 +603,7 @@ xwork_agent *xworkAgentCreate(const xwork_agent_config *pConfig, xwork_error *pE
     tDefinitionConfig.uMaxConcurrentSubagents = pConfig->uMaxConcurrentSubagents;
     tDefinitionConfig.uCompletionVerificationRetries = pConfig->uCompletionVerificationRetries;
     tDefinitionConfig.uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
+    tDefinitionConfig.uModelRetries = pConfig->uModelRetries;
     tDefinitionConfig.iMaxInlineToolBytes = pConfig->iMaxInlineToolBytes;
     tDefinitionConfig.ProcessLimits = pConfig->ProcessLimits;
     tDefinitionConfig.ReadRecovery = pConfig->ReadRecovery;

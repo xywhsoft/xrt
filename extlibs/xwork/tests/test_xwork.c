@@ -3,6 +3,16 @@
 #include "../../xllm/src/internal/xllm_internal.h"
 #include "../../xllm-session/src/internal/xllm_session_internal.h"
 #include "../src/internal/xwork_internal.h"
+#include "model_peer.h"
+TEST_PEER(context_recovery_complete)
+TEST_PEER(delegate_model_call)
+TEST_PEER(mock_complete)
+TEST_PEER(no_safe_history_complete)
+TEST_PEER(recovery_model)
+TEST_PEER(style_summary_complete)
+TEST_PEER(subagent_complete)
+TEST_PEER(t1_script_call)
+
 
 /* Built against the modular API and the generated implementation header. */
 _Static_assert(XWORK_MCP_TRANSPORT_STDIO == 0 &&
@@ -363,7 +373,7 @@ static bool on_event(void* pUserData, const xwork_event* pEvent)
             if ( pEvent->sModel && strcmp(pEvent->sModel, "mock-model") == 0 &&
                  pEvent->sProviderRequestId && strcmp(pEvent->sProviderRequestId, "mock-request-id") == 0 &&
                  pEvent->sFinishReason && pEvent->uHttpStatus == 200u &&
-                 pEvent->tDiagnostics.uAttemptCount == 1u && pEvent->tDiagnostics.uTotalDurationMs == 7u ) {
+                 pEvent->tDiagnostics.uAttemptCount == 1u && pEvent->tDiagnostics.uMaxAttempts == 1u ) {
                 pEvents->bResponseMetadata = true;
             }
             break;
@@ -522,7 +532,7 @@ static void test_agent_loop(void)
     tAgentConfig.sReasoningEffort = "high";
     pCancel = xrtCancelCreate();
     tAgentConfig.pCancel = pCancel;
-    tAgentConfig.OnModelComplete = mock_complete;
+    tAgentConfig.OnAcquireModel = acquire_mock_complete;
     tAgentConfig.pModelUserData = &tMock;
     tAgentConfig.OnEvent = on_event;
     tAgentConfig.pEventUserData = &tEvents;
@@ -880,7 +890,7 @@ static void test_readonly_subagent(void)
     xworkAgentConfigInit(&tAgentConfig);
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
-    tAgentConfig.OnModelComplete = subagent_complete;
+    tAgentConfig.OnAcquireModel = acquire_subagent_complete;
     tAgentConfig.pModelUserData = &tMock;
     tAgentConfig.bRegisterBuiltinTools = false;
     tAgentConfig.iMaxInlineToolBytes = 128u;
@@ -932,25 +942,29 @@ static void test_readonly_subagent(void)
     (void)xrtDirRemoveAll(sWorkspace);
 }
 
-static xllm_result restart_complete(void* data, const xllm_request* request,
-    const xllm_stream_callbacks* callbacks, xllm_response** response, xllm_error* error)
+typedef struct restart_fixture {
+    unsigned attempts;
+    bool always_interrupt;
+} restart_fixture;
+
+static bool restart_exchange(void *data, const xllm_exchange_request *request,
+                             xllm_exchange_response *reply, xllm_error *error)
 {
-    (void)data; (void)request; (void)error;
-    xllm_event event = {0};
-    event.eKind = XLLM_EVENT_RESPONSE_START;
-    event.as.tResponse.uHttpStatus = 200;
-    if (!callbacks->OnEvent(callbacks->pUserData, &event)) return XLLM_RESULT_CANCELLED;
-    event.eKind = XLLM_EVENT_TEXT_DELTA;
-    event.as.tText.sData = "discarded draft"; event.as.tText.iLen = 15;
-    if (!callbacks->OnEvent(callbacks->pUserData, &event)) return XLLM_RESULT_CANCELLED;
-    event.eKind = XLLM_EVENT_RESPONSE_START;
-    event.as.tResponse.uHttpStatus = 200;
-    if (!callbacks->OnEvent(callbacks->pUserData, &event)) return XLLM_RESULT_CANCELLED;
-    event.eKind = XLLM_EVENT_TEXT_DELTA;
-    event.as.tText.sData = "replacement"; event.as.tText.iLen = 11;
-    if (!callbacks->OnEvent(callbacks->pUserData, &event)) return XLLM_RESULT_CANCELLED;
-    *response = mock_response("replacement", 0);
-    return *response ? XLLM_RESULT_OK : XLLM_RESULT_ERROR;
+    restart_fixture *fixture = (restart_fixture *)data;
+    (void)error;
+    ++fixture->attempts;
+    CHECK(strstr(request->sBody, "Reply once") && !strstr(request->sBody, "discarded draft") &&
+          request->uAttempt == 1u, "draft retry sends only committed input on a single transport attempt");
+    const char *body = fixture->attempts == 1 || fixture->always_interrupt
+        ? "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"discarded draft\","
+          "\"tool_calls\":[{\"index\":0,\"id\":\"unfinished\",\"type\":\"function\","
+          "\"function\":{\"name\":\"write\",\"arguments\":\"{\"}}]}}]}\n\n"
+        : "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"replacement\"},"
+          "\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    reply->uHttpStatus = 200;
+    reply->sBody = test_strdup(body);
+    reply->iBodySize = strlen(body);
+    return reply->sBody != NULL;
 }
 
 static void test_stream_restart(void)
@@ -966,20 +980,39 @@ static void test_stream_restart(void)
     xworkAgentConfigInit(&config);
     config.pSession = session;
     config.sWorkspaceRoot = ".";
-    config.OnModelComplete = restart_complete;
+    restart_fixture fixture = {0};
+    xllm_client_config client;
+    xllmClientConfigInit(&client);
+    client.sBaseUrl = "http://127.0.0.1:1/v1";
+    client.sModel = "stream";
+    client.sApiKey = "offline";
+    client.eProvider = XLLM_PROVIDER_OPENAI_COMPAT;
+    client.OnExchange = restart_exchange;
+    client.pExchangeData = &fixture;
+    config.pClient = xllmClientCreate(&client, &model_error);
+    config.uModelRetries = 1;
     config.OnEvent = on_event;
     config.pEventUserData = &events;
     xwork_agent* agent = xworkAgentCreate(&config, &error);
     CHECK(session && agent, "stream recovery agent created");
     if (agent) {
         CHECK(xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_OK &&
-            result.uModelCalls == 1 && result.uToolCalls == 0 &&
+            result.uModelCalls == 2 && result.uAgentTurns == 1 && result.uModelRetries == 1 &&
+            result.uToolCalls == 0 && fixture.attempts == 2 && result.sFinalText &&
+            !strcmp(result.sFinalText, "replacement") && !xllmSessionPendingToolCallCount(session) &&
             events.uModelStarts == 2 && events.uModelDone == 1 &&
             events.uTextDeltas == 2 && events.uErrors == 0,
             "restarted draft stays in one model turn without tool replay or error");
+        xworkRunResultUnit(&result);
+        fixture.always_interrupt = true;
+        CHECK(xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_ERROR &&
+              fixture.attempts == 4 && !xllmSessionPendingToolCallCount(session) &&
+              xllmSessionGetState(session) == XLLM_SESSION_STATE_USER_APPENDED,
+              "a second interrupted attempt stops without executing partial tools");
     }
     xworkRunResultUnit(&result);
     xworkAgentDestroy(agent);
+    xllmClientDestroy(config.pClient);
     xllmSessionDestroy(session);
 }
 
@@ -1005,7 +1038,7 @@ static void test_agent_context_deadline(void)
     tAgentConfig.pSession = pSession;
     tAgentConfig.uDeadline = xllmClockUs();
     tAgentConfig.sWorkspaceRoot = sWorkspace;
-    tAgentConfig.OnModelComplete = mock_complete;
+    tAgentConfig.OnAcquireModel = acquire_mock_complete;
     tAgentConfig.pModelUserData = &tMock;
     pAgent = xworkAgentCreate(&tAgentConfig, &tError);
     CHECK(pSession && pAgent, "deadline-scoped agent creates");
@@ -1388,7 +1421,7 @@ static void test_command_context_deadline(void)
     tAgentConfig.pSession = pSession;
     tAgentConfig.uDeadline = xllmDeadlineAfterUs(300000u);
     tAgentConfig.sWorkspaceRoot = sWorkspace;
-    tAgentConfig.OnModelComplete = mock_complete;
+    tAgentConfig.OnAcquireModel = acquire_mock_complete;
     tAgentConfig.pModelUserData = &tMock;
     pAgent = xworkAgentCreate(&tAgentConfig, &tError);
     pExecTool = pAgent ? xwork__find_tool(pAgent, "exec") : NULL;
@@ -1415,7 +1448,7 @@ static void test_command_context_deadline(void)
 
 /* ------------------------------------------------------------------ */
 /* Executor adapter: the registry behind the xllm contract, and the    */
-/* flagship T1 chain (session test driver -> RunWithTools -> executor)  */
+/* Agent chain through the in-process HTTP body exchange  */
 /* with the built-in xwork loop completely out of the picture.          */
 /* ------------------------------------------------------------------ */
 
@@ -1697,7 +1730,7 @@ static void test_subagent_delegation(void)
     xllmSessionConfigInit(&tSessionConfig);
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = delegate_model_call;
+    tAgentConfig.OnAcquireModel = acquire_delegate_model_call;
     tAgentConfig.pModelUserData = &tScript;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
@@ -1847,7 +1880,7 @@ static void test_agent_tool_chain(void)
     xllmSessionConfigInit(&tSessionConfig);
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = t1_script_call;
+    tAgentConfig.OnAcquireModel = acquire_t1_script_call;
     tAgentConfig.pModelUserData = &tScript;
     tAgentConfig.bRequireVerificationAfterWrite = false;
     tAgentConfig.pSession = pSession;
@@ -1898,7 +1931,7 @@ static void test_run_window_and_durable_recovery(void)
     xllmSessionConfigInit(&tSessionConfig);
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = t1_script_call;
+    tAgentConfig.OnAcquireModel = acquire_t1_script_call;
     tAgentConfig.pModelUserData = &tScript;
     tAgentConfig.bRequireVerificationAfterWrite = false;
     tAgentConfig.pSession = pSession;
@@ -1950,7 +1983,7 @@ static void test_run_window_and_durable_recovery(void)
     pSession = xllmSessionRecover(sSnapshot, sJournal, NULL, &tLlmError);
     CHECK(pSession != NULL, "session recovers from snapshot plus journal");
     xworkAgentConfigInit(&tAgentConfig);
-    tAgentConfig.OnModelComplete = t1_script_call;
+    tAgentConfig.OnAcquireModel = acquire_t1_script_call;
     tAgentConfig.pModelUserData = &tScript;
     tAgentConfig.bRequireVerificationAfterWrite = false;
     tAgentConfig.pSession = pSession;
@@ -2075,7 +2108,7 @@ static void test_compaction_styles(void)
         tAgentConfig.pSession = pSession;
         tAgentConfig.sModel = "mock-model";
         tAgentConfig.sWorkspaceRoot = ".";
-        tAgentConfig.OnModelComplete = style_summary_complete;
+        tAgentConfig.OnAcquireModel = acquire_style_summary_complete;
         pAgent = xworkAgentCreate(&tAgentConfig, &tError);
         eResult = pAgent ? xworkAgentCompact(pAgent, &tError) : XWORK_RESULT_ERROR;
         if ( eResult != XWORK_RESULT_OK ) {
@@ -2164,7 +2197,7 @@ static void test_host_recovery(void)
         xwork_tool_definition Tool={0};Tool.sName="effect_then_oom";Tool.sDescription="Local OOM fixture";Tool.sParametersJson="{\"type\":\"object\"}";
         Tool.uEffects=XWORK_TOOL_EFFECT_READ_ONLY;Tool.OnExecute=recovery_oom_tool;
         CHECK(xworkAgentRegisterTool(Agent,&Tool,&Error),"OOM fixture registered");
-        Agent->OnModelComplete=recovery_model;recovery_tool_effects=recovery_model_calls=0;
+        Agent->OnAcquireModel = acquire_recovery_model;recovery_tool_effects=recovery_model_calls=0;
         xwork_run_result Run={0};
         CHECK(xworkAgentRun(Agent,"Exercise a completed tool followed by OOM.",&Run,&Error)==XWORK_RESULT_OK&&
             recovery_tool_effects==1&&recovery_model_calls==2&&Run.uToolCalls==1,
@@ -2222,7 +2255,7 @@ static void test_context_rejection_recovery(void)
             CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,history,0u)&&xllmSessionAddText(s,turn,XLLM_ROLE_ASSISTANT,history,0u),"context recovery seeds completed history");}
         context_recovery_mock mock={0};mock.status=mode?413u:400u;
         xwork_agent_config a;xworkAgentConfigInit(&a);a.pSession=s;a.sModel="mock-model";a.sWorkspaceRoot=".";
-        a.OnModelComplete=context_recovery_complete;a.pModelUserData=&mock;a.bAutoSaveSession=false;a.uCompactionQualityRetries=10u;
+        a.OnAcquireModel = acquire_context_recovery_complete;a.pModelUserData=&mock;a.bAutoSaveSession=false;a.uCompactionQualityRetries=10u;
         xwork_error e;xwork_agent *agent=xworkAgentCreate(&a,&e);xwork_run_result run={0};
         CHECK(agent && xworkAgentRun(agent,"Continue without losing completed work.",&run,&e)==XWORK_RESULT_OK,
             "context/413 rejection compacts and resumes automatically");
@@ -2259,7 +2292,7 @@ static void test_context_recovery_retry_budget(void)
         }
         context_recovery_mock mock={0};mock.status=400u;mock.reject_normal=true;mock.reject_summary=mode!=0;
         unsigned attempt=0;xwork_agent_config a;xworkAgentConfigInit(&a);a.pSession=s;a.sModel="mock-model";a.sWorkspaceRoot=".";
-        a.OnModelComplete=context_recovery_complete;a.pModelUserData=&mock;a.bAutoSaveSession=false;a.uCompactionQualityRetries=1u;
+        a.OnAcquireModel = acquire_context_recovery_complete;a.pModelUserData=&mock;a.bAutoSaveSession=false;a.uCompactionQualityRetries=1u;
         a.OnExtension=context_limit_policy;a.pExtensionUserData=&attempt;a.OnOwnerRetain=recovery_owner_retain;a.OnOwnerRelease=recovery_owner_release;
         xwork_error e;xwork_agent *agent=xworkAgentCreate(&a,&e);xwork_run_result run={0};
         CHECK(agent&&xworkAgentRun(agent,"new request",&run,&e)==XWORK_RESULT_ERROR && attempt==2u,
@@ -2302,7 +2335,7 @@ static void test_compaction_without_safe_history(void)
         tAgentConfig.pSession = pSession;
         tAgentConfig.sModel = "mock-model";
         tAgentConfig.sWorkspaceRoot = ".";
-        tAgentConfig.OnModelComplete = no_safe_history_complete;
+        tAgentConfig.OnAcquireModel = acquire_no_safe_history_complete;
         tAgentConfig.pModelUserData = &uModelCalls;
         tAgentConfig.bAutoSaveSession = false;
         tAgentConfig.OnExtension = context_limit_policy;
@@ -2335,7 +2368,7 @@ int main(int argc, char** argv)
     }
     setvbuf(stdout, NULL, _IONBF, 0);
     g_sSelfPath = argc > 0 ? argv[0] : NULL;
-    printf("xwork migrated compatibility tests\n");
+    printf("xwork agent tests\n");
     test_host_recovery();
     test_context_rejection_recovery();
     test_context_recovery_retry_budget();
@@ -2356,6 +2389,6 @@ int main(int argc, char** argv)
     test_compaction_styles();
     test_agent_tool_chain();
     test_run_window_and_durable_recovery();
-    printf("xwork migrated compatibility: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
+    printf("xwork agent: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
     return g_iFailures ? 1 : 0;
 }

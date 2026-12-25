@@ -1,5 +1,18 @@
 # xwork v3.12
 
+## Model attempts
+
+The agent uses a borrowed xllm client or obtains a lease from `OnAcquireModel`.
+The selection receives the model, purpose, budget, deadline and cancellation
+token. The lease supplies the client, authorization headers, replay identity
+and provider limits. Its release callback settles the attempt exactly once.
+Both normal and summary requests use `xllmClientComplete` with one transport
+attempt, no client mutation hooks and a shared `uModelRetries` budget. The run
+records logical turns, physical calls and retries separately. A retry discards
+an incomplete draft before a new attempt. Only a final validated response
+can produce tool execution. Use `xllm_client_config.OnExchange` for an offline
+wire peer.
+
 xwork is the C runtime above xllm-session: runtime/agent/run lifetimes, immutable
 catalogs, tool permissions, bounded tool results, asynchronous tasks, subagents,
 MCP transports, durable recovery, scheduling, events and host-owned artifacts.

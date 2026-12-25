@@ -1106,6 +1106,7 @@ void xworkAgentConfigInit(xwork_agent_config *pConfig)
     pConfig->uMaxConcurrentSubagents = 4u;
     pConfig->uCompletionVerificationRetries = 2u;
     pConfig->uCompactionQualityRetries = 1u;
+    pConfig->uModelRetries = 2u;
     pConfig->iMaxInlineToolBytes = 64u * 1024u;
     pConfig->iMaxCapturedCommandBytes = 8u * 1024u * 1024u;
     pConfig->bRegisterBuiltinTools = true;
@@ -1429,7 +1430,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
     pAgent->pHookUserData = pConfig->pHookUserData;
     pAgent->OnEvent = pConfig->OnEvent;
     pAgent->pEventUserData = pConfig->pEventUserData;
-    pAgent->OnModelComplete = pConfig->OnModelComplete;
+    pAgent->OnAcquireModel = pConfig->OnAcquireModel;
     pAgent->pModelUserData = pConfig->pModelUserData;
     pAgent->OnExtension = pConfig->OnExtension;
     pAgent->pExtensionUserData = pConfig->pExtensionUserData;
@@ -1462,6 +1463,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
     pAgent->uCompletionVerificationRetries =
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
     pAgent->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
+    pAgent->uModelRetries = pConfig->uModelRetries;
     pAgent->iMaxInlineToolBytes =
         pConfig->iMaxInlineToolBytes ? pConfig->iMaxInlineToolBytes : 64u * 1024u;
     pAgent->ProcessLimits = pConfig->ProcessLimits;
@@ -1668,16 +1670,119 @@ const char *xworkAgentWorkspaceRoot(const xwork_agent *pAgent)
     return pAgent ? pAgent->sWorkspaceRoot : NULL;
 }
 
-xllm_result xwork__model_complete(xwork_agent *pAgent, const xllm_request *pRequest,
+static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run,
+                                  xwork_model_purpose purpose,
+                                  const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError)
 {
-    if (pAgent->OnModelComplete)
+    xwork_model_attempt attempt = {0};
+    xwork_model_route route = {0};
+    xllm_result result = XLLM_RESULT_ERROR;
+    const xllm_hooks noHooks = {0};
+    xllm_request request = *pRequest;
+    *ppResponse = NULL;
+    xllmErrorInit(pError);
+    route.pClient = pAgent->pClient;
+    attempt.pAgent = pAgent;
+    attempt.ePurpose = purpose;
+    attempt.sModel = pRequest->sModel;
+    attempt.sReasoningEffort = pRequest->sReasoningEffort;
+    attempt.uMaxOutputTokens = pRequest->uMaxOutputTokens;
+    attempt.pCancel = pRequest->pCancel;
+    attempt.uDeadline = pRequest->uDeadline;
+    if (purpose == XWORK_MODEL_AGENT)
     {
-        return pAgent->OnModelComplete(pAgent->pModelUserData, pRequest, pCallbacks, ppResponse,
-                                       pError);
+        xllm_session_stats stats;
+        if (xllmSessionGetStats(pAgent->pSession, &stats))
+            attempt.uEstimatedInputTokens = !stats.bFillExactValid ? stats.uActiveTokens :
+                stats.uFillExact > UINT64_MAX - stats.uIncrementMax ? UINT64_MAX :
+                stats.uFillExact + stats.uIncrementMax;
     }
-    return xllmClientComplete(pAgent->pClient, pRequest, pCallbacks, ppResponse, pError);
+    else
+    {
+        for (size_t i = 0; i < pRequest->iMessageCount; ++i)
+        {
+            uint64_t n = xllmEstimateMessageTokens(&pRequest->pMessages[i]);
+            attempt.uEstimatedInputTokens = n > UINT64_MAX - attempt.uEstimatedInputTokens
+                ? UINT64_MAX : attempt.uEstimatedInputTokens + n;
+        }
+    }
+    if (pAgent->OnAcquireModel &&
+        !pAgent->OnAcquireModel(pAgent->pModelUserData, &attempt, &route, pError))
+    {
+        if (pError->eCode == XLLM_ERROR_NONE) pError->eCode = XLLM_ERROR_AUTH;
+        if (pError->eCode == XLLM_ERROR_CANCELLED) result = XLLM_RESULT_CANCELLED;
+        if (pError->eCode == XLLM_ERROR_TIMEOUT) result = XLLM_RESULT_TIMEOUT;
+        goto release;
+    }
+    if (!route.pClient || (route.iHeaderCount && !route.pHeaders) ||
+        (route.sReplayIdentity && strlen(route.sReplayIdentity) >= sizeof(request.sReplayIdentity)))
+    {
+        pError->eCode = XLLM_ERROR_INVALID_ARGUMENT;
+        snprintf(pError->sMessage, sizeof(pError->sMessage), "invalid model route");
+        goto release;
+    }
+    request.pExtraHeaders = route.pHeaders;
+    request.iExtraHeaderCount = route.iHeaderCount;
+    if (route.sReplayIdentity)
+        memcpy(request.sReplayIdentity, route.sReplayIdentity, strlen(route.sReplayIdentity) + 1u);
+    request.iMaxRequestBodyBytes = route.iMaxRequestBodyBytes;
+    request.bRequireStrictTools = route.bRequireStrictTools;
+    request.bAllowOptionalControls = route.bAllowOptionalControls;
+    request.uAttemptLimit = 1;
+    request.pHooks = &noHooks;
+    ++run->uModelCalls;
+    result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
+release:
+    if (route.Release)
+        route.Release(route.pLease, result, *ppResponse ? &(*ppResponse)->tUsage : NULL, pError);
+    return result;
+}
+
+xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
+                                  xwork_model_purpose purpose, const xllm_request *request,
+                                  const xllm_stream_callbacks *callbacks,
+                                  xllm_response **reply, xllm_error *error)
+{
+    for (;;)
+    {
+        uint64_t before = run->uModelCalls;
+        xllm_result result = xwork__model_attempt(agent, run, purpose, request, callbacks, reply, error);
+        if (result != XLLM_RESULT_ERROR || *reply || before == run->uModelCalls ||
+            run->uModelRetries >= agent->uModelRetries || xwork__is_cancelled(agent) ||
+            xllmErrorIsContextLimit(error)) return result;
+        /* Only an unfinished draft can be replaced. No tool has been dispatched.
+         * A refused, malformed or length-limited generation requires a decision. */
+        bool draft = error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
+            (error->eCode == XLLM_ERROR_NETWORK && error->tDiagnostics.bModelDataDelivered);
+        if (!draft && !xllmErrorRetryable(error)) return result;
+        uint64_t wait = error->tDiagnostics.uRetryAfterMs;
+        if (!wait) wait = 100u << (run->uModelRetries < 5 ? run->uModelRetries : 5);
+        if (wait > 60000u) return result;
+        uint64_t until = xllmClockUs() + wait * 1000u;
+        if (request->uDeadline != XLLM_DEADLINE_NEVER && until >= request->uDeadline) return result;
+        xwork_event event = {0};
+        event.eKind = XWORK_EVENT_RECOVERY_WAIT;
+        event.uAgentTurn = xllmSessionCurrentTurn(agent->pSession);
+        event.sText = purpose == XWORK_MODEL_SUMMARY ? "summary" : "model";
+        event.iTextLength = strlen(event.sText);
+        event.tDiagnostics = error->tDiagnostics;
+        event.tDiagnostics.uRetryAfterMs = (uint32_t)wait;
+        if (!xwork__emit(agent, &event)) return XLLM_RESULT_CANCELLED;
+        while (xllmClockUs() < until && !xwork__is_cancelled(agent)) xrtSleep(10);
+        if (xwork__operation_status(agent) == XWORK_OPERATION_TIMED_OUT) return XLLM_RESULT_TIMEOUT;
+        if (xwork__is_cancelled(agent)) return XLLM_RESULT_CANCELLED;
+        if (draft && purpose == XWORK_MODEL_AGENT)
+        {
+            event.eKind = XWORK_EVENT_MODEL_START;
+            event.sText = "stream_restart";
+            event.iTextLength = sizeof("stream_restart") - 1;
+            event.tDiagnostics.uRetryAfterMs = 0;
+            if (!xwork__emit(agent, &event)) return XLLM_RESULT_CANCELLED;
+        }
+        ++run->uModelRetries;
+    }
 }
 
 void xworkRunResultUnit(xwork_run_result *pResult)
