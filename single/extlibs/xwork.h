@@ -2763,6 +2763,8 @@ struct xwork_agent
     uint64_t uAgentId;
     bool bClosing;
     xllm_client *pClient;
+    /* Captured before releasing the route and starting any tool workers. */
+    bool bTextOnlyModel;
     xllm_session *pSession;
     char *sWorkspaceRoot;
     char *sExecutionScope;
@@ -3183,8 +3185,9 @@ char *xwork__retained_preview(xwork_agent *Agent, const char *Tool, const char *
 int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
                         xwork_tool_output *Output, bool *Effect, char **Artifact,
                         uint64_t *ArtifactId, xwork_error *Error);
+bool xwork__finalize_image(const xwork_agent *Agent, xwork_tool_output *Output, bool *Attach);
 bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, const char *Text,
-                         const xwork_tool_output *Output, bool Effect, const char *Artifact,
+                         const xwork_tool_output *Output, bool AttachImage, bool Effect, const char *Artifact,
                          uint64_t ArtifactId, xwork_error *Error);
 
 #endif
@@ -9352,6 +9355,12 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         goto release;
     ++run->uModelCalls;
     result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
+    if (result == XLLM_RESULT_OK && purpose == XWORK_MODEL_AGENT && *ppResponse)
+    {
+        xllm_model_profile Profile;
+        pAgent->bTextOnlyModel = xllmClientGetModelProfile(route.pClient, &Profile) &&
+                                 !(Profile.uCapabilities & XLLM_CAP_IMAGE_IN);
+    }
 release:
     free(included);
     if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_CANCELLED) result = XLLM_RESULT_CANCELLED;
@@ -13395,7 +13404,7 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
         if (!xrtReadAtFull(File, 0u, Image, (size_t)Size, &Read) || Read != Size)
             goto io;
         if (!xwork__buf_appendf(&Text,
-                                "image: %s\nsize: %llu bytes\nmime: %s\nattached for viewing", Path,
+                                "image: %s\nsize: %llu bytes\nmime: %s", Path,
                                 (unsigned long long)Size, Mime) ||
             !xworkToolOutputSet(Output, true, Text.pData) ||
             !xworkToolOutputSetImage(Output, Image, (size_t)Size, Mime))
@@ -16212,7 +16221,7 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
          "memory topics are corrected only after verifying the target exists. Text is paged by "
          "start_line/max_lines and max_bytes (adaptive 4096-12288; @N labels mark byte offsets). Continue from "
          "the exact offset in a truncated result; offset takes precedence over start_line. Images "
-         "are attached for viewing. Never assume a partial page is the whole file.",
+         "are attached for vision models. Never assume a partial page is the whole file.",
          "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{"
          "\"type\":\"integer\",\"minimum\":1},\"refresh\":{\"type\":\"boolean\","
          "\"description\":\"Return full text again when explicitly asked to recheck memory.\"},"
@@ -16234,7 +16243,21 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
     }
     for (i = 0u; i < sizeof(arrTools) / sizeof(arrTools[0]); ++i)
     {
+        char Description[1024];
         tTool = arrTools[i];
+        if (pAgent->uMaxParallelTools > 1u)
+        {
+            unsigned Width = pAgent->uMaxParallelTools < 4u ? pAgent->uMaxParallelTools : 4u;
+            int Length = snprintf(Description, sizeof(Description),
+                "%s When parallel tools are enabled, group up to %u read calls for independent files.",
+                tTool.sDescription, Width);
+            if (Length < 0 || (size_t)Length >= sizeof(Description))
+            {
+                xwork__set_error(pError, XWORK_ERROR_LIMIT, "read tool description is too long");
+                return false;
+            }
+            tTool.sDescription = Description;
+        }
         tTool.pUserData = pAgent;
         tTool.sSource = "builtin";
         tTool.OnDescribePermissions = xwork__describe_builtin_permissions;
@@ -16600,7 +16623,7 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     const char *StoredKey;
     const char *StoredText;
     const char *Locator;
-    bool Success, Applied, ValidId;
+    bool Success, Applied, ValidId, AttachImage;
     const char *Image, *Mime;
     uint8 *Bytes = NULL;
     int Result = -1;
@@ -16640,6 +16663,8 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     if (!StoredKey || strcmp(StoredKey, Delivery->Key) || !StoredText || !Locator ||
         !ValidId || !Image || !Mime || !!Image[0] != !!Mime[0] ||
         strlen(Mime) >= sizeof(Output->sImageMime) ||
+        !xrtValueGetBool(xrtValueObjectGet(Object, xrtStrView("attach")), &AttachImage) ||
+        (AttachImage && !Image[0]) ||
         !xrtValueGetBool(xrtValueObjectGet(Object, xrtStrView("effect")), &Applied) ||
         !xrtUtf8Valid(xrtStrView(StoredText), NULL) ||
         !xrtValueGetBool(xrtValueObjectGet(Object, xrtStrView("success")), &Success))
@@ -16668,7 +16693,7 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     xworkToolOutputUnit(Output);
     if (!xworkToolOutputSet(Output, Success, StoredText))
         goto done;
-    if (Image[0])
+    if (AttachImage)
     {
         size_t ByteCount = 0;
         Bytes = xrtBase64DecodeNew(Image, strlen(Image), &ByteCount, NULL);
@@ -16711,7 +16736,7 @@ done:
 }
 
 bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, const char *Text,
-                         const xwork_tool_output *Output, bool Effect, const char *Artifact,
+                         const xwork_tool_output *Output, bool AttachImage, bool Effect, const char *Artifact,
                          uint64_t ArtifactId, xwork_error *Error)
 {
     char Name[80], Temporary[64], Digest[65] = "";
@@ -16750,6 +16775,7 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, con
         !xwork__receipt_value(Object, "success", xrtValueBool(Output->bSuccess)) ||
         !xwork__receipt_value(Object, "effect", xrtValueBool(Effect)) ||
         !xwork__receipt_value(Object, "artifact", xrtValueUInt(ArtifactId)) ||
+        !xwork__receipt_value(Object, "attach", xrtValueBool(AttachImage)) ||
         !xwork__receipt_value(Object, "mime", xrtValueString(xrtStrView(Output->sImageMime))) ||
         !xwork__receipt_value(Object, "image", xrtValueString(xrtStrView(Image ? Image : ""))) ||
         !xwork__receipt_value(Object, "file", xrtValueString(xrtStrView(Locator))) ||
@@ -24662,6 +24688,38 @@ static void xwork__finalize_source(xwork_agent *Agent, xwork_tool_output *Output
     Source->uBodyStart += Header;
 }
 
+/* A receipt retains the captured bytes, even for text-only delivery. The
+ * decision to attach is persisted alongside the final text, never inferred
+ * again from a later client profile during recovery. */
+bool xwork__finalize_image(const xwork_agent *Agent, xwork_tool_output *Output, bool *Attach)
+{
+    static const unsigned char Header[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    const unsigned char *Bytes = Output->pImageBytes;
+    size_t Count = Output->iImageSize;
+    if (!Bytes || !Count) return true;
+    bool Invalid = !strcmp(Output->sImageMime, "image/png") &&
+        (Count < 33u || memcmp(Bytes, Header, sizeof(Header) - 1u) ||
+         (Bytes[16] & 0x80u) || (Bytes[20] & 0x80u) ||
+         !(Bytes[16] | Bytes[17] | Bytes[18] | Bytes[19]) ||
+         !(Bytes[20] | Bytes[21] | Bytes[22] | Bytes[23]));
+    xwork_buf Text = {0};
+    char Reference[65];
+    *Attach = !Invalid && !Agent->bTextOnlyModel;
+    if (Invalid) Output->bSuccess = false;
+    if ((*Attach && (!xwork__source_digest(Bytes, Count, Reference) ||
+                     !xwork__buf_appendf(&Text, "Attached image. Reference: %s\n", Reference))) ||
+        (!*Attach && !xwork__buf_append_cstr(&Text, Invalid ?
+            "Image omitted: invalid header.\n" : "This model cannot view images.\n")) ||
+        !xwork__buf_append_cstr(&Text, Output->sContent ? Output->sContent : ""))
+    {
+        xwork__buf_unit(&Text);
+        return false;
+    }
+    free(Output->sContent);
+    Output->sContent = xwork__buf_detach(&Text);
+    return true;
+}
+
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
@@ -24690,6 +24748,7 @@ xwork_result xwork__execute_tool_prepared(
     xwork_buf tHookOutput = {0};
     xwork_result eResult = XWORK_RESULT_ERROR;
     size_t iResultLimit = 0u;
+    bool AttachImage = false;
     uint64_t uAgentDeadline;
     uint32_t uResultRecoveries=0;
     xwork_error tPermissionError;
@@ -25086,8 +25145,11 @@ tool_ready:
         xwork__set_error(pError, XWORK_ERROR_POLICY, "saved tool result access denied");
         goto cleanup;
     }
+    if (!bReused && !xwork__finalize_image(pAgent, &tOutput, &AttachImage))
+        goto oom;
     if (bReused)
     {
+        AttachImage = tOutput.pImageBytes != NULL;
         sInline = tOutput.sContent;
         tOutput.sContent = NULL;
     }
@@ -25126,7 +25188,7 @@ tool_ready:
         goto oom;
     if (bExecuted && Delivery.Enabled && pAgent->bAllowArtifactWrites)
     {
-        if (!xwork__receipt_save(pAgent, &Delivery, sInline, &tOutput, bEffect, sArtifact,
+        if (!xwork__receipt_save(pAgent, &Delivery, sInline, &tOutput, AttachImage, bEffect, sArtifact,
                                  uArtifactId, pError))
             goto cleanup;
         bSaved = true;
@@ -25139,7 +25201,7 @@ tool_ready:
         *pbSuccess = tOutput.bSuccess;
     if (pbEffectApplied)
         *pbEffectApplied = bEffect;
-    if (ppImageBytes && tOutput.pImageBytes)
+    if (ppImageBytes && AttachImage && tOutput.pImageBytes)
     {
         *ppImageBytes = tOutput.pImageBytes;
         tOutput.pImageBytes = NULL; /* ownership moves to the caller */

@@ -219,7 +219,7 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     const char *StoredKey;
     const char *StoredText;
     const char *Locator;
-    bool Success, Applied, ValidId;
+    bool Success, Applied, ValidId, AttachImage;
     const char *Image, *Mime;
     uint8 *Bytes = NULL;
     int Result = -1;
@@ -259,6 +259,8 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     if (!StoredKey || strcmp(StoredKey, Delivery->Key) || !StoredText || !Locator ||
         !ValidId || !Image || !Mime || !!Image[0] != !!Mime[0] ||
         strlen(Mime) >= sizeof(Output->sImageMime) ||
+        !xrtValueGetBool(xrtValueObjectGet(Object, xrtStrView("attach")), &AttachImage) ||
+        (AttachImage && !Image[0]) ||
         !xrtValueGetBool(xrtValueObjectGet(Object, xrtStrView("effect")), &Applied) ||
         !xrtUtf8Valid(xrtStrView(StoredText), NULL) ||
         !xrtValueGetBool(xrtValueObjectGet(Object, xrtStrView("success")), &Success))
@@ -287,7 +289,7 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
     xworkToolOutputUnit(Output);
     if (!xworkToolOutputSet(Output, Success, StoredText))
         goto done;
-    if (Image[0])
+    if (AttachImage)
     {
         size_t ByteCount = 0;
         Bytes = xrtBase64DecodeNew(Image, strlen(Image), &ByteCount, NULL);
@@ -330,7 +332,7 @@ done:
 }
 
 bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, const char *Text,
-                         const xwork_tool_output *Output, bool Effect, const char *Artifact,
+                         const xwork_tool_output *Output, bool AttachImage, bool Effect, const char *Artifact,
                          uint64_t ArtifactId, xwork_error *Error)
 {
     char Name[80], Temporary[64], Digest[65] = "";
@@ -369,6 +371,7 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, con
         !xwork__receipt_value(Object, "success", xrtValueBool(Output->bSuccess)) ||
         !xwork__receipt_value(Object, "effect", xrtValueBool(Effect)) ||
         !xwork__receipt_value(Object, "artifact", xrtValueUInt(ArtifactId)) ||
+        !xwork__receipt_value(Object, "attach", xrtValueBool(AttachImage)) ||
         !xwork__receipt_value(Object, "mime", xrtValueString(xrtStrView(Output->sImageMime))) ||
         !xwork__receipt_value(Object, "image", xrtValueString(xrtStrView(Image ? Image : ""))) ||
         !xwork__receipt_value(Object, "file", xrtValueString(xrtStrView(Locator))) ||

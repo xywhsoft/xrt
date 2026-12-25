@@ -534,6 +534,38 @@ static void xwork__finalize_source(xwork_agent *Agent, xwork_tool_output *Output
     Source->uBodyStart += Header;
 }
 
+/* A receipt retains the captured bytes, even for text-only delivery. The
+ * decision to attach is persisted alongside the final text, never inferred
+ * again from a later client profile during recovery. */
+bool xwork__finalize_image(const xwork_agent *Agent, xwork_tool_output *Output, bool *Attach)
+{
+    static const unsigned char Header[] = "\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    const unsigned char *Bytes = Output->pImageBytes;
+    size_t Count = Output->iImageSize;
+    if (!Bytes || !Count) return true;
+    bool Invalid = !strcmp(Output->sImageMime, "image/png") &&
+        (Count < 33u || memcmp(Bytes, Header, sizeof(Header) - 1u) ||
+         (Bytes[16] & 0x80u) || (Bytes[20] & 0x80u) ||
+         !(Bytes[16] | Bytes[17] | Bytes[18] | Bytes[19]) ||
+         !(Bytes[20] | Bytes[21] | Bytes[22] | Bytes[23]));
+    xwork_buf Text = {0};
+    char Reference[65];
+    *Attach = !Invalid && !Agent->bTextOnlyModel;
+    if (Invalid) Output->bSuccess = false;
+    if ((*Attach && (!xwork__source_digest(Bytes, Count, Reference) ||
+                     !xwork__buf_appendf(&Text, "Attached image. Reference: %s\n", Reference))) ||
+        (!*Attach && !xwork__buf_append_cstr(&Text, Invalid ?
+            "Image omitted: invalid header.\n" : "This model cannot view images.\n")) ||
+        !xwork__buf_append_cstr(&Text, Output->sContent ? Output->sContent : ""))
+    {
+        xwork__buf_unit(&Text);
+        return false;
+    }
+    free(Output->sContent);
+    Output->sContent = xwork__buf_detach(&Text);
+    return true;
+}
+
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
@@ -562,6 +594,7 @@ xwork_result xwork__execute_tool_prepared(
     xwork_buf tHookOutput = {0};
     xwork_result eResult = XWORK_RESULT_ERROR;
     size_t iResultLimit = 0u;
+    bool AttachImage = false;
     uint64_t uAgentDeadline;
     uint32_t uResultRecoveries=0;
     xwork_error tPermissionError;
@@ -958,8 +991,11 @@ tool_ready:
         xwork__set_error(pError, XWORK_ERROR_POLICY, "saved tool result access denied");
         goto cleanup;
     }
+    if (!bReused && !xwork__finalize_image(pAgent, &tOutput, &AttachImage))
+        goto oom;
     if (bReused)
     {
+        AttachImage = tOutput.pImageBytes != NULL;
         sInline = tOutput.sContent;
         tOutput.sContent = NULL;
     }
@@ -998,7 +1034,7 @@ tool_ready:
         goto oom;
     if (bExecuted && Delivery.Enabled && pAgent->bAllowArtifactWrites)
     {
-        if (!xwork__receipt_save(pAgent, &Delivery, sInline, &tOutput, bEffect, sArtifact,
+        if (!xwork__receipt_save(pAgent, &Delivery, sInline, &tOutput, AttachImage, bEffect, sArtifact,
                                  uArtifactId, pError))
             goto cleanup;
         bSaved = true;
@@ -1011,7 +1047,7 @@ tool_ready:
         *pbSuccess = tOutput.bSuccess;
     if (pbEffectApplied)
         *pbEffectApplied = bEffect;
-    if (ppImageBytes && tOutput.pImageBytes)
+    if (ppImageBytes && AttachImage && tOutput.pImageBytes)
     {
         *ppImageBytes = tOutput.pImageBytes;
         tOutput.pImageBytes = NULL; /* ownership moves to the caller */

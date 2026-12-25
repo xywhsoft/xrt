@@ -146,15 +146,20 @@ static void test_write_delivery(void)
             Body[65536] = 0;
         }
         CHECK(Body && xworkToolOutputSetImage(&In, Image, sizeof(Image), "image/png") &&
-              xwork__receipt_save(Agent, &Media, Body, &In, true, NULL, 0u, &Error) &&
+              xwork__receipt_save(Agent, &Media, Body, &In, true, true, NULL, 0u, &Error) &&
               xwork__receipt_load(Agent, &Media, &Out, &Effect, &Artifact, &ArtifactId, &Error) == 1 &&
               Effect && !Out.bSuccess && !strcmp(Body, Out.sContent) &&
               Out.iImageSize == sizeof(Image) && !memcmp(Out.pImageBytes, Image, sizeof(Image)) &&
               !strcmp(Out.sImageMime, "image/png"),
               "escaped text, failed status, applied effect and inline image round trip");
-        CHECK(!xwork__receipt_save(Agent, &Media, "overwrite", &In, false, NULL, 0u, &Error) &&
+        CHECK(!xwork__receipt_save(Agent, &Media, "overwrite", &In, true, false, NULL, 0u, &Error) &&
               Error.eCode == XWORK_ERROR_IO,
               "a second publisher cannot replace a completed receipt");
+        Media.Slot[1] = Media.Slot[1] == '0' ? '1' : '0';
+        CHECK(xwork__receipt_save(Agent, &Media, "text only", &In, false, true, NULL, 0u, &Error) &&
+              xwork__receipt_load(Agent, &Media, &Out, &Effect, &Artifact, &ArtifactId, &Error) == 1 &&
+              !Out.iImageSize && !Out.pImageBytes && Effect && !strcmp(Out.sContent, "text only"),
+              "raw captured media remains excluded from a text delivery after recovery");
         free(Body);
         free(Artifact);
         xworkToolOutputUnit(&In);

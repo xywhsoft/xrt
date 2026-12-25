@@ -1246,7 +1246,7 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
         if (!xrtReadAtFull(File, 0u, Image, (size_t)Size, &Read) || Read != Size)
             goto io;
         if (!xwork__buf_appendf(&Text,
-                                "image: %s\nsize: %llu bytes\nmime: %s\nattached for viewing", Path,
+                                "image: %s\nsize: %llu bytes\nmime: %s", Path,
                                 (unsigned long long)Size, Mime) ||
             !xworkToolOutputSet(Output, true, Text.pData) ||
             !xworkToolOutputSetImage(Output, Image, (size_t)Size, Mime))
@@ -4063,7 +4063,7 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
          "memory topics are corrected only after verifying the target exists. Text is paged by "
          "start_line/max_lines and max_bytes (adaptive 4096-12288; @N labels mark byte offsets). Continue from "
          "the exact offset in a truncated result; offset takes precedence over start_line. Images "
-         "are attached for viewing. Never assume a partial page is the whole file.",
+         "are attached for vision models. Never assume a partial page is the whole file.",
          "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"start_line\":{"
          "\"type\":\"integer\",\"minimum\":1},\"refresh\":{\"type\":\"boolean\","
          "\"description\":\"Return full text again when explicitly asked to recheck memory.\"},"
@@ -4085,7 +4085,21 @@ bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent *pAgent, xwork_error *pE
     }
     for (i = 0u; i < sizeof(arrTools) / sizeof(arrTools[0]); ++i)
     {
+        char Description[1024];
         tTool = arrTools[i];
+        if (pAgent->uMaxParallelTools > 1u)
+        {
+            unsigned Width = pAgent->uMaxParallelTools < 4u ? pAgent->uMaxParallelTools : 4u;
+            int Length = snprintf(Description, sizeof(Description),
+                "%s When parallel tools are enabled, group up to %u read calls for independent files.",
+                tTool.sDescription, Width);
+            if (Length < 0 || (size_t)Length >= sizeof(Description))
+            {
+                xwork__set_error(pError, XWORK_ERROR_LIMIT, "read tool description is too long");
+                return false;
+            }
+            tTool.sDescription = Description;
+        }
         tTool.pUserData = pAgent;
         tTool.sSource = "builtin";
         tTool.OnDescribePermissions = xwork__describe_builtin_permissions;

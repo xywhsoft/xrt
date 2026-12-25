@@ -1894,6 +1894,12 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         goto release;
     ++run->uModelCalls;
     result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
+    if (result == XLLM_RESULT_OK && purpose == XWORK_MODEL_AGENT && *ppResponse)
+    {
+        xllm_model_profile Profile;
+        pAgent->bTextOnlyModel = xllmClientGetModelProfile(route.pClient, &Profile) &&
+                                 !(Profile.uCapabilities & XLLM_CAP_IMAGE_IN);
+    }
 release:
     free(included);
     if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_CANCELLED) result = XLLM_RESULT_CANCELLED;

@@ -1744,10 +1744,12 @@ static void test_image_passthrough(void)
 {
     static const char sWorkspace[] = "tests/tmp_xwork_image";
     static const unsigned char sPng[] = {
-        0x89u, 'P', 'N', 'G', 0x0Du, 0x0Au, 0x1Au, 0x0Au,
-        0x00u, 0x00u, 0x00u, 0x0Du, 'I', 'H', 'D', 'R',
-        0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0x01u,
-        0x08u, 0x06u, 0x00u, 0x00u, 0x00u
+        0x89u, 0x50u, 0x4eu, 0x47u, 0x0du, 0x0au, 0x1au, 0x0au, 0x00u, 0x00u, 0x00u, 0x0du,
+        0x49u, 0x48u, 0x44u, 0x52u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0x01u,
+        0x08u, 0x04u, 0x00u, 0x00u, 0x00u, 0xb5u, 0x1cu, 0x0cu, 0x02u, 0x00u, 0x00u, 0x00u,
+        0x0bu, 0x49u, 0x44u, 0x41u, 0x54u, 0x78u, 0xdau, 0x63u, 0xfcu, 0xffu, 0x1fu, 0x00u,
+        0x03u, 0x03u, 0x02u, 0x00u, 0xefu, 0xbfu, 0x97u, 0xdbu, 0x00u, 0x00u, 0x00u, 0x00u,
+        0x49u, 0x45u, 0x4eu, 0x44u, 0xaeu, 0x42u, 0x60u, 0x82u,
     };
     xllm_session_config tSessionConfig;
     xllm_session* pSession = NULL;
@@ -1795,6 +1797,16 @@ static void test_image_passthrough(void)
         "a lying extension does not trigger passthrough");
     xworkToolOutputUnit(&tOut);
 
+    {
+        xwork_tool_output Short = {0};
+        bool Attached = true;
+        CHECK(xworkToolOutputSet(&Short, true, "pic.dat") &&
+              xworkToolOutputSetImage(&Short, sPng, 29u, "image/png") &&
+              xwork__finalize_image(pAgent, &Short, &Attached) && !Attached && !Short.bSuccess &&
+              strstr(Short.sContent, "invalid header") && Short.iImageSize == 29u,
+              "short PNG header is retained privately but never enters a model request");
+        xworkToolOutputUnit(&Short);
+    }
     /* Full chain: executor forwards the image; the session tool message
      * carries it as an IMAGE part. */
     if ( pAgent && xworkExecutorBind(&tExecutor, pAgent, &tError) ) {
