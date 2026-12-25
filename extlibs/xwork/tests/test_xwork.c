@@ -95,7 +95,7 @@ typedef struct test_events {
     uint32_t uCompactions;
     uint32_t uRejectedCompactions;
     uint32_t uErrors;
-    uint32_t uModelStarts;
+    uint32_t uModelStarts, uWaits, uResumes;
     uint32_t uModelDone;
     bool bRequestMetadata;
     bool bResponseMetadata;
@@ -369,6 +369,10 @@ static bool on_event(void* pUserData, const xwork_event* pEvent)
 {
     test_events* pEvents = (test_events*)pUserData;
     switch ( pEvent->eKind ) {
+        case XWORK_EVENT_RECOVERY_WAIT:
+            if (pEvent->tDiagnostics.uRetryAfterMs) ++pEvents->uWaits;
+            else ++pEvents->uResumes;
+            break;
         case XWORK_EVENT_MODEL_START:
             ++pEvents->uModelStarts;
             if ( pEvent->sModel && strcmp(pEvent->sModel, "mock-model") == 0 &&
@@ -1276,6 +1280,7 @@ static void test_stream_restart(void)
             result.uToolCalls == 0 && fixture.attempts == 2 && result.sFinalText &&
             !strcmp(result.sFinalText, "replacement") && !xllmSessionPendingToolCallCount(session) &&
             events.uModelStarts == 2 && events.uModelDone == 1 &&
+            events.uWaits == 1 && events.uResumes == 1 &&
             events.uTextDeltas == 2 && events.uErrors == 0,
             "restarted draft stays in one model turn without tool replay or error");
         xworkRunResultUnit(&result);

@@ -9613,6 +9613,9 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
         event.tDiagnostics.uAttemptCount = attempts;
         event.tDiagnostics.uRetryAfterMs = (uint32_t)wait;
         event.uHttpStatus = error->iHttpStatus > 0 ? (uint32_t)error->iHttpStatus : 0u;
+        if (error->sRequestId[0] && strspn(error->sRequestId,
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:") == strlen(error->sRequestId))
+            event.sProviderRequestId = error->sRequestId;
         failure.sCategory[sizeof(failure.sCategory)-1u] = 0;
         if (failure.sCategory[0] && strspn(failure.sCategory,
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == strlen(failure.sCategory))
@@ -9622,12 +9625,17 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
         while (xllmClockUs() < until && !xwork__is_cancelled(agent)) xrtSleep(10);
         if (xwork__operation_status(agent) == XWORK_OPERATION_TIMED_OUT) return XLLM_RESULT_TIMEOUT;
         if (xwork__is_cancelled(agent)) return XLLM_RESULT_CANCELLED;
+        /* Match non-model recovery: close the wait before retrying. A
+         * cancelled wait must never announce or start another exchange. */
+        event.tDiagnostics.uRetryAfterMs = 0;
+        if (!xwork__emit(agent, &event) || xwork__is_cancelled(agent)) return XLLM_RESULT_CANCELLED;
         if (draft && purpose == XWORK_MODEL_AGENT)
         {
+            memset(&event, 0, sizeof(event));
+            event.uAgentTurn = xllmSessionCurrentTurn(agent->pSession);
             event.eKind = XWORK_EVENT_MODEL_START;
             event.sText = "stream_restart";
             event.iTextLength = sizeof("stream_restart") - 1;
-            event.tDiagnostics.uRetryAfterMs = 0;
             if (!xwork__emit(agent, &event)) return XLLM_RESULT_CANCELLED;
         }
         ++run->uModelRetries;
