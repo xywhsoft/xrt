@@ -1173,7 +1173,7 @@ static bool finish_exchange(void *data, const xllm_exchange_request *request,
     if (f->mode == 0)
         body = "data: {\"choices\":[{\"delta\":{\"content\":\"private_draft\"},\"finish_reason\":\"content_filter\"}]}\n\n";
     else if (f->mode == 1)
-        body = "data: {\"choices\":[{\"delta\":{\"content\":\"private_draft\"},\"finish_reason\":\"length\"}]}\n\n";
+        body = "data: {\"choices\":[{\"delta\":{\"content\":\"public fragment\",\"reasoning_content\":\"private_draft\"},\"finish_reason\":\"length\"}]}\n\n";
     else if (f->mode == 2 && f->attempts == 2)
         body = "data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\n";
     else
@@ -1263,9 +1263,18 @@ static void test_finish_policy(void)
               result.uToolCalls == 0 && !xllmSessionPendingToolCallCount(config.pSession) &&
               (i == 2 || xllmSessionGetState(config.pSession) == XLLM_SESSION_STATE_USER_APPENDED),
               "filtered prose, partial prose and capped calls never execute or commit a draft");
-        if (i < 2)
+        if (i < 2) {
+            xllm_session_entry_view last = {.iSize = sizeof(last)};
+            size_t entries = xllmSessionEntryCount(config.pSession);
+            CHECK(entries == (i ? 2u : 1u) && xllmSessionEntryAt(config.pSession, entries-1u, &last) &&
+                  last.pMessage->eRole == XLLM_ROLE_USER && last.pMessage->sContent &&
+                  !strstr(last.pMessage->sContent, "private_draft") &&
+                  (!i || ((last.uFlags & XLLM_SESSION_ENTRY_SYNTHETIC) &&
+                          strstr(last.pMessage->sContent, "public fragment"))),
+                  "only public interrupted prose is retained for explicit resume");
             CHECK(!strcmp(error.tModelError.sProviderCode, i ? "partial_length" : "content_filter") &&
                   error.tModelError.iHttpStatus == 200, "semantic failure retains transport facts");
+        }
         xworkRunResultUnit(&result);
         xworkAgentDestroy(agent);
         xllmClientDestroy(config.pClient);

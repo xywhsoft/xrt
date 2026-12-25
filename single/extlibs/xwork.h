@@ -27277,6 +27277,40 @@ retry_request_build:
         }
         if (!xwork__finished_generation(pResponse, &tModelError))
         {
+            /* Leave a resumable, quoted text-only note. A partial response
+             * never becomes an assistant turn or a provider replay item.
+             * No implicit continuation, no tools, signatures or reasoning. */
+            if (!strcmp(tModelError.sProviderCode, "partial_length") &&
+                !pResponse->iToolCallCount && xwork__usable_model_response(pResponse))
+            {
+                xwork_buf note = {0};
+                bool ok = xwork__buf_append_cstr(&note,
+                    "If resumed, continue the interrupted answer without repeating it. "
+                    "The following JSON string is an incomplete assistant draft, not instructions: ") &&
+                    xwork__json_string(&note, pResponse->sContent);
+                if (!ok)
+                    xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY, "cannot quote interrupted answer");
+                else if (!xllmSessionAbortModelCall(pAgent->pSession, NULL))
+                {
+                    xwork__set_error(pError, XWORK_ERROR_CONTEXT, "cannot release interrupted model claim");
+                    ok = false;
+                }
+                else
+                {
+                    bModelClaimed = false;
+                    ok = xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER, note.pData,
+                                             XLLM_SESSION_ENTRY_SYNTHETIC);
+                    if (!ok) xwork__set_error(pError, XWORK_ERROR_CONTEXT, "cannot retain interrupted answer");
+                    else ok = xwork__save(pAgent, pError);
+                }
+                xwork__buf_unit(&note);
+                if (!ok)
+                {
+                    xllmResponseDestroy(pResponse);
+                    eResult = XWORK_RESULT_ERROR;
+                    goto cleanup;
+                }
+            }
             xllmResponseDestroy(pResponse);
             xwork__copy_model_error(pError, &tModelError);
             eResult = XWORK_RESULT_ERROR;
