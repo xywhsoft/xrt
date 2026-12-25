@@ -32,7 +32,7 @@ def export_files(name: str, revision: str) -> dict[str, str]:
     guard = name.upper().replace("-", "_") + "_H"
     includes = "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n"
     if name != "xllm":
-        includes += '#include "xllm.h"\n#include "xllm-executor.h"\n'
+        includes += '#include "xllm.h"\n'
     if name == "xwork":
         includes += '#include "xllm-session.h"\n'
     files = {name + ".h": f"#ifndef {guard}\n#define {guard}\n\n" + includes +
@@ -60,9 +60,6 @@ def export_files(name: str, revision: str) -> dict[str, str]:
     if name == "xwork":
         for header in ("xcp936.h", "xcp936_table.h"):
             files["src/" + header] = text(ROOT / "extlibs/xcp936" / header)
-    if name == "xllm":
-        value = text(root / "include/xllm/executor.h")
-        files["xllm-executor.h"] = value.replace("#include <xllm/api.h>", '#include "xllm.h"')
     files["UPSTREAM.txt"] = (
         "UPSTREAM\n\n"
         f"来源: xrt extlibs/{name}\n基线: xrt@{revision}\n许可: MIT\n\n"

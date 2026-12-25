@@ -446,9 +446,9 @@ static void test_v3_tool_contract(void)
     xwork_tool_definition tDefinition;
     xwork_tool_info tInfo;
     xwork_error tError;
-    xllm_executor tExecutor;
-    xllm_executor_ctx tCtx;
-    xllm_executor_result tOut;
+    xwork_executor tExecutor;
+    xwork_executor_ctx tCtx;
+    xwork_executor_result tOut;
     xllm_tool_call tCall;
     tool_contract_fixture tFixture;
     uint32_t uBefore;
@@ -3026,11 +3026,11 @@ static void test_executor_bind(void)
     xwork_agent_config tAgentConfig;
     xwork_agent *pAgent = NULL;
     xwork_error tError;
-    xllm_executor tExecutor;
+    xwork_executor tExecutor;
     xllm_request tRequest;
     xllm_tool_call tCall;
-    xllm_executor_ctx tCtx;
-    xllm_executor_result tOut;
+    xwork_executor_ctx tCtx;
+    xwork_executor_result tOut;
 
     (void)xrtDirRemoveAll(sWorkspace);
     CHECK(xrtDirCreateAll((str)sWorkspace), "executor test workspace created");
@@ -3231,9 +3231,9 @@ static void test_parallel_tool_schedule(void)
     xwork_tool_batch_plan *pPlan = NULL;
     xwork_tool_batch_item_info tItem;
     xllm_tool_call arrCalls[5];
-    xllm_executor_ctx tContext;
-    xllm_executor tExecutor;
-    xllm_run_summary tSummary;
+    xwork_executor_ctx tContext;
+    xwork_executor tExecutor;
+    xwork_run_result tSummary;
     xllm_error tLlmError;
     xwork_error tError;
     batch_schedule_fixture tFixture;
@@ -3251,8 +3251,10 @@ static void test_parallel_tool_schedule(void)
     tFixture.pLock = xrtMutexCreate();
     xllmSessionConfigInit(&tSessionConfig);
     pSession =
-        xllmSessionCreateForTest(&tSessionConfig, batch_schedule_model, &tFixture, &tLlmError);
+        xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
+    tAgentConfig.OnModelComplete = batch_schedule_model;
+    tAgentConfig.pModelUserData = &tFixture;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
     tAgentConfig.bRegisterBuiltinTools = false;
@@ -3350,12 +3352,12 @@ static void test_parallel_tool_schedule(void)
     tFixture.uCompletionCount = 0u;
     tFixture.uModelCalls = 0u;
     CHECK(xworkExecutorBind(&tExecutor, pAgent, &tError) &&
-              tExecutor.uAbiVersion == XLLM_EXECUTOR_ABI_VERSION && tExecutor.pExecuteBatch &&
+              tExecutor.uAbiVersion == XWORK_EXECUTOR_ABI_VERSION && tExecutor.pExecuteBatch &&
               tExecutor.pBatchResultsUnit,
           "executor publishes the optional owned batch contract");
     {
         xllm_tool_call tDenied;
-        xllm_executor_result tDeniedResult;
+        xwork_executor_result tDeniedResult;
         uint32_t uBefore = tFixture.uExecuteCalls;
         memset(&tDenied, 0, sizeof(tDenied));
         memset(&tDeniedResult, 0, sizeof(tDeniedResult));
@@ -3369,11 +3371,8 @@ static void test_parallel_tool_schedule(void)
             "permission descriptor failure fails closed before execution");
         tExecutor.pBatchResultsUnit(tExecutor.pUserData, &tDeniedResult, 1u);
     }
-    CHECK(xworkAgentRunBegin(pAgent, &tError), "parallel session run pins the tool catalog");
-    CHECK(xllmSessionRunWithTools(pSession, "run parallel reads", &tExecutor, NULL, NULL, &tSummary,
-                                  &tLlmError) == XLLM_RESULT_OK,
-          "parallel tool batch completes through xllm-session");
-    xworkAgentRunEnd(pAgent);
+    CHECK(xworkAgentRun(pAgent, "run parallel reads", &tSummary, &tError) == XWORK_RESULT_OK,
+          "parallel batch completes through the agent loop");
     CHECK(tFixture.uMaxActive == 2u && tFixture.uCompletionCount == 2u &&
               strcmp(tFixture.sCompletionOrder[0], "parallel-1") == 0 &&
               strcmp(tFixture.sCompletionOrder[1], "parallel-0") == 0,
@@ -3383,7 +3382,7 @@ static void test_parallel_tool_schedule(void)
 
 cleanup:
     xworkToolBatchPlanRelease(pPlan);
-    xllmRunSummaryUnit(&tSummary);
+    xworkRunResultUnit(&tSummary);
     xworkExecutorUnbind(&tExecutor);
     xworkAgentDestroy(pAgent);
     xllmSessionDestroy(pSession);
@@ -3679,7 +3678,7 @@ static void test_image_passthrough(void)
     const xwork_tool_entry *pReadTool;
     xwork_tool_context tCtx;
     xwork_tool_output tOut;
-    xllm_executor tExecutor;
+    xwork_executor tExecutor;
     size_t i;
 
     (void)xrtDirRemoveAll(sWorkspace);
@@ -3725,8 +3724,8 @@ static void test_image_passthrough(void)
     if (pAgent && xworkExecutorBind(&tExecutor, pAgent, &tError))
     {
         xllm_tool_call tCall;
-        xllm_executor_ctx tECtx;
-        xllm_executor_result tEResult;
+        xwork_executor_ctx tECtx;
+        xwork_executor_result tEResult;
         memset(&tCall, 0, sizeof(tCall));
         tCall.sId = (char *)"img-1";
         tCall.sName = (char *)"read";
@@ -3793,8 +3792,10 @@ static void test_subagent_delegation(void)
     CHECK(xrtDirCreateAll((str)sWorkspace), "delegation workspace created");
     memset(&tScript, 0, sizeof(tScript));
     xllmSessionConfigInit(&tSessionConfig);
-    pSession = xllmSessionCreateForTest(&tSessionConfig, delegate_model_call, &tScript, &tLlmError);
+    pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
+    tAgentConfig.OnModelComplete = delegate_model_call;
+    tAgentConfig.pModelUserData = &tScript;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
     pAgent = xworkAgentCreate(&tAgentConfig, &tError);
@@ -4111,9 +4112,10 @@ static void test_configurable_subagent_policy(void)
     tEvents.bDelegationIdsPresent = true;
     xllmSessionConfigInit(&tSessionConfig);
     tSessionConfig.uMaxOutputTokens = 512u;
-    pSession = xllmSessionCreateForTest(&tSessionConfig, configurable_subagent_complete, &tModel,
-                                        &tLlmError);
+    pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
+    tAgentConfig.OnModelComplete = configurable_subagent_complete;
+    tAgentConfig.pModelUserData = &tModel;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
     tAgentConfig.uMaxSubagentDepth = 2u;
@@ -4183,8 +4185,7 @@ static void test_configurable_subagent_policy(void)
     memset(&tEvents, 0, sizeof(tEvents));
     tEvents.bParentRunPreserved = true;
     tEvents.bDelegationIdsPresent = true;
-    CHECK(pSession && xllmSessionSetTestCall(pSession, nested_subagent_complete, &tModel),
-          "nested delegation model driver installs");
+    pAgent->OnModelComplete = nested_subagent_complete;
     xworkSubagentDefinitionConfigInit(&arrDefinitions[0]);
     arrDefinitions[0].sName = "nested";
     arrDefinitions[0].sDescription = "Delegate one bounded child level.";
@@ -4220,8 +4221,10 @@ static void test_configurable_subagent_policy(void)
     memset(&tModel, 0, sizeof(tModel));
     tModel.bHoldCancelled = true;
     pSession =
-        xllmSessionCreateForTest(&tSessionConfig, blocking_subagent_complete, &tModel, &tLlmError);
+        xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
+    tAgentConfig.OnModelComplete = blocking_subagent_complete;
+    tAgentConfig.pModelUserData = &tModel;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
     tAgentConfig.uMaxSubagentDepth = 1u;
@@ -4337,19 +4340,14 @@ static xllm_result t1_script_call(void *pUserData, const xllm_request *pRequest,
     return *ppResponse ? XLLM_RESULT_OK : XLLM_RESULT_ERROR;
 }
 
-static bool durable_stop_guard(xllm_session *pSession, uint32_t uRound,
-                               const xllm_response *pResponse, size_t iPendingToolCalls,
-                               void *pUserData)
+static bool durable_stop_guard(void *data, const xwork_event *event)
 {
-    (void)pSession;
-    (void)uRound;
-    (void)pResponse;
-    (void)iPendingToolCalls;
-    (void)pUserData;
-    return false; /* simulate a crash right after the tool round */
+    (void)data;
+    /* Stop after the durable model response and before the first tool. */
+    return event->eKind != XWORK_EVENT_MODEL_DONE || !event->iResponseToolCallCount;
 }
 
-static void test_session_run_with_tools_chain(void)
+static void test_agent_tool_chain(void)
 {
     static const char sWorkspace[] = "tests/tmp_xwork_t1";
     xllm_session_config tSessionConfig;
@@ -4358,32 +4356,34 @@ static void test_session_run_with_tools_chain(void)
     xwork_agent *pAgent = NULL;
     xwork_error tError;
     xllm_error tLlmError;
-    xllm_executor tExecutor;
-    xllm_run_summary tSummary;
+    xwork_executor tExecutor;
+    xwork_run_result tSummary;
     t1_script tScript;
 
     (void)xrtDirRemoveAll(sWorkspace);
     CHECK(xrtDirCreateAll((str)sWorkspace), "t1 workspace created");
     memset(&tScript, 0, sizeof(tScript));
     xllmSessionConfigInit(&tSessionConfig);
-    pSession = xllmSessionCreateForTest(&tSessionConfig, t1_script_call, &tScript, &tLlmError);
+    pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
+    tAgentConfig.OnModelComplete = t1_script_call;
+    tAgentConfig.pModelUserData = &tScript;
+    tAgentConfig.bRequireVerificationAfterWrite = false;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
     pAgent = xworkAgentCreate(&tAgentConfig, &tError);
     CHECK(pSession && pAgent && xworkExecutorBind(&tExecutor, pAgent, &tError),
           "t1 chain assembles: test session + agent + executor");
     memset(&tSummary, 0, sizeof(tSummary));
-    CHECK(pSession && xllmSessionRunWithTools(pSession, "create t1.txt", &tExecutor, NULL, NULL,
-                                              &tSummary, &tLlmError) == XLLM_RESULT_OK,
-          "t1 bounded run completes without the xwork loop");
-    CHECK(tScript.iCalls == 2u && tScript.bSawTools && tSummary.uRounds == 2u &&
+    CHECK(pSession && xworkAgentRun(pAgent, "create t1.txt", &tSummary, &tError) == XWORK_RESULT_OK,
+          "agent drives the complete tool chain");
+    CHECK(tScript.iCalls == 2u && tScript.bSawTools && tSummary.uModelCalls == 2u &&
               tSummary.uToolCalls == 1u && tSummary.sFinalText &&
               strcmp(tSummary.sFinalText, "t1 finished") == 0,
           "t1 summary: two rounds, one executed tool, final text");
     CHECK(xrtFileExists((str) "tests/tmp_xwork_t1/t1.txt"), "t1 write_file side effect landed");
     CHECK(xllmSessionPendingToolCallCount(pSession) == 0u, "t1 chain leaves no pending calls");
-    xllmRunSummaryUnit(&tSummary);
+    xworkRunResultUnit(&tSummary);
     xworkExecutorUnbind(&tExecutor);
     xworkAgentDestroy(pAgent);
     xllmSessionDestroy(pSession);
@@ -4401,9 +4401,8 @@ static void test_run_window_and_durable_recovery(void)
     xwork_agent *pAgent = NULL;
     xwork_error tError;
     xllm_error tLlmError;
-    xllm_executor tExecutor;
-    xllm_run_policy tPolicy;
-    xllm_run_summary tSummary;
+    xwork_executor tExecutor;
+    xwork_run_result tSummary;
     t1_script tScript;
     xwork_tool_definition tDynamic;
     xwork_run_result tResult;
@@ -4420,8 +4419,11 @@ static void test_run_window_and_durable_recovery(void)
     /* Run window: registry mutation and re-entry are rejected while open. */
     memset(&tScript, 0, sizeof(tScript));
     xllmSessionConfigInit(&tSessionConfig);
-    pSession = xllmSessionCreateForTest(&tSessionConfig, t1_script_call, &tScript, &tLlmError);
+    pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     xworkAgentConfigInit(&tAgentConfig);
+    tAgentConfig.OnModelComplete = t1_script_call;
+    tAgentConfig.pModelUserData = &tScript;
+    tAgentConfig.bRequireVerificationAfterWrite = false;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
     tAgentConfig.bRequireVerificationAfterWrite = false;
@@ -4445,12 +4447,11 @@ static void test_run_window_and_durable_recovery(void)
     CHECK(pAgent && xworkAgentRegisterTool(pAgent, &tDynamic, &tError),
           "registry mutation works after the window closes");
     memset(&tResult, 0, sizeof(tResult));
-    CHECK(pSession && xllmSessionSetTestCall(pSession, NULL, NULL) && pAgent &&
-              xworkAgentRun(pAgent, "no boundary", &tResult, &tError) == XWORK_RESULT_ERROR &&
-              tError.eCode == XWORK_ERROR_INVALID_ARGUMENT,
-          "built-in loop refuses an executor-only agent without a boundary");
-    CHECK(pSession && xllmSessionSetTestCall(pSession, t1_script_call, &tScript),
-          "session model driver reattaches after the boundary check");
+    pAgent->OnModelComplete = NULL;
+    CHECK(xworkAgentRun(pAgent, "no boundary", &tResult, &tError) == XWORK_RESULT_ERROR &&
+          tError.eCode == XWORK_ERROR_INVALID_ARGUMENT,
+          "agent without a model refuses to run");
+    pAgent->OnModelComplete = t1_script_call;
     xworkAgentUnregisterTool(pAgent, "window_probe", &tError);
 
     /* Durable chain: journal on -> run stopped mid-batch (pending write) ->
@@ -4458,19 +4459,16 @@ static void test_run_window_and_durable_recovery(void)
      * continue without executing the ambiguous write. */
     CHECK(pSession && xllmSessionEnableJournal(pSession, sJournal, &tLlmError),
           "journal attaches to the fixture session");
-    xllmRunPolicyInit(&tPolicy);
-    tPolicy.pOnRound = durable_stop_guard; /* stop after the tool round */
+    pAgent->OnEvent = durable_stop_guard;
     memset(&tSummary, 0, sizeof(tSummary));
-    CHECK(pSession &&
-              xllmSessionRunWithTools(pSession, "durable task", &tExecutor, NULL, &tPolicy,
-                                      &tSummary, &tLlmError) == XLLM_RESULT_OK &&
-              tSummary.bStoppedByPolicy,
+    CHECK(pSession && xworkAgentRun(pAgent, "durable task", &tSummary, &tError) == XWORK_RESULT_CANCELLED &&
+          !xrtFileExists((str)"tests/tmp_xwork_durable/t1.txt"),
           "durable run stops with a pending tool call");
     CHECK(pSession && xllmSessionPendingToolCallCount(pSession) == 1u,
           "crash fixture leaves exactly one pending call");
     CHECK(pSession && xllmSessionSave(pSession, sSnapshot, &tLlmError),
           "snapshot saves before the simulated crash");
-    xllmRunSummaryUnit(&tSummary);
+    xworkRunResultUnit(&tSummary);
     xworkExecutorUnbind(&tExecutor);
     xworkAgentDestroy(pAgent);
     pAgent = NULL;
@@ -4481,9 +4479,10 @@ static void test_run_window_and_durable_recovery(void)
     tScript.bFinalOnly = true; /* the resumed model round answers directly */
     pSession = xllmSessionRecover(sSnapshot, sJournal, NULL, &tLlmError);
     CHECK(pSession != NULL, "session recovers from snapshot plus journal");
-    CHECK(pSession && xllmSessionSetTestCall(pSession, t1_script_call, &tScript),
-          "recovered session binds a fresh model driver");
     xworkAgentConfigInit(&tAgentConfig);
+    tAgentConfig.OnModelComplete = t1_script_call;
+    tAgentConfig.pModelUserData = &tScript;
+    tAgentConfig.bRequireVerificationAfterWrite = false;
     tAgentConfig.pSession = pSession;
     tAgentConfig.sWorkspaceRoot = sWorkspace;
     tAgentConfig.bRequireVerificationAfterWrite = false;
@@ -6448,8 +6447,11 @@ static void test_resume_workspace_effects(void)
     memset(&script, 0, sizeof(script));
     script.bFinalOnly = true;
     xllmSessionConfigInit(&config);
-    session = xllmSessionCreateForTest(&config, t1_script_call, &script, &llm_error);
+    session = xllmSessionCreate(&config, &llm_error);
     xworkAgentConfigInit(&agent_config);
+    agent_config.OnModelComplete = t1_script_call;
+    agent_config.pModelUserData = &script;
+    agent_config.bRequireVerificationAfterWrite = false;
     agent_config.pSession = session;
     agent_config.sWorkspaceRoot = ".";
     agent = xworkAgentCreate(&agent_config, &error);
@@ -6871,7 +6873,7 @@ static void test_result_file_pages(void)
     xworkToolOutputUnit(&Page);
     {
         xllm_tool_call ReadCall = {0};
-        xllm_executor_ctx Execution = {0};
+        xwork_executor_ctx Execution = {0};
         xwork_tool_batch_plan *Plan;
         ReadCall.sId = "planned-result-read";
         ReadCall.sName = "read";
@@ -7334,7 +7336,7 @@ int main(int argc, char **argv)
     test_lazy_mcp_runtime();
     test_agent_loop();
     test_compaction_styles();
-    test_session_run_with_tools_chain();
+    test_agent_tool_chain();
     test_resume_workspace_effects();
     test_run_window_and_durable_recovery();
     printf("xwork v3: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);

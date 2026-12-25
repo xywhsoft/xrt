@@ -83,7 +83,7 @@ static bool xwork__executor_list(void *pUserData, xllm_request *pRequest)
 }
 
 static bool xwork__executor_execute(void *pUserData, const xllm_tool_call *pCall,
-                                    const xllm_executor_ctx *pCtx, xllm_executor_result *pResult)
+                                    const xwork_executor_ctx *pCtx, xwork_executor_result *pResult)
 {
     xwork_executor_state *pState = (xwork_executor_state *)pUserData;
     xwork_error tError;
@@ -146,13 +146,13 @@ static bool xwork__executor_execute(void *pUserData, const xllm_tool_call *pCall
     pResult->iImageSize = pState->iLastImageSize;
     pResult->sImageMime = pState->sLastImageMime[0] ? pState->sLastImageMime : NULL;
     if (bEffectApplied)
-        pResult->uFlags |= XLLM_EXECUTOR_RESULT_EFFECT_APPLIED;
+        pResult->uFlags |= XWORK_EXECUTOR_RESULT_EFFECT_APPLIED;
     return true;
 }
 
 static bool xwork__executor_execute_batch(void *pUserData, const xllm_tool_call *pCalls,
-                                          size_t iCallCount, const xllm_executor_ctx *pCtx,
-                                          xllm_executor_result *pResults)
+                                          size_t iCallCount, const xwork_executor_ctx *pCtx,
+                                          xwork_executor_result *pResults)
 {
     xwork_executor_state *pState = (xwork_executor_state *)pUserData;
     xwork_tool_batch_output *pOutputs;
@@ -175,7 +175,7 @@ static bool xwork__executor_execute_batch(void *pUserData, const xllm_tool_call 
         pResults[i].sImageMime = pOutputs[i].sImageMime[0] ? pOutputs[i].sImageMime : NULL;
         if (pOutputs[i].bEffectApplied)
         {
-            pResults[i].uFlags |= XLLM_EXECUTOR_RESULT_EFFECT_APPLIED;
+            pResults[i].uFlags |= XWORK_EXECUTOR_RESULT_EFFECT_APPLIED;
         }
         pOutputs[i].sContent = NULL;
         pOutputs[i].pImageBytes = NULL;
@@ -185,7 +185,7 @@ static bool xwork__executor_execute_batch(void *pUserData, const xllm_tool_call 
     return bOk;
 }
 
-static void xwork__executor_batch_results_unit(void *pUserData, xllm_executor_result *pResults,
+static void xwork__executor_batch_results_unit(void *pUserData, xwork_executor_result *pResults,
                                                size_t iResultCount)
 {
     size_t i;
@@ -198,7 +198,7 @@ static void xwork__executor_batch_results_unit(void *pUserData, xllm_executor_re
     }
 }
 
-bool xworkExecutorBind(xllm_executor *pOut, xwork_agent *pAgent, xwork_error *pError)
+bool xworkExecutorBind(xwork_executor *pOut, xwork_agent *pAgent, xwork_error *pError)
 {
     xwork_executor_state *pState;
     if (pError)
@@ -227,7 +227,7 @@ bool xworkExecutorBind(xllm_executor *pOut, xwork_agent *pAgent, xwork_error *pE
     pAgent->bFileMountsSealed = true;
     (void)xrtMutexUnlock(pAgent->pStateLock);
     pState->pAgent = pAgent;
-    xllmExecutorInit(pOut);
+    xworkExecutorInit(pOut);
     pOut->pListTools = xwork__executor_list;
     pOut->pExecute = xwork__executor_execute;
     pOut->pUserData = pState;
@@ -236,7 +236,7 @@ bool xworkExecutorBind(xllm_executor *pOut, xwork_agent *pAgent, xwork_error *pE
     return true;
 }
 
-void xworkExecutorUnbind(xllm_executor *pExecutor)
+void xworkExecutorUnbind(xwork_executor *pExecutor)
 {
     xwork_executor_state *pState = NULL;
     if (!pExecutor)

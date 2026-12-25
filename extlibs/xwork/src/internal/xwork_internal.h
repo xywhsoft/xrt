@@ -705,7 +705,7 @@ xwork_result xwork__execute_tool_prepared(
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied, unsigned char **ppImageBytes,
     size_t *piImageSize, char *psImageMime, xwork_error *pError);
 bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls, size_t iCallCount,
-                               const xllm_executor_ctx *pContext, xwork_tool_batch_output *pOutputs,
+                               const xwork_executor_ctx *pContext, xwork_tool_batch_output *pOutputs,
                                xwork_error *pError);
 void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iOutputCount);
 

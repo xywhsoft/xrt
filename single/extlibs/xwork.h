@@ -180,6 +180,7 @@
  * compaction scheduling. It does not own provider protocols or CLI rendering.
  */
 
+#include <string.h>
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -189,15 +190,91 @@
 extern "C" {
 #endif
 
-#define XWORK_VERSION_MAJOR 3
-#define XWORK_VERSION_MINOR 12
+#define XWORK_VERSION_MAJOR 4
+#define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
-#define XWORK_VERSION_TEXT "3.12.0"
-#define XWORK_ABI_VERSION 11u
-#define XWORK_EVENT_SCHEMA_VERSION 3u
+#define XWORK_VERSION_TEXT "4.0.0"
+#define XWORK_ABI_VERSION 12u
+#define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
 #define XWORK_ARTIFACT_READ_MAX_BYTES (1024u * 1024u)
+
+typedef struct xwork_executor xwork_executor;
+
+#define XWORK_EXECUTOR_ABI_VERSION XWORK_ABI_VERSION
+#define XWORK_EXECUTOR_RESULT_EFFECT_APPLIED (1u << 0)
+
+/* Per-call execution context, supplied by whoever drives the loop. */
+typedef struct xwork_executor_ctx {
+    /* Borrowed cooperative cancel token; NULL when the host has none. */
+    xcancel* pCancel;
+    /* Absolute xllmClockUs() deadline in microseconds; 0 and UINT64_MAX both
+     * mean "no deadline" so a zero-initialized context is valid. */
+    uint64_t uDeadline;
+    /* 1-based model round within the current run. */
+    uint64_t uRound;
+    /* Session turn the call belongs to. */
+    uint64_t uTurn;
+    uint32_t uReserved[4];
+} xwork_executor_ctx;
+
+/* One tool outcome. sContent must be presentable to the model as-is: the
+ * success/failure presentation (status framing, truncation notices) is the
+ * executor's responsibility. Strings are owned by the executor and remain
+ * valid until the next pExecute call on the same executor (rolling storage
+ * is acceptable); the driving loop copies them into the session.
+ * Images (read passthrough): pImageBytes/sImageMime are borrowed the same
+ * way; the driver attaches them as an IMAGE part beside the text. */
+typedef struct xwork_executor_result {
+    char* sContent;
+    bool bSuccess;
+    const unsigned char* pImageBytes;   /* NULL when no image */
+    size_t iImageSize;
+    const char* sImageMime;             /* "image/png" etc. */
+    /* Executor-owned metadata. EFFECT_APPLIED distinguishes a successful
+     * external side effect from a presentable failure returned after an
+     * after-tool policy hook. Drivers preserve ordering; they do not infer
+     * effects from bSuccess. */
+    uint32_t uFlags;
+    uint32_t uReserved;
+} xwork_executor_result;
+
+typedef bool (*xwork_executor_execute_batch_fn)(void* pUserData,
+    const xllm_tool_call* pCalls, size_t iCallCount,
+    const xwork_executor_ctx* pCtx, xwork_executor_result* pResults);
+
+typedef void (*xwork_executor_batch_results_unit_fn)(void* pUserData,
+    xwork_executor_result* pResults, size_t iResultCount);
+
+struct xwork_executor {
+    /* Append this source's tool definitions to the request (xllmRequestAddTool).
+     * Called once per model round; implementations should keep the
+     * serialization stable across rounds so the request prefix stays
+     * cache-friendly (a generation counter may guard this). */
+    bool (*pListTools)(void* pUserData, xllm_request* pRequest);
+    /* Execute one tool call. Returning false signals an infrastructure
+     * failure (run aborts); a tool-level failure returns true with
+     * bSuccess = false and a presentable sContent. */
+    bool (*pExecute)(void* pUserData, const xllm_tool_call* pCall,
+        const xwork_executor_ctx* pCtx, xwork_executor_result* pResult);
+    void* pUserData;
+    /* Concurrent completion never changes result order. Borrowed storage
+     * remains live until pBatchResultsUnit. */
+    uint32_t uAbiVersion;
+    uint32_t uStructSize;
+    uint32_t uReserved[2];
+    xwork_executor_execute_batch_fn pExecuteBatch;
+    xwork_executor_batch_results_unit_fn pBatchResultsUnit;
+};
+
+static inline void xworkExecutorInit(xwork_executor* pExecutor)
+{
+    if ( !pExecutor ) return;
+    memset(pExecutor, 0, sizeof(*pExecutor));
+    pExecutor->uAbiVersion = XWORK_EXECUTOR_ABI_VERSION;
+    pExecutor->uStructSize = (uint32_t)sizeof(*pExecutor);
+}
 
 typedef struct xwork_runtime xwork_runtime;
 typedef struct xwork_artifact_store xwork_artifact_store;
@@ -692,15 +769,12 @@ typedef void (*xwork_agent_owner_release_fn)(void* pUserData);
  * callback owner is pinned by the normal Agent owner callbacks. */
 typedef enum xwork_agent_extension_phase {
     XWORK_AGENT_EXTENSION_RUN = 1,
-    XWORK_AGENT_EXTENSION_REQUEST,
-    XWORK_AGENT_EXTENSION_RESPONSE,
     XWORK_AGENT_EXTENSION_CHILD,
     XWORK_AGENT_EXTENSION_BEFORE_TOOL,
     XWORK_AGENT_EXTENSION_AFTER_TOOL,
     XWORK_AGENT_EXTENSION_CONTEXT,
     XWORK_AGENT_EXTENSION_RELEASE,
     XWORK_AGENT_EXTENSION_CHILD_READY,
-    XWORK_AGENT_EXTENSION_MODEL_DISPATCH,
     XWORK_AGENT_EXTENSION_RECOVERY
 } xwork_agent_extension_phase;
 struct xwork_run_result;
@@ -716,8 +790,6 @@ typedef struct xwork_agent_extension_context {
     xllm_session* pSession;
     xcancel* pCancel;
     uint64_t uDeadline;
-    xllm_request* pRequest;
-    xllm_response* pResponse;
     const xwork_hook_event* pToolEvent;
     xwork_tool_output* pToolOutput;
     const char* sPrompt;
@@ -727,7 +799,6 @@ typedef struct xwork_agent_extension_context {
     struct xwork_run_result* pResult;
     xwork_agent_default_run_fn DefaultRun;
     bool bHandled;
-    bool bCompactAndRetry; /* REQUEST: one bounded rebuild before dispatch */
     const xwork_tool_catalog* pDelegationTools;
     const void* pDelegationToolOwner;
     bool bOverrideDelegationApproval;
@@ -1235,7 +1306,7 @@ XRT_API uint64_t xworkAgentToolRegistryGeneration(const xwork_agent* pAgent);
  * increasing waves are deterministic barriers. */
 XRT_API xwork_tool_batch_plan* xworkAgentPlanToolBatch(xwork_agent* pAgent,
     const xllm_tool_call* pCalls, size_t iCallCount,
-    const xllm_executor_ctx* pContext, xwork_error* pError);
+    const xwork_executor_ctx* pContext, xwork_error* pError);
 XRT_API xwork_tool_batch_plan* xworkToolBatchPlanRef(xwork_tool_batch_plan* pPlan);
 XRT_API void xworkToolBatchPlanRelease(xwork_tool_batch_plan* pPlan);
 XRT_API void xworkToolBatchItemInfoInit(xwork_tool_batch_item_info* pInfo);
@@ -1468,11 +1539,7 @@ XRT_API bool xworkAgentMountDirectory(xwork_agent* pAgent, const char* sAlias,
 XRT_API bool xworkPathIsProtected(const char* sPath);
 
 XRT_API xwork_result xworkAgentRun(xwork_agent* pAgent, const char* sPrompt, xwork_run_result* pResult, xwork_error* pError);
-/* Declare an externally driven run window: while open, registry mutation and
- * every other run entry (built-in loop, compact, another window) are rejected
- * — the same rule the built-in loop enforces on itself. Pair with RunEnd;
- * hosts driving xllmSessionRunWithTools over an xwork executor wrap the call
- * in this pair so the tool registry stays stable for the whole run. */
+/* Pin the catalog during direct tool execution. Pair with RunEnd. */
 XRT_API bool xworkAgentRunBegin(xwork_agent* pAgent, xwork_error* pError);
 XRT_API void xworkAgentRunEnd(xwork_agent* pAgent);
 
@@ -1956,20 +2023,12 @@ XRT_API bool xworkAgentRegisterBuiltinTools(xwork_agent* pAgent, xwork_error* pE
 XRT_API bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent* pAgent, xwork_error* pError);
 
 /* ------------------------------------------------------------------ */
-/* Executor adapter: expose an agent's tool machinery as xllm's hands.  */
-/*                                                                     */
-/* The binding serves the xllm_executor contract from the agent's       */
-/* registry (list), and its full execution path (execute): permission   */
-/* gate, hooks, executor, truncation and artifact spill — the same      */
-/* path the built-in loop uses. Hosts driving their own loop (or        */
-/* xllmSessionRunWithTools) consume this binding; the built-in          */
-/* xworkAgentRun stays available as a convenience.                      */
-/* ------------------------------------------------------------------ */
-
+/* The executor borrows the agent and its registered tools. The caller
+ * releases batch outputs before unbinding. It cannot drive a model. */
 typedef struct xwork_executor_state xwork_executor_state;
 
-XRT_API bool xworkExecutorBind(xllm_executor* pOut, xwork_agent* pAgent, xwork_error* pError);
-XRT_API void xworkExecutorUnbind(xllm_executor* pExecutor);
+XRT_API bool xworkExecutorBind(xwork_executor* pOut, xwork_agent* pAgent, xwork_error* pError);
+XRT_API void xworkExecutorUnbind(xwork_executor* pExecutor);
 
 #ifdef __cplusplus
 }
@@ -2705,7 +2764,7 @@ xwork_result xwork__execute_tool_prepared(
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied, unsigned char **ppImageBytes,
     size_t *piImageSize, char *psImageMime, xwork_error *pError);
 bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls, size_t iCallCount,
-                               const xllm_executor_ctx *pContext, xwork_tool_batch_output *pOutputs,
+                               const xwork_executor_ctx *pContext, xwork_tool_batch_output *pOutputs,
                                xwork_error *pError);
 void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iOutputCount);
 
@@ -8191,9 +8250,7 @@ bool xwork__agent_run_claim(xwork_agent *pAgent, xwork_run *pRun, xwork_error *p
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT, "agent is already running");
         return false;
     }
-    /* Same window the built-in loop opens on its own: registry mutation and
-     * concurrent runs stay rejected while an external driver (for example
-     * xllmSessionRunWithTools) owns the loop. */
+    /* Direct executor access and agent runs hold the same catalog lease. */
     pAgent->bRunning = true;
     pAgent->pActiveRun = pRun;
     (void)xrtMutexUnlock(pAgent->pStateLock);
@@ -8806,35 +8863,12 @@ xllm_result xwork__model_complete(xwork_agent *pAgent, const xllm_request *pRequ
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError)
 {
-    if (pAgent->OnExtension)
-    {
-        xwork_agent_extension_context Context = {0};
-        xwork_error Error;
-        Context.ePhase = XWORK_AGENT_EXTENSION_MODEL_DISPATCH;
-        Context.pRequest = (xllm_request *)pRequest;
-        xworkErrorInit(&Error);
-        if (xwork__agent_extension(pAgent, &Context, &Error) != XWORK_RESULT_OK)
-        {
-            if (pError)
-            {
-                xllmErrorInit(pError);
-                pError->eCode = XLLM_ERROR_HOOK;
-                snprintf(pError->sMessage, sizeof(pError->sMessage), "%.*s",
-                         (int)sizeof(pError->sMessage) - 1, Error.sMessage);
-            }
-            return XLLM_RESULT_ERROR;
-        }
-    }
     if (pAgent->OnModelComplete)
     {
         return pAgent->OnModelComplete(pAgent->pModelUserData, pRequest, pCallbacks, ppResponse,
                                        pError);
     }
-    if (pAgent->pClient)
-    {
-        return xllmClientComplete(pAgent->pClient, pRequest, pCallbacks, ppResponse, pError);
-    }
-    return xllmSessionDispatchRequest(pAgent->pSession, pRequest, pCallbacks, ppResponse, pError);
+    return xllmClientComplete(pAgent->pClient, pRequest, pCallbacks, ppResponse, pError);
 }
 
 void xworkRunResultUnit(xwork_run_result *pResult)
@@ -23163,8 +23197,9 @@ static bool xwork__context_rejected(const xllm_error *pError)
 {
     if (!pError || pError->eCode == XLLM_ERROR_CANCELLED || pError->eCode == XLLM_ERROR_TIMEOUT ||
         pError->tDiagnostics.bModelDataDelivered) return false;
-    return pError->iHttpStatus == 413 || !strcmp(pError->sProviderCode, "context_length_exceeded") ||
-        !strcmp(pError->sProviderCode, "context_limit") || !strcmp(pError->sProviderCode, "max_tokens_exceeded") ||
+    return (pError->eCode == XLLM_ERROR_LIMIT && !strcmp(pError->sProviderCode, "request_too_large")) ||
+        pError->iHttpStatus == 413 || !strcmp(pError->sProviderCode, "context_length_exceeded") ||
+        !strcmp(pError->sProviderCode, "context_limit") ||
         !strcmp(pError->sProviderCode, "1261");
 }
 
@@ -23687,7 +23722,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
     uint64_t uPreviousObservation = 0u;
     uint32_t uUnchangedObservations = 0u;
     uint32_t uConsecutiveToolFailures = 0u;
-    uint32_t uExtensionCompactions = 0u;
+    bool bModelClaimed = false;
     uint32_t uVerificationPrompts = 0u;
     bool bNeedNewTurn = false;
     bool bRecoverPendingTools = false;
@@ -23711,7 +23746,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                                  : "agent, prompt, and result are required");
         return XWORK_RESULT_ERROR;
     }
-    if (!pAgent->pClient && !pAgent->OnModelComplete && !xllmSessionHasDriver(pAgent->pSession))
+    if (!pAgent->pClient && !pAgent->OnModelComplete)
     {
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
                          "the built-in loop requires a bound client or a model callback; "
@@ -24018,10 +24053,22 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
             bNeedNewTurn = false;
         }
 retry_request_build:
+        if (bModelClaimed)
+        {
+            (void)xllmSessionAbortModelCall(pAgent->pSession, NULL);
+            bModelClaimed = false;
+        }
         if(uRequestRecoveries)pAgent->uMaxParallelTools=1;
         xllmRequestInit(&tRequest);
         xllmErrorInit(&tModelError);
-        if (!xllmSessionBuildRequest(pAgent->pSession, &tRequest, &tModelError))
+        if (!xllmSessionBeginModelCall(pAgent->pSession, &tModelError))
+        {
+            xwork__set_error(pError, XWORK_ERROR_CONTEXT, tModelError.sMessage);
+            eResult = XWORK_RESULT_ERROR;
+            goto cleanup;
+        }
+        bModelClaimed = true;
+        if (!xllmSessionBuildRequestView(pAgent->pSession, &tRequest, &tModelError))
         {
             xwork__set_error(pError, XWORK_ERROR_CONTEXT,
                              tModelError.sMessage[0]
@@ -24061,36 +24108,6 @@ retry_request_build:
         }
         tRequest.bParallelToolCalls = true;
         tRequest.eToolChoice = XLLM_TOOL_CHOICE_AUTO;
-        {
-            xwork_agent_extension_context Extension = {0};
-            Extension.ePhase = XWORK_AGENT_EXTENSION_REQUEST;
-            Extension.pRequest = &tRequest;
-            eResult = xwork__agent_extension(pAgent, &Extension, pError);
-            if (eResult != XWORK_RESULT_OK)
-            {
-                xllmRequestUnit(&tRequest);
-                goto cleanup;
-            }
-            if (Extension.bCompactAndRetry)
-            {
-                xllmRequestUnit(&tRequest);
-                if (uExtensionCompactions++)
-                {
-                    xwork__set_error(pError, XWORK_ERROR_CONTEXT,
-                                     "role context and tool schemas still exceed the input budget "
-                                     "after safe compaction");
-                    eResult = XWORK_RESULT_LIMIT;
-                    goto cleanup;
-                }
-                eResult = xwork__compact_if_needed(pAgent, uTurn, &tRun, true, pError);
-                if (eResult != XWORK_RESULT_OK)
-                    goto cleanup;
-                continue;
-            }
-            /* A mutable hook cannot replace its managed cancellation owner. */
-            xllmRequestSetCancel(&tRequest, xwork__active_cancel(pAgent));
-            xllmRequestSetDeadline(&tRequest, xwork__active_deadline(pAgent));
-        }
         memset(&tEvent, 0, sizeof(tEvent));
         {
             char sRequestFingerprint[17];
@@ -24154,6 +24171,8 @@ retry_request_build:
             xwork__copy_model_error(pError, &tModelError);
             if (!pResponse && xwork__context_rejected(&tModelError))
             {
+                (void)xllmSessionAbortModelCall(pAgent->pSession, NULL);
+                bModelClaimed = false;
                 /* The rejected request executed no tools. Keep every committed
                  * result, compact its safe history prefix and rebuild the wire
                  * request. Replaying the identical oversized body cannot heal. */
@@ -24168,17 +24187,6 @@ retry_request_build:
             xllmResponseDestroy(pResponse);
             eResult = XWORK_RESULT_ERROR;
             goto cleanup;
-        }
-        {
-            xwork_agent_extension_context Extension = {0};
-            Extension.ePhase = XWORK_AGENT_EXTENSION_RESPONSE;
-            Extension.pResponse = pResponse;
-            eResult = xwork__agent_extension(pAgent, &Extension, pError);
-            if (eResult != XWORK_RESULT_OK)
-            {
-                xllmResponseDestroy(pResponse);
-                goto cleanup;
-            }
         }
         if (!xwork__usable_model_response(pResponse))
         {
@@ -24195,19 +24203,12 @@ retry_request_build:
             eResult = XWORK_RESULT_ERROR;
             goto cleanup;
         }
-        uExtensionCompactions = 0u;
         uRequestRecoveries=0;
         uModelContextRecoveries=0;
         tRun.tLastUsage = pResponse->tUsage;
         {
-            /* AddAssistantResponse can commit the message before recording
-             * usage. Resume that second operation instead of duplicating the
-             * assistant message (and its tool calls). Never regenerate it. */
-            uint64_t Before=xllmSessionLastSequence(pAgent->pSession);
             uint32_t Recoveries=0;
-            while (!(xllmSessionLastSequence(pAgent->pSession)>Before ?
-                xllmSessionRecordUsage(pAgent->pSession,&pResponse->tUsage):
-                xllmSessionAddAssistantResponse(pAgent->pSession,uTurn,pResponse))) {
+            while (!xllmSessionAddAssistantResponse(pAgent->pSession,uTurn,pResponse)) {
                 xllm_error Persist;xllmErrorInit(&Persist);
                 bool Storage=xllmSessionGetLastPersistenceError(pAgent->pSession,&Persist);
                 xwork__set_error(pError,Storage?XWORK_ERROR_IO:XWORK_ERROR_OUT_OF_MEMORY,
@@ -24217,6 +24218,7 @@ retry_request_build:
                     xllmResponseDestroy(pResponse);eResult=XWORK_RESULT_ERROR;goto cleanup;
                 }
             }
+            bModelClaimed = false;
         }
         if (!xwork__save(pAgent, pError))
         {
@@ -24314,7 +24316,7 @@ retry_request_build:
 retry_batch_allocation:
             ;xwork_tool_batch_output *pOutputs =
                 (xwork_tool_batch_output *)calloc(pResponse->iToolCallCount, sizeof(*pOutputs));
-            xllm_executor_ctx tBatchContext;
+            xwork_executor_ctx tBatchContext;
             if (!pOutputs)
             {
                 xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
@@ -24497,6 +24499,8 @@ retry_ordered_result:
     tEvent.tSessionStats = tRun.tFinalSessionStats;
     (void)xwork__emit(pAgent, &tEvent);
 cleanup:
+    if (bModelClaimed && xllmSessionGetState(pAgent->pSession) == XLLM_SESSION_STATE_MODEL_IN_FLIGHT)
+        (void)xllmSessionAbortModelCall(pAgent->pSession, NULL);
     xwork__recovery_plan_destroy(pRecoveryPlan);
     if (eResult != XWORK_RESULT_OK && pAgent->bEventSinkFailed)
     {
@@ -24596,7 +24600,7 @@ xwork_result xworkAgentCompact(xwork_agent *pAgent, xwork_error *pError)
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT, "agent is null");
         return XWORK_RESULT_ERROR;
     }
-    if (!pAgent->pClient && !pAgent->OnModelComplete && !xllmSessionHasDriver(pAgent->pSession))
+    if (!pAgent->pClient && !pAgent->OnModelComplete)
     {
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
                          "forced compaction requires a bound client or a model callback");
@@ -24649,7 +24653,7 @@ typedef struct xwork_batch_worker
 {
     xwork_agent *pAgent;
     const xllm_tool_call *pCall;
-    const xllm_executor_ctx *pContext;
+    const xwork_executor_ctx *pContext;
     const xwork_tool_batch_plan_entry *pPlan;
     xwork_tool_batch_output *pOutput;
     xwork_result eResult;
@@ -24782,7 +24786,7 @@ static void xwork__plan_entry_unit(xwork_tool_batch_plan_entry *pEntry)
 static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
                                       xwork_tool_batch_plan_entry *pEntry,
                                       const xllm_tool_call *pCall, size_t iSequence,
-                                      const xllm_executor_ctx *pContext)
+                                      const xwork_executor_ctx *pContext)
 {
     xwork_error tDescriptorError;
     size_t i;
@@ -24873,7 +24877,7 @@ static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
 }
 
 xwork_tool_batch_plan *xworkAgentPlanToolBatch(xwork_agent *pAgent, const xllm_tool_call *pCalls,
-                                               size_t iCallCount, const xllm_executor_ctx *pContext,
+                                               size_t iCallCount, const xwork_executor_ctx *pContext,
                                                xwork_error *pError)
 {
     xwork_tool_batch_plan *pPlan = NULL;
@@ -25029,7 +25033,7 @@ void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iO
 }
 
 bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls, size_t iCallCount,
-                               const xllm_executor_ctx *pContext, xwork_tool_batch_output *pOutputs,
+                               const xwork_executor_ctx *pContext, xwork_tool_batch_output *pOutputs,
                                xwork_error *pError)
 {
     xwork_tool_batch_plan *pPlan;
@@ -25210,7 +25214,7 @@ static bool xwork__executor_list(void *pUserData, xllm_request *pRequest)
 }
 
 static bool xwork__executor_execute(void *pUserData, const xllm_tool_call *pCall,
-                                    const xllm_executor_ctx *pCtx, xllm_executor_result *pResult)
+                                    const xwork_executor_ctx *pCtx, xwork_executor_result *pResult)
 {
     xwork_executor_state *pState = (xwork_executor_state *)pUserData;
     xwork_error tError;
@@ -25273,13 +25277,13 @@ static bool xwork__executor_execute(void *pUserData, const xllm_tool_call *pCall
     pResult->iImageSize = pState->iLastImageSize;
     pResult->sImageMime = pState->sLastImageMime[0] ? pState->sLastImageMime : NULL;
     if (bEffectApplied)
-        pResult->uFlags |= XLLM_EXECUTOR_RESULT_EFFECT_APPLIED;
+        pResult->uFlags |= XWORK_EXECUTOR_RESULT_EFFECT_APPLIED;
     return true;
 }
 
 static bool xwork__executor_execute_batch(void *pUserData, const xllm_tool_call *pCalls,
-                                          size_t iCallCount, const xllm_executor_ctx *pCtx,
-                                          xllm_executor_result *pResults)
+                                          size_t iCallCount, const xwork_executor_ctx *pCtx,
+                                          xwork_executor_result *pResults)
 {
     xwork_executor_state *pState = (xwork_executor_state *)pUserData;
     xwork_tool_batch_output *pOutputs;
@@ -25302,7 +25306,7 @@ static bool xwork__executor_execute_batch(void *pUserData, const xllm_tool_call 
         pResults[i].sImageMime = pOutputs[i].sImageMime[0] ? pOutputs[i].sImageMime : NULL;
         if (pOutputs[i].bEffectApplied)
         {
-            pResults[i].uFlags |= XLLM_EXECUTOR_RESULT_EFFECT_APPLIED;
+            pResults[i].uFlags |= XWORK_EXECUTOR_RESULT_EFFECT_APPLIED;
         }
         pOutputs[i].sContent = NULL;
         pOutputs[i].pImageBytes = NULL;
@@ -25312,7 +25316,7 @@ static bool xwork__executor_execute_batch(void *pUserData, const xllm_tool_call 
     return bOk;
 }
 
-static void xwork__executor_batch_results_unit(void *pUserData, xllm_executor_result *pResults,
+static void xwork__executor_batch_results_unit(void *pUserData, xwork_executor_result *pResults,
                                                size_t iResultCount)
 {
     size_t i;
@@ -25325,7 +25329,7 @@ static void xwork__executor_batch_results_unit(void *pUserData, xllm_executor_re
     }
 }
 
-bool xworkExecutorBind(xllm_executor *pOut, xwork_agent *pAgent, xwork_error *pError)
+bool xworkExecutorBind(xwork_executor *pOut, xwork_agent *pAgent, xwork_error *pError)
 {
     xwork_executor_state *pState;
     if (pError)
@@ -25354,7 +25358,7 @@ bool xworkExecutorBind(xllm_executor *pOut, xwork_agent *pAgent, xwork_error *pE
     pAgent->bFileMountsSealed = true;
     (void)xrtMutexUnlock(pAgent->pStateLock);
     pState->pAgent = pAgent;
-    xllmExecutorInit(pOut);
+    xworkExecutorInit(pOut);
     pOut->pListTools = xwork__executor_list;
     pOut->pExecute = xwork__executor_execute;
     pOut->pUserData = pState;
@@ -25363,7 +25367,7 @@ bool xworkExecutorBind(xllm_executor *pOut, xwork_agent *pAgent, xwork_error *pE
     return true;
 }
 
-void xworkExecutorUnbind(xllm_executor *pExecutor)
+void xworkExecutorUnbind(xwork_executor *pExecutor)
 {
     xwork_executor_state *pState = NULL;
     if (!pExecutor)
@@ -26112,7 +26116,6 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
         xwork__set_error(pError, XWORK_ERROR_CONTEXT, "failed to clone the session config");
         return false;
     }
-    tSessionConfig.sSnapshotPath = NULL; /* Never reuse a parent checkpoint path. */
     if (pType->uContextWindowTokens)
     {
         tSessionConfig.uContextWindowTokens = pType->uContextWindowTokens;
@@ -26171,13 +26174,6 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
                          tLlmError.sMessage[0] ? tLlmError.sMessage
                                                : "failed to create the delegation session");
         return false;
-    }
-    if (!pArgs->pParent->pClient && !pArgs->pParent->OnModelComplete &&
-        !xllmSessionForwardDriver(pChildSession, pArgs->pParent->pSession))
-    {
-        xwork__set_error(pError, XWORK_ERROR_CONTEXT,
-                         "failed to inherit the parent model boundary");
-        goto cleanup;
     }
     /* 2. Immutable child definition and bindings on the parent's runtime. */
     xworkAgentDefinitionConfigInit(&tDefinitionConfig);

@@ -12,7 +12,7 @@ typedef struct xwork_batch_worker
 {
     xwork_agent *pAgent;
     const xllm_tool_call *pCall;
-    const xllm_executor_ctx *pContext;
+    const xwork_executor_ctx *pContext;
     const xwork_tool_batch_plan_entry *pPlan;
     xwork_tool_batch_output *pOutput;
     xwork_result eResult;
@@ -145,7 +145,7 @@ static void xwork__plan_entry_unit(xwork_tool_batch_plan_entry *pEntry)
 static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
                                       xwork_tool_batch_plan_entry *pEntry,
                                       const xllm_tool_call *pCall, size_t iSequence,
-                                      const xllm_executor_ctx *pContext)
+                                      const xwork_executor_ctx *pContext)
 {
     xwork_error tDescriptorError;
     size_t i;
@@ -236,7 +236,7 @@ static bool xwork__plan_entry_prepare(xwork_tool_batch_plan *pPlan,
 }
 
 xwork_tool_batch_plan *xworkAgentPlanToolBatch(xwork_agent *pAgent, const xllm_tool_call *pCalls,
-                                               size_t iCallCount, const xllm_executor_ctx *pContext,
+                                               size_t iCallCount, const xwork_executor_ctx *pContext,
                                                xwork_error *pError)
 {
     xwork_tool_batch_plan *pPlan = NULL;
@@ -392,7 +392,7 @@ void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iO
 }
 
 bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls, size_t iCallCount,
-                               const xllm_executor_ctx *pContext, xwork_tool_batch_output *pOutputs,
+                               const xwork_executor_ctx *pContext, xwork_tool_batch_output *pOutputs,
                                xwork_error *pError)
 {
     xwork_tool_batch_plan *pPlan;

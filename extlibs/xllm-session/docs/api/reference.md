@@ -4,14 +4,14 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `87` 个函数、`51` 个常量或宏、
-`38` 个公共类型。
+当前登记 `75` 个函数、`48` 个常量或宏、
+`29` 个公共类型。
 
 ## `extlibs/xllm-session/include/xllm-session/api.h`
 
 [查看带契约注释的公共头](../../include/xllm-session/api.h)
 
-### 函数 (87)
+### 函数 (75)
 
 - `xllmSessionAbortModelCall`
 - `xllmSessionAddAssistantResponse`
@@ -23,7 +23,6 @@
 - `xllmSessionApplyProfile`
 - `xllmSessionBeginModelCall`
 - `xllmSessionBeginTurn`
-- `xllmSessionBindClient`
 - `xllmSessionBudgetInit`
 - `xllmSessionBuildRequest`
 - `xllmSessionBuildRequestView`
@@ -31,27 +30,22 @@
 - `xllmSessionCheckpoint`
 - `xllmSessionClear`
 - `xllmSessionCommitCompaction`
-- `xllmSessionComplete`
 - `xllmSessionComputeOutputReserve`
 - `xllmSessionComputeSafetyReserve`
 - `xllmSessionConfigInit`
 - `xllmSessionConfigInitFromProfile`
 - `xllmSessionCreate`
-- `xllmSessionCreateBound`
 - `xllmSessionCreateForProfile`
-- `xllmSessionCreateForTest`
 - `xllmSessionCurrentTurn`
 - `xllmSessionDefaultCompactionOps`
 - `xllmSessionDestroy`
 - `xllmSessionDisableJournal`
-- `xllmSessionDispatchRequest`
 - `xllmSessionEnableJournal`
 - `xllmSessionEntryAt`
 - `xllmSessionEntryCount`
 - `xllmSessionFlushJournal`
 - `xllmSessionFork`
 - `xllmSessionForkAt`
-- `xllmSessionForwardDriver`
 - `xllmSessionGetBudget`
 - `xllmSessionGetConfig`
 - `xllmSessionGetFileLedger`
@@ -61,14 +55,11 @@
 - `xllmSessionGetSummary`
 - `xllmSessionGetSystemPrompt`
 - `xllmSessionGetTail`
-- `xllmSessionHasDriver`
 - `xllmSessionJournalPath`
 - `xllmSessionLastSequence`
 - `xllmSessionLoad`
-- `xllmSessionMaybeCompact`
 - `xllmSessionNoteFileModified`
 - `xllmSessionNoteFileRead`
-- `xllmSessionOverflowLadder`
 - `xllmSessionPendingToolCallAt`
 - `xllmSessionPendingToolCallCount`
 - `xllmSessionPrepareCompaction`
@@ -77,13 +68,10 @@
 - `xllmSessionRecover`
 - `xllmSessionRestore`
 - `xllmSessionRestoreOptionsInit`
-- `xllmSessionRunWithTools`
 - `xllmSessionSave`
-- `xllmSessionSend`
 - `xllmSessionSetCompactionOps`
 - `xllmSessionSetHooks`
 - `xllmSessionSetSystemPrompt`
-- `xllmSessionSetTestCall`
 - `xllmSessionSnapshotBuildRequest`
 - `xllmSessionSnapshotCreate`
 - `xllmSessionSnapshotCurrentTurn`
@@ -101,7 +89,7 @@
 - `xllmSessionStateName`
 - `xllmSessionTruncateAfter`
 
-### 常量与宏 (51)
+### 常量与宏 (48)
 
 - `XLLM_SESSION_ABI_VERSION`
 - `XLLM_SESSION_BUDGET_ABI_VERSION`
@@ -119,11 +107,9 @@
 - `XLLM_SESSION_EVENT_COMPACT_PLAN`
 - `XLLM_SESSION_EVENT_COMPACT_PREPARE`
 - `XLLM_SESSION_EVENT_COMPACT_PROMPT`
-- `XLLM_SESSION_EVENT_COMPACT_SUMMARY`
 - `XLLM_SESSION_EVENT_ENTRY_ADDED`
 - `XLLM_SESSION_EVENT_FILL_UPDATED`
 - `XLLM_SESSION_EVENT_JOURNAL_RECORD`
-- `XLLM_SESSION_EVENT_LADDER_TRUNCATE`
 - `XLLM_SESSION_EVENT_PRESSURE_CHANGED`
 - `XLLM_SESSION_EVENT_SESSION_CLEARED`
 - `XLLM_SESSION_EVENT_SESSION_FORKED`
@@ -136,7 +122,6 @@
 - `XLLM_SESSION_PRESSURE_COMPACT`
 - `XLLM_SESSION_PRESSURE_NONE`
 - `XLLM_SESSION_PRESSURE_OVERFLOW`
-- `XLLM_SESSION_PRESSURE_PRUNE`
 - `XLLM_SESSION_RESTORE_ABI_VERSION`
 - `XLLM_SESSION_STATE_COMPACTION_COMMITTING`
 - `XLLM_SESSION_STATE_COMPACTION_IN_FLIGHT`
@@ -155,27 +140,20 @@
 - `XLLM_SESSION_VERSION_PRERELEASE`
 - `XLLM_SESSION_VERSION_STRING`
 
-### 类型 (38)
+### 类型 (29)
 
-- `xllm_client`
-- `xllm_compact_decision`
 - `xllm_compaction`
 - `xllm_compaction_ops`
 - `xllm_compaction_plan`
 - `xllm_compaction_quality`
 - `xllm_error`
-- `xllm_executor`
 - `xllm_file_ledger`
 - `xllm_message`
 - `xllm_model_profile`
 - `xllm_pending_tool_call`
-- `xllm_render_action`
 - `xllm_request`
 - `xllm_response`
-- `xllm_result`
 - `xllm_role`
-- `xllm_run_policy`
-- `xllm_run_summary`
 - `xllm_session`
 - `xllm_session_budget`
 - `xllm_session_config`
@@ -191,7 +169,5 @@
 - `xllm_session_stats`
 - `xllm_session_summary`
 - `xllm_session_tail`
-- `xllm_stream_callbacks`
-- `xllm_test_call_proc`
 - `xllm_usage`
 - `xllm_window_mode`

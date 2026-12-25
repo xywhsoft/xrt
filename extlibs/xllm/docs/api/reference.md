@@ -4,14 +4,14 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `71` 个函数、`106` 个常量或宏、
-`43` 个公共类型。
+当前登记 `72` 个函数、`116` 个常量或宏、
+`39` 个公共类型。
 
 ## `extlibs/xllm/include/xllm/api.h`
 
 [查看带契约注释的公共头](../../include/xllm/api.h)
 
-### 函数 (71)
+### 函数 (72)
 
 - `xllmCallCancel`
 - `xllmCallDestroy`
@@ -48,6 +48,7 @@
 - `xllmMessageAddPart`
 - `xllmMessageAddToolCall`
 - `xllmMessageFromResponse`
+- `xllmMessageHasReplay`
 - `xllmMessageInit`
 - `xllmMessageSetContent`
 - `xllmMessageSetNative`
@@ -85,9 +86,11 @@
 - `xllmRequestUnit`
 - `xllmResponseDestroy`
 
-### 常量与宏 (104)
+### 常量与宏 (116)
 
+- `XLLM_ANTHROPIC_REPLAY_PREFIX`
 - `XLLM_BLOCK_REASONING`
+- `XLLM_BLOCK_REDACTED_THINKING`
 - `XLLM_BLOCK_TEXT`
 - `XLLM_BLOCK_TOOL_CALL`
 - `XLLM_CAP_DEVELOPER_ROLE`
@@ -97,11 +100,14 @@
 - `XLLM_CAP_PARALLEL_TOOL_CALL`
 - `XLLM_CAP_REASONING_CONTROL`
 - `XLLM_CAP_REASONING_OUT`
+- `XLLM_CAP_REASONING_REPLAY`
+- `XLLM_CAP_SCOPED_HISTORY`
 - `XLLM_CAP_STREAM`
 - `XLLM_CAP_TEXT_IN`
 - `XLLM_CAP_TEXT_OUT`
 - `XLLM_CAP_TOOL_CALL_OUT`
 - `XLLM_CAP_TOOL_RESULT_IN`
+- `XLLM_COMPLETIONS_REPLAY_PREFIX`
 - `XLLM_DEPRECATED`
 - `XLLM_ENABLE_DEPRECATED_WARNINGS`
 - `XLLM_ERROR_AUTH`
@@ -173,6 +179,7 @@
 - `XLLM_PROXY_HTTP_CONNECT`
 - `XLLM_PROXY_NONE`
 - `XLLM_PROXY_SOCKS5`
+- `XLLM_RESPONSES_REPLAY_PREFIX`
 - `XLLM_RESULT_CANCELLED`
 - `XLLM_RESULT_ERROR`
 - `XLLM_RESULT_OK`
@@ -185,6 +192,12 @@
 - `XLLM_TOOL_CHOICE_NAMED`
 - `XLLM_TOOL_CHOICE_NONE`
 - `XLLM_TOOL_CHOICE_REQUIRED`
+- `XLLM_USAGE_CACHE_READ`
+- `XLLM_USAGE_CACHE_WRITE`
+- `XLLM_USAGE_INPUT`
+- `XLLM_USAGE_OUTPUT`
+- `XLLM_USAGE_REASONING`
+- `XLLM_USAGE_TOTAL`
 - `XLLM_VERSION_MAJOR`
 - `XLLM_VERSION_MINOR`
 - `XLLM_VERSION_PATCH`
@@ -192,7 +205,7 @@
 - `XLLM_WINDOW_SPLIT_INPUT_OUTPUT`
 - `XLLM_WINDOW_UNSPECIFIED`
 
-### 类型 (38)
+### 类型 (39)
 
 - `xllm_block`
 - `xllm_block_kind`
@@ -230,22 +243,6 @@
 - `xllm_tool_call`
 - `xllm_tool_choice`
 - `xllm_usage`
+- `xllm_usage_field`
 - `xllm_window_mode`
 - `xllm_wire`
-
-## `extlibs/xllm/include/xllm/executor.h`
-
-[查看带契约注释的公共头](../../include/xllm/executor.h)
-
-### 常量与宏 (2)
-
-- `XLLM_EXECUTOR_ABI_VERSION`
-- `XLLM_EXECUTOR_RESULT_EFFECT_APPLIED`
-
-### 类型 (5)
-
-- `xllm_executor`
-- `xllm_executor_batch_results_unit_fn`
-- `xllm_executor_ctx`
-- `xllm_executor_execute_batch_fn`
-- `xllm_executor_result`

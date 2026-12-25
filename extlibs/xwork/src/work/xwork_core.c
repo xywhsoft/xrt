@@ -1059,9 +1059,7 @@ bool xwork__agent_run_claim(xwork_agent *pAgent, xwork_run *pRun, xwork_error *p
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT, "agent is already running");
         return false;
     }
-    /* Same window the built-in loop opens on its own: registry mutation and
-     * concurrent runs stay rejected while an external driver (for example
-     * xllmSessionRunWithTools) owns the loop. */
+    /* Direct executor access and agent runs hold the same catalog lease. */
     pAgent->bRunning = true;
     pAgent->pActiveRun = pRun;
     (void)xrtMutexUnlock(pAgent->pStateLock);
@@ -1674,35 +1672,12 @@ xllm_result xwork__model_complete(xwork_agent *pAgent, const xllm_request *pRequ
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError)
 {
-    if (pAgent->OnExtension)
-    {
-        xwork_agent_extension_context Context = {0};
-        xwork_error Error;
-        Context.ePhase = XWORK_AGENT_EXTENSION_MODEL_DISPATCH;
-        Context.pRequest = (xllm_request *)pRequest;
-        xworkErrorInit(&Error);
-        if (xwork__agent_extension(pAgent, &Context, &Error) != XWORK_RESULT_OK)
-        {
-            if (pError)
-            {
-                xllmErrorInit(pError);
-                pError->eCode = XLLM_ERROR_HOOK;
-                snprintf(pError->sMessage, sizeof(pError->sMessage), "%.*s",
-                         (int)sizeof(pError->sMessage) - 1, Error.sMessage);
-            }
-            return XLLM_RESULT_ERROR;
-        }
-    }
     if (pAgent->OnModelComplete)
     {
         return pAgent->OnModelComplete(pAgent->pModelUserData, pRequest, pCallbacks, ppResponse,
                                        pError);
     }
-    if (pAgent->pClient)
-    {
-        return xllmClientComplete(pAgent->pClient, pRequest, pCallbacks, ppResponse, pError);
-    }
-    return xllmSessionDispatchRequest(pAgent->pSession, pRequest, pCallbacks, ppResponse, pError);
+    return xllmClientComplete(pAgent->pClient, pRequest, pCallbacks, ppResponse, pError);
 }
 
 void xworkRunResultUnit(xwork_run_result *pResult)

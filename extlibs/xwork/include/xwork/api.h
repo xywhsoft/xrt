@@ -68,7 +68,7 @@
  */
 
 #include <xllm.h>
-#include <xllm/executor.h>
+#include <string.h>
 #include <xllm-session.h>
 
 #include <stdbool.h>
@@ -79,15 +79,91 @@
 extern "C" {
 #endif
 
-#define XWORK_VERSION_MAJOR 3
-#define XWORK_VERSION_MINOR 12
+#define XWORK_VERSION_MAJOR 4
+#define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
-#define XWORK_VERSION_TEXT "3.12.0"
-#define XWORK_ABI_VERSION 11u
-#define XWORK_EVENT_SCHEMA_VERSION 3u
+#define XWORK_VERSION_TEXT "4.0.0"
+#define XWORK_ABI_VERSION 12u
+#define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
 #define XWORK_ARTIFACT_READ_MAX_BYTES (1024u * 1024u)
+
+typedef struct xwork_executor xwork_executor;
+
+#define XWORK_EXECUTOR_ABI_VERSION XWORK_ABI_VERSION
+#define XWORK_EXECUTOR_RESULT_EFFECT_APPLIED (1u << 0)
+
+/* Per-call execution context, supplied by whoever drives the loop. */
+typedef struct xwork_executor_ctx {
+    /* Borrowed cooperative cancel token; NULL when the host has none. */
+    xcancel* pCancel;
+    /* Absolute xllmClockUs() deadline in microseconds; 0 and UINT64_MAX both
+     * mean "no deadline" so a zero-initialized context is valid. */
+    uint64_t uDeadline;
+    /* 1-based model round within the current run. */
+    uint64_t uRound;
+    /* Session turn the call belongs to. */
+    uint64_t uTurn;
+    uint32_t uReserved[4];
+} xwork_executor_ctx;
+
+/* One tool outcome. sContent must be presentable to the model as-is: the
+ * success/failure presentation (status framing, truncation notices) is the
+ * executor's responsibility. Strings are owned by the executor and remain
+ * valid until the next pExecute call on the same executor (rolling storage
+ * is acceptable); the driving loop copies them into the session.
+ * Images (read passthrough): pImageBytes/sImageMime are borrowed the same
+ * way; the driver attaches them as an IMAGE part beside the text. */
+typedef struct xwork_executor_result {
+    char* sContent;
+    bool bSuccess;
+    const unsigned char* pImageBytes;   /* NULL when no image */
+    size_t iImageSize;
+    const char* sImageMime;             /* "image/png" etc. */
+    /* Executor-owned metadata. EFFECT_APPLIED distinguishes a successful
+     * external side effect from a presentable failure returned after an
+     * after-tool policy hook. Drivers preserve ordering; they do not infer
+     * effects from bSuccess. */
+    uint32_t uFlags;
+    uint32_t uReserved;
+} xwork_executor_result;
+
+typedef bool (*xwork_executor_execute_batch_fn)(void* pUserData,
+    const xllm_tool_call* pCalls, size_t iCallCount,
+    const xwork_executor_ctx* pCtx, xwork_executor_result* pResults);
+
+typedef void (*xwork_executor_batch_results_unit_fn)(void* pUserData,
+    xwork_executor_result* pResults, size_t iResultCount);
+
+struct xwork_executor {
+    /* Append this source's tool definitions to the request (xllmRequestAddTool).
+     * Called once per model round; implementations should keep the
+     * serialization stable across rounds so the request prefix stays
+     * cache-friendly (a generation counter may guard this). */
+    bool (*pListTools)(void* pUserData, xllm_request* pRequest);
+    /* Execute one tool call. Returning false signals an infrastructure
+     * failure (run aborts); a tool-level failure returns true with
+     * bSuccess = false and a presentable sContent. */
+    bool (*pExecute)(void* pUserData, const xllm_tool_call* pCall,
+        const xwork_executor_ctx* pCtx, xwork_executor_result* pResult);
+    void* pUserData;
+    /* Concurrent completion never changes result order. Borrowed storage
+     * remains live until pBatchResultsUnit. */
+    uint32_t uAbiVersion;
+    uint32_t uStructSize;
+    uint32_t uReserved[2];
+    xwork_executor_execute_batch_fn pExecuteBatch;
+    xwork_executor_batch_results_unit_fn pBatchResultsUnit;
+};
+
+static inline void xworkExecutorInit(xwork_executor* pExecutor)
+{
+    if ( !pExecutor ) return;
+    memset(pExecutor, 0, sizeof(*pExecutor));
+    pExecutor->uAbiVersion = XWORK_EXECUTOR_ABI_VERSION;
+    pExecutor->uStructSize = (uint32_t)sizeof(*pExecutor);
+}
 
 typedef struct xwork_runtime xwork_runtime;
 typedef struct xwork_artifact_store xwork_artifact_store;
@@ -582,15 +658,12 @@ typedef void (*xwork_agent_owner_release_fn)(void* pUserData);
  * callback owner is pinned by the normal Agent owner callbacks. */
 typedef enum xwork_agent_extension_phase {
     XWORK_AGENT_EXTENSION_RUN = 1,
-    XWORK_AGENT_EXTENSION_REQUEST,
-    XWORK_AGENT_EXTENSION_RESPONSE,
     XWORK_AGENT_EXTENSION_CHILD,
     XWORK_AGENT_EXTENSION_BEFORE_TOOL,
     XWORK_AGENT_EXTENSION_AFTER_TOOL,
     XWORK_AGENT_EXTENSION_CONTEXT,
     XWORK_AGENT_EXTENSION_RELEASE,
     XWORK_AGENT_EXTENSION_CHILD_READY,
-    XWORK_AGENT_EXTENSION_MODEL_DISPATCH,
     XWORK_AGENT_EXTENSION_RECOVERY
 } xwork_agent_extension_phase;
 struct xwork_run_result;
@@ -606,8 +679,6 @@ typedef struct xwork_agent_extension_context {
     xllm_session* pSession;
     xcancel* pCancel;
     uint64_t uDeadline;
-    xllm_request* pRequest;
-    xllm_response* pResponse;
     const xwork_hook_event* pToolEvent;
     xwork_tool_output* pToolOutput;
     const char* sPrompt;
@@ -617,7 +688,6 @@ typedef struct xwork_agent_extension_context {
     struct xwork_run_result* pResult;
     xwork_agent_default_run_fn DefaultRun;
     bool bHandled;
-    bool bCompactAndRetry; /* REQUEST: one bounded rebuild before dispatch */
     const xwork_tool_catalog* pDelegationTools;
     const void* pDelegationToolOwner;
     bool bOverrideDelegationApproval;
@@ -1125,7 +1195,7 @@ XRT_API uint64_t xworkAgentToolRegistryGeneration(const xwork_agent* pAgent);
  * increasing waves are deterministic barriers. */
 XRT_API xwork_tool_batch_plan* xworkAgentPlanToolBatch(xwork_agent* pAgent,
     const xllm_tool_call* pCalls, size_t iCallCount,
-    const xllm_executor_ctx* pContext, xwork_error* pError);
+    const xwork_executor_ctx* pContext, xwork_error* pError);
 XRT_API xwork_tool_batch_plan* xworkToolBatchPlanRef(xwork_tool_batch_plan* pPlan);
 XRT_API void xworkToolBatchPlanRelease(xwork_tool_batch_plan* pPlan);
 XRT_API void xworkToolBatchItemInfoInit(xwork_tool_batch_item_info* pInfo);
@@ -1358,11 +1428,7 @@ XRT_API bool xworkAgentMountDirectory(xwork_agent* pAgent, const char* sAlias,
 XRT_API bool xworkPathIsProtected(const char* sPath);
 
 XRT_API xwork_result xworkAgentRun(xwork_agent* pAgent, const char* sPrompt, xwork_run_result* pResult, xwork_error* pError);
-/* Declare an externally driven run window: while open, registry mutation and
- * every other run entry (built-in loop, compact, another window) are rejected
- * — the same rule the built-in loop enforces on itself. Pair with RunEnd;
- * hosts driving xllmSessionRunWithTools over an xwork executor wrap the call
- * in this pair so the tool registry stays stable for the whole run. */
+/* Pin the catalog during direct tool execution. Pair with RunEnd. */
 XRT_API bool xworkAgentRunBegin(xwork_agent* pAgent, xwork_error* pError);
 XRT_API void xworkAgentRunEnd(xwork_agent* pAgent);
 
@@ -1846,20 +1912,12 @@ XRT_API bool xworkAgentRegisterBuiltinTools(xwork_agent* pAgent, xwork_error* pE
 XRT_API bool xworkAgentRegisterBuiltinReadOnlyTools(xwork_agent* pAgent, xwork_error* pError);
 
 /* ------------------------------------------------------------------ */
-/* Executor adapter: expose an agent's tool machinery as xllm's hands.  */
-/*                                                                     */
-/* The binding serves the xllm_executor contract from the agent's       */
-/* registry (list), and its full execution path (execute): permission   */
-/* gate, hooks, executor, truncation and artifact spill — the same      */
-/* path the built-in loop uses. Hosts driving their own loop (or        */
-/* xllmSessionRunWithTools) consume this binding; the built-in          */
-/* xworkAgentRun stays available as a convenience.                      */
-/* ------------------------------------------------------------------ */
-
+/* The executor borrows the agent and its registered tools. The caller
+ * releases batch outputs before unbinding. It cannot drive a model. */
 typedef struct xwork_executor_state xwork_executor_state;
 
-XRT_API bool xworkExecutorBind(xllm_executor* pOut, xwork_agent* pAgent, xwork_error* pError);
-XRT_API void xworkExecutorUnbind(xllm_executor* pExecutor);
+XRT_API bool xworkExecutorBind(xwork_executor* pOut, xwork_agent* pAgent, xwork_error* pError);
+XRT_API void xworkExecutorUnbind(xwork_executor* pExecutor);
 
 #ifdef __cplusplus
 }

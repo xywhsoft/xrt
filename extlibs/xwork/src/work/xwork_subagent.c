@@ -719,7 +719,6 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
         xwork__set_error(pError, XWORK_ERROR_CONTEXT, "failed to clone the session config");
         return false;
     }
-    tSessionConfig.sSnapshotPath = NULL; /* Never reuse a parent checkpoint path. */
     if (pType->uContextWindowTokens)
     {
         tSessionConfig.uContextWindowTokens = pType->uContextWindowTokens;
@@ -778,13 +777,6 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
                          tLlmError.sMessage[0] ? tLlmError.sMessage
                                                : "failed to create the delegation session");
         return false;
-    }
-    if (!pArgs->pParent->pClient && !pArgs->pParent->OnModelComplete &&
-        !xllmSessionForwardDriver(pChildSession, pArgs->pParent->pSession))
-    {
-        xwork__set_error(pError, XWORK_ERROR_CONTEXT,
-                         "failed to inherit the parent model boundary");
-        goto cleanup;
     }
     /* 2. Immutable child definition and bindings on the parent's runtime. */
     xworkAgentDefinitionConfigInit(&tDefinitionConfig);

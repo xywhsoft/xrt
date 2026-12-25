@@ -87,9 +87,9 @@ audit stream records a required event or a resolved event with the action,
 automatic-retry bit, and uncertainty bit.
 The completion-verification gate remains conservative after any resumed run.
 
-The generic xllm-session executor intentionally has no xwork policy metadata.
-Hosts that drive `xllmSessionRunWithTools` directly must preflight pending calls
-themselves instead of using its null-prompt continuation as crash recovery.
+A resumed agent checks the durable call record before scheduling work.
+An uncertain external write requires an explicit recovery decision. The session
+only retains ordered calls and results. All execution policy belongs to xwork.
 
 ## Runtime task storage
 

@@ -83,8 +83,7 @@
 			"public_headers": [
 				"extlibs/xllm/include/xllm.h",
 				"extlibs/xllm/include/xllm/features.h",
-				"extlibs/xllm/include/xllm/api.h",
-				"extlibs/xllm/include/xllm/executor.h"
+				"extlibs/xllm/include/xllm/api.h"
 			],
 			"internal_headers": [
 				"extlibs/xllm/src/internal/xllm_internal.h",

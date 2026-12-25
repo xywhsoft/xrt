@@ -4,8 +4,8 @@
 不要手工维护第二份符号清单。主题语义、状态机、所有权、错误和示例见
 [../../README.md](../../README.md)；每个声明的精确契约以链接的公共头中文注释为准。
 
-当前登记 `199` 个函数、`151` 个常量或宏、
-`111` 个公共类型。
+当前登记 `199` 个函数、`150` 个常量或宏、
+`116` 个公共类型。
 
 ## `extlibs/xwork/include/xwork/api.h`
 
@@ -213,7 +213,7 @@
 - `xworkToolResultWriterWrite`
 - `xworkToolResultWriterWriteText`
 
-### 常量与宏 (151)
+### 常量与宏 (150)
 
 - `XWORK_ABI_VERSION`
 - `XWORK_AGENT_EXTENSION_AFTER_TOOL`
@@ -221,11 +221,8 @@
 - `XWORK_AGENT_EXTENSION_CHILD`
 - `XWORK_AGENT_EXTENSION_CHILD_READY`
 - `XWORK_AGENT_EXTENSION_CONTEXT`
-- `XWORK_AGENT_EXTENSION_MODEL_DISPATCH`
 - `XWORK_AGENT_EXTENSION_RECOVERY`
 - `XWORK_AGENT_EXTENSION_RELEASE`
-- `XWORK_AGENT_EXTENSION_REQUEST`
-- `XWORK_AGENT_EXTENSION_RESPONSE`
 - `XWORK_AGENT_EXTENSION_RUN`
 - `XWORK_APPROVAL_AUTO`
 - `XWORK_APPROVAL_CALLBACK`
@@ -271,6 +268,8 @@
 - `XWORK_EVENT_TASK_UPDATED`
 - `XWORK_EVENT_TOOL_DONE`
 - `XWORK_EVENT_TOOL_START`
+- `XWORK_EXECUTOR_ABI_VERSION`
+- `XWORK_EXECUTOR_RESULT_EFFECT_APPLIED`
 - `XWORK_FEATURE_XWORK`
 - `XWORK_HOOK_AFTER_TOOL`
 - `XWORK_HOOK_BEFORE_TOOL`
@@ -367,7 +366,7 @@
 - `XWORK_VERSION_PATCH`
 - `XWORK_VERSION_TEXT`
 
-### 类型 (111)
+### 类型 (116)
 
 - `xwork_agent`
 - `xwork_agent_config`
@@ -393,6 +392,11 @@
 - `xwork_event_fn`
 - `xwork_event_kind`
 - `xwork_event_snapshot`
+- `xwork_executor`
+- `xwork_executor_batch_results_unit_fn`
+- `xwork_executor_ctx`
+- `xwork_executor_execute_batch_fn`
+- `xwork_executor_result`
 - `xwork_executor_state`
 - `xwork_file_scope`
 - `xwork_hook_action`

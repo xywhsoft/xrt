@@ -966,8 +966,9 @@ static bool xwork__context_rejected(const xllm_error *pError)
 {
     if (!pError || pError->eCode == XLLM_ERROR_CANCELLED || pError->eCode == XLLM_ERROR_TIMEOUT ||
         pError->tDiagnostics.bModelDataDelivered) return false;
-    return pError->iHttpStatus == 413 || !strcmp(pError->sProviderCode, "context_length_exceeded") ||
-        !strcmp(pError->sProviderCode, "context_limit") || !strcmp(pError->sProviderCode, "max_tokens_exceeded") ||
+    return (pError->eCode == XLLM_ERROR_LIMIT && !strcmp(pError->sProviderCode, "request_too_large")) ||
+        pError->iHttpStatus == 413 || !strcmp(pError->sProviderCode, "context_length_exceeded") ||
+        !strcmp(pError->sProviderCode, "context_limit") ||
         !strcmp(pError->sProviderCode, "1261");
 }
 
@@ -1490,7 +1491,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
     uint64_t uPreviousObservation = 0u;
     uint32_t uUnchangedObservations = 0u;
     uint32_t uConsecutiveToolFailures = 0u;
-    uint32_t uExtensionCompactions = 0u;
+    bool bModelClaimed = false;
     uint32_t uVerificationPrompts = 0u;
     bool bNeedNewTurn = false;
     bool bRecoverPendingTools = false;
@@ -1514,7 +1515,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                                  : "agent, prompt, and result are required");
         return XWORK_RESULT_ERROR;
     }
-    if (!pAgent->pClient && !pAgent->OnModelComplete && !xllmSessionHasDriver(pAgent->pSession))
+    if (!pAgent->pClient && !pAgent->OnModelComplete)
     {
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
                          "the built-in loop requires a bound client or a model callback; "
@@ -1821,10 +1822,22 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
             bNeedNewTurn = false;
         }
 retry_request_build:
+        if (bModelClaimed)
+        {
+            (void)xllmSessionAbortModelCall(pAgent->pSession, NULL);
+            bModelClaimed = false;
+        }
         if(uRequestRecoveries)pAgent->uMaxParallelTools=1;
         xllmRequestInit(&tRequest);
         xllmErrorInit(&tModelError);
-        if (!xllmSessionBuildRequest(pAgent->pSession, &tRequest, &tModelError))
+        if (!xllmSessionBeginModelCall(pAgent->pSession, &tModelError))
+        {
+            xwork__set_error(pError, XWORK_ERROR_CONTEXT, tModelError.sMessage);
+            eResult = XWORK_RESULT_ERROR;
+            goto cleanup;
+        }
+        bModelClaimed = true;
+        if (!xllmSessionBuildRequestView(pAgent->pSession, &tRequest, &tModelError))
         {
             xwork__set_error(pError, XWORK_ERROR_CONTEXT,
                              tModelError.sMessage[0]
@@ -1864,36 +1877,6 @@ retry_request_build:
         }
         tRequest.bParallelToolCalls = true;
         tRequest.eToolChoice = XLLM_TOOL_CHOICE_AUTO;
-        {
-            xwork_agent_extension_context Extension = {0};
-            Extension.ePhase = XWORK_AGENT_EXTENSION_REQUEST;
-            Extension.pRequest = &tRequest;
-            eResult = xwork__agent_extension(pAgent, &Extension, pError);
-            if (eResult != XWORK_RESULT_OK)
-            {
-                xllmRequestUnit(&tRequest);
-                goto cleanup;
-            }
-            if (Extension.bCompactAndRetry)
-            {
-                xllmRequestUnit(&tRequest);
-                if (uExtensionCompactions++)
-                {
-                    xwork__set_error(pError, XWORK_ERROR_CONTEXT,
-                                     "role context and tool schemas still exceed the input budget "
-                                     "after safe compaction");
-                    eResult = XWORK_RESULT_LIMIT;
-                    goto cleanup;
-                }
-                eResult = xwork__compact_if_needed(pAgent, uTurn, &tRun, true, pError);
-                if (eResult != XWORK_RESULT_OK)
-                    goto cleanup;
-                continue;
-            }
-            /* A mutable hook cannot replace its managed cancellation owner. */
-            xllmRequestSetCancel(&tRequest, xwork__active_cancel(pAgent));
-            xllmRequestSetDeadline(&tRequest, xwork__active_deadline(pAgent));
-        }
         memset(&tEvent, 0, sizeof(tEvent));
         {
             char sRequestFingerprint[17];
@@ -1957,6 +1940,8 @@ retry_request_build:
             xwork__copy_model_error(pError, &tModelError);
             if (!pResponse && xwork__context_rejected(&tModelError))
             {
+                (void)xllmSessionAbortModelCall(pAgent->pSession, NULL);
+                bModelClaimed = false;
                 /* The rejected request executed no tools. Keep every committed
                  * result, compact its safe history prefix and rebuild the wire
                  * request. Replaying the identical oversized body cannot heal. */
@@ -1971,17 +1956,6 @@ retry_request_build:
             xllmResponseDestroy(pResponse);
             eResult = XWORK_RESULT_ERROR;
             goto cleanup;
-        }
-        {
-            xwork_agent_extension_context Extension = {0};
-            Extension.ePhase = XWORK_AGENT_EXTENSION_RESPONSE;
-            Extension.pResponse = pResponse;
-            eResult = xwork__agent_extension(pAgent, &Extension, pError);
-            if (eResult != XWORK_RESULT_OK)
-            {
-                xllmResponseDestroy(pResponse);
-                goto cleanup;
-            }
         }
         if (!xwork__usable_model_response(pResponse))
         {
@@ -1998,19 +1972,12 @@ retry_request_build:
             eResult = XWORK_RESULT_ERROR;
             goto cleanup;
         }
-        uExtensionCompactions = 0u;
         uRequestRecoveries=0;
         uModelContextRecoveries=0;
         tRun.tLastUsage = pResponse->tUsage;
         {
-            /* AddAssistantResponse can commit the message before recording
-             * usage. Resume that second operation instead of duplicating the
-             * assistant message (and its tool calls). Never regenerate it. */
-            uint64_t Before=xllmSessionLastSequence(pAgent->pSession);
             uint32_t Recoveries=0;
-            while (!(xllmSessionLastSequence(pAgent->pSession)>Before ?
-                xllmSessionRecordUsage(pAgent->pSession,&pResponse->tUsage):
-                xllmSessionAddAssistantResponse(pAgent->pSession,uTurn,pResponse))) {
+            while (!xllmSessionAddAssistantResponse(pAgent->pSession,uTurn,pResponse)) {
                 xllm_error Persist;xllmErrorInit(&Persist);
                 bool Storage=xllmSessionGetLastPersistenceError(pAgent->pSession,&Persist);
                 xwork__set_error(pError,Storage?XWORK_ERROR_IO:XWORK_ERROR_OUT_OF_MEMORY,
@@ -2020,6 +1987,7 @@ retry_request_build:
                     xllmResponseDestroy(pResponse);eResult=XWORK_RESULT_ERROR;goto cleanup;
                 }
             }
+            bModelClaimed = false;
         }
         if (!xwork__save(pAgent, pError))
         {
@@ -2117,7 +2085,7 @@ retry_request_build:
 retry_batch_allocation:
             ;xwork_tool_batch_output *pOutputs =
                 (xwork_tool_batch_output *)calloc(pResponse->iToolCallCount, sizeof(*pOutputs));
-            xllm_executor_ctx tBatchContext;
+            xwork_executor_ctx tBatchContext;
             if (!pOutputs)
             {
                 xwork__set_error(pError, XWORK_ERROR_OUT_OF_MEMORY,
@@ -2300,6 +2268,8 @@ retry_ordered_result:
     tEvent.tSessionStats = tRun.tFinalSessionStats;
     (void)xwork__emit(pAgent, &tEvent);
 cleanup:
+    if (bModelClaimed && xllmSessionGetState(pAgent->pSession) == XLLM_SESSION_STATE_MODEL_IN_FLIGHT)
+        (void)xllmSessionAbortModelCall(pAgent->pSession, NULL);
     xwork__recovery_plan_destroy(pRecoveryPlan);
     if (eResult != XWORK_RESULT_OK && pAgent->bEventSinkFailed)
     {
@@ -2399,7 +2369,7 @@ xwork_result xworkAgentCompact(xwork_agent *pAgent, xwork_error *pError)
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT, "agent is null");
         return XWORK_RESULT_ERROR;
     }
-    if (!pAgent->pClient && !pAgent->OnModelComplete && !xllmSessionHasDriver(pAgent->pSession))
+    if (!pAgent->pClient && !pAgent->OnModelComplete)
     {
         xwork__set_error(pError, XWORK_ERROR_INVALID_ARGUMENT,
                          "forced compaction requires a bound client or a model callback");
