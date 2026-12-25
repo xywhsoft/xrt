@@ -799,7 +799,9 @@ static void test_agent_loop(void)
     CHECK(!xrtFileExists((str)"tests/outside.txt"), "workspace escape tool call could not access outside path");
     CHECK(tError.eCode == XWORK_ERROR_NONE, "successful run does not leak a stale recoverable tool error");
     uCompactionsBeforeExplicit = tMock.uCompactionCalls;
-    CHECK(xworkAgentCompact(pAgent, &tError) == XWORK_RESULT_OK, "explicit safe-prefix compaction completes after the run");
+    CHECK(xworkAgentCompact(pAgent, &tError) == XWORK_RESULT_ERROR &&
+          strstr(tError.sMessage, "would not reduce") != NULL,
+          "replacing a short prefix by a longer checkpoint is rejected before commit");
     CHECK(tMock.uCompactionCalls == uCompactionsBeforeExplicit + 1u &&
         tEvents.uCompactions + tEvents.uRejectedCompactions + 1u == tMock.uCompactionCalls,
         "explicit compaction adds one model summary and lifecycle event");
@@ -2827,7 +2829,8 @@ static void test_context_recovery_retry_budget(void)
         xllm_session_config c;xllmSessionConfigInit(&c);xllm_error model_error;
         xllm_session *s=xllmSessionCreate(&c,&model_error);CHECK(s!=NULL,"retry-budget session creates");if(!s)continue;
         uint64_t turn=xllmSessionBeginTurn(s);
-        CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,"completed old request",0u)&&
+        char original[3001]; memset(original,'a',3000); original[3000]=0;
+        CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,mode ? "completed old request" : original,0u)&&
             xllmSessionAddText(s,turn,XLLM_ROLE_ASSISTANT,"completed old answer",0u),"retry-budget safe history exists");
         if(mode)
         {

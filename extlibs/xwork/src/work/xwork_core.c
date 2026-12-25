@@ -2026,7 +2026,7 @@ release:
     return result;
 }
 
-xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
+xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uint32_t *remaining,
                                   xwork_model_purpose purpose, bool correction, const xllm_request *request,
                                   const xllm_stream_callbacks *callbacks,
                                   xllm_response **reply, xllm_error *error)
@@ -2036,6 +2036,14 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
     uint32_t attempts = 0, checkpoints = 0;
     for (;;)
     {
+        if (remaining && !*remaining) {
+            xllmErrorInit(error);
+            error->eCode = XLLM_ERROR_LIMIT;
+            strcpy(error->sProviderCode, "compaction_exhausted");
+            strcpy(error->sMessage, "compaction request budget exhausted");
+            *reply = NULL;
+            return XLLM_RESULT_ERROR;
+        }
         uint64_t before = run->uModelCalls;
         xwork_model_failure failure = {0};
         xwork_model_admission admission = XWORK_MODEL_REFUSE;
@@ -2063,6 +2071,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
         checkpoints = 0;
         kind = XWORK_MODEL_RETRY;
         bool exchanged = before != run->uModelCalls;
+        if (exchanged && remaining && !--*remaining) return result;
         if (exchanged && attempts < UINT32_MAX) ++attempts;
         if (result != XLLM_RESULT_ERROR || *reply || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;

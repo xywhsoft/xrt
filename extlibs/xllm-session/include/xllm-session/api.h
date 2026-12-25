@@ -580,6 +580,10 @@ XRT_API bool xllmCompactionNormalizeSummary(const xllm_compaction* pCompaction,
 XRT_API bool xllmCompactionSetUsage(xllm_compaction* pCompaction, const xllm_usage* pUsage);
 XRT_API bool xllmCompactionEvaluateSummary(const xllm_compaction* pCompaction, const char* sSummary,
     xllm_compaction_quality* pQuality, xllm_error* pError);
+/* Stronger policy for automatic checkpoints. Compare both complete
+ * windows with the same estimator before the journal is touched. */
+XRT_API bool xllmSessionCommitCompactResponse(xllm_session* session, xllm_compaction* plan,
+    const xllm_response* response, xllm_error* error);
 XRT_API bool xllmSessionCommitCompaction(xllm_session* pSession, xllm_compaction* pCompaction, const char* sSummary, xllm_error* pError);
 /* Destroy also aborts an active transaction for source compatibility. */
 XRT_API void xllmCompactionDestroy(xllm_compaction* pCompaction);

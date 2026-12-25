@@ -77,6 +77,7 @@ bool xllm_session__restore_usage(xllm_session *pSession, xvalue *pUsage)
         !xllm_session__json_uint(pUsage, "cached_input_tokens", &uCached)) return false;
     if (xrtValueCount(pUsage) != (pSession->bCacheReadReported ? 5u : 4u) || uCached > uFill) return false;
     pSession->bFillSeen = true;
+    pSession->uRetainedDiscount = 0;
     pSession->bFillExactValid = true;
     pSession->uFillExact = uFill;
     pSession->uFillSequence = uSequence;
@@ -127,6 +128,7 @@ bool xllm_session__usage_cached(const xllm_usage *usage)
 void xllm_session__apply_usage(xllm_session *pSession, const xllm_usage *pUsage)
 {
     pSession->bFillSeen = true;
+    pSession->uRetainedDiscount = 0;
     pSession->bFillExactValid = true;
     pSession->uFillExact = xllm_session__usage_fill(pUsage);
     pSession->uFillSequence = xllmSessionLastSequence(pSession);

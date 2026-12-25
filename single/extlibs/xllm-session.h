@@ -681,6 +681,10 @@ XRT_API bool xllmCompactionNormalizeSummary(const xllm_compaction* pCompaction,
 XRT_API bool xllmCompactionSetUsage(xllm_compaction* pCompaction, const xllm_usage* pUsage);
 XRT_API bool xllmCompactionEvaluateSummary(const xllm_compaction* pCompaction, const char* sSummary,
     xllm_compaction_quality* pQuality, xllm_error* pError);
+/* Stronger policy for automatic checkpoints. Compare both complete
+ * windows with the same estimator before the journal is touched. */
+XRT_API bool xllmSessionCommitCompactResponse(xllm_session* session, xllm_compaction* plan,
+    const xllm_response* response, xllm_error* error);
 XRT_API bool xllmSessionCommitCompaction(xllm_session* pSession, xllm_compaction* pCompaction, const char* sSummary, xllm_error* pError);
 /* Destroy also aborts an active transaction for source compatibility. */
 XRT_API void xllmCompactionDestroy(xllm_compaction* pCompaction);
@@ -898,6 +902,11 @@ struct xllm_session
     bool bStatsDirty;
     xllm_session_stats tStatsCache;
     uint64_t uRenderGeneration;
+    /* Only discount the retained portion of an observed prefix. Never call
+     * this an exact observation or apply the discount to new input. */
+    uint64_t uCalibratedWindow, uRetainedDiscount;
+    uint64_t uDeferredWindow;
+    bool bDeferredCompaction;
     uint64_t uSessionNonce;     /* global unique-per-instance: prefix-cache
                                  * owner identity survives address reuse */
     xllm_session_pressure eLastPressure;
@@ -4021,6 +4030,9 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
         pSession->bFillExactValid
             ? xllm_session__sat_add_u64(pSession->uFillExact, xllm_session__usage_growth(pSession))
             : uActive;
+    if (!pSession->bFillExactValid && pSession->uCalibratedWindow == pSession->uRenderGeneration &&
+        uDemand > pSession->uRetainedDiscount)
+        uDemand -= pSession->uRetainedDiscount;
     pStats->uDemandTokens = uDemand;
     if (pSession->tConfig.eWindowMode == XLLM_WINDOW_SPLIT_INPUT_OUTPUT)
     {
@@ -4044,11 +4056,11 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
     {
         pStats->ePressure = xllm_session__pressure_exact(pSession);
     }
-    else if (uActive > uInputBudget)
+    else if (uDemand > uInputBudget)
     {
         pStats->ePressure = XLLM_SESSION_PRESSURE_OVERFLOW;
     }
-    else if (uActive >= pStats->uCompactThresholdTokens)
+    else if (uDemand >= pStats->uCompactThresholdTokens)
     {
         pStats->ePressure = XLLM_SESSION_PRESSURE_COMPACT;
     }
@@ -4201,6 +4213,7 @@ bool xllm_session__restore_usage(xllm_session *pSession, xvalue *pUsage)
         !xllm_session__json_uint(pUsage, "cached_input_tokens", &uCached)) return false;
     if (xrtValueCount(pUsage) != (pSession->bCacheReadReported ? 5u : 4u) || uCached > uFill) return false;
     pSession->bFillSeen = true;
+    pSession->uRetainedDiscount = 0;
     pSession->bFillExactValid = true;
     pSession->uFillExact = uFill;
     pSession->uFillSequence = uSequence;
@@ -4251,6 +4264,7 @@ bool xllm_session__usage_cached(const xllm_usage *usage)
 void xllm_session__apply_usage(xllm_session *pSession, const xllm_usage *pUsage)
 {
     pSession->bFillSeen = true;
+    pSession->uRetainedDiscount = 0;
     pSession->bFillExactValid = true;
     pSession->uFillExact = xllm_session__usage_fill(pUsage);
     pSession->uFillSequence = xllmSessionLastSequence(pSession);
@@ -5230,6 +5244,11 @@ xllm_compaction *xllmSessionPrepareCompactionWithBudget(xllm_session *pSession, 
         xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "session is required");
         return NULL;
     }
+    if (pSession->bDeferredCompaction && pSession->uDeferredWindow == pSession->uRenderGeneration &&
+        !bForce && tStats.ePressure != XLLM_SESSION_PRESSURE_OVERFLOW) {
+        xllm_session__compaction_no_prefix(pError);
+        return NULL;
+    }
     if (pSession->uCompactionCount == UINT64_MAX || pSession->uSummaryGeneration == UINT32_MAX ||
         pSession->uRenderGeneration == UINT64_MAX) {
         xllm_session__error(pError, XLLM_ERROR_LIMIT, "compaction counter is exhausted");
@@ -5584,8 +5603,8 @@ bool xllmCompactionNormalizeSummary(const xllm_compaction *C,const char *Candida
 fail:xllm_session__buf_unit(&B);return false;
 }
 
-bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompaction,
-                                 const char *sSummary, xllm_error *pError)
+static bool xllm_session__commit_checkpoint(xllm_session *pSession, xllm_compaction *pCompaction,
+                                 const char *sSummary, const xllm_response *response, xllm_error *pError)
 {
     xllm_compaction_quality tQuality;
     char *sCopy;
@@ -5640,6 +5659,52 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
         xllm_session__error(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to store compaction summary");
         return false;
     }
+    uint64_t discount = 0;
+    bool defer = false;
+    if (response) {
+        xllm_session_stats before, after;
+        /* The projection borrows the unchanged ledger. No hooks, journal,
+         * allocation or mutation of the live window during measurement. */
+        xllm_session preview = *pSession;
+        preview.sSummary = sCopy;
+        preview.tSummaryMessage = bridge;
+        preview.uCompactedThrough = pCompaction->uThroughSequence;
+        preview.bStatsDirty = true;
+        preview.bFillExactValid = false;
+        preview.uRetainedDiscount = 0;
+        if (!xllmSessionGetStats(pSession, &before) || !xllmSessionGetStats(&preview, &after)) {
+            xllmMessageUnit(&bridge);
+            free(sCopy);
+            xllm_session__error(pError, XLLM_ERROR_PROTOCOL, "cannot measure checkpoint");
+            return false;
+        }
+        /* Credit overestimation only on surviving entries present when the
+         * provider reported usage. Charge new summary, tools and suffix in full. */
+        if (pSession->bFillExactValid && before.uActiveTokens > before.uDemandTokens) {
+            uint64_t retained = 0;
+            const xllm_session_entry *system = xllm_session__latest_pinned_system(&preview);
+            for (size_t i=0;i<preview.iEntryCount;i++) {
+                const xllm_session_entry *e=&preview.pEntries[i];
+                if (e->uSequence <= pSession->uFillSequence &&
+                    xllm_session__entry_is_rendered(&preview,e,system))
+                    retained += e->uEstimatedTokens;
+            }
+            discount = (uint64_t)((long double)retained *
+                (before.uActiveTokens - before.uDemandTokens) / before.uActiveTokens);
+        }
+        if (discount >= after.uActiveTokens) discount = 0;
+        if (after.uActiveTokens >= before.uActiveTokens ||
+            after.uActiveTokens - discount >= before.uDemandTokens) {
+            pSession->uDeferredWindow = pSession->uRenderGeneration;
+            pSession->bDeferredCompaction = true;
+            xllmMessageUnit(&bridge);
+            free(sCopy);
+            xllm_session__error(pError, XLLM_ERROR_LIMIT, "checkpoint would not reduce context usage");
+            if (pError) strcpy(pError->sProviderCode, "compaction_no_gain");
+            return false;
+        }
+        defer = after.uActiveTokens - discount >= after.uCompactThresholdTokens;
+    }
     if (!xllm_session__journal_append_compaction(
             pSession, pCompaction->uThroughSequence, pSession->uSummaryGeneration + 1u,
             pCompaction->uUsagePromptTokens, pCompaction->uUsageOutputTokens, sSummary))
@@ -5660,6 +5725,10 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
     ++pSession->uSummaryGeneration;
     pSession->bStatsDirty = true;
     ++pSession->uRenderGeneration;
+    pSession->uCalibratedWindow = pSession->uRenderGeneration;
+    pSession->uRetainedDiscount = discount;
+    pSession->uDeferredWindow = pSession->uRenderGeneration;
+    pSession->bDeferredCompaction = defer;
     pSession->uSummaryPromptAtBirth = pCompaction->uUsagePromptTokens;
     pSession->uSummaryOutputAtBirth = pCompaction->uUsageOutputTokens;
     pCompaction->bCommitted = true;
@@ -5681,6 +5750,24 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
         }
     }
     return true;
+}
+
+bool xllmSessionCommitCompaction(xllm_session *session, xllm_compaction *plan,
+                                 const char *summary, xllm_error *error)
+{
+    return xllm_session__commit_checkpoint(session,plan,summary,NULL,error);
+}
+
+bool xllmSessionCommitCompactResponse(xllm_session *session, xllm_compaction *plan,
+                                      const xllm_response *response, xllm_error *error)
+{
+    if (!response || response->iToolCallCount || response->sRefusal ||
+        response->eFinish != XLLM_FINISH_STOP) {
+        xllm_session__error(error,XLLM_ERROR_PROTOCOL,"incomplete checkpoint response");
+        return false;
+    }
+    xllmCompactionSetUsage(plan,&response->tUsage);
+    return xllm_session__commit_checkpoint(session,plan,response->sContent,response,error);
 }
 
 void xllmCompactionDestroy(xllm_compaction *pCompaction)

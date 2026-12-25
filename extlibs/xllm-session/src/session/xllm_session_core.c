@@ -2538,6 +2538,9 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
         pSession->bFillExactValid
             ? xllm_session__sat_add_u64(pSession->uFillExact, xllm_session__usage_growth(pSession))
             : uActive;
+    if (!pSession->bFillExactValid && pSession->uCalibratedWindow == pSession->uRenderGeneration &&
+        uDemand > pSession->uRetainedDiscount)
+        uDemand -= pSession->uRetainedDiscount;
     pStats->uDemandTokens = uDemand;
     if (pSession->tConfig.eWindowMode == XLLM_WINDOW_SPLIT_INPUT_OUTPUT)
     {
@@ -2561,11 +2564,11 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
     {
         pStats->ePressure = xllm_session__pressure_exact(pSession);
     }
-    else if (uActive > uInputBudget)
+    else if (uDemand > uInputBudget)
     {
         pStats->ePressure = XLLM_SESSION_PRESSURE_OVERFLOW;
     }
-    else if (uActive >= pStats->uCompactThresholdTokens)
+    else if (uDemand >= pStats->uCompactThresholdTokens)
     {
         pStats->ePressure = XLLM_SESSION_PRESSURE_COMPACT;
     }

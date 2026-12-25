@@ -2045,8 +2045,9 @@ static void test_agent_loop(void)
     CHECK(tError.eCode == XWORK_ERROR_NONE,
           "successful run does not leak a stale recoverable tool error");
     uCompactionsBeforeExplicit = tMock.uCompactionCalls;
-    CHECK(xworkAgentCompact(pAgent, &tError) == XWORK_RESULT_OK,
-          "explicit safe-prefix compaction completes after the run");
+    CHECK(xworkAgentCompact(pAgent, &tError) == XWORK_RESULT_ERROR &&
+          strstr(tError.sMessage,"would not reduce") != NULL,
+          "an explicit redundant summary cannot replace a smaller active prefix");
     CHECK(tMock.uCompactionCalls == uCompactionsBeforeExplicit + 1u &&
               tEvents.uCompactions + tEvents.uRejectedCompactions == tMock.uCompactionCalls,
           "explicit compaction adds one model summary and lifecycle event");

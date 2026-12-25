@@ -1236,6 +1236,9 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
     char *sRejectedSummary = NULL;
     uint32_t uPrepareRecoveries=0;
     uint32_t uContextRecoveries=0;
+    /* Transport, shortening, prompt shrinking and quality correction share
+     * one allowance per checkpoint instead of multiplying retry loops. */
+    uint32_t remaining = 4u;
     uint64_t uSummaryBudget=0u;
     bool Shorter = false;
     char ShortSystem[sizeof(xwork__summary_system) + 160];
@@ -1247,7 +1250,6 @@ retry_compaction_prepare:
     if (!xllmSessionGetStats(pAgent->pSession, &tStats))
     {
         xwork__set_error(pError, XWORK_ERROR_CONTEXT, "failed to inspect context pressure");
-        if(xwork__recover(pAgent,"context",pError,++uPrepareRecoveries,true))goto retry_compaction_prepare;
         return XWORK_RESULT_ERROR;
     }
     if (!bForce && tStats.ePressure != XLLM_SESSION_PRESSURE_COMPACT &&
@@ -1265,7 +1267,6 @@ retry_compaction_prepare:
     if (uSummaryBudget<=uFixed)
     {
         xwork__set_error(pError,XWORK_ERROR_CONTEXT,"summary input budget cannot fit its required instructions");
-        if(xwork__recover(pAgent,"context",pError,++uPrepareRecoveries,true)) { uSummaryBudget=0u; goto retry_compaction_prepare; }
         return XWORK_RESULT_ERROR;
     }
     pCompaction = xllmSessionPrepareCompactionWithBudget(
@@ -1289,7 +1290,8 @@ retry_compaction_prepare:
                          tSessionError.sMessage[0]
                              ? tSessionError.sMessage
                              : "context needs compaction but no safe prefix is available");
-        if(xwork__recover(pAgent,tSessionError.eCode==XLLM_ERROR_OUT_OF_MEMORY?"resource":"context",pError,++uPrepareRecoveries,true))goto retry_compaction_prepare;
+        if (tSessionError.eCode==XLLM_ERROR_OUT_OF_MEMORY &&
+            xwork__recover(pAgent,"resource",pError,++uPrepareRecoveries,true))goto retry_compaction_prepare;
         return XWORK_RESULT_ERROR;
     }
     memset(&tEvent, 0, sizeof(tEvent));
@@ -1373,7 +1375,7 @@ retry_summary_request:
         }
         xllmErrorInit(&tModelError);
         uint64_t uRejectedRequestTokens=xwork__request_input_tokens(&tRequest);
-        eModelResult = xwork__model_complete(pAgent, pRun, XWORK_MODEL_SUMMARY, false, &tRequest, NULL, &pResponse, &tModelError);
+        eModelResult = xwork__model_complete(pAgent, pRun, &remaining, XWORK_MODEL_SUMMARY, false, &tRequest, NULL, &pResponse, &tModelError);
         xllmRequestUnit(&tRequest);
         if (eModelResult == XLLM_RESULT_TIMEOUT ||
             xwork__operation_status(pAgent) == XWORK_OPERATION_TIMED_OUT)
@@ -1484,9 +1486,24 @@ retry_summary_request:
     }
     xllmErrorInit(&tSessionError);
 retry_compaction_commit:
-    if (!xllmSessionCommitCompaction(pAgent->pSession, pCompaction, pResponse->sContent,
-                                     &tSessionError))
+    if (!xllmSessionCommitCompactResponse(pAgent->pSession, pCompaction, pResponse, &tSessionError))
     {
+        if (!strcmp(tSessionError.sProviderCode, "compaction_no_gain")) {
+            memset(&tEvent,0,sizeof(tEvent));
+            tEvent.eKind = XWORK_EVENT_COMPACTION_REJECTED;
+            tEvent.uAgentTurn = uTurn;
+            tEvent.tSessionStats = tStats;
+            tEvent.sProviderCode = "compaction_no_gain";
+            if (!xwork__emit(pAgent,&tEvent)) {
+                xwork__set_error(pError,XWORK_ERROR_CANCELLED,"compaction cancelled");
+                eResult = XWORK_RESULT_CANCELLED;
+                goto cleanup;
+            }
+            if (!bForce && tStats.ePressure != XLLM_SESSION_PRESSURE_OVERFLOW) {
+                eResult = XWORK_RESULT_OK;
+                goto cleanup;
+            }
+        }
         xwork__set_error(pError, XWORK_ERROR_CONTEXT,
                          tSessionError.sMessage[0] ? tSessionError.sMessage
                                                    : "failed to commit context compaction");
@@ -1505,6 +1522,7 @@ retry_compaction_commit:
     (void)xllmSessionGetStats(pAgent->pSession, &tStats);
     memset(&tEvent, 0, sizeof(tEvent));
     tEvent.eKind = XWORK_EVENT_COMPACTION_DONE;
+    tEvent.tUsage = pResponse->tUsage;
     tEvent.uAgentTurn = uTurn;
     tEvent.bSuccess = true;
     tEvent.uCompactionAttempt = uAttempt;
@@ -2361,7 +2379,7 @@ retry_request_build:
         tCallbacks.pUserData = &tBridge;
         tCallbacks.OnEvent = xwork__stream_event;
         eModelResult =
-            xwork__model_complete(pAgent, &tRun, XWORK_MODEL_AGENT, bCorrection, &tRequest, &tCallbacks, &pResponse, &tModelError);
+            xwork__model_complete(pAgent, &tRun, NULL, XWORK_MODEL_AGENT, bCorrection, &tRequest, &tCallbacks, &pResponse, &tModelError);
         bCorrection = false;
         xllmRequestUnit(&tRequest);
         ++tRun.uAgentTurns;

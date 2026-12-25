@@ -759,7 +759,7 @@ xwork_result xwork__progress_batch(xwork_agent *agent, xwork_progress *state,
     bool *warn, xwork_run_result *run, xwork_error *error);
 void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iOutputCount);
 
-xllm_result xwork__model_complete(xwork_agent *pAgent, xwork_run_result *run,
+xllm_result xwork__model_complete(xwork_agent *pAgent, xwork_run_result *run, uint32_t *remaining,
                                   xwork_model_purpose purpose, bool correction,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,

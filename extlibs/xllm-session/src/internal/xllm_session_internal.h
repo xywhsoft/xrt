@@ -126,6 +126,11 @@ struct xllm_session
     bool bStatsDirty;
     xllm_session_stats tStatsCache;
     uint64_t uRenderGeneration;
+    /* Only discount the retained portion of an observed prefix. Never call
+     * this an exact observation or apply the discount to new input. */
+    uint64_t uCalibratedWindow, uRetainedDiscount;
+    uint64_t uDeferredWindow;
+    bool bDeferredCompaction;
     uint64_t uSessionNonce;     /* global unique-per-instance: prefix-cache
                                  * owner identity survives address reuse */
     xllm_session_pressure eLastPressure;
