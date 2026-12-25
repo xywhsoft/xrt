@@ -9,6 +9,8 @@ static bool xllm_session__journal_prefix(xllm_session_buf *pRecord, const xllm_s
     }
     return xllm_session__buf_cstr(pRecord, "{\"format\":\"xllm-session-journal\",\"version\":") &&
            xllm_session__buf_u64(pRecord, XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION) &&
+           xllm_session__buf_cstr(pRecord, ",\"branch_id\":") &&
+           xllm_session__json_string(pRecord, pSession->sBranchId) &&
            xllm_session__buf_cstr(pRecord, ",\"sequence\":") &&
            xllm_session__buf_u64(pRecord, pSession->uJournalSequence + 1u) &&
            xllm_session__buf_cstr(pRecord, ",\"type\":") &&
@@ -305,7 +307,11 @@ static bool xllm_session__replay_message(xllm_session *pSession, xvalue *pRoot,
     {
         return false;
     }
-    if (!xllmSessionAddMessage(pSession, uTurn, &tMessage, uFlags))
+    uint64_t issued;
+    if ((tMessage.iToolCallCount &&
+         (!xllm_session__json_uint(pEntry, "issued_window", &issued) ||
+          issued != pSession->uRenderGeneration)) ||
+        !xllmSessionAddMessage(pSession, uTurn, &tMessage, uFlags))
     {
         xllmMessageUnit(&tMessage);
         return false;
@@ -448,6 +454,8 @@ static bool xllm_session__replay_record(xllm_session *pSession, xvalue *pRoot,
     if (!xllm_session__json_uint_valid(pRoot, "version", XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION, true) ||
         !xllm_session__json_uint_valid(pRoot, "sequence", UINT64_MAX, true) ||
         !xllm_session__journal_fields_valid(pRoot, sOperation)) goto invalid;
+    if (!xllm_session__load_branch(pSession, pRoot, pSession->bAdoptJournalBranch)) goto invalid;
+    pSession->bAdoptJournalBranch = false;
     if (uSequence <= pSession->uJournalSequence)
     {
         return true; /* covered by the snapshot: deduplicated */
@@ -921,6 +929,7 @@ xllm_session *xllmSessionRecover(const char *sSnapshotPath, const char *sJournal
         return NULL;
     }
     pSession->bRestoring = true;
+    pSession->bAdoptJournalBranch = !bSnapshotExists;
     if (!xllm_session__replay_journal(pSession, sJournalPath, pError) ||
         !xllm_session__set_journal_path(pSession, sJournalPath, pError))
     {
@@ -1078,6 +1087,7 @@ xllm_session *xllmSessionRestore(const void *pSnapshot, size_t iSnapshotBytes, c
     if (!pSession)
         return NULL;
     pSession->bRestoring = true;
+    pSession->bAdoptJournalBranch = !iSnapshotBytes;
     if (!xllm_session__restore_journal(pSession, (const char *)pJournal, iJournalBytes, &tOptions,
                                        pError))
     {

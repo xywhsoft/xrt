@@ -267,6 +267,10 @@ bool xllm_session__write_entry(xllm_session_buf *pJson, const xllm_session_entry
     }
     else if (!xllm_session__buf_cstr(pJson, "null"))
         return false;
+    if (pEntry->tMessage.iToolCallCount &&
+        (!xllm_session__buf_cstr(pJson, ",\"issued_window\":") ||
+         !xllm_session__buf_u64(pJson, pEntry->uIssuedWindow)))
+        return false;
     if (!xllm_session__buf_cstr(pJson, ",\"tool_calls\":["))
         return false;
     for (i = 0u; i < pEntry->tMessage.iToolCallCount; ++i)
@@ -307,6 +311,8 @@ bool xllmSessionSave(const xllm_session *pSession, const char *sPath, xllm_error
     }
     if (!xllm_session__buf_cstr(&tJson, "{\"format\":\"xllm-session\",\"version\":") ||
         !xllm_session__buf_u64(&tJson, XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION) ||
+        !xllm_session__buf_cstr(&tJson, ",\"branch_id\":") ||
+        !xllm_session__json_string(&tJson, pSession->sBranchId) ||
         !xllm_session__buf_cstr(&tJson, ",\"config\":{\"context_window_tokens\":") ||
         !xllm_session__buf_u64(&tJson, pSession->tConfig.uContextWindowTokens) ||
         !xllm_session__buf_cstr(&tJson, ",\"max_output_tokens\":") ||
@@ -490,6 +496,16 @@ static bool xllm_session__load_text(xvalue* pObject, const char* sKey, const cha
     if ( !xrtValueGetString(pValue, &tText) || memchr(tText.Data, '\0', tText.Size) ) return false;
     *psText = tText.Data;
     return true;
+}
+
+bool xllm_session__load_branch(xllm_session *session, xvalue *root, bool adopt)
+{
+    const char *id;
+    if (!xllm_session__load_text(root, "branch_id", &id) || !id ||
+        strlen(id) != 32u || strspn(id, "0123456789abcdef") != 32u)
+        return false;
+    if (adopt) memcpy(session->sBranchId, id, sizeof(session->sBranchId));
+    return !strcmp(session->sBranchId, id);
 }
 
 static bool xllm_session__numeric_fields_valid(xvalue* pObject,
@@ -718,6 +734,9 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     }
     pSession->uCurrentTurn = xllm_session__json_u64(pRoot, "current_turn", 0u);
     pSession->bRestoring = true;
+    uint64_t savedWindow;
+    if (!xllm_session__load_branch(pSession, pRoot, true) ||
+        !xllm_session__json_uint(pRoot, "window_generation", &savedWindow)) goto fail;
     uSavedNext = xllm_session__json_u64(pRoot, "next_sequence", 1u);
     uSavedJournal = xllm_session__json_u64(
         pRoot, "checkpoint_sequence", 0u);
@@ -772,6 +791,10 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
             goto fail;
         }
         xllmMessageUnit(&tMessage);
+        xllm_session_entry *loaded = &pSession->pEntries[pSession->iEntryCount - 1u];
+        if (loaded->tMessage.iToolCallCount &&
+            (!xllm_session__json_uint(pEntry, "issued_window", &loaded->uIssuedWindow) ||
+             loaded->uIssuedWindow > savedWindow)) goto fail;
         if (uSequence)
         {
             pSession->pEntries[pSession->iEntryCount - 1u].uSequence = uSequence;
@@ -789,8 +812,8 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     pSession->uJournalSequence = uSavedJournal;
     pSession->uCompactedThrough = uSavedCompacted;
     pSession->uCompactionCount = uSavedCompactions;
-    if (!xllm_session__json_uint(pRoot, "window_generation", &pSession->uRenderGeneration) ||
-        !xllm_session__json_uint(pRoot, "model_profile", &pSession->uProfileFingerprint)) goto fail;
+    pSession->uRenderGeneration = savedWindow;
+    if (!xllm_session__json_uint(pRoot, "model_profile", &pSession->uProfileFingerprint)) goto fail;
     pSession->uSummaryGeneration =
         (uint32_t)xllm_session__json_u64(pRoot, "summary_generation", 0u);
     pSession->uSummaryPromptAtBirth = xllm_session__json_u64(pRoot, "summary_prompt_at_birth", 0u);

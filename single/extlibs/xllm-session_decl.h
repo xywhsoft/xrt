@@ -2812,6 +2812,8 @@ typedef struct xllm_compaction_quality {
  * valid until the session is mutated or destroyed. */
 typedef struct xllm_pending_tool_call {
     uint64_t uTurn;
+    uint64_t uAssistantSequence; /* one batch, independent of result completion order */
+    uint64_t uIssuedWindow;      /* unchanged by later profile switches */
     const char* sId;
     const char* sName;
     const char* sArgumentsJson;
@@ -2994,6 +2996,10 @@ XRT_API const char* xllmSessionStateName(xllm_session_state eState);
 /* Multiple user inputs may precede the next assistant turn. */
 XRT_API uint64_t xllmSessionBeginTurn(xllm_session* pSession);
 XRT_API uint64_t xllmSessionCurrentTurn(const xllm_session* pSession);
+/* Stable non-secret ledger identity. A fork gets a new identity. Restore
+ * rejects journals belonging to a different branch even at equal sequences.
+ * The returned 32 lowercase hex characters live as long as the session. */
+XRT_API const char* xllmSessionBranchId(const xllm_session* pSession);
 XRT_API uint64_t xllmSessionLastSequence(const xllm_session* pSession);
 /* No allocation, rendering, callbacks or persistence. NULL counts as zero.
  * EntryAt requires a stable, single-writer source. Size mismatch leaves the

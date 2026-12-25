@@ -14,6 +14,7 @@ typedef struct xllm_session_entry
 {
     uint64_t uSequence;
     uint64_t uTurn;
+    uint64_t uIssuedWindow;
     uint64_t uEstimatedTokens;
     uint32_t uFlags;
     xllm_message tMessage;
@@ -75,6 +76,8 @@ struct xllm_session
     xllm_session_state eCompactionResumeState;
     struct xllm_compaction *pActiveCompaction;
     bool bRestoring;
+    bool bAdoptJournalBranch;
+    char sBranchId[33];
     xllm_session_entry *pEntries;
     size_t iEntryCount;
     size_t iEntryCap;
@@ -216,6 +219,7 @@ bool xllm_session__checksum_restore(const char *pData, size_t iLen,
 xvalue *xllm_session__json_get(xvalue *pObject, const char *sKey);
 const char *xllm_session__json_text(xvalue *pObject, const char *sKey);
 bool xllm_session__json_uint(xvalue* pObject, const char* sKey, uint64_t* puValue);
+bool xllm_session__load_branch(xllm_session *session, xvalue *root, bool adopt);
 bool xllm_session__json_uint_valid(xvalue* pObject, const char* sKey, uint64_t uMax, bool bRequired);
 uint64_t xllm_session__json_u64(xvalue *pObject, const char *sKey, uint64_t uDefault);
 double xllm_session__json_double(xvalue *pObject, const char *sKey, double fDefault);

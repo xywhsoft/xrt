@@ -697,6 +697,20 @@ xllm_session *xllmSessionCreate(const xllm_session_config *pConfig, xllm_error *
     {
         goto oom;
     }
+    uint8_t id[16];
+    if (!xrtSecureRandom(id, sizeof(id)))
+    {
+        free(pSession);
+        free(sStyle);
+        xllm_session__error(pError, XLLM_ERROR_PROTOCOL, "cannot create session branch identity");
+        return NULL;
+    }
+    for (size_t i = 0; i < sizeof(id); ++i)
+    {
+        static const char hex[] = "0123456789abcdef";
+        pSession->sBranchId[2 * i] = hex[id[i] >> 4];
+        pSession->sBranchId[2 * i + 1] = hex[id[i] & 15];
+    }
     pSession->sStyleStorage = sStyle;
     pSession->bStatsDirty = true; /* zeroed cache must not pose as valid */
     pSession->eState = XLLM_SESSION_STATE_IDLE;
@@ -866,6 +880,11 @@ bool xllmSessionApplyProfile(xllm_session *pSession, const xllm_session_config *
     pSession->eLastPressure = XLLM_SESSION_PRESSURE_NONE;
     pSession->bStatsDirty = true;
     return true;
+}
+
+const char *xllmSessionBranchId(const xllm_session *pSession)
+{
+    return pSession ? pSession->sBranchId : NULL;
 }
 
 uint64_t xllmSessionLastSequence(const xllm_session *pSession)
@@ -1163,6 +1182,7 @@ xllm_session *xllmSessionForkAt(const xllm_session *pSession, uint64_t uThroughS
         }
         pForkEntry = &pFork->pEntries[pFork->iEntryCount - 1u];
         pForkEntry->uSequence = pSourceEntry->uSequence;
+        pForkEntry->uIssuedWindow = pSourceEntry->uIssuedWindow;
         pForkEntry->uEstimatedTokens = pSourceEntry->uEstimatedTokens;
     }
     pFork->uNextSequence = uThroughSequence + 1u;
@@ -1659,6 +1679,7 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
         return false;
     }
     pEntry->uSequence = pSession->uNextSequence;
+    pEntry->uIssuedWindow = pSession->uRenderGeneration;
     pEntry->uTurn = uTurn;
     pEntry->uFlags = uFlags;
     pEntry->uEstimatedTokens = xllmEstimateMessageTokens(&pEntry->tMessage);
@@ -2231,6 +2252,8 @@ bool xllmSessionPendingToolCallAt(const xllm_session *pSession, size_t iIndex,
             if (iPending++ != iIndex)
                 continue;
             pCall->uTurn = pEntry->uTurn;
+            pCall->uAssistantSequence = pEntry->uSequence;
+            pCall->uIssuedWindow = pEntry->uIssuedWindow;
             pCall->sId = pToolCall->sId;
             pCall->sName = pToolCall->sName;
             pCall->sArgumentsJson = pToolCall->sArgumentsJson;

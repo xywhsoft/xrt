@@ -106,6 +106,8 @@ static bool xllm_session__snapshot_pending(const xllm_session *pSession,
             return false;
         }
         pTarget->uTurn = tSource.uTurn;
+        pTarget->uAssistantSequence = tSource.uAssistantSequence;
+        pTarget->uIssuedWindow = tSource.uIssuedWindow;
         pTarget->sId = xllm_session__strdup(tSource.sId);
         pTarget->sName = xllm_session__strdup(tSource.sName);
         pTarget->sArgumentsJson = xllm_session__strdup(tSource.sArgumentsJson);

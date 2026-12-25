@@ -534,6 +534,9 @@ static void test_journal_checkpoint_recovery(void)
         pStale = xllmSessionRecover(sSnapshotPath, sJournalPath, NULL, &tError);
         SESSION_CHECK(pStale && xllmSessionPendingToolCallCount(pStale) == 1u &&
             xllmSessionPendingToolCallAt(pStale, 0u, &tPendingCall) &&
+            !strcmp(xllmSessionBranchId(pStale), xllmSessionBranchId(pRecovered)) &&
+            tPendingCall.uAssistantSequence + 1u == xllmSessionLastSequence(pRecovered) &&
+            tPendingCall.uIssuedWindow == pRecovered->uRenderGeneration &&
             tPendingCall.uTurn == uTurn && strcmp(tPendingCall.sId, "recovered_pending") == 0 &&
             strcmp(tPendingCall.sName, "exec_command") == 0 &&
             strcmp(tPendingCall.sArgumentsJson, "{\"command\":\"verify\"}") == 0,
@@ -1338,6 +1341,7 @@ static bool test_write_records(const char *path, const char *json)
         const char *nl = strchr(json, '\n');
         size_t n = nl ? (size_t)(nl - json) : strlen(json);
         ok = n && json[n - 1] == '}' && xllm_session__buf_append(&data, json, n - 1) &&
+             xllm_session__buf_cstr(&data, ",\"branch_id\":\"123456789abcdef0123456789abcdef0\"") &&
              xllm_session__checksum_append(&data) && (!nl || xllm_session__buf_char(&data, '\n'));
         if (!nl) break;
         json = nl + 1;
@@ -1439,14 +1443,41 @@ static void test_persistence_message_validation(void)
     (void)xrtFileDelete(sJournal);
 }
 
+static void test_branch_journal_isolation(void)
+{
+    const char *file = "out/xllm-session-tests/branch-state.json";
+    const char *journal = "out/xllm-session-tests/other-branch.jsonl";
+    xllm_error error;
+    (void)xrtFileDelete(journal);
+    xllm_session *source = xllmSessionCreate(NULL, &error);
+    xllm_session *other = xllmSessionFork(source, &error);
+    SESSION_CHECK(source && other && strlen(xllmSessionBranchId(source)) == 32 &&
+        strcmp(xllmSessionBranchId(source), xllmSessionBranchId(other)) &&
+        xllmSessionSave(source, file, &error) && xllmSessionEnableJournal(other, journal, &error) &&
+        xllmSessionBeginTurn(other) == 1, "independent branches can have equal sequence counters");
+    uint64_t size = test_path_size(journal);
+    xllm_session *mixed = xllmSessionRecover(file, journal, NULL, &error);
+    SESSION_CHECK(!mixed && error.eCode == XLLM_ERROR_PARSE && test_path_size(journal) == size,
+        "foreign journal cannot be used to extend a different branch");
+    xllmSessionDestroy(mixed);
+    (void)xrtFileDelete(file);
+    xllm_session *loaded = xllmSessionRecover(file, journal, NULL, &error);
+    SESSION_CHECK(loaded && !strcmp(xllmSessionBranchId(other), xllmSessionBranchId(loaded)) &&
+        xllmSessionCurrentTurn(loaded) == 1, "journal alone restores the durable branch ID");
+    xllmSessionDestroy(loaded);
+    xllmSessionDestroy(source);
+    xllmSessionDestroy(other);
+    (void)xrtFileDelete(journal);
+}
+
 static void test_snapshot_tool_turn_order(void)
 {
     static const char sPath[] = "out/xllm-session-tests/tool_turn_order.json";
     static const char sPrefix[] =
         "{\"format\":\"xllm-session\",\"version\":5,\"window_generation\":1,\"model_profile\":0,\"current_turn\":2,\"entries\":["
-        "{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
+        "{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":2,\"issued_window\":0,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
         "{\"sequence\":2,\"turn\":0,\"parts\":[],\"native\":null,\"role\":0,\"flags\":1,\"content\":\"system\"},"
-        "{\"sequence\":3,\"turn\":2,\"parts\":[],\"native\":null,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
+        "{\"sequence\":3,\"turn\":2,\"parts\":[],\"native\":null,\"role\":2,\"issued_window\":0,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
         "{\"sequence\":4,\"turn\":2,\"parts\":[],\"native\":null,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"second\"}";
     static const struct
     {
@@ -1459,7 +1490,7 @@ static void test_snapshot_tool_turn_order(void)
          0, XLLM_SESSION_STATE_USER_APPENDED},
         {",{\"sequence\":5,\"turn\":2,\"parts\":[],\"native\":null,\"role\":3,\"tool_call_id\":\"call\",\"content\":\"duplicate\"}]}",
          -1, XLLM_SESSION_STATE_IDLE},
-        {",{\"sequence\":5,\"turn\":1,\"parts\":[],\"native\":null,\"role\":2,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]}]}",
+        {",{\"sequence\":5,\"turn\":1,\"parts\":[],\"native\":null,\"role\":2,\"issued_window\":0,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]}]}",
          -1, XLLM_SESSION_STATE_IDLE}
     };
     for (size_t i = 0u; i < sizeof(aCases) / sizeof(aCases[0]); ++i)
@@ -2225,6 +2256,7 @@ int main(void)
     test_pinned_identity();
     test_journal_roundtrip_property();
     test_persistence_message_validation();
+    test_branch_journal_isolation();
     test_snapshot_tool_turn_order();
     test_persistence_numeric_cases();
     test_assistant_native_replay();
