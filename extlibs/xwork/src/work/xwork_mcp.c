@@ -5052,22 +5052,36 @@ static bool xwork__mcp_select(const xwork_mcp_tool_proxy *Proxy, xwork_mcp_selec
     return true;
 }
 
-bool xworkAgentMcpSelection(xwork_agent *Agent, const char *Wire, xwork_mcp_selection *Selection)
+static bool xwork__find_selection(xwork_agent *Agent, const char *Wire, const char *Server,
+                                   const char *Remote, xwork_mcp_selection *Selection)
 {
     if (Selection) memset(Selection, 0, sizeof(*Selection));
-    if (!Agent || !Wire || !Selection) return false;
+    if (!Agent || (!Wire && (!Server || !Remote)) || !Selection) return false;
     bool Ok = false;
     xwork_tool_catalog *Catalog = xworkAgentToolCatalogSnapshot(Agent);
     for (size_t i = 0; Catalog && i < Catalog->iToolCount; ++i) {
         const xwork_tool_entry *Tool = &Catalog->pTools[i];
-        if (Tool->OnExecuteV2 != xwork__mcp_tool_execute_v2 || strcmp(Tool->sName, Wire)) continue;
+        if (Tool->OnExecuteV2 != xwork__mcp_tool_execute_v2 || (Wire && strcmp(Tool->sName, Wire))) continue;
         const xwork_mcp_tool_proxy *Proxy = Tool->pUserData;
+        if (!Wire && (!Proxy || strcmp(Proxy->sRemoteName, Remote) ||
+                      strcmp(Proxy->pClient->sServerName, Server))) continue;
         Ok = Proxy && xwork__mcp_visible(Agent, Proxy->pClient->sServerName) &&
              xwork__atomic_load(&Proxy->pClient->iEnabled) && xwork__mcp_select(Proxy, Selection);
         break;
     }
     xworkToolCatalogRelease(Catalog);
     return Ok;
+}
+
+bool xworkAgentMcpSelection(xwork_agent *Agent, const char *Wire, xwork_mcp_selection *Selection)
+{
+    return xwork__find_selection(Agent, Wire, NULL, NULL, Selection);
+}
+
+bool xworkAgentFindMcpSelection(xwork_agent *Agent, const char *Server,
+                                const char *Remote, xwork_mcp_selection *Selection)
+{
+    return xwork__find_selection(Agent, NULL, Server, Remote, Selection);
 }
 
 /* Suppress revoked tools in the next request. An expired, unchanged

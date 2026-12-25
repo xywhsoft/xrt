@@ -1677,6 +1677,62 @@ const char *xworkAgentWorkspaceRoot(const xwork_agent *pAgent)
     return pAgent ? pAgent->sWorkspaceRoot : NULL;
 }
 
+static bool xwork__model_ready(const xwork_model_route *Route, const xllm_request *Request,
+                                const xllm_session_stats *Stats, uint64_t Demand, xllm_error *Error)
+{
+    if (!Route->OnReady) return true;
+    xwork_model_view View = {0};
+    xwork_model_message_view *Messages = Request->iMessageCount ?
+        calloc(Request->iMessageCount, sizeof(*Messages)) : NULL;
+    xwork_model_tool_view *Tools = Request->iToolCount ?
+        calloc(Request->iToolCount, sizeof(*Tools)) : NULL;
+    bool Ok = false;
+    if ((Request->iMessageCount && !Messages) || (Request->iToolCount && !Tools))
+    {
+        Error->eCode = XLLM_ERROR_OUT_OF_MEMORY;
+        goto done;
+    }
+    View.sModel = Request->sModel;
+    View.sReasoningEffort = Request->sReasoningEffort;
+    View.eToolChoice = Request->eToolChoice;
+    View.sNamedTool = Request->sNamedTool;
+    View.uMaxOutputTokens = Request->uMaxOutputTokens;
+    View.iMessageCount = Request->iMessageCount;
+    View.iToolCount = Request->iToolCount;
+    View.pMessages = Messages;
+    View.pTools = Tools;
+    View.uDemandTokens = Stats ? Stats->uDemandTokens : Demand;
+    if (Stats)
+    {
+        View.uToolTokens = Stats->uToolTokens;
+        View.uWindowGeneration = Stats->uWindowGeneration;
+        View.uRequestConditions = Stats->uRequestConditions;
+    }
+    for (size_t i = 0; i < View.iMessageCount; ++i)
+    {
+        const xllm_message *Item = &Request->pMessages[i];
+        Messages[i].eRole = Item->eRole;
+        Messages[i].sContent = Item->sContent;
+        Messages[i].iPartCount = Item->iPartCount;
+        Messages[i].iToolCallCount = Item->iToolCallCount;
+        Messages[i].uTokens = xllmEstimateMessageTokens(Item);
+    }
+    for (size_t i = 0; i < View.iToolCount; ++i)
+    {
+        const xllm_tool *Item = &Request->pTools[i];
+        Tools[i].sName = Item->sName;
+        Tools[i].sDescription = Item->sDescription;
+        Tools[i].sParametersJson = Item->sParametersJson;
+        Tools[i].bStrict = Item->bStrict;
+    }
+    Ok = Route->OnReady(Route->pLease, &View, Error);
+    if (!Ok && Error->eCode == XLLM_ERROR_NONE) Error->eCode = XLLM_ERROR_HOOK;
+done:
+    free(Messages);
+    free(Tools);
+    return Ok;
+}
+
 static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool First,
                                   xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
@@ -1688,11 +1744,14 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     xllm_result result = XLLM_RESULT_ERROR;
     const xllm_hooks noHooks = {0};
     xllm_request request = *pRequest;
+    xllm_tool *included = NULL;
     *ppResponse = NULL;
     xllmErrorInit(pError);
     route.pClient = pAgent->pClient;
     attempt.pAgent = pAgent;
     attempt.ePurpose = purpose;
+    attempt.bRetry = !First;
+    attempt.uAgentId = pAgent->uAgentId;
     attempt.sModel = pRequest->sModel;
     attempt.sReasoningEffort = pRequest->sReasoningEffort;
     attempt.uMaxOutputTokens = pRequest->uMaxOutputTokens;
@@ -1738,6 +1797,41 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         snprintf(pError->sMessage, sizeof(pError->sMessage), "invalid model route");
         goto release;
     }
+    if (route.pCancel) request.pCancel = route.pCancel;
+    if (route.sModel) request.sModel = (char *)route.sModel;
+    if (route.sReasoningEffort) request.sReasoningEffort = (char *)route.sReasoningEffort;
+    if (route.uOutputLimit && (!request.uMaxOutputTokens || route.uOutputLimit < request.uMaxOutputTokens))
+        request.uMaxOutputTokens = route.uOutputLimit;
+    if (purpose == XWORK_MODEL_AGENT)
+    {
+        if (route.bHasTemperature) { request.bHasTemperature = true; request.fTemperature = route.fTemperature; }
+        if (route.bHasTopP) { request.bHasTopP = true; request.fTopP = route.fTopP; }
+        if (route.sExtraBodyJson) request.sExtraBodyJson = (char *)route.sExtraBodyJson;
+        request.eToolChoice = route.eToolChoice;
+        request.sNamedTool = (char *)route.sNamedTool;
+        if (route.bDisableParallel) request.bParallelToolCalls = false;
+        if (route.bDisableTools || route.eToolChoice == XLLM_TOOL_CHOICE_NONE)
+        {
+            request.iToolCount = request.iToolCap = 0;
+            request.pTools = NULL;
+            request.pbToolBorrowed = NULL;
+            request.eToolChoice = XLLM_TOOL_CHOICE_NONE;
+            request.sNamedTool = NULL;
+            request.bParallelToolCalls = false;
+        }
+        else if (route.IncludeTool && request.iToolCount)
+        {
+            included = calloc(request.iToolCount, sizeof(*included));
+            if (!included) { pError->eCode = XLLM_ERROR_OUT_OF_MEMORY; goto release; }
+            size_t count = 0;
+            for (size_t i = 0; i < request.iToolCount; ++i)
+                if (route.IncludeTool(route.pLease, request.pTools[i].sName))
+                    included[count++] = request.pTools[i];
+            request.pTools = included;
+            request.pbToolBorrowed = NULL;
+            request.iToolCount = request.iToolCap = count;
+        }
+    }
     request.pExtraHeaders = route.pHeaders;
     request.iExtraHeaderCount = route.iHeaderCount;
     if (route.sReplayIdentity)
@@ -1764,6 +1858,16 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
             }
             goto release;
         }
+        if (route.OnReady)
+        {
+            xllm_session_stats stats;
+            if (!xllmSessionGetStats(pAgent->pSession, &stats))
+            {
+                pError->eCode = XLLM_ERROR_UPSTREAM;
+                goto release;
+            }
+            if (!xwork__model_ready(&route, &request, &stats, 0, pError)) goto release;
+        }
         if (First)
         {
             char Fingerprint[17];
@@ -1786,9 +1890,14 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
             }
         }
     }
+    else if (!xwork__model_ready(&route, &request, NULL, attempt.uEstimatedInputTokens, pError))
+        goto release;
     ++run->uModelCalls;
     result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
 release:
+    free(included);
+    if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_CANCELLED) result = XLLM_RESULT_CANCELLED;
+    if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_TIMEOUT) result = XLLM_RESULT_TIMEOUT;
     if (route.Release)
         route.Release(route.pLease, result, *ppResponse ? &(*ppResponse)->tUsage : NULL, pError);
     return result;

@@ -83,7 +83,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 12u
+#define XWORK_ABI_VERSION 13u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -766,6 +766,8 @@ typedef enum xwork_model_purpose {
 typedef struct xwork_model_attempt {
     xwork_agent* pAgent;
     xwork_model_purpose ePurpose;
+    uint64_t uAgentId;
+    bool bRetry;
     const char* sModel;
     const char* sReasoningEffort;
     uint32_t uMaxOutputTokens;
@@ -773,6 +775,39 @@ typedef struct xwork_model_attempt {
     xcancel* pCancel;
     uint64_t uDeadline;
 } xwork_model_attempt;
+
+/* Ephemeral public projections for admission and display. No raw request,
+ * credentials, private reasoning, media bytes or mutable history pointers. */
+typedef struct xwork_model_message_view {
+    xllm_role eRole;
+    const char* sContent;
+    size_t iToolCallCount;
+    size_t iPartCount;
+    uint64_t uTokens;
+} xwork_model_message_view;
+
+typedef struct xwork_model_tool_view {
+    const char* sName;
+    const char* sDescription;
+    const char* sParametersJson;
+    bool bStrict;
+} xwork_model_tool_view;
+
+typedef struct xwork_model_view {
+    const xwork_model_message_view* pMessages;
+    size_t iMessageCount;
+    const xwork_model_tool_view* pTools;
+    size_t iToolCount;
+    const char* sModel;
+    const char* sReasoningEffort;
+    const char* sNamedTool;
+    xllm_tool_choice eToolChoice;
+    uint32_t uMaxOutputTokens;
+    uint64_t uDemandTokens;
+    uint64_t uToolTokens;
+    uint64_t uWindowGeneration;
+    uint64_t uRequestConditions;
+} xwork_model_view;
 
 typedef struct xwork_model_route {
     xllm_client* pClient;
@@ -782,6 +817,24 @@ typedef struct xwork_model_route {
     size_t iMaxRequestBodyBytes;
     bool bAllowOptionalControls;
     bool bRequireStrictTools;
+    /* Borrowed selections, valid through Release. The cancellation token,
+     * when supplied, must be a descendant of the attempt's token. */
+    xcancel* pCancel;
+    const char* sModel;
+    const char* sReasoningEffort;
+    uint32_t uOutputLimit; /* can only reduce the session allowance */
+    bool bHasTemperature;
+    double fTemperature;
+    bool bHasTopP;
+    double fTopP;
+    const char* sExtraBodyJson;
+    bool bDisableParallel;
+    bool bDisableTools;
+    xllm_tool_choice eToolChoice;
+    const char* sNamedTool;
+    bool (*IncludeTool)(void* pLease, const char* sName);
+    /* After binding the final catalog and budget, before dispatch. */
+    bool (*OnReady)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
     void* pLease;
     void (*Release)(void* pLease, xllm_result eResult,
         const xllm_usage* pUsage, const xllm_error* pError);
@@ -1563,6 +1616,8 @@ typedef struct xwork_mcp_selection {
 
 XRT_API bool xworkAgentMcpSelection(xwork_agent *Agent, const char *Wire,
                                     xwork_mcp_selection *Selection);
+XRT_API bool xworkAgentFindMcpSelection(xwork_agent *Agent, const char *Server,
+                                        const char *Remote, xwork_mcp_selection *Selection);
 /* Resolves a current allowed descriptor before publishing, without making
  * a tools/call request. The caller checks its own connection and project
  * policy before restore. Zero schema allowance permits no tool. */

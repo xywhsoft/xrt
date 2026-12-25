@@ -948,7 +948,54 @@ static void test_readonly_subagent(void)
 typedef struct restart_fixture {
     unsigned attempts;
     bool always_interrupt;
+    bool reject;
+    unsigned ready, released, retry;
 } restart_fixture;
+
+static bool restart_include(void *data, const char *name)
+{
+    (void)data;
+    return !strcmp(name, "read");
+}
+
+static bool restart_ready(void *data, const xwork_model_view *view, xllm_error *error)
+{
+    restart_fixture *fixture = data;
+    ++fixture->ready;
+    CHECK(view->iToolCount == 1 && !strcmp(view->pTools[0].sName, "read") &&
+          view->uDemandTokens >= view->uToolTokens && view->uToolTokens &&
+          view->uMaxOutputTokens == 128u && view->uRequestConditions &&
+          !strcmp(view->sModel, "stream-route") && view->iMessageCount &&
+          !strcmp(view->pMessages[view->iMessageCount - 1].sContent, "Reply once"),
+          "route receives the bound public input and final tool estimate");
+    if (fixture->reject) error->eCode = XLLM_ERROR_LIMIT;
+    return !fixture->reject;
+}
+
+static void restart_release(void *data, xllm_result result, const xllm_usage *usage,
+                            const xllm_error *error)
+{
+    (void)result; (void)usage; (void)error;
+    ++((restart_fixture *)data)->released;
+}
+
+static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
+                            xwork_model_route *route, xllm_error *error)
+{
+    (void)error;
+    CHECK(attempt->uAgentId != 0, "attempt scoped by agent");
+    if (attempt->bRetry) ++((restart_fixture *)data)->retry;
+    route->sModel = "stream-route";
+    route->uOutputLimit = 128u;
+    route->bHasTemperature = true;
+    route->fTemperature = 0.5;
+    route->bDisableParallel = true;
+    route->IncludeTool = restart_include;
+    route->OnReady = restart_ready;
+    route->pLease = data;
+    route->Release = restart_release;
+    return true;
+}
 
 static bool restart_exchange(void *data, const xllm_exchange_request *request,
                              xllm_exchange_response *reply, xllm_error *error)
@@ -956,6 +1003,9 @@ static bool restart_exchange(void *data, const xllm_exchange_request *request,
     restart_fixture *fixture = (restart_fixture *)data;
     (void)error;
     ++fixture->attempts;
+    CHECK(strstr(request->sBody, "stream-route") && strstr(request->sBody, "\"temperature\":0.5") &&
+          strstr(request->sBody, "\"max_tokens\":128") && !strstr(request->sBody, "\"name\":\"write\""),
+          "wire reflects the leased model, sampling policy and filtered tools");
     CHECK(strstr(request->sBody, "Reply once") && !strstr(request->sBody, "discarded draft") &&
           request->uAttempt == 1u, "draft retry sends only committed input on a single transport attempt");
     const char *body = fixture->attempts == 1 || fixture->always_interrupt
@@ -994,6 +1044,8 @@ static void test_stream_restart(void)
     client.pExchangeData = &fixture;
     config.pClient = xllmClientCreate(&client, &model_error);
     config.uModelRetries = 1;
+    config.OnAcquireModel = restart_acquire;
+    config.pModelUserData = &fixture;
     config.OnEvent = on_event;
     config.pEventUserData = &events;
     xwork_agent* agent = xworkAgentCreate(&config, &error);
@@ -1012,6 +1064,12 @@ static void test_stream_restart(void)
               fixture.attempts == 4 && !xllmSessionPendingToolCallCount(session) &&
               xllmSessionGetState(session) == XLLM_SESSION_STATE_USER_APPENDED,
               "a second interrupted attempt stops without executing partial tools");
+        xworkRunResultUnit(&result);
+        fixture.reject = true;
+        CHECK(xworkAgentResume(agent, &result, &error) == XWORK_RESULT_ERROR &&
+              fixture.attempts == 4 && fixture.ready == 5 && fixture.released == 5 &&
+              fixture.retry == 2 && result.uModelCalls == 0,
+              "rejected admission releases exactly once and never contacts the model");
     }
     xworkRunResultUnit(&result);
     xworkAgentDestroy(agent);

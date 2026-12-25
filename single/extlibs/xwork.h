@@ -194,7 +194,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 12u
+#define XWORK_ABI_VERSION 13u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -877,6 +877,8 @@ typedef enum xwork_model_purpose {
 typedef struct xwork_model_attempt {
     xwork_agent* pAgent;
     xwork_model_purpose ePurpose;
+    uint64_t uAgentId;
+    bool bRetry;
     const char* sModel;
     const char* sReasoningEffort;
     uint32_t uMaxOutputTokens;
@@ -884,6 +886,39 @@ typedef struct xwork_model_attempt {
     xcancel* pCancel;
     uint64_t uDeadline;
 } xwork_model_attempt;
+
+/* Ephemeral public projections for admission and display. No raw request,
+ * credentials, private reasoning, media bytes or mutable history pointers. */
+typedef struct xwork_model_message_view {
+    xllm_role eRole;
+    const char* sContent;
+    size_t iToolCallCount;
+    size_t iPartCount;
+    uint64_t uTokens;
+} xwork_model_message_view;
+
+typedef struct xwork_model_tool_view {
+    const char* sName;
+    const char* sDescription;
+    const char* sParametersJson;
+    bool bStrict;
+} xwork_model_tool_view;
+
+typedef struct xwork_model_view {
+    const xwork_model_message_view* pMessages;
+    size_t iMessageCount;
+    const xwork_model_tool_view* pTools;
+    size_t iToolCount;
+    const char* sModel;
+    const char* sReasoningEffort;
+    const char* sNamedTool;
+    xllm_tool_choice eToolChoice;
+    uint32_t uMaxOutputTokens;
+    uint64_t uDemandTokens;
+    uint64_t uToolTokens;
+    uint64_t uWindowGeneration;
+    uint64_t uRequestConditions;
+} xwork_model_view;
 
 typedef struct xwork_model_route {
     xllm_client* pClient;
@@ -893,6 +928,24 @@ typedef struct xwork_model_route {
     size_t iMaxRequestBodyBytes;
     bool bAllowOptionalControls;
     bool bRequireStrictTools;
+    /* Borrowed selections, valid through Release. The cancellation token,
+     * when supplied, must be a descendant of the attempt's token. */
+    xcancel* pCancel;
+    const char* sModel;
+    const char* sReasoningEffort;
+    uint32_t uOutputLimit; /* can only reduce the session allowance */
+    bool bHasTemperature;
+    double fTemperature;
+    bool bHasTopP;
+    double fTopP;
+    const char* sExtraBodyJson;
+    bool bDisableParallel;
+    bool bDisableTools;
+    xllm_tool_choice eToolChoice;
+    const char* sNamedTool;
+    bool (*IncludeTool)(void* pLease, const char* sName);
+    /* After binding the final catalog and budget, before dispatch. */
+    bool (*OnReady)(void* pLease, const xwork_model_view* pView, xllm_error* pError);
     void* pLease;
     void (*Release)(void* pLease, xllm_result eResult,
         const xllm_usage* pUsage, const xllm_error* pError);
@@ -1674,6 +1727,8 @@ typedef struct xwork_mcp_selection {
 
 XRT_API bool xworkAgentMcpSelection(xwork_agent *Agent, const char *Wire,
                                     xwork_mcp_selection *Selection);
+XRT_API bool xworkAgentFindMcpSelection(xwork_agent *Agent, const char *Server,
+                                        const char *Remote, xwork_mcp_selection *Selection);
 /* Resolves a current allowed descriptor before publishing, without making
  * a tools/call request. The caller checks its own connection and project
  * policy before restore. Zero schema allowance permits no tool. */
@@ -9080,6 +9135,62 @@ const char *xworkAgentWorkspaceRoot(const xwork_agent *pAgent)
     return pAgent ? pAgent->sWorkspaceRoot : NULL;
 }
 
+static bool xwork__model_ready(const xwork_model_route *Route, const xllm_request *Request,
+                                const xllm_session_stats *Stats, uint64_t Demand, xllm_error *Error)
+{
+    if (!Route->OnReady) return true;
+    xwork_model_view View = {0};
+    xwork_model_message_view *Messages = Request->iMessageCount ?
+        calloc(Request->iMessageCount, sizeof(*Messages)) : NULL;
+    xwork_model_tool_view *Tools = Request->iToolCount ?
+        calloc(Request->iToolCount, sizeof(*Tools)) : NULL;
+    bool Ok = false;
+    if ((Request->iMessageCount && !Messages) || (Request->iToolCount && !Tools))
+    {
+        Error->eCode = XLLM_ERROR_OUT_OF_MEMORY;
+        goto done;
+    }
+    View.sModel = Request->sModel;
+    View.sReasoningEffort = Request->sReasoningEffort;
+    View.eToolChoice = Request->eToolChoice;
+    View.sNamedTool = Request->sNamedTool;
+    View.uMaxOutputTokens = Request->uMaxOutputTokens;
+    View.iMessageCount = Request->iMessageCount;
+    View.iToolCount = Request->iToolCount;
+    View.pMessages = Messages;
+    View.pTools = Tools;
+    View.uDemandTokens = Stats ? Stats->uDemandTokens : Demand;
+    if (Stats)
+    {
+        View.uToolTokens = Stats->uToolTokens;
+        View.uWindowGeneration = Stats->uWindowGeneration;
+        View.uRequestConditions = Stats->uRequestConditions;
+    }
+    for (size_t i = 0; i < View.iMessageCount; ++i)
+    {
+        const xllm_message *Item = &Request->pMessages[i];
+        Messages[i].eRole = Item->eRole;
+        Messages[i].sContent = Item->sContent;
+        Messages[i].iPartCount = Item->iPartCount;
+        Messages[i].iToolCallCount = Item->iToolCallCount;
+        Messages[i].uTokens = xllmEstimateMessageTokens(Item);
+    }
+    for (size_t i = 0; i < View.iToolCount; ++i)
+    {
+        const xllm_tool *Item = &Request->pTools[i];
+        Tools[i].sName = Item->sName;
+        Tools[i].sDescription = Item->sDescription;
+        Tools[i].sParametersJson = Item->sParametersJson;
+        Tools[i].bStrict = Item->bStrict;
+    }
+    Ok = Route->OnReady(Route->pLease, &View, Error);
+    if (!Ok && Error->eCode == XLLM_ERROR_NONE) Error->eCode = XLLM_ERROR_HOOK;
+done:
+    free(Messages);
+    free(Tools);
+    return Ok;
+}
+
 static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool First,
                                   xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
@@ -9091,11 +9202,14 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     xllm_result result = XLLM_RESULT_ERROR;
     const xllm_hooks noHooks = {0};
     xllm_request request = *pRequest;
+    xllm_tool *included = NULL;
     *ppResponse = NULL;
     xllmErrorInit(pError);
     route.pClient = pAgent->pClient;
     attempt.pAgent = pAgent;
     attempt.ePurpose = purpose;
+    attempt.bRetry = !First;
+    attempt.uAgentId = pAgent->uAgentId;
     attempt.sModel = pRequest->sModel;
     attempt.sReasoningEffort = pRequest->sReasoningEffort;
     attempt.uMaxOutputTokens = pRequest->uMaxOutputTokens;
@@ -9141,6 +9255,41 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         snprintf(pError->sMessage, sizeof(pError->sMessage), "invalid model route");
         goto release;
     }
+    if (route.pCancel) request.pCancel = route.pCancel;
+    if (route.sModel) request.sModel = (char *)route.sModel;
+    if (route.sReasoningEffort) request.sReasoningEffort = (char *)route.sReasoningEffort;
+    if (route.uOutputLimit && (!request.uMaxOutputTokens || route.uOutputLimit < request.uMaxOutputTokens))
+        request.uMaxOutputTokens = route.uOutputLimit;
+    if (purpose == XWORK_MODEL_AGENT)
+    {
+        if (route.bHasTemperature) { request.bHasTemperature = true; request.fTemperature = route.fTemperature; }
+        if (route.bHasTopP) { request.bHasTopP = true; request.fTopP = route.fTopP; }
+        if (route.sExtraBodyJson) request.sExtraBodyJson = (char *)route.sExtraBodyJson;
+        request.eToolChoice = route.eToolChoice;
+        request.sNamedTool = (char *)route.sNamedTool;
+        if (route.bDisableParallel) request.bParallelToolCalls = false;
+        if (route.bDisableTools || route.eToolChoice == XLLM_TOOL_CHOICE_NONE)
+        {
+            request.iToolCount = request.iToolCap = 0;
+            request.pTools = NULL;
+            request.pbToolBorrowed = NULL;
+            request.eToolChoice = XLLM_TOOL_CHOICE_NONE;
+            request.sNamedTool = NULL;
+            request.bParallelToolCalls = false;
+        }
+        else if (route.IncludeTool && request.iToolCount)
+        {
+            included = calloc(request.iToolCount, sizeof(*included));
+            if (!included) { pError->eCode = XLLM_ERROR_OUT_OF_MEMORY; goto release; }
+            size_t count = 0;
+            for (size_t i = 0; i < request.iToolCount; ++i)
+                if (route.IncludeTool(route.pLease, request.pTools[i].sName))
+                    included[count++] = request.pTools[i];
+            request.pTools = included;
+            request.pbToolBorrowed = NULL;
+            request.iToolCount = request.iToolCap = count;
+        }
+    }
     request.pExtraHeaders = route.pHeaders;
     request.iExtraHeaderCount = route.iHeaderCount;
     if (route.sReplayIdentity)
@@ -9167,6 +9316,16 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
             }
             goto release;
         }
+        if (route.OnReady)
+        {
+            xllm_session_stats stats;
+            if (!xllmSessionGetStats(pAgent->pSession, &stats))
+            {
+                pError->eCode = XLLM_ERROR_UPSTREAM;
+                goto release;
+            }
+            if (!xwork__model_ready(&route, &request, &stats, 0, pError)) goto release;
+        }
         if (First)
         {
             char Fingerprint[17];
@@ -9189,9 +9348,14 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
             }
         }
     }
+    else if (!xwork__model_ready(&route, &request, NULL, attempt.uEstimatedInputTokens, pError))
+        goto release;
     ++run->uModelCalls;
     result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
 release:
+    free(included);
+    if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_CANCELLED) result = XLLM_RESULT_CANCELLED;
+    if (result == XLLM_RESULT_ERROR && pError->eCode == XLLM_ERROR_TIMEOUT) result = XLLM_RESULT_TIMEOUT;
     if (route.Release)
         route.Release(route.pLease, result, *ppResponse ? &(*ppResponse)->tUsage : NULL, pError);
     return result;
@@ -22847,22 +23011,36 @@ static bool xwork__mcp_select(const xwork_mcp_tool_proxy *Proxy, xwork_mcp_selec
     return true;
 }
 
-bool xworkAgentMcpSelection(xwork_agent *Agent, const char *Wire, xwork_mcp_selection *Selection)
+static bool xwork__find_selection(xwork_agent *Agent, const char *Wire, const char *Server,
+                                   const char *Remote, xwork_mcp_selection *Selection)
 {
     if (Selection) memset(Selection, 0, sizeof(*Selection));
-    if (!Agent || !Wire || !Selection) return false;
+    if (!Agent || (!Wire && (!Server || !Remote)) || !Selection) return false;
     bool Ok = false;
     xwork_tool_catalog *Catalog = xworkAgentToolCatalogSnapshot(Agent);
     for (size_t i = 0; Catalog && i < Catalog->iToolCount; ++i) {
         const xwork_tool_entry *Tool = &Catalog->pTools[i];
-        if (Tool->OnExecuteV2 != xwork__mcp_tool_execute_v2 || strcmp(Tool->sName, Wire)) continue;
+        if (Tool->OnExecuteV2 != xwork__mcp_tool_execute_v2 || (Wire && strcmp(Tool->sName, Wire))) continue;
         const xwork_mcp_tool_proxy *Proxy = Tool->pUserData;
+        if (!Wire && (!Proxy || strcmp(Proxy->sRemoteName, Remote) ||
+                      strcmp(Proxy->pClient->sServerName, Server))) continue;
         Ok = Proxy && xwork__mcp_visible(Agent, Proxy->pClient->sServerName) &&
              xwork__atomic_load(&Proxy->pClient->iEnabled) && xwork__mcp_select(Proxy, Selection);
         break;
     }
     xworkToolCatalogRelease(Catalog);
     return Ok;
+}
+
+bool xworkAgentMcpSelection(xwork_agent *Agent, const char *Wire, xwork_mcp_selection *Selection)
+{
+    return xwork__find_selection(Agent, Wire, NULL, NULL, Selection);
+}
+
+bool xworkAgentFindMcpSelection(xwork_agent *Agent, const char *Server,
+                                const char *Remote, xwork_mcp_selection *Selection)
+{
+    return xwork__find_selection(Agent, NULL, Server, Remote, Selection);
 }
 
 /* Suppress revoked tools in the next request. An expired, unchanged

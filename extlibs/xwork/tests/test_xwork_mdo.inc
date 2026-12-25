@@ -2287,7 +2287,10 @@ static void test_lazy_mcp_runtime(void)
           "explicit MCP load is idempotent between runs");
 
     xwork_mcp_selection saved, stale;
-    CHECK(xworkAgentMcpSelection(pAgent, "mcp__lazy__echo", &saved) &&
+    CHECK(!xworkAgentFindMcpSelection(pAgent, "wrong", "echo", &stale) &&
+              xworkAgentFindMcpSelection(pAgent, "lazy", "echo", &stale) &&
+              xworkAgentMcpSelection(pAgent, "mcp__lazy__echo", &saved) &&
+              !strcmp(stale.Wire, saved.Wire) && !strcmp(stale.Definition, saved.Definition) &&
               !strcmp(saved.Server, "lazy") && !strcmp(saved.Remote, "echo") &&
               strlen(saved.Definition) == 64 && !strstr(saved.Definition, "properties") &&
               xworkAgentUnregisterTool(pAgent, saved.Wire, &tError),
