@@ -4,6 +4,8 @@
 
 它不执行工具、不维护会话、不压缩上下文，也不运行 Agent 循环。这些职责分别属于 `xwork` 与 `xllm-session`。
 
+[最小 C 消费者](tests/package/test_consumer.c)可通过仓库根目录的 `python tools/package.py --compiler gcc --manifest extlibs/xllm/config/modules.json --suite xllm --kind static --verify` 单独编译、链接和执行。
+
 ## v4 调用契约
 
 更新所有消费者并一起重编。请求、用量、包含它们的事件和回调参数布局已变化。

@@ -77,13 +77,18 @@ compaction checkpoint.
 ## Durable message content
 
 `xllmSessionSave()` writes an atomic JSON snapshot; the append journal is JSONL.
-New snapshots and journal records use format version 5. Both paths retain every
+New snapshots and journal records use format version 7. Both paths retain every
 message part in order: text, reasoning, inline image/audio/file bytes, image URL
 references, metadata and native parts. Inline bytes use strict Base64, including
 embedded NUL bytes; native JSON strings keep their original representation.
 Whole-message native data and tool-result correlation IDs also survive recovery.
 The `thinking_signature` native subtype emitted by `xllmMessageFromResponse()`
 is an opaque signature string, so it is preserved without JSON validation.
+
+A result reference carries the complete-source range or its base sequence,
+the asset keys, sizes and SHA-256 values, and opaque delivery IDs for issued
+or consumed work. The records and their message commit together. The session
+never sends these fields to a provider or grants access to the files.
 
 Recovery rejects other versions. Keep the source files for offline export.
 Every complete journal record carries a checksum and a sequence number.
