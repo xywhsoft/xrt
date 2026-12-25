@@ -1640,7 +1640,8 @@ static void test_agent_loop(void)
     xwork_run_result tResult;
     mock_model tMock;
     test_events tEvents;
-    char *sOld = make_text(1300u, 'x');
+    /* Include the real tool catalog in the one-call resume budget. */
+    char *sOld = make_text(1700u, 'x');
     char *sFile = NULL;
     char *sArtifactAbsolute = NULL;
     size_t iFileSize = 0u;
@@ -1673,7 +1674,7 @@ static void test_agent_loop(void)
     tSessionConfig.uSafetyReserveTokens = 100u;
     tSessionConfig.uRecentTurnsToKeep = 1u;
     tSessionConfig.uSummaryMaxTokens = 400u;
-    tSessionConfig.fCompactTrigger = 0.50;
+    tSessionConfig.fCompactTrigger = 0.80;
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     CHECK(pSession != NULL, "small session created for deterministic compaction");
     if (!pSession || !sOld)

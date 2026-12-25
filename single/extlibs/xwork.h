@@ -8184,12 +8184,16 @@ bool xwork__recover(xwork_agent *Agent,const char *Stage,xwork_error *Error,
 {
     xwork_agent_extension_context Context={0};xwork_error PolicyError;
     if(!Agent||!Agent->OnExtension||!Safe)return false;
+    /* A terminal notification can be observed but cannot replenish a spent
+     * request or summary budget, even if the host asks to continue. */
+    if (!strcmp(Stage, "context") && Attempt > Agent->uCompactionQualityRetries)
+        Safe = false;
     if(xwork__operation_status(Agent)==XWORK_OPERATION_TIMED_OUT){xwork__set_error(Error,XWORK_ERROR_TIMEOUT,"recovery deadline exceeded");return false;}
     if(xwork__is_cancelled(Agent)){xwork__set_error(Error,XWORK_ERROR_CANCELLED,"recovery was cancelled");return false;}
     Context.ePhase=XWORK_AGENT_EXTENSION_RECOVERY;Context.sRecoveryStage=Stage;
     Context.pRecoveryError=Error;Context.uRecoveryAttempt=Attempt;Context.bRecoverySafe=Safe;
     xworkErrorInit(&PolicyError);
-    if(xwork__agent_extension(Agent,&Context,&PolicyError)!=XWORK_RESULT_OK||!Context.bRecoveryHandled)return false;
+    if(xwork__agent_extension(Agent,&Context,&PolicyError)!=XWORK_RESULT_OK||!Safe||!Context.bRecoveryHandled)return false;
     /* A synchronous delegate must eventually return to its supervisor. */
     if (Agent->bSynchronousDelegation && Context.bRecoveryWaiting)
         return false;
@@ -8961,7 +8965,7 @@ const char *xworkAgentWorkspaceRoot(const xwork_agent *pAgent)
     return pAgent ? pAgent->sWorkspaceRoot : NULL;
 }
 
-static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run,
+static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool First,
                                   xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
@@ -8986,9 +8990,17 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     {
         xllm_session_stats stats;
         if (xllmSessionGetStats(pAgent->pSession, &stats))
-            attempt.uEstimatedInputTokens = !stats.bFillExactValid ? stats.uActiveTokens :
-                stats.uFillExact > UINT64_MAX - stats.uIncrementMax ? UINT64_MAX :
-                stats.uFillExact + stats.uIncrementMax;
+        {
+            uint64_t Tools = xllmEstimateToolTokens(pRequest);
+            if (stats.bFillExactValid && Tools == stats.uToolTokens)
+                attempt.uEstimatedInputTokens = stats.uDemandTokens;
+            else
+            {
+                uint64_t Messages = stats.uActiveTokens - stats.uToolTokens;
+                attempt.uEstimatedInputTokens = Tools > UINT64_MAX - Messages ?
+                                                UINT64_MAX : Tools + Messages;
+            }
+        }
     }
     else
     {
@@ -9023,6 +9035,45 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     request.bAllowOptionalControls = route.bAllowOptionalControls;
     request.uAttemptLimit = 1;
     request.pHooks = &noHooks;
+    if (purpose == XWORK_MODEL_AGENT)
+    {
+        xllm_request_conditions Conditions;
+        if (!xllmClientRequestConditions(route.pClient, &request, &Conditions, pError))
+            goto release;
+        if (!xllmSessionBindRequest(pAgent->pSession, &request, &Conditions, pError))
+        {
+            xllm_session_stats Stats;
+            if (xllmErrorIsContextLimit(pError) && xllmSessionGetStats(pAgent->pSession, &Stats) &&
+                Conditions.uToolTokens >= Stats.uInputBudgetTokens)
+            {
+                /* Compaction cannot make the tool catalog itself smaller. */
+                strcpy(pError->sProviderCode, "tool_catalog_too_large");
+                strcpy(pError->sMessage, "tool definitions alone exhaust the model input budget");
+            }
+            goto release;
+        }
+        if (First)
+        {
+            char Fingerprint[17];
+            xwork_event Event = {0};
+            (void)snprintf(Fingerprint, sizeof(Fingerprint), "%016llx",
+                           (unsigned long long)xllmRequestFingerprint(&request));
+            Event.eKind = XWORK_EVENT_MODEL_START;
+            Event.uAgentTurn = xllmSessionCurrentTurn(pAgent->pSession);
+            Event.sModel = request.sModel;
+            Event.sRequestFingerprint = Fingerprint;
+            Event.iMessageCount = request.iMessageCount;
+            Event.iToolDefinitionCount = request.iToolCount;
+            Event.uMaxOutputTokens = request.uMaxOutputTokens;
+            if (!xwork__emit(pAgent, &Event))
+            {
+                pError->eCode = XLLM_ERROR_CANCELLED;
+                strcpy(pError->sMessage, "agent was cancelled before model call");
+                result = XLLM_RESULT_CANCELLED;
+                goto release;
+            }
+        }
+    }
     ++run->uModelCalls;
     result = xllmClientComplete(route.pClient, &request, pCallbacks, ppResponse, pError);
 release:
@@ -9036,10 +9087,13 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
                                   const xllm_stream_callbacks *callbacks,
                                   xllm_response **reply, xllm_error *error)
 {
+    bool First = true;
     for (;;)
     {
         uint64_t before = run->uModelCalls;
-        xllm_result result = xwork__model_attempt(agent, run, purpose, request, callbacks, reply, error);
+        xllm_result result = xwork__model_attempt(agent, run, First, purpose, request, callbacks,
+                                                  reply, error);
+        First = false;
         if (result != XLLM_RESULT_ERROR || *reply || before == run->uModelCalls ||
             run->uModelRetries >= agent->uModelRetries || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;
@@ -22781,43 +22835,6 @@ static bool xwork__is_file_observation(const xwork_tool_entry *pTool,
            strcmp(pTool->sName, "glob") == 0 || strcmp(pTool->sName, "grep") == 0;
 }
 
-static uint64_t xwork__request_fingerprint(const xllm_request *pRequest)
-{
-    uint64_t uHash = UINT64_C(1469598103934665603);
-    size_t i;
-    if (!pRequest)
-        return uHash;
-    uHash = xwork__hash_bytes(uHash, pRequest->sModel);
-    uHash = xwork__hash_bytes(uHash, pRequest->sReasoningEffort);
-    uHash ^= (uint64_t)pRequest->uMaxOutputTokens;
-    uHash *= UINT64_C(1099511628211);
-    for (i = 0u; i < pRequest->iMessageCount; ++i)
-    {
-        const xllm_message *pMessage = &pRequest->pMessages[i];
-        size_t j;
-        uHash ^= (uint64_t)pMessage->eRole;
-        uHash *= UINT64_C(1099511628211);
-        uHash = xwork__hash_bytes(uHash, pMessage->sContent);
-        uHash = xwork__hash_bytes(uHash, pMessage->sReasoningContent);
-        uHash = xwork__hash_bytes(uHash, pMessage->sToolCallId);
-        for (j = 0u; j < pMessage->iToolCallCount; ++j)
-        {
-            uHash = xwork__hash_bytes(uHash, pMessage->pToolCalls[j].sId);
-            uHash = xwork__hash_bytes(uHash, pMessage->pToolCalls[j].sName);
-            uHash = xwork__hash_bytes(uHash, pMessage->pToolCalls[j].sArgumentsJson);
-        }
-    }
-    for (i = 0u; i < pRequest->iToolCount; ++i)
-    {
-        uHash = xwork__hash_bytes(uHash, pRequest->pTools[i].sName);
-        uHash = xwork__hash_bytes(uHash, pRequest->pTools[i].sDescription);
-        uHash = xwork__hash_bytes(uHash, pRequest->pTools[i].sParametersJson);
-        uHash ^= pRequest->pTools[i].bStrict ? UINT64_C(1) : UINT64_C(0);
-        uHash *= UINT64_C(1099511628211);
-    }
-    return uHash;
-}
-
 static bool xwork__stream_event(void *pUserData, const xllm_event *pModelEvent)
 {
     xwork_stream_bridge *pBridge = (xwork_stream_bridge *)pUserData;
@@ -23838,6 +23855,23 @@ static const char xwork__summary_system[] =
     "Preserve exact paths, commands, test evidence, unresolved errors, and next steps. "
     "Never claim unfinished work is complete.";
 
+/* Exhaustion is a notification only. Never ask a host to recover an
+ * operation whose effects are uncertain, or let it reset retry counters. */
+static void xwork__retry_exhausted(xwork_agent *Agent, const char *Stage,
+                                   xwork_error *Error, uint32_t Attempt)
+{
+    xwork_agent_extension_context Context = {0};
+    xwork_error Ignored;
+    if (!Agent->OnExtension || xwork__is_cancelled(Agent)) return;
+    xworkErrorInit(&Ignored);
+    Context.ePhase = XWORK_AGENT_EXTENSION_RECOVERY;
+    Context.sRecoveryStage = Stage;
+    Context.pRecoveryError = Error;
+    Context.uRecoveryAttempt = Attempt;
+    Context.bRecoverySafe = false;
+    (void)xwork__agent_extension(Agent, &Context, &Ignored);
+}
+
 static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn,
                                              xwork_run_result *pRun, bool bForce,
                                              xwork_error *pError)
@@ -23921,7 +23955,6 @@ retry_compaction_prepare:
     }
     memset(&tQuality, 0, sizeof(tQuality));
     uMaxAttempts = pAgent->uCompactionQualityRetries + 1u;
-retry_compaction_summary:
     for (uAttempt = 1u; uAttempt <= uMaxAttempts; ++uAttempt)
     {
         xwork_buf tCorrection = {0};
@@ -24016,8 +24049,7 @@ retry_summary_request:
                 uint64_t uSmaller=uRejectedRequestTokens<uSummaryBudget?uRejectedRequestTokens:uSummaryBudget;
                 if (++uContextRecoveries<=pAgent->uCompactionQualityRetries && uSmaller>uFixed*2u)
                 { uSummaryBudget=uSmaller*3u/4u; goto retry_compaction_prepare; }
-                if (xwork__recover(pAgent,"context",pError,uContextRecoveries,true))
-                { uSummaryBudget=0u; uContextRecoveries=0u; goto retry_compaction_prepare; }
+                xwork__retry_exhausted(pAgent, "context", pError, uContextRecoveries);
             }
             goto cleanup;
         }
@@ -24068,7 +24100,7 @@ retry_summary_request:
             "compaction summary failed quality policy after %u attempt(s); missing_sections=0x%08x",
             (unsigned)uMaxAttempts, (unsigned)tQuality.uMissingSections);
         xwork__set_error(pError, XWORK_ERROR_CONTEXT, sMessage);
-        if(xwork__recover(pAgent,"compaction_quality",pError,uMaxAttempts,true))goto retry_compaction_summary;
+        xwork__retry_exhausted(pAgent, "compaction_quality", pError, uMaxAttempts);
         goto cleanup;
     }
     xllmErrorInit(&tSessionError);
@@ -24107,7 +24139,9 @@ retry_compaction_commit:
         goto cleanup;
     }
     eResult = XWORK_RESULT_OK;
-    if (tStats.ePressure==XLLM_SESSION_PRESSURE_COMPACT || tStats.ePressure==XLLM_SESSION_PRESSURE_OVERFLOW)
+    /* One successful checkpoint satisfies this request. A soft warning
+     * alone must not consume more of the recent tail in the same step. */
+    if (tStats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW)
     {
         xllmResponseDestroy(pResponse); pResponse=NULL;
         xllmCompactionDestroy(pCompaction); pCompaction=NULL;
@@ -24735,29 +24769,6 @@ retry_request_build:
         }
         tRequest.bParallelToolCalls = true;
         tRequest.eToolChoice = XLLM_TOOL_CHOICE_AUTO;
-        memset(&tEvent, 0, sizeof(tEvent));
-        {
-            char sRequestFingerprint[17];
-            uint64_t uRequestFingerprint = xwork__request_fingerprint(&tRequest);
-            (void)snprintf(sRequestFingerprint, sizeof(sRequestFingerprint), "%016llx",
-                           (unsigned long long)uRequestFingerprint);
-            tEvent.eKind = XWORK_EVENT_MODEL_START;
-            tEvent.uAgentTurn = uTurn;
-            tEvent.sModel = tRequest.sModel;
-            tEvent.sRequestFingerprint = sRequestFingerprint;
-            tEvent.iMessageCount = tRequest.iMessageCount;
-            tEvent.iToolDefinitionCount = tRequest.iToolCount;
-            tEvent.uMaxOutputTokens = tRequest.uMaxOutputTokens;
-            (void)xllmSessionGetStats(pAgent->pSession, &tEvent.tSessionStats);
-            if (!xwork__emit(pAgent, &tEvent))
-            {
-                xllmRequestUnit(&tRequest);
-                xwork__set_error(pError, XWORK_ERROR_CANCELLED,
-                                 "agent was cancelled before model call");
-                eResult = XWORK_RESULT_CANCELLED;
-                goto cleanup;
-            }
-        }
         memset(&tBridge, 0, sizeof(tBridge));
         tBridge.pAgent = pAgent;
         tBridge.uTurn = uTurn;
@@ -24795,6 +24806,8 @@ retry_request_build:
         if (eModelResult != XLLM_RESULT_OK || !pResponse)
         {
             xwork__copy_model_error(pError, &tModelError);
+            if (!strcmp(tModelError.sProviderCode, "tool_catalog_too_large") && pError)
+                pError->eCode = XWORK_ERROR_CONTEXT;
             if (!pResponse && xllmErrorIsContextLimit(&tModelError))
             {
                 (void)xllmSessionAbortModelCall(pAgent->pSession, NULL);
@@ -24802,9 +24815,12 @@ retry_request_build:
                 /* The rejected request executed no tools. Keep every committed
                  * result, compact its safe history prefix and rebuild the wire
                  * request. Replaying the identical oversized body cannot heal. */
-                if (++uModelContextRecoveries>pAgent->uCompactionQualityRetries &&
-                    !xwork__recover(pAgent,"context",pError,uModelContextRecoveries,true))
-                { eResult=XWORK_RESULT_ERROR; goto cleanup; }
+                if (++uModelContextRecoveries > pAgent->uCompactionQualityRetries)
+                {
+                    xwork__retry_exhausted(pAgent, "context", pError, uModelContextRecoveries);
+                    eResult = XWORK_RESULT_ERROR;
+                    goto cleanup;
+                }
                 eResult=xwork__compact_if_needed(pAgent,uTurn,&tRun,true,pError);
                 if(eResult!=XWORK_RESULT_OK)goto cleanup;
                 xworkErrorInit(pError);

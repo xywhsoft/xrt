@@ -479,7 +479,9 @@ static void test_agent_loop(void)
     xwork_run_result tResult;
     mock_model tMock;
     test_events tEvents;
-    char* sOld = make_text(1300u, 'x');
+    /* Leave space for the real builtin schemas during the later one-call
+     * resume check, while still crossing the initial compaction threshold. */
+    char* sOld = make_text(1700u, 'x');
     char* sFile = NULL;
     char* sArtifactAbsolute = NULL;
     size_t iFileSize = 0u;
@@ -512,7 +514,7 @@ static void test_agent_loop(void)
     tSessionConfig.uSafetyReserveTokens = 100u;
     tSessionConfig.uRecentTurnsToKeep = 1u;
     tSessionConfig.uSummaryMaxTokens = 400u;
-    tSessionConfig.fCompactTrigger = 0.50;
+    tSessionConfig.fCompactTrigger = 0.80;
     pSession = xllmSessionCreate(&tSessionConfig, &tLlmError);
     CHECK(pSession != NULL, "small session created for deterministic compaction");
     if ( !pSession || !sOld ) goto cleanup;
@@ -2281,7 +2283,12 @@ static xwork_result context_limit_policy(void *data,xwork_agent_extension_contex
 {
     (void)error;
     if(context->ePhase==XWORK_AGENT_EXTENSION_RECOVERY)
-    { *(unsigned*)data=context->uRecoveryAttempt;return XWORK_RESULT_ERROR; }
+    {
+        *(unsigned*)data = context->uRecoveryAttempt;
+        CHECK(!context->bRecoverySafe, "exhausted retry budget is terminal for the host");
+        context->bRecoveryHandled = true;
+        return XWORK_RESULT_OK;
+    }
     return XWORK_RESULT_OK;
 }
 
@@ -2328,11 +2335,11 @@ static void test_compaction_without_safe_history(void)
     char sInput[14001];
     memset(sInput, 'x', sizeof(sInput) - 1u);
     sInput[sizeof(sInput) - 1u] = '\0';
-    for (unsigned i = 0; i < 2u; ++i)
+    for (unsigned i = 0; i < 4u; ++i)
     {
         xllm_session_config tSessionConfig;
         xllmSessionConfigInit(&tSessionConfig);
-        tSessionConfig.uContextWindowTokens = tSessionConfig.uMaxInputTokens = i ? 4200u : 3800u;
+        tSessionConfig.uContextWindowTokens = tSessionConfig.uMaxInputTokens = i == 3u ? 1800u : i ? 4200u : 3800u;
         tSessionConfig.uOutputReserveTokens = tSessionConfig.uMaxOutputTokens = 512u;
         tSessionConfig.uSafetyReserveTokens = 64u;
         xllm_session *pSession = xllmSessionCreate(&tSessionConfig, NULL);
@@ -2346,6 +2353,9 @@ static void test_compaction_without_safe_history(void)
         tAgentConfig.pSession = pSession;
         tAgentConfig.sModel = "mock-model";
         tAgentConfig.sWorkspaceRoot = ".";
+        /* Compare identical soft pressure with and without the tool catalog.
+         * The last case cannot fit the definitions even with empty history. */
+        tAgentConfig.bRegisterBuiltinTools = i >= 2u;
         tAgentConfig.OnAcquireModel = acquire_no_safe_history_complete;
         tAgentConfig.pModelUserData = &uModelCalls;
         tAgentConfig.bAutoSaveSession = false;
@@ -2356,8 +2366,13 @@ static void test_compaction_without_safe_history(void)
         xwork_error tError;
         xwork_agent *pAgent = xworkAgentCreate(&tAgentConfig, &tError);
         xwork_run_result tRun = {0};
-        xwork_result eResult = pAgent ? xworkAgentRun(pAgent, sInput, &tRun, &tError) : XWORK_RESULT_ERROR;
-        if (i)
+        xwork_result eResult = pAgent ? xworkAgentRun(pAgent, i == 3u ? "hi" : sInput, &tRun, &tError) : XWORK_RESULT_ERROR;
+        if (i == 3u)
+            CHECK(pAgent && eResult == XWORK_RESULT_ERROR && tError.eCode == XWORK_ERROR_CONTEXT &&
+                !strcmp(tError.tModelError.sProviderCode, "tool_catalog_too_large") &&
+                !uModelCalls && !tRun.uModelCalls && !tRun.uCompactions,
+                "oversized catalog is terminal without an attempted model or summary call");
+        else if (i == 1u)
             CHECK(pAgent && eResult == XWORK_RESULT_OK && uModelCalls == 1u,
                 "soft pressure without compactable history still sends safe request");
         else
