@@ -6,6 +6,43 @@ typedef struct xwork_stream_bridge
     uint64_t uTurn;
 } xwork_stream_bridge;
 
+/* Prose from a partial generation is available to direct xllm callers.
+ * Agent turns and compaction checkpoints only accept finished generations. */
+static bool xwork__finished_generation(const xllm_response *Response, xllm_error *Error)
+{
+    const char *Code, *Message;
+    if (Response->sRefusal || Response->eFinish == XLLM_FINISH_REFUSAL ||
+        Response->eFinish == XLLM_FINISH_CONTENT_FILTER)
+    {
+        Code = "content_filter";
+        Message = "the model refused or filtered this generation";
+    }
+    else if (Response->eFinish == XLLM_FINISH_CONTEXT_LIMIT)
+    {
+        Code = "context_limit";
+        Message = "the model exhausted its context during generation";
+    }
+    else if (Response->eFinish == XLLM_FINISH_LENGTH)
+    {
+        Code = "partial_length";
+        Message = "the model reached its output limit before completing the answer";
+    }
+    else if (Response->eFinish == XLLM_FINISH_OTHER)
+    {
+        Code = "unfinished_provider_item";
+        Message = "the provider reported an unknown finish reason";
+    }
+    else
+        return true;
+    xllmErrorInit(Error);
+    Error->eCode = XLLM_ERROR_PROTOCOL;
+    Error->iHttpStatus = (int32_t)Response->uHttpStatus;
+    Error->tDiagnostics = Response->tDiagnostics;
+    snprintf(Error->sProviderCode, sizeof(Error->sProviderCode), "%s", Code);
+    snprintf(Error->sMessage, sizeof(Error->sMessage), "%s", Message);
+    return false;
+}
+
 static bool xwork__usable_model_response(const xllm_response *pResponse)
 {
     const unsigned char *p = pResponse ? (const unsigned char *)pResponse->sContent : NULL;
@@ -1114,7 +1151,13 @@ static xwork_result xwork__compact_if_needed(xwork_agent *pAgent, uint64_t uTurn
     uint32_t uPrepareRecoveries=0;
     uint32_t uContextRecoveries=0;
     uint64_t uSummaryBudget=0u;
+    bool Shorter = false;
+    char ShortSystem[sizeof(xwork__summary_system) + 160];
+    snprintf(ShortSystem, sizeof(ShortSystem), "%s The last summary reached the output limit. "
+             "Use concise bullets under every required heading and finish within the limit.",
+             xwork__summary_system);
 retry_compaction_prepare:
+    eResult = XWORK_RESULT_ERROR;
     if (!xllmSessionGetStats(pAgent->pSession, &tStats))
     {
         xwork__set_error(pError, XWORK_ERROR_CONTEXT, "failed to inspect context pressure");
@@ -1185,7 +1228,7 @@ retry_summary_request:
         xllmRequestSetDeadline(&tRequest, xwork__active_deadline(pAgent));
         if (!xllmRequestAddTextMessage(
                 &tRequest, XLLM_ROLE_SYSTEM,
-                xwork__summary_system) ||
+                Shorter ? ShortSystem : xwork__summary_system) ||
             !xllmRequestAddTextMessage(&tRequest, XLLM_ROLE_USER,
                                        xllmCompactionPrompt(pCompaction)))
         {
@@ -1272,6 +1315,20 @@ retry_summary_request:
                 { uSummaryBudget=uSmaller*3u/4u; goto retry_compaction_prepare; }
                 xwork__retry_exhausted(pAgent, "context", pError, uContextRecoveries);
             }
+            goto cleanup;
+        }
+        if (!xwork__finished_generation(pResponse, &tModelError))
+        {
+            /* Never quote, normalize or commit a truncated draft. This is a
+             * fresh prompt, separate from transport and quality retries. */
+            if (pResponse->eFinish == XLLM_FINISH_LENGTH && !pResponse->sRefusal && !Shorter)
+            {
+                Shorter = true;
+                xllmResponseDestroy(pResponse);
+                pResponse = NULL;
+                goto retry_summary_request;
+            }
+            xwork__copy_model_error(pError, &tModelError);
             goto cleanup;
         }
         if (!xllmCompactionEvaluateSummary(pCompaction,
@@ -1592,6 +1649,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
     uint32_t uUnchangedObservations = 0u;
     uint32_t uConsecutiveToolFailures = 0u;
     bool bModelClaimed = false;
+    bool bRepairedOutput = false;
     uint32_t uVerificationPrompts = 0u;
     bool bNeedNewTurn = false;
     bool bRecoverPendingTools = false;
@@ -2037,6 +2095,37 @@ retry_request_build:
         if (eModelResult != XLLM_RESULT_OK || !pResponse)
         {
             xwork__copy_model_error(pError, &tModelError);
+            if (!pResponse && tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT && !bRepairedOutput &&
+                tRun.uModelRetries < pAgent->uModelRetries &&
+                (!pAgent->uMaxAgentTurns || tRun.uAgentTurns < pAgent->uMaxAgentTurns))
+            {
+                /* xllm suppressed every call in the truncated batch. Only
+                 * the correction becomes part of the durable transcript. */
+                if (!xllmSessionAbortModelCall(pAgent->pSession, NULL))
+                {
+                    eResult = XWORK_RESULT_ERROR;
+                    goto cleanup;
+                }
+                bModelClaimed = false;
+                bRepairedOutput = true;
+                ++tRun.uModelRetries;
+                xworkErrorInit(pError);
+                if (!xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER,
+                        "The previous tool generation reached the output token limit. "
+                        "No tool ran. Split the work into smaller steps and issue one short call.",
+                        XLLM_SESSION_ENTRY_SYNTHETIC))
+                {
+                    xwork__set_error(pError, XWORK_ERROR_CONTEXT, "cannot record tool correction");
+                    eResult = XWORK_RESULT_ERROR;
+                    goto cleanup;
+                }
+                if (!xwork__save(pAgent, pError))
+                {
+                    eResult = XWORK_RESULT_ERROR;
+                    goto cleanup;
+                }
+                continue;
+            }
             if (!strcmp(tModelError.sProviderCode, "tool_catalog_too_large") && pError)
                 pError->eCode = XWORK_ERROR_CONTEXT;
             if (!pResponse && xllmErrorIsContextLimit(&tModelError))
@@ -2058,6 +2147,13 @@ retry_request_build:
                 continue;
             }
             xllmResponseDestroy(pResponse);
+            eResult = XWORK_RESULT_ERROR;
+            goto cleanup;
+        }
+        if (!xwork__finished_generation(pResponse, &tModelError))
+        {
+            xllmResponseDestroy(pResponse);
+            xwork__copy_model_error(pError, &tModelError);
             eResult = XWORK_RESULT_ERROR;
             goto cleanup;
         }

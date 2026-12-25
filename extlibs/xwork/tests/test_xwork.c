@@ -273,6 +273,15 @@ static xllm_result mock_complete(
     if ( pRequest->iToolCount == 0u ) {
         ++pMock->uCompactionCalls;
         if ( pMock->uCompactionCalls == 1u ) {
+            pResponse = mock_response("TRUNCATED_SECRET", 0u);
+            if (pResponse) {
+                free(pResponse->sFinishReason);
+                pResponse->sFinishReason = test_strdup("length");
+            }
+        } else if (pMock->uCompactionCalls == 2u) {
+            CHECK(request_has_text(pRequest, "The last summary reached the output limit.") &&
+                  !request_has_text(pRequest, "TRUNCATED_SECRET"),
+                  "summary length correction omits the draft and keeps the quality budget");
             pResponse = mock_response("Objective: incomplete first compaction candidate.", 0u);
         } else {
             pResponse = mock_response(
@@ -657,7 +666,7 @@ static void test_agent_loop(void)
         "tool registry mutation is rejected while an agent run is active");
     CHECK(tResult.sFinalText && strstr(tResult.sFinalText, "verified"), "final assistant response returned");
     CHECK(tResult.uAgentTurns == 5u && tResult.uToolCalls == 8u, "verification gate adds one model turn while eight tool calls run");
-    CHECK(tResult.uCompactions >= 1u && tMock.uCompactionCalls == tResult.uCompactions + 1u &&
+    CHECK(tResult.uCompactions >= 1u && tMock.uCompactionCalls == tResult.uCompactions + 2u &&
         tResult.uRejectedCompactionSummaries == 1u,
         "rejected compaction is corrected before the durable checkpoint advances");
     CHECK(tEvents.uCompactions == tResult.uCompactions && tEvents.uRejectedCompactions == 1u &&
@@ -788,7 +797,7 @@ static void test_agent_loop(void)
     uCompactionsBeforeExplicit = tMock.uCompactionCalls;
     CHECK(xworkAgentCompact(pAgent, &tError) == XWORK_RESULT_OK, "explicit safe-prefix compaction completes after the run");
     CHECK(tMock.uCompactionCalls == uCompactionsBeforeExplicit + 1u &&
-        tEvents.uCompactions + tEvents.uRejectedCompactions == tMock.uCompactionCalls,
+        tEvents.uCompactions + tEvents.uRejectedCompactions + 1u == tMock.uCompactionCalls,
         "explicit compaction adds one model summary and lifecycle event");
 
     {
@@ -1018,6 +1027,74 @@ static bool restart_exchange(void *data, const xllm_exchange_request *request,
     reply->sBody = test_strdup(body);
     reply->iBodySize = strlen(body);
     return reply->sBody != NULL;
+}
+
+typedef struct finish_fixture {
+    unsigned mode, attempts;
+} finish_fixture;
+
+static bool finish_exchange(void *data, const xllm_exchange_request *request,
+                            xllm_exchange_response *reply, xllm_error *error)
+{
+    finish_fixture *f = data;
+    const char *body;
+    (void)error;
+    ++f->attempts;
+    CHECK(!strstr(request->sBody, "private_draft") &&
+          (strstr(request->sBody, "output token limit") != NULL) == (f->attempts == 2),
+          "correction is append-only and excludes the aborted batch");
+    if (f->mode == 0)
+        body = "data: {\"choices\":[{\"delta\":{\"content\":\"private_draft\"},\"finish_reason\":\"content_filter\"}]}\n\n";
+    else if (f->mode == 1)
+        body = "data: {\"choices\":[{\"delta\":{\"content\":\"private_draft\"},\"finish_reason\":\"length\"}]}\n\n";
+    else if (f->mode == 2 && f->attempts == 2)
+        body = "data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\n";
+    else
+        body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"private_draft\","
+               "\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"length\"}]}\n\n";
+    reply->uHttpStatus = 200;
+    reply->sBody = test_strdup(body);
+    reply->iBodySize = strlen(body);
+    return reply->sBody != NULL;
+}
+
+static void test_finish_policy(void)
+{
+    for (unsigned i=0; i<5; ++i) {
+        xllm_session_config sc;
+        xllm_client_config client;
+        xwork_agent_config config;
+        xwork_error error;
+        xwork_run_result result = {0};
+        finish_fixture f = {i, 0};
+        xllmSessionConfigInit(&sc);
+        xworkAgentConfigInit(&config);
+        config.pSession = xllmSessionCreate(&sc, NULL);
+        config.sWorkspaceRoot = ".";
+        config.uModelRetries = i == 4 ? 0 : 3;
+        xllmClientConfigInit(&client);
+        client.sBaseUrl = "http://127.0.0.1:1/v1";
+        client.sModel = "finish";
+        client.sApiKey = "offline";
+        client.eProvider = XLLM_PROVIDER_OPENAI_COMPAT;
+        client.OnExchange = finish_exchange;
+        client.pExchangeData = &f;
+        config.pClient = xllmClientCreate(&client, NULL);
+        xwork_agent *agent = xworkAgentCreate(&config, &error);
+        xwork_result r = xworkAgentRun(agent, "Run once", &result, &error);
+        CHECK(r == (i == 2 ? XWORK_RESULT_OK : XWORK_RESULT_ERROR) &&
+              f.attempts == (i == 2 || i == 3 ? 2u : 1u) &&
+              result.uToolCalls == 0 && !xllmSessionPendingToolCallCount(config.pSession) &&
+              (i == 2 || xllmSessionGetState(config.pSession) == XLLM_SESSION_STATE_USER_APPENDED),
+              "filtered prose, partial prose and capped calls never execute or commit a draft");
+        if (i < 2)
+            CHECK(!strcmp(error.tModelError.sProviderCode, i ? "partial_length" : "content_filter") &&
+                  error.tModelError.iHttpStatus == 200, "semantic failure retains transport facts");
+        xworkRunResultUnit(&result);
+        xworkAgentDestroy(agent);
+        xllmClientDestroy(config.pClient);
+        xllmSessionDestroy(config.pSession);
+    }
 }
 
 static void test_stream_restart(void)
@@ -2603,6 +2680,7 @@ int main(int argc, char** argv)
     test_compaction_without_safe_history();
     test_path_boundaries();
     test_process_text_normalization();
+    test_finish_policy();
     test_stream_restart();
     test_agent_context_deadline();
     test_command_context_deadline();
