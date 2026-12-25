@@ -83,7 +83,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 21u
+#define XWORK_ABI_VERSION 22u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -765,11 +765,19 @@ typedef enum xwork_model_purpose {
     XWORK_MODEL_SUMMARY
 } xwork_model_purpose;
 
+/* A correction spends retry budget but changes the input and therefore
+ * needs a new request ID. Only an identical retry can reuse an ID. */
+typedef enum xwork_model_attempt_kind {
+    XWORK_MODEL_INITIAL,
+    XWORK_MODEL_RETRY,
+    XWORK_MODEL_CORRECTION
+} xwork_model_attempt_kind;
+
 typedef struct xwork_model_attempt {
     xwork_agent* pAgent;
     xwork_model_purpose ePurpose;
     uint64_t uAgentId;
-    bool bRetry;
+    xwork_model_attempt_kind eKind;
     const char* sModel;
     const char* sReasoningEffort;
     uint32_t uMaxOutputTokens;
@@ -829,6 +837,7 @@ typedef enum xwork_model_retry_mode {
 
 typedef struct xwork_model_failure {
     xwork_model_retry_mode eMode;
+    uint32_t uMinimumDelayMs; /* host cooldown, never shortens Retry-After */
     char sCategory[64]; /* optional public diagnostic code, never raw provider text */
 } xwork_model_failure;
 

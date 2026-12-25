@@ -1813,7 +1813,7 @@ static bool xwork__guard_draft(void *data, const xllm_event *event)
 }
 
 static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool firstExchange,
-                                  bool retry, bool correction, xwork_model_purpose purpose,
+                                  xwork_model_attempt_kind kind, bool correction, xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError, xwork_model_failure *failure,
@@ -1830,7 +1830,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     route.pClient = pAgent->pClient;
     attempt.pAgent = pAgent;
     attempt.ePurpose = purpose;
-    attempt.bRetry = retry;
+    attempt.eKind = kind;
     attempt.uAgentId = pAgent->uAgentId;
     attempt.sModel = pRequest->sModel;
     attempt.sReasoningEffort = pRequest->sReasoningEffort;
@@ -2029,14 +2029,15 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
                                   const xllm_stream_callbacks *callbacks,
                                   xllm_response **reply, xllm_error *error)
 {
-    bool retry = correction, replaced = false;
+    xwork_model_attempt_kind kind = correction ? XWORK_MODEL_CORRECTION : XWORK_MODEL_INITIAL;
+    bool replaced = false;
     uint32_t attempts = 0, checkpoints = 0;
     for (;;)
     {
         uint64_t before = run->uModelCalls;
         xwork_model_failure failure = {0};
         xwork_model_admission admission = XWORK_MODEL_REFUSE;
-        xllm_result result = xwork__model_attempt(agent, run, attempts == 0, retry, correction,
+        xllm_result result = xwork__model_attempt(agent, run, attempts == 0, kind, correction,
                                                   purpose, request, callbacks, reply, error, &failure, &admission);
         if (admission == XWORK_MODEL_STORAGE_UNAVAILABLE && result == XLLM_RESULT_ERROR)
         {
@@ -2058,7 +2059,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
             return result;
         }
         checkpoints = 0;
-        retry = true;
+        kind = XWORK_MODEL_RETRY;
         bool exchanged = before != run->uModelCalls;
         if (exchanged && attempts < UINT32_MAX) ++attempts;
         if (result != XLLM_RESULT_ERROR || *reply || xwork__is_cancelled(agent) ||
@@ -2069,7 +2070,9 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
                 (exchanged && (replaced || (error->iHttpStatus != 401 && error->iHttpStatus != 403))))
                 return result;
             if (exchanged) replaced = true;
-        } else if (!exchanged || failure.eMode != XWORK_MODEL_RETRY_DEFAULT) return result;
+        } else if (failure.eMode != XWORK_MODEL_RETRY_DEFAULT ||
+                   (!exchanged && (error->eCode != XLLM_ERROR_RATE_LIMIT ||
+                                   !error->tDiagnostics.uRetryAfterMs))) return result;
         /* Only an unfinished draft can be replaced. No tool has been dispatched.
          * A refused, malformed or length-limited generation requires a decision. */
         bool draft = error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
@@ -2078,6 +2081,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
         if (run->uModelRetries >= agent->uModelRetries) return result;
         uint64_t wait = error->tDiagnostics.uRetryAfterMs;
         if (!wait) wait = 100u << (run->uModelRetries < 5 ? run->uModelRetries : 5);
+        if (wait < failure.uMinimumDelayMs) wait = failure.uMinimumDelayMs;
         if (wait > 60000u) return result;
         uint64_t until = xllmClockUs() + wait * 1000u;
         if (request->uDeadline != XLLM_DEADLINE_NEVER && until >= request->uDeadline) return result;

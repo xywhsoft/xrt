@@ -965,7 +965,7 @@ typedef struct restart_fixture {
     bool repeat_refusal;
     uint64_t estimated;
     bool reject;
-    unsigned ready, released, retry, storage, waits;
+    unsigned ready, released, retry, storage, waits, cooling, delay;
 } restart_fixture;
 
 static bool restart_include(void *data, const char *name)
@@ -1025,6 +1025,7 @@ static void restart_failure(void *data, const xllm_error *error, bool exchanged,
     CHECK(error && fixture->ready + fixture->failures == fixture->released + (exchanged ? 1u : 0u),
           "failure policy runs inside lease lifetime");
     if (!exchanged) ++fixture->failures;
+    failure->uMinimumDelayMs = fixture->delay;
     if (fixture->veto) failure->eMode = XWORK_MODEL_RETRY_DENY;
     if (fixture->renew) failure->eMode = XWORK_MODEL_RETRY_REACQUIRE;
 }
@@ -1034,7 +1035,7 @@ static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
 {
     (void)error;
     CHECK(attempt->uAgentId != 0, "attempt scoped by agent");
-    if (attempt->bRetry) ++((restart_fixture *)data)->retry;
+    if (attempt->eKind == XWORK_MODEL_RETRY) ++((restart_fixture *)data)->retry;
     route->sModel = "stream-route";
     route->uOutputLimit = 128u;
     route->bHasTemperature = true;
@@ -1046,6 +1047,12 @@ static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
     route->OnFailure = restart_failure;
     route->Release = restart_release;
     restart_fixture *fixture = data;
+    if (fixture->cooling) {
+        --fixture->cooling;
+        error->eCode = XLLM_ERROR_RATE_LIMIT;
+        error->tDiagnostics.uRetryAfterMs = 40;
+        return false;
+    }
     if (fixture->unavailable) {
         --fixture->unavailable;
         error->eCode = XLLM_ERROR_AUTH;
@@ -1168,7 +1175,7 @@ static bool finish_acquire(void *data, const xwork_model_attempt *attempt,
                            xwork_model_route *route, xllm_error *error)
 {
     (void)route; (void)error;
-    if (attempt->bRetry) ++((finish_fixture *)data)->retries;
+    if (attempt->eKind == XWORK_MODEL_CORRECTION) ++((finish_fixture *)data)->retries;
     return true;
 }
 
@@ -1361,6 +1368,20 @@ static void test_stream_restart(void)
           fixture.waits == 2 && fixture.ready == 4 && fixture.released == 4 &&
           fixture.retry == 1 && result.uModelCalls == 2 && result.uModelRetries == 1,
           "storage re-admission does not borrow from the transport retry budget");
+    xworkRunResultUnit(&result);
+    fixture.cooling = 1;
+    fixture.delay = 140;
+    uint64_t begin = xllmClockUs();
+    CHECK(xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_OK &&
+          result.uModelCalls == 1 && result.uModelRetries == 1 && xllmClockUs()-begin >= 140000 &&
+          fixture.retry == 2 && fixture.attempts == 3,
+          "pre-dispatch cooldown honors the host minimum and counts only one exchange");
+    xworkRunResultUnit(&result);
+    fixture.cooling = 1;
+    fixture.delay = 70000;
+    CHECK(xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_ERROR &&
+          !result.uModelCalls && !result.uModelRetries && fixture.attempts == 3,
+          "oversized host cooldown prevents immediate replay");
     xworkRunResultUnit(&result);
     xworkAgentDestroy(agent);
     xllmClientDestroy(config.pClient);
