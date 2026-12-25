@@ -1009,6 +1009,9 @@ typedef struct xllm_client_config {
     const char* sReasoningEffort;
     const char* sUserAgent;
     uint32_t uMaxOutputTokens;
+    /* Initial response timeout. During a live SSE exchange only decoded text,
+     * reasoning or tool progress renews it. The request deadline is absolute.
+     * Buffered exchanges use a total timeout. Zero disables this client limit. */
     uint32_t uTimeoutMs;
     /* Maximum age of a pooled idle connection; zero disables age expiry.
      * Closed/failed streams are discarded regardless of this value. */
@@ -1418,6 +1421,7 @@ struct xllm_call
     size_t iRequestHeaderSize;
     uint64_t uDeadline;
     uint64_t uScopeDeadline;
+    xatomic64 ProgressDeadline; /* transport writes, waiter and watchdog observe */
     bool bScopeAttached;
     bool bStreamWanted;
     xllm_transport_result eTransportResult;
@@ -4294,9 +4298,42 @@ uint64_t xllm__usage_read(xllm_usage *usage, xllm_usage_field field,
     return (uint64_t)value;
 }
 
+static bool xllm__nonblank_delta(const char *bytes, size_t len)
+{
+    for (size_t i = 0; bytes && i < len; ++i)
+        if ((unsigned char)bytes[i] > 32u) return true;
+    return false;
+}
+
+static bool xllm__stream_progress(const xllm_event *event)
+{
+    if (event->eKind == XLLM_EVENT_TEXT_DELTA || event->eKind == XLLM_EVENT_REASONING_DELTA)
+        return xllm__nonblank_delta(event->as.tText.sData, event->as.tText.iLen);
+    if (event->eKind != XLLM_EVENT_TOOL_CALL_DELTA) return false;
+    const char *name = event->as.tToolCall.sNameDelta;
+    const char *args = event->as.tToolCall.sArgumentsDelta;
+    return (name && xllm__nonblank_delta(name, strlen(name))) ||
+           (args && xllm__nonblank_delta(args, strlen(args)));
+}
+
 bool xllm__emit(xllm_call *pCall, const xllm_event *pEvent)
 {
-    if (!pCall || !pEvent || !pCall->tCallbacks.OnEvent)
+    if (!pCall || !pEvent) return true;
+    /* Renew independently of observers. SSE framing, pings, empty deltas and
+     * usage cannot keep a stalled stream alive or resurrect a timed-out call. */
+    if (pCall->bSse && !pCall->bDeferParse && pCall->pClient && pCall->pClient->uTimeoutMs &&
+        xllm__stream_progress(pEvent))
+    {
+        uint64_t now = xllmClockUs();
+        uint64_t old = xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE);
+        if (now < old && old < pCall->uScopeDeadline)
+        {
+            uint64_t window = (uint64_t)pCall->pClient->uTimeoutMs * UINT64_C(1000);
+            uint64_t next = window < pCall->uScopeDeadline - now ? now + window : pCall->uScopeDeadline;
+            if (next > old) xrtAtomic64Store(&pCall->ProgressDeadline, next, XMEMORY_RELEASE);
+        }
+    }
+    if (!pCall->tCallbacks.OnEvent)
     {
         return true;
     }
@@ -10321,6 +10358,25 @@ static void xllm__watchdog(xnetworker *pWorker, uint64 uId, xnetresult eResult, 
     }
     if (xllm__atomic_load(&pCall->iTerminal) == 0)
     {
+        /* There is one outstanding timer per call. A newer SSE deadline
+         * re-arms it only when the original timer actually fires, including
+         * for future-only clients that have not entered xllmCallWait yet. */
+        uint64_t until = xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE);
+        pCall->uTimerId = 0u;
+        if (!xllmDeadlineExpired(until))
+        {
+            (void)xllm__atomic_add(&pCall->iTimerRefs, 1);
+            pCall->uTimerId = xrtNetEngineSchedule(pCall->pClient->pNetEngine, 0u,
+                                                   xllmDeadlineWaitMs(until), xllm__watchdog, pCall);
+            if (pCall->uTimerId == 0u)
+            {
+                (void)xllm__atomic_add(&pCall->iTimerRefs, -1);
+                xllm__abort_connection_locked(pCall);
+                xllm__transport_fail(pCall, "receive", XLLM_TRANSPORT_ERROR, "timer_unavailable", NULL);
+                xllm__transport_finish(pCall, XLLM_TRANSPORT_ERROR);
+            }
+            goto done;
+        }
         xllm__abort_connection_locked(pCall);
         xllm__transport_fail(pCall,
                              pCall->ePhase == XLLM_ASYNC_DIAL
@@ -10329,6 +10385,7 @@ static void xllm__watchdog(xnetworker *pWorker, uint64 uId, xnetresult eResult, 
                              XLLM_TRANSPORT_TIMEOUT, "timeout", NULL);
         xllm__transport_finish(pCall, XLLM_TRANSPORT_TIMEOUT);
     }
+done:
     (void)xrtMutexUnlock(&pCall->TransportMutex);
     (void)xllm__atomic_add(&pCall->iTimerRefs, -1);
 }
@@ -12015,6 +12072,7 @@ static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *p
     {
         pCall->uDeadline = tTimeout;
     }
+    xrtAtomic64Init(&pCall->ProgressDeadline, pCall->uDeadline);
     if (pCall->uDeadline != XLLM_DEADLINE_NEVER)
     {
         pCall->tHttpDiagnostics.uEffectiveTimeoutMs =
@@ -12138,8 +12196,13 @@ xllm_result xllmCallWait(xllm_call *pCall, xllm_response **ppResponse, xllm_erro
      * deadline and cancel token. A timeout or cancellation aborts the
      * in-flight transport before returning. */
     {
-        xwaitresult eWait = xrtFutureWaitForCancel(
-            pCall->pFuture, xllmDeadlineWaitMs(pCall->uDeadline), pCall->pCancel);
+        xwaitresult eWait;
+        do
+        {
+            uint64_t until = xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE);
+            eWait = xrtFutureWaitForCancel(pCall->pFuture, xllmDeadlineWaitMs(until), pCall->pCancel);
+        } while (eWait == XWAIT_TIMEOUT &&
+                 !xllmDeadlineExpired(xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE)));
         if (eWait == XWAIT_TIMEOUT)
         {
             xllm__transport_abort(pCall);

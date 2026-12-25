@@ -1496,6 +1496,7 @@ static xllm_call *xllm__client_start(xllm_client *pClient, const xllm_request *p
     {
         pCall->uDeadline = tTimeout;
     }
+    xrtAtomic64Init(&pCall->ProgressDeadline, pCall->uDeadline);
     if (pCall->uDeadline != XLLM_DEADLINE_NEVER)
     {
         pCall->tHttpDiagnostics.uEffectiveTimeoutMs =
@@ -1619,8 +1620,13 @@ xllm_result xllmCallWait(xllm_call *pCall, xllm_response **ppResponse, xllm_erro
      * deadline and cancel token. A timeout or cancellation aborts the
      * in-flight transport before returning. */
     {
-        xwaitresult eWait = xrtFutureWaitForCancel(
-            pCall->pFuture, xllmDeadlineWaitMs(pCall->uDeadline), pCall->pCancel);
+        xwaitresult eWait;
+        do
+        {
+            uint64_t until = xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE);
+            eWait = xrtFutureWaitForCancel(pCall->pFuture, xllmDeadlineWaitMs(until), pCall->pCancel);
+        } while (eWait == XWAIT_TIMEOUT &&
+                 !xllmDeadlineExpired(xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE)));
         if (eWait == XWAIT_TIMEOUT)
         {
             xllm__transport_abort(pCall);

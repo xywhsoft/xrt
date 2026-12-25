@@ -43,9 +43,42 @@ uint64_t xllm__usage_read(xllm_usage *usage, xllm_usage_field field,
     return (uint64_t)value;
 }
 
+static bool xllm__nonblank_delta(const char *bytes, size_t len)
+{
+    for (size_t i = 0; bytes && i < len; ++i)
+        if ((unsigned char)bytes[i] > 32u) return true;
+    return false;
+}
+
+static bool xllm__stream_progress(const xllm_event *event)
+{
+    if (event->eKind == XLLM_EVENT_TEXT_DELTA || event->eKind == XLLM_EVENT_REASONING_DELTA)
+        return xllm__nonblank_delta(event->as.tText.sData, event->as.tText.iLen);
+    if (event->eKind != XLLM_EVENT_TOOL_CALL_DELTA) return false;
+    const char *name = event->as.tToolCall.sNameDelta;
+    const char *args = event->as.tToolCall.sArgumentsDelta;
+    return (name && xllm__nonblank_delta(name, strlen(name))) ||
+           (args && xllm__nonblank_delta(args, strlen(args)));
+}
+
 bool xllm__emit(xllm_call *pCall, const xllm_event *pEvent)
 {
-    if (!pCall || !pEvent || !pCall->tCallbacks.OnEvent)
+    if (!pCall || !pEvent) return true;
+    /* Renew independently of observers. SSE framing, pings, empty deltas and
+     * usage cannot keep a stalled stream alive or resurrect a timed-out call. */
+    if (pCall->bSse && !pCall->bDeferParse && pCall->pClient && pCall->pClient->uTimeoutMs &&
+        xllm__stream_progress(pEvent))
+    {
+        uint64_t now = xllmClockUs();
+        uint64_t old = xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE);
+        if (now < old && old < pCall->uScopeDeadline)
+        {
+            uint64_t window = (uint64_t)pCall->pClient->uTimeoutMs * UINT64_C(1000);
+            uint64_t next = window < pCall->uScopeDeadline - now ? now + window : pCall->uScopeDeadline;
+            if (next > old) xrtAtomic64Store(&pCall->ProgressDeadline, next, XMEMORY_RELEASE);
+        }
+    }
+    if (!pCall->tCallbacks.OnEvent)
     {
         return true;
     }

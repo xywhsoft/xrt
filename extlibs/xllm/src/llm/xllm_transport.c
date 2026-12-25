@@ -1294,6 +1294,25 @@ static void xllm__watchdog(xnetworker *pWorker, uint64 uId, xnetresult eResult, 
     }
     if (xllm__atomic_load(&pCall->iTerminal) == 0)
     {
+        /* There is one outstanding timer per call. A newer SSE deadline
+         * re-arms it only when the original timer actually fires, including
+         * for future-only clients that have not entered xllmCallWait yet. */
+        uint64_t until = xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE);
+        pCall->uTimerId = 0u;
+        if (!xllmDeadlineExpired(until))
+        {
+            (void)xllm__atomic_add(&pCall->iTimerRefs, 1);
+            pCall->uTimerId = xrtNetEngineSchedule(pCall->pClient->pNetEngine, 0u,
+                                                   xllmDeadlineWaitMs(until), xllm__watchdog, pCall);
+            if (pCall->uTimerId == 0u)
+            {
+                (void)xllm__atomic_add(&pCall->iTimerRefs, -1);
+                xllm__abort_connection_locked(pCall);
+                xllm__transport_fail(pCall, "receive", XLLM_TRANSPORT_ERROR, "timer_unavailable", NULL);
+                xllm__transport_finish(pCall, XLLM_TRANSPORT_ERROR);
+            }
+            goto done;
+        }
         xllm__abort_connection_locked(pCall);
         xllm__transport_fail(pCall,
                              pCall->ePhase == XLLM_ASYNC_DIAL
@@ -1302,6 +1321,7 @@ static void xllm__watchdog(xnetworker *pWorker, uint64 uId, xnetresult eResult, 
                              XLLM_TRANSPORT_TIMEOUT, "timeout", NULL);
         xllm__transport_finish(pCall, XLLM_TRANSPORT_TIMEOUT);
     }
+done:
     (void)xrtMutexUnlock(&pCall->TransportMutex);
     (void)xllm__atomic_add(&pCall->iTimerRefs, -1);
 }

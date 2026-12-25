@@ -235,6 +235,7 @@ struct xllm_call
     size_t iRequestHeaderSize;
     uint64_t uDeadline;
     uint64_t uScopeDeadline;
+    xatomic64 ProgressDeadline; /* transport writes, waiter and watchdog observe */
     bool bScopeAttached;
     bool bStreamWanted;
     xllm_transport_result eTransportResult;

@@ -277,6 +277,21 @@ static bool test_server_route(test_server_ctx* pCtx, xnetstream* pStream,
         return test_server_write_response(pStream, 200u, "OK",
             "application/json", sJson, NULL, false, false);
     }
+    if ( test_view_contains(pRequest->Target, "/progress/") ||
+         test_view_contains(pRequest->Target, "/stalled/") ) {
+        const char *head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        const char *progress = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n";
+        const char *idle = ": keepalive\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" \"}}]}\n\n";
+        const char *end = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        bool stalled = test_view_contains(pRequest->Target, "/stalled/");
+        if (!test_server_send_all(pStream, head, strlen(head))) return false;
+        for (int i = 0; i < 8; ++i) {
+            const char *data = (stalled && i > 1) ? idle : progress;
+            if (!test_server_send_all(pStream, data, strlen(data))) return false;
+            xrtSleep(120u);
+        }
+        return test_server_send_all(pStream, end, strlen(end));
+    }
     if ( test_view_contains(pRequest->Target, "/slow/") ) {
         ++pCtx->iSlowRequests;
         xrtSleep(250u);
@@ -2117,6 +2132,45 @@ cleanup:
     test_server_stop(&tServerCtx);
 }
 
+static void test_stream_progress(void)
+{
+    for (int i = 0; i < 4; ++i) {
+        test_server_ctx server = {0};
+        CHECK(test_server_start(&server), "stream timeout server starts");
+        if (server.pListener) {
+            char url[256];
+            snprintf(url, sizeof(url), "http://127.0.0.1:%u/%s/v1",
+                     (unsigned)server.uPort, i == 2 ? "stalled" : "progress");
+            xllm_client *client = test_make_client(url, XLLM_PROVIDER_OPENAI_COMPAT);
+            xllm_request request;
+            xllm_error error;
+            xllm_response *response = NULL;
+            xllmRequestInit(&request);
+            request.bStream = true;
+            if (i == 3) xllmRequestSetTimeout(&request, 650);
+            xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "Ping");
+            if (client) client->uTimeoutMs = 450;
+            xllm_call *call = client ? xllmClientStart(client, &request, NULL, &error) : NULL;
+            if (call && (i == 1 || i == 2))
+                CHECK(xrtFutureWaitFor(xllmCallFuture(call), 2400) == XWAIT_OK,
+                      "watchdog runs without a waiting call");
+            xllm_result result = call ? xllmCallWait(call, &response, &error) : XLLM_RESULT_ERROR;
+            if (i < 2)
+                CHECK(result == XLLM_RESULT_OK && response && response->sContent &&
+                      !strcmp(response->sContent, "xxxxxxxx"),
+                      "decoded progress renews the stream without observers");
+            else
+                CHECK(result == XLLM_RESULT_TIMEOUT && error.eCode == XLLM_ERROR_TIMEOUT,
+                      "heartbeats cannot renew and caller deadlines remain absolute");
+            xllmResponseDestroy(response);
+            xllmCallDestroy(call);
+            xllmRequestUnit(&request);
+            xllmClientDestroy(client);
+        }
+        test_server_stop(&server);
+    }
+}
+
 static void test_audit_hardening(void)
 {
     /* SSE line cap: a peer that never terminates a line must fail closed. */
@@ -2986,6 +3040,7 @@ int main(void)
     test_private_engine_drain();
     test_unclaimed_dial();
     test_async_engine();
+    test_stream_progress();
     test_audit_hardening();
     test_utf8_boundaries();
     test_wire_store_flags();

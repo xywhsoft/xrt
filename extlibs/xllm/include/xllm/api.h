@@ -849,6 +849,9 @@ typedef struct xllm_client_config {
     const char* sReasoningEffort;
     const char* sUserAgent;
     uint32_t uMaxOutputTokens;
+    /* Initial response timeout. During a live SSE exchange only decoded text,
+     * reasoning or tool progress renews it. The request deadline is absolute.
+     * Buffered exchanges use a total timeout. Zero disables this client limit. */
     uint32_t uTimeoutMs;
     /* Maximum age of a pooled idle connection; zero disables age expiry.
      * Closed/failed streams are discarded regardless of this value. */
