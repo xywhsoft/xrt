@@ -89,6 +89,7 @@
 				"extlibs/xwork/src/work/xwork_tools.c",
 				"extlibs/xwork/src/work/xwork_tool_receipts.c",
 				"extlibs/xwork/src/work/xwork_request_tokens.c",
+				"extlibs/xwork/src/skill/xwork_skill.c",
 				"extlibs/xwork/src/work/xwork_mcp.c",
 				"extlibs/xwork/src/work/xwork_recovery.c",
 				"extlibs/xwork/src/work/xwork_agent.c",

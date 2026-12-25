@@ -220,6 +220,40 @@ typedef struct xwork_error {
     uint32_t uHttpStatus;
 } xwork_error;
 
+/* Portable Skills. Parsing has no filesystem, permission or process side
+ * effects. Each document owns its UTF-8 body and all returned metadata.
+ * The source ID is chosen by the host and need not match the display name. */
+#define XWORK_SKILL_TEXT_LIMIT (128u * 1024u)
+#define XWORK_SKILL_RESOURCE_LIMIT (8u * 1024u * 1024u)
+
+typedef struct xwork_skill_document xwork_skill_document;
+typedef struct xwork_skill_catalog xwork_skill_catalog;
+
+typedef struct xwork_skill_strings {
+    const char *const *Items;
+    size_t Count;
+} xwork_skill_strings;
+
+typedef struct xwork_skill_info {
+    const char *Name, *Description, *Version, *License, *Compatibility;
+    const char *ArgumentHint;
+    const char *Digest; /* SHA-256 of the entire document. */
+    bool AutoInvoke, UserInvocable;
+    xwork_skill_strings Tools, Mcp, Permissions, Arguments;
+    xwork_skill_strings Scripts, Templates, Assets;
+    bool AutoResources;
+    size_t BodyBytes;
+} xwork_skill_info;
+
+XRT_API xwork_skill_document *xworkSkillParse(const char *Text, size_t Bytes, xwork_error *Error);
+XRT_API void xworkSkillDestroy(xwork_skill_document *Document);
+XRT_API bool xworkSkillInfo(const xwork_skill_document *Document, xwork_skill_info *Info);
+XRT_API bool xworkSkillResourcePathValid(const char *Path);
+/* Render returns XRT-owned UTF-8. The caller releases it with xrtFree.
+ * This low-level operation performs no capability checks or command execution. */
+XRT_API char *xworkSkillRender(const xwork_skill_document *Document, const char *Directory,
+                               const char *Arguments, xwork_error *Error);
+
 /* Tool effects are a bitset. A descriptor may declare every externally
  * visible effect that one invocation can exercise. Permission policy must
  * never reduce this trusted declaration from untrusted runtime metadata. */

@@ -2387,6 +2387,51 @@ static void test_compaction_without_safe_history(void)
     }
 }
 
+static void test_portable_skill(void)
+{
+    char source[] =
+        "\xef\xbb\xbf---\r\nname: Diagnose\r\ndescription: >\r\n  inspect\r\n  diagnostics\r\n"
+        "disable-model-invocation: true\r\narguments: [file, description]\r\n"
+        "allowed-tools: Read Grep\r\nmcp:\r\n  - logs\r\npermissions: [workspace.read]\r\n"
+        "scripts: [scripts/run.txt]\r\n---\r\n"
+        "$file|$description|$ARGUMENTS[1]|\\$file|" "\x24{SKILL_DIR}" "|$(touch never)|!echo";
+    const char *invalid[] = {
+        "name: second", "arguments: [a,a]", "arguments: [ARGUMENTS]", "arguments:\n  a: b",
+        "tools: [bad(id)]", "metadata:\n  opencode/autoinvoke: 42", "hooks: [test]",
+        "scripts: [scripts/../x]", "templates: [assets/x]", "assets: [assets/c:t]",
+        "tools: [\"read\\u0000hidden\"]", "user-invocable: yes", "description: *alias",
+        "disable-model-invocation: [false]", "tools: [read]\nallowed-tools: write"
+    };
+    xwork_error e;
+    xwork_skill_info info;
+    xwork_skill_document *doc = xworkSkillParse(source, sizeof(source)-1u, &e);
+    if (!doc) fprintf(stderr, "Skill parse: %s\n", e.sMessage);
+    memset(source, '!', sizeof(source));
+    CHECK(doc && xworkSkillInfo(doc, &info) && !strcmp(info.Name, "Diagnose") &&
+          !strcmp(info.Description, "inspect diagnostics") && !info.AutoInvoke && info.UserInvocable &&
+          !info.AutoResources && info.Scripts.Count == 1 && info.Tools.Count == 2 &&
+          info.Mcp.Count == 1 && info.Permissions.Count == 1 && strlen(info.Digest) == 64,
+          "immutable Skill metadata survives release of the source buffer");
+    char *body = xworkSkillRender(doc, "/root dir", "\"a b\" $file", &e);
+    CHECK(body && !strcmp(body, "a b|$file|$file|$file|/root dir|$(touch never)|!echo"),
+          "Skill parameters expand once, without command or recursive substitution");
+    xrtFree(body);
+    xworkSkillDestroy(doc);
+    for (size_t i = 0; i < sizeof(invalid)/sizeof(*invalid); ++i) {
+        char text[512];
+        snprintf(text, sizeof(text), "---\nname: n\ndescription: d\n%s\n---\nworkflow", invalid[i]);
+        doc = xworkSkillParse(text, strlen(text), &e);
+        if (doc) fprintf(stderr, "unexpected Skill metadata: %s\n", invalid[i]);
+        CHECK(!doc && e.eCode != XWORK_ERROR_NONE, "unsafe or ambiguous Skill header rejected");
+        xworkSkillDestroy(doc);
+    }
+    CHECK(xworkSkillResourcePathValid("references/build.md") &&
+          !xworkSkillResourcePathValid("CON.txt") && !xworkSkillResourcePathValid("../secrets") &&
+          !xworkSkillResourcePathValid("//host/file") && !xworkSkillResourcePathValid("a\\b") &&
+          !xworkSkillResourcePathValid("refs//note") && !xworkSkillResourcePathValid("refs/.. /test"),
+          "Skill resource paths are confined before calling the storage provider");
+}
+
 int main(int argc, char** argv)
 {
     if ( argc == 2 && strcmp(argv[1], "--mcp-test-server") == 0 ) {
@@ -2397,6 +2442,7 @@ int main(int argc, char** argv)
     printf("xwork agent tests\n");
     test_host_recovery();
     test_context_rejection_recovery();
+    test_portable_skill();
     test_context_recovery_retry_budget();
     test_compaction_without_safe_history();
     test_path_boundaries();
