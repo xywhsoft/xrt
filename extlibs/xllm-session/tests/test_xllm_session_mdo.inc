@@ -1623,7 +1623,7 @@ static void test_persistence_schema(void)
                   "append policy exposes an explicit durable flush barrier");
     pData = (char *)xrtFileReadAll(sJournalV6, &iSize);
     pLineEnd = pData ? strchr(pData, '\n') : NULL;
-    SESSION_CHECK(pData && pLineEnd && strstr(pData, "\"version\":6") &&
+    SESSION_CHECK(pData && pLineEnd && strstr(pData, "\"version\":7") &&
                       strstr(pData, "\"sequence\":1") && strstr(pData, "\"type\":\"begin_turn\"") &&
                       xllm_session__checksum_verify(pData, (size_t)(pLineEnd - pData)),
                   "v6 journal record carries version sequence type and valid checksum");
@@ -1633,7 +1633,7 @@ static void test_persistence_schema(void)
     SESSION_CHECK(xllmSessionSave(pSession, sSnapshotV6, &tError),
                   "v6 snapshot writes through flushed atomic replacement");
     pData = (char *)xrtFileReadAll(sSnapshotV6, &iSize);
-    SESSION_CHECK(pData && strstr(pData, "\"version\":6") &&
+    SESSION_CHECK(pData && strstr(pData, "\"version\":7") &&
                       strstr(pData, "\"checkpoint_sequence\":2") &&
                       strstr(pData, "\"journal_durability\":0") &&
                       xllm_session__checksum_verify(pData, iSize),
@@ -3814,10 +3814,10 @@ static void test_multimodal_persistence(void)
     static const char sSnapshot[] = "out/mdo-integration/fixtures/parts_snapshot.json",
                       sJournal[] = "out/mdo-integration/fixtures/parts_journal.jsonl";
     static uint8_t tBytes[] = {0u, 255u, 65u, 0u};
-    static const char *const tFrom[] = {"\"version\":6", "\"kind\":0",  "\"data_bytes\":4",
-                                        "AP9BAA==",      "\"parts\":[", "\"version\":6"};
+    static const char *const tFrom[] = {"\"version\":7", "\"kind\":0",  "\"data_bytes\":4",
+                                        "AP9BAA==",      "\"parts\":[", "\"version\":7"};
     static const char *const tTo[] = {"\"version\":4", "\"kind\":9",  "\"data_bytes\":5",
-                                      "AP9BAB==",      "\"extra\":[", "\"version\":7"};
+                                      "AP9BAB==",      "\"extra\":[", "\"version\":8"};
     xllm_session *pSource = NULL, *pRestored = NULL;
     xllm_message tMessage;
     xllm_part tPart = {0};

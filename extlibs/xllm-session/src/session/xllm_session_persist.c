@@ -248,7 +248,7 @@ bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
     memset(Ref, 0, sizeof(*Ref));
     if (!Object)
         return true;
-    if (!xrtValueIs(Object, XVALUE_OBJECT) || xrtValueCount(Object) != 5u ||
+    if (!xrtValueIs(Object, XVALUE_OBJECT) || xrtValueCount(Object) != 6u ||
         !xrtValueGetString(xllm_session__json_get(Object, "source"), &Source) ||
         (Source.Size && (Source.Size != 64u || memchr(Source.Data, 0, Source.Size))) ||
         !xllm_session__json_uint(Object, "base", &Ref->uBaseSequence) ||
@@ -257,11 +257,28 @@ bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
         return false;
     if (Source.Size)
         memcpy(Ref->sSourceId, Source.Data, Source.Size);
+    xvalue *Deliveries = xllm_session__json_get(Object, "deliveries");
+    if (!Deliveries || !xrtValueIs(Deliveries, XVALUE_ARRAY) ||
+        (Ref->iDeliveryCount = xrtValueCount(Deliveries)) > XLLM_SESSION_MAX_DELIVERIES) return false;
     Assets = xllm_session__json_get(Object, "assets");
     if (!Assets || !xrtValueIs(Assets, XVALUE_ARRAY) ||
         (Ref->iAssetCount = xrtValueCount(Assets)) > XLLM_SESSION_MAX_RESULT_ASSETS ||
-        (!Ref->iAssetCount && !Source.Size))
+        (!Ref->iAssetCount && !Ref->iDeliveryCount && !Source.Size))
         return false;
+    if (Ref->iDeliveryCount) {
+        xllm_session_delivery *list = xllm_session__calloc(Ref->iDeliveryCount, sizeof(*list));
+        if (!list) return false;
+        Ref->pDeliveries = list;
+        for (size_t i = 0; i < Ref->iDeliveryCount; ++i) {
+            xvalue *item = xrtValueArrayGet(Deliveries, i);
+            xstrview id;
+            if (xrtValueCount(item) != 3u ||
+                !xrtValueGetString(xllm_session__json_get(item, "id"), &id) || id.Size != 64u ||
+                !xllm_session__json_uint(item, "task", &list[i].uTaskId) ||
+                !xrtValueGetBool(xllm_session__json_get(item, "issued"), &list[i].bIssued)) return false;
+            memcpy(list[i].sId, id.Data, id.Size);
+        }
+    }
     xllm_session_asset *storage = NULL;
     if (Ref->iAssetCount) {
         storage = xllm_session__calloc(Ref->iAssetCount, sizeof(*storage));
@@ -346,6 +363,18 @@ bool xllm_session__write_entry(xllm_session_buf *pJson, const xllm_session_entry
                 !xllm_session__buf_cstr(pJson, ",\"bytes\":") ||
                 !xllm_session__buf_u64(pJson, Asset->uBytes) ||
                 !xllm_session__buf_char(pJson, '}'))
+                return false;
+        }
+        if (!xllm_session__buf_cstr(pJson, "],\"deliveries\":[")) return false;
+        for (i = 0; i < Ref->iDeliveryCount; ++i)
+        {
+            const xllm_session_delivery *item = &Ref->pDeliveries[i];
+            if ((i && !xllm_session__buf_char(pJson, ',')) ||
+                !xllm_session__buf_cstr(pJson, "{\"id\":") ||
+                !xllm_session__json_string(pJson, item->sId) ||
+                !xllm_session__buf_cstr(pJson, ",\"task\":") ||
+                !xllm_session__buf_u64(pJson, item->uTaskId) ||
+                !xllm_session__buf_cstr(pJson, item->bIssued ? ",\"issued\":true}" : ",\"issued\":false}"))
                 return false;
         }
         if (!xllm_session__buf_cstr(pJson, "]}"))
@@ -896,13 +925,15 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
             (uSequence > uSavedCompacted && Ref.uBaseSequence && Ref.uBaseSequence <= uSavedCompacted) ||
             !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags,
                                           bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false, NULL,
-                                          (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
+                                          (Ref.sSourceId[0] || Ref.iAssetCount || Ref.iDeliveryCount) ? &Ref : NULL))
         {
             free((void *)Ref.pAssets);
+            free((void *)Ref.pDeliveries);
             xllmMessageUnit(&tMessage);
             goto fail;
         }
         free((void *)Ref.pAssets);
+        free((void *)Ref.pDeliveries);
         xllmMessageUnit(&tMessage);
         xllm_session_entry *loaded = &pSession->pEntries[pSession->iEntryCount - 1u];
         if (loaded->tMessage.iToolCallCount &&

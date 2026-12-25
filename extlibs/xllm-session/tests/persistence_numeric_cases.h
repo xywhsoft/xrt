@@ -8,7 +8,7 @@ static xllm_session* test_numeric_load(const char* sFields, xllm_error* pError)
 {
     char sJson[8192];
     int iSize = snprintf(sJson, sizeof(sJson),
-        "{\"format\":\"xllm-session\",\"version\":6,\"window_generation\":0,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,%s}", sFields);
+        "{\"format\":\"xllm-session\",\"version\":7,\"window_generation\":0,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,%s}", sFields);
     xllmErrorInit(pError);
     if ( iSize < 0 || (size_t)iSize >= sizeof(sJson) ||
          !test_write_records(sNumericSnapshot, sJson) ) {
@@ -22,7 +22,7 @@ static bool test_numeric_journal(const char* sSequence, const char* sOperation, 
 {
     char sJson[8192];
     int iSize = snprintf(sJson, sizeof(sJson),
-        "{\"format\":\"xllm-session-journal\",\"version\":6,\"sequence\":%s,"
+        "{\"format\":\"xllm-session-journal\",\"version\":7,\"sequence\":%s,"
         "\"type\":\"%s\",%s}\n", sSequence, sOperation, sFields);
     bool bOk = iSize > 0 && (size_t)iSize < sizeof(sJson) &&
         test_write_records(sNumericJournal, sJson);

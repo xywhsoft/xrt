@@ -2665,9 +2665,9 @@ typedef struct xllm_session_snapshot xllm_session_snapshot;
 #define XLLM_SESSION_VERSION_MINOR 0
 #define XLLM_SESSION_VERSION_PATCH 0
 #define XLLM_SESSION_VERSION_PRERELEASE ""
-#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 6u
+#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 7u
 #define XLLM_SESSION_VERSION_STRING "4.0.0"
-#define XLLM_SESSION_ABI_VERSION 5u
+#define XLLM_SESSION_ABI_VERSION 6u
 #define XLLM_SESSION_BUDGET_ABI_VERSION 1u
 
 #define XLLM_SESSION_ENTRY_PINNED     0x00000001u
@@ -2839,6 +2839,15 @@ typedef struct xllm_session_asset {
     uint64_t uBytes;
 } xllm_session_asset;
 
+/* Opaque delivery identities accompany the exact message that starts or
+ * consumes asynchronous work. xwork interprets them, never the provider. */
+#define XLLM_SESSION_MAX_DELIVERIES 32u
+typedef struct xllm_session_delivery {
+    char sId[65];
+    uint64_t uTaskId;
+    bool bIssued;
+} xllm_session_delivery;
+
 /* Optional provenance for tool text, never sent as a provider field. A
  * complete source stores its byte span in sContent. A shorter reference
  * points directly to one active complete source and has an empty span. */
@@ -2849,6 +2858,8 @@ typedef struct xllm_session_result_ref {
     uint64_t uBodyBytes;
     size_t iAssetCount;
     const xllm_session_asset* pAssets; /* borrowed on append, ledger-owned on inspection */
+    size_t iDeliveryCount;
+    const xllm_session_delivery* pDeliveries; /* same lifetime as pAssets */
 } xllm_session_result_ref;
 
 /* Raw retained ledger view, including entries hidden by compaction.

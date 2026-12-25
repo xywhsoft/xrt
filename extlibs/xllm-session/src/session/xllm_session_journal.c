@@ -332,13 +332,15 @@ static bool xllm_session__replay_message(xllm_session *pSession, xvalue *pRoot,
          (!xllm_session__json_uint(pEntry, "issued_window", &issued) ||
           issued != pSession->uRenderGeneration)) ||
         !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags, 0u, true, NULL,
-                                      (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
+                                      (Ref.sSourceId[0] || Ref.iAssetCount || Ref.iDeliveryCount) ? &Ref : NULL))
     {
         free((void *)Ref.pAssets);
+        free((void *)Ref.pDeliveries);
         xllmMessageUnit(&tMessage);
         return false;
     }
     free((void *)Ref.pAssets);
+    free((void *)Ref.pDeliveries);
     xllmMessageUnit(&tMessage);
     return true;
 }

@@ -1310,13 +1310,13 @@ static void test_journal_roundtrip_property(void)
     {
         size_t iSize = 0u;
         char* sSaved = (char*)xrtFileReadAll(sSnapshot, &iSize);
-        const char* sPrefix = "{\"format\":\"xllm-session\",\"version\":6,";
+        const char* sPrefix = "{\"format\":\"xllm-session\",\"version\":7,";
         SESSION_CHECK(sSaved && iSize >= strlen(sPrefix) &&
             memcmp(sSaved, sPrefix, strlen(sPrefix)) == 0,
             "complete multimodal snapshots use format v6");
         xrtFree(sSaved);
         sSaved = (char*)xrtFileReadAll(sJournal, &iSize);
-        sPrefix = "{\"format\":\"xllm-session-journal\",\"version\":6,";
+        sPrefix = "{\"format\":\"xllm-session-journal\",\"version\":7,";
         SESSION_CHECK(sSaved && iSize >= strlen(sPrefix) &&
             memcmp(sSaved, sPrefix, strlen(sPrefix)) == 0,
             "new journal records use format v6");
@@ -1423,7 +1423,7 @@ static void test_persistence_message_validation(void)
             strstr(aInvalidMessages[i], "\"native\":") ? "" : "\"native\":null,",
             aInvalidMessages[i]);
         int iSize = snprintf(sJson, sizeof(sJson),
-            "{\"format\":\"xllm-session\",\"version\":6,\"window_generation\":0,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":1,"
+            "{\"format\":\"xllm-session\",\"version\":7,\"window_generation\":0,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":1,"
             "\"next_sequence\":2,\"entries\":[{\"sequence\":1,\"turn\":1,"
             "\"role\":%u,%s}]}", (unsigned)XLLM_ROLE_USER, sEntry);
         SESSION_CHECK(iSize > 0 && (size_t)iSize < sizeof(sJson) &&
@@ -1434,9 +1434,9 @@ static void test_persistence_message_validation(void)
             "malformed persisted message cannot silently drop data");
         xllmSessionDestroy(pSession);
         iSize = snprintf(sJson, sizeof(sJson),
-            "{\"format\":\"xllm-session-journal\",\"version\":6,"
+            "{\"format\":\"xllm-session-journal\",\"version\":7,"
             "\"sequence\":1,\"type\":\"begin_turn\",\"turn\":1}\n"
-            "{\"format\":\"xllm-session-journal\",\"version\":6,"
+            "{\"format\":\"xllm-session-journal\",\"version\":7,"
             "\"sequence\":2,\"type\":\"add_message\","
             "\"entry\":{\"sequence\":1,\"turn\":1,\"role\":%u,%s}}\n",
             (unsigned)XLLM_ROLE_USER, sEntry);
@@ -1498,7 +1498,7 @@ static void test_snapshot_tool_turn_order(void)
 {
     static const char sPath[] = "out/xllm-session-tests/tool_turn_order.json";
     static const char sPrefix[] =
-        "{\"format\":\"xllm-session\",\"version\":6,\"window_generation\":1,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":2,\"entries\":["
+        "{\"format\":\"xllm-session\",\"version\":7,\"window_generation\":1,\"model_profile\":0,\"request_conditions\":0,\"tool_tokens\":0,\"current_turn\":2,\"entries\":["
         "{\"sequence\":1,\"turn\":1,\"parts\":[],\"native\":null,\"role\":2,\"issued_window\":0,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
         "{\"sequence\":2,\"turn\":0,\"parts\":[],\"native\":null,\"role\":0,\"flags\":1,\"content\":\"system\"},"
         "{\"sequence\":3,\"turn\":2,\"parts\":[],\"native\":null,\"role\":2,\"issued_window\":0,\"tool_calls\":[{\"id\":\"call\",\"name\":\"read\",\"arguments\":\"{}\"}]},"
@@ -2334,8 +2334,22 @@ static void test_source_references(void)
         assets[i] = assets[0];
         snprintf(assets[i].sKey, sizeof(assets[i].sKey), "original/%u", (unsigned)(i + 1u));
     }
+    xllm_session_delivery deliveries[2] = {0};
+    deliveries[0].uTaskId = 11;
+    memset(deliveries[0].sId, 'f', 64);
+    deliveries[1] = deliveries[0];
+    Ref.pDeliveries = deliveries;
+    Ref.iDeliveryCount = 2;
+    SESSION_CHECK(!xllmSessionAddReference(Session, Turn, NULL, "duplicate", &Ref),
+                  "duplicate acknowledgments cannot enter one report");
+    Ref.iDeliveryCount = 1;
+    deliveries[0].bIssued = true;
+    SESSION_CHECK(!xllmSessionAddReference(Session, Turn, NULL, "forged", &Ref),
+                  "only a tool result can start an asynchronous operation");
+    deliveries[0].bIssued = false;
     SESSION_CHECK(xllmSessionAddReference(Session, Turn, NULL, "background report", &Ref),
                   "synthetic report keeps all original streams and its envelope");
+    memset(deliveries, 0, sizeof(deliveries));
     memset(assets, 0, sizeof(assets));
     xllmSessionDestroy(Session);
     Restored = xllmSessionRecover(Snapshot, Journal, NULL, &Error);
@@ -2355,7 +2369,9 @@ static void test_source_references(void)
                   "snapshot, journal and independent fork preserve complete references");
     SESSION_CHECK(Fork && xllmSessionEntryAt(Fork, 6u, &View) && View.pResultRef &&
                   View.uFlags == XLLM_SESSION_ENTRY_SYNTHETIC &&
-                  View.pResultRef->iAssetCount == 65u &&
+                  View.pResultRef->iAssetCount == 65u && View.pResultRef->iDeliveryCount == 1u &&
+                  View.pResultRef->pDeliveries[0].uTaskId == 11 && !View.pResultRef->pDeliveries[0].bIssued &&
+                  View.pResultRef->pDeliveries[0].sId[63] == 'f' &&
                   !strcmp(View.pResultRef->pAssets[64].sKey, "original/65"),
                   "background report survives its caller, journal recovery and fork");
     xllmSessionDestroy(Fork);

@@ -1723,6 +1723,8 @@ static bool xllm_session__reference_valid(const xllm_session *Session,
     size_t Bytes, i, j;
     if (Ref->iAssetCount > XLLM_SESSION_MAX_RESULT_ASSETS ||
         (Ref->iAssetCount && !Ref->pAssets) ||
+        Ref->iDeliveryCount > XLLM_SESSION_MAX_DELIVERIES ||
+        (Ref->iDeliveryCount && (!Ref->pDeliveries || Ref->sSourceId[0])) ||
         (Message->eRole != XLLM_ROLE_TOOL &&
          (Message->eRole != XLLM_ROLE_USER || Ref->sSourceId[0] || !Message->sContent ||
           !Message->sContent[0] || Message->iPartCount)))
@@ -1737,8 +1739,16 @@ static bool xllm_session__reference_valid(const xllm_session *Session,
             if (!strcmp(Ref->pAssets[j].sKey, Asset->sKey))
                 return false;
     }
+    for (i = 0; i < Ref->iDeliveryCount; ++i)
+    {
+        const xllm_session_delivery *delivery = &Ref->pDeliveries[i];
+        if (!delivery->uTaskId || !xllm_session__digest_valid(delivery->sId) ||
+            (delivery->bIssued && Message->eRole != XLLM_ROLE_TOOL)) return false;
+        for (j = 0; j < i; ++j)
+            if (!strcmp(delivery->sId, Ref->pDeliveries[j].sId)) return false;
+    }
     if (!Ref->sSourceId[0])
-        return Ref->iAssetCount && !Ref->uBaseSequence && !Ref->uBodyStart && !Ref->uBodyBytes;
+        return (Ref->iAssetCount || Ref->iDeliveryCount) && !Ref->uBaseSequence && !Ref->uBodyStart && !Ref->uBodyBytes;
     if (!Message->sContent || Message->iPartCount || !xllm_session__digest_valid(Ref->sSourceId))
         return false;
     if (Ref->uBaseSequence)
@@ -1824,7 +1834,8 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
     if (pResultRef)
     {
         size_t bytes = Ref.iAssetCount * sizeof(xllm_session_asset);
-        pEntry->pResultRef = xllm_session__calloc(1u, sizeof(Ref) + bytes);
+        size_t deliveries = Ref.iDeliveryCount * sizeof(xllm_session_delivery);
+        pEntry->pResultRef = xllm_session__calloc(1u, sizeof(Ref) + bytes + deliveries);
         if (!pEntry->pResultRef)
         {
             xllmMessageUnit(&pEntry->tMessage);
@@ -1833,6 +1844,9 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
         xllm_session_asset *assets = bytes ? (xllm_session_asset *)(pEntry->pResultRef + 1) : NULL;
         if (bytes) memcpy(assets, Ref.pAssets, bytes);
         Ref.pAssets = assets;
+        char *end = (char *)(pEntry->pResultRef + 1) + bytes;
+        if (deliveries) memcpy(end, Ref.pDeliveries, deliveries);
+        Ref.pDeliveries = deliveries ? (const xllm_session_delivery *)end : NULL;
         *pEntry->pResultRef = Ref;
     }
     pEntry->uIssuedWindow = pSession->uRenderGeneration;

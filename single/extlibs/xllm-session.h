@@ -157,9 +157,9 @@ typedef struct xllm_session_snapshot xllm_session_snapshot;
 #define XLLM_SESSION_VERSION_MINOR 0
 #define XLLM_SESSION_VERSION_PATCH 0
 #define XLLM_SESSION_VERSION_PRERELEASE ""
-#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 6u
+#define XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION 7u
 #define XLLM_SESSION_VERSION_STRING "4.0.0"
-#define XLLM_SESSION_ABI_VERSION 5u
+#define XLLM_SESSION_ABI_VERSION 6u
 #define XLLM_SESSION_BUDGET_ABI_VERSION 1u
 
 #define XLLM_SESSION_ENTRY_PINNED     0x00000001u
@@ -331,6 +331,15 @@ typedef struct xllm_session_asset {
     uint64_t uBytes;
 } xllm_session_asset;
 
+/* Opaque delivery identities accompany the exact message that starts or
+ * consumes asynchronous work. xwork interprets them, never the provider. */
+#define XLLM_SESSION_MAX_DELIVERIES 32u
+typedef struct xllm_session_delivery {
+    char sId[65];
+    uint64_t uTaskId;
+    bool bIssued;
+} xllm_session_delivery;
+
 /* Optional provenance for tool text, never sent as a provider field. A
  * complete source stores its byte span in sContent. A shorter reference
  * points directly to one active complete source and has an empty span. */
@@ -341,6 +350,8 @@ typedef struct xllm_session_result_ref {
     uint64_t uBodyBytes;
     size_t iAssetCount;
     const xllm_session_asset* pAssets; /* borrowed on append, ledger-owned on inspection */
+    size_t iDeliveryCount;
+    const xllm_session_delivery* pDeliveries; /* same lifetime as pAssets */
 } xllm_session_result_ref;
 
 /* Raw retained ledger view, including entries hidden by compaction.
@@ -3195,6 +3206,8 @@ static bool xllm_session__reference_valid(const xllm_session *Session,
     size_t Bytes, i, j;
     if (Ref->iAssetCount > XLLM_SESSION_MAX_RESULT_ASSETS ||
         (Ref->iAssetCount && !Ref->pAssets) ||
+        Ref->iDeliveryCount > XLLM_SESSION_MAX_DELIVERIES ||
+        (Ref->iDeliveryCount && (!Ref->pDeliveries || Ref->sSourceId[0])) ||
         (Message->eRole != XLLM_ROLE_TOOL &&
          (Message->eRole != XLLM_ROLE_USER || Ref->sSourceId[0] || !Message->sContent ||
           !Message->sContent[0] || Message->iPartCount)))
@@ -3209,8 +3222,16 @@ static bool xllm_session__reference_valid(const xllm_session *Session,
             if (!strcmp(Ref->pAssets[j].sKey, Asset->sKey))
                 return false;
     }
+    for (i = 0; i < Ref->iDeliveryCount; ++i)
+    {
+        const xllm_session_delivery *delivery = &Ref->pDeliveries[i];
+        if (!delivery->uTaskId || !xllm_session__digest_valid(delivery->sId) ||
+            (delivery->bIssued && Message->eRole != XLLM_ROLE_TOOL)) return false;
+        for (j = 0; j < i; ++j)
+            if (!strcmp(delivery->sId, Ref->pDeliveries[j].sId)) return false;
+    }
     if (!Ref->sSourceId[0])
-        return Ref->iAssetCount && !Ref->uBaseSequence && !Ref->uBodyStart && !Ref->uBodyBytes;
+        return (Ref->iAssetCount || Ref->iDeliveryCount) && !Ref->uBaseSequence && !Ref->uBodyStart && !Ref->uBodyBytes;
     if (!Message->sContent || Message->iPartCount || !xllm_session__digest_valid(Ref->sSourceId))
         return false;
     if (Ref->uBaseSequence)
@@ -3296,7 +3317,8 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
     if (pResultRef)
     {
         size_t bytes = Ref.iAssetCount * sizeof(xllm_session_asset);
-        pEntry->pResultRef = xllm_session__calloc(1u, sizeof(Ref) + bytes);
+        size_t deliveries = Ref.iDeliveryCount * sizeof(xllm_session_delivery);
+        pEntry->pResultRef = xllm_session__calloc(1u, sizeof(Ref) + bytes + deliveries);
         if (!pEntry->pResultRef)
         {
             xllmMessageUnit(&pEntry->tMessage);
@@ -3305,6 +3327,9 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
         xllm_session_asset *assets = bytes ? (xllm_session_asset *)(pEntry->pResultRef + 1) : NULL;
         if (bytes) memcpy(assets, Ref.pAssets, bytes);
         Ref.pAssets = assets;
+        char *end = (char *)(pEntry->pResultRef + 1) + bytes;
+        if (deliveries) memcpy(end, Ref.pDeliveries, deliveries);
+        Ref.pDeliveries = deliveries ? (const xllm_session_delivery *)end : NULL;
         *pEntry->pResultRef = Ref;
     }
     pEntry->uIssuedWindow = pSession->uRenderGeneration;
@@ -6727,7 +6752,7 @@ bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
     memset(Ref, 0, sizeof(*Ref));
     if (!Object)
         return true;
-    if (!xrtValueIs(Object, XVALUE_OBJECT) || xrtValueCount(Object) != 5u ||
+    if (!xrtValueIs(Object, XVALUE_OBJECT) || xrtValueCount(Object) != 6u ||
         !xrtValueGetString(xllm_session__json_get(Object, "source"), &Source) ||
         (Source.Size && (Source.Size != 64u || memchr(Source.Data, 0, Source.Size))) ||
         !xllm_session__json_uint(Object, "base", &Ref->uBaseSequence) ||
@@ -6736,11 +6761,28 @@ bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
         return false;
     if (Source.Size)
         memcpy(Ref->sSourceId, Source.Data, Source.Size);
+    xvalue *Deliveries = xllm_session__json_get(Object, "deliveries");
+    if (!Deliveries || !xrtValueIs(Deliveries, XVALUE_ARRAY) ||
+        (Ref->iDeliveryCount = xrtValueCount(Deliveries)) > XLLM_SESSION_MAX_DELIVERIES) return false;
     Assets = xllm_session__json_get(Object, "assets");
     if (!Assets || !xrtValueIs(Assets, XVALUE_ARRAY) ||
         (Ref->iAssetCount = xrtValueCount(Assets)) > XLLM_SESSION_MAX_RESULT_ASSETS ||
-        (!Ref->iAssetCount && !Source.Size))
+        (!Ref->iAssetCount && !Ref->iDeliveryCount && !Source.Size))
         return false;
+    if (Ref->iDeliveryCount) {
+        xllm_session_delivery *list = xllm_session__calloc(Ref->iDeliveryCount, sizeof(*list));
+        if (!list) return false;
+        Ref->pDeliveries = list;
+        for (size_t i = 0; i < Ref->iDeliveryCount; ++i) {
+            xvalue *item = xrtValueArrayGet(Deliveries, i);
+            xstrview id;
+            if (xrtValueCount(item) != 3u ||
+                !xrtValueGetString(xllm_session__json_get(item, "id"), &id) || id.Size != 64u ||
+                !xllm_session__json_uint(item, "task", &list[i].uTaskId) ||
+                !xrtValueGetBool(xllm_session__json_get(item, "issued"), &list[i].bIssued)) return false;
+            memcpy(list[i].sId, id.Data, id.Size);
+        }
+    }
     xllm_session_asset *storage = NULL;
     if (Ref->iAssetCount) {
         storage = xllm_session__calloc(Ref->iAssetCount, sizeof(*storage));
@@ -6825,6 +6867,18 @@ bool xllm_session__write_entry(xllm_session_buf *pJson, const xllm_session_entry
                 !xllm_session__buf_cstr(pJson, ",\"bytes\":") ||
                 !xllm_session__buf_u64(pJson, Asset->uBytes) ||
                 !xllm_session__buf_char(pJson, '}'))
+                return false;
+        }
+        if (!xllm_session__buf_cstr(pJson, "],\"deliveries\":[")) return false;
+        for (i = 0; i < Ref->iDeliveryCount; ++i)
+        {
+            const xllm_session_delivery *item = &Ref->pDeliveries[i];
+            if ((i && !xllm_session__buf_char(pJson, ',')) ||
+                !xllm_session__buf_cstr(pJson, "{\"id\":") ||
+                !xllm_session__json_string(pJson, item->sId) ||
+                !xllm_session__buf_cstr(pJson, ",\"task\":") ||
+                !xllm_session__buf_u64(pJson, item->uTaskId) ||
+                !xllm_session__buf_cstr(pJson, item->bIssued ? ",\"issued\":true}" : ",\"issued\":false}"))
                 return false;
         }
         if (!xllm_session__buf_cstr(pJson, "]}"))
@@ -7375,13 +7429,15 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
             (uSequence > uSavedCompacted && Ref.uBaseSequence && Ref.uBaseSequence <= uSavedCompacted) ||
             !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags,
                                           bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false, NULL,
-                                          (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
+                                          (Ref.sSourceId[0] || Ref.iAssetCount || Ref.iDeliveryCount) ? &Ref : NULL))
         {
             free((void *)Ref.pAssets);
+            free((void *)Ref.pDeliveries);
             xllmMessageUnit(&tMessage);
             goto fail;
         }
         free((void *)Ref.pAssets);
+        free((void *)Ref.pDeliveries);
         xllmMessageUnit(&tMessage);
         xllm_session_entry *loaded = &pSession->pEntries[pSession->iEntryCount - 1u];
         if (loaded->tMessage.iToolCallCount &&
@@ -7891,13 +7947,15 @@ static bool xllm_session__replay_message(xllm_session *pSession, xvalue *pRoot,
          (!xllm_session__json_uint(pEntry, "issued_window", &issued) ||
           issued != pSession->uRenderGeneration)) ||
         !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags, 0u, true, NULL,
-                                      (Ref.sSourceId[0] || Ref.iAssetCount) ? &Ref : NULL))
+                                      (Ref.sSourceId[0] || Ref.iAssetCount || Ref.iDeliveryCount) ? &Ref : NULL))
     {
         free((void *)Ref.pAssets);
+        free((void *)Ref.pDeliveries);
         xllmMessageUnit(&tMessage);
         return false;
     }
     free((void *)Ref.pAssets);
+    free((void *)Ref.pDeliveries);
     xllmMessageUnit(&tMessage);
     return true;
 }
