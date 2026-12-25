@@ -415,6 +415,23 @@ static bool xllm_session__replay_rewrite(xllm_session *pSession, xvalue *pRoot, 
 
 static bool xllm_session__journal_fields_valid(xvalue* pRoot, const char* sOperation)
 {
+    static const char *const header[] = {
+        "format","version","branch_id","sequence","type","initial_profile","checksum",NULL
+    };
+    static const struct { const char *operation; const char *fields[6]; } shapes[] = {
+        {"begin_turn", {"turn"}}, {"add_message", {"entry","context_usage"}},
+        {"compact", {"through_sequence","generation","usage","compaction_count","summary"}},
+        {"ledger", {"kind","path","after_sequence"}},
+        {"conditions", {"request_conditions","tool_tokens","window_generation"}},
+        {"profile", {"model_profile","window_generation"}}, {"usage", {"context_usage"}},
+        {"rewind", {"through_sequence","previous_next_sequence"}},
+        {"clear", {"through_sequence","previous_next_sequence"}}
+    };
+    size_t shape = 0;
+    while (shape < sizeof(shapes)/sizeof(shapes[0]) && strcmp(shapes[shape].operation,sOperation))
+        ++shape;
+    if (shape == sizeof(shapes)/sizeof(shapes[0]) ||
+        !xllm_session__only_keys(pRoot, header, shapes[shape].fields)) return false;
     if ( strcmp(sOperation, "begin_turn") == 0 ) {
         return xllm_session__json_uint_valid(pRoot, "turn", UINT64_MAX, true) &&
             xllm_session__json_u64(pRoot, "turn", 0u) != 0u;
@@ -430,7 +447,9 @@ static bool xllm_session__journal_fields_valid(xvalue* pRoot, const char* sOpera
     if ( strcmp(sOperation, "compact") == 0 ) {
         xvalue* pUsage = xrtValueObjectGet(pRoot, xrtStrView("usage"));
         const char* sSummary = xllm_session__json_text(pRoot, "summary");
-        return xllm_session__json_uint_valid(pRoot, "through_sequence", UINT64_MAX - 1u, true) &&
+        static const char *const keys[] = {"prompt_tokens","output_tokens",NULL};
+        return (!pUsage || xllm_session__only_keys(pUsage, keys, NULL)) &&
+            xllm_session__json_uint_valid(pRoot, "through_sequence", UINT64_MAX - 1u, true) &&
             xllm_session__json_u64(pRoot, "through_sequence", 0u) != 0u &&
             xllm_session__json_uint_valid(pRoot, "compaction_count", UINT64_MAX, true) &&
             xllm_session__json_u64(pRoot, "compaction_count", 0u) != 0u &&
@@ -444,7 +463,8 @@ static bool xllm_session__journal_fields_valid(xvalue* pRoot, const char* sOpera
     if ( strcmp(sOperation, "ledger") == 0 ) {
         const char* sKind = xllm_session__json_text(pRoot, "kind");
         const char* sPath = xllm_session__json_text(pRoot, "path");
-        return sKind && (strcmp(sKind, "read") == 0 || strcmp(sKind, "modified") == 0) && sPath && sPath[0];
+        return sKind && (strcmp(sKind, "read") == 0 || strcmp(sKind, "modified") == 0) &&
+               sPath && sPath[0] && xllm_session__json_uint_valid(pRoot, "after_sequence", UINT64_MAX - 1u, false);
     }
     if (strcmp(sOperation, "conditions") == 0)
         return xllm_session__json_uint_valid(pRoot, "request_conditions", UINT64_MAX, true) &&
@@ -457,7 +477,7 @@ static bool xllm_session__journal_fields_valid(xvalue* pRoot, const char* sOpera
 }
 
 static bool xllm_session__replay_record(xllm_session *pSession, xvalue *pRoot,
-                                        const xllm_session_restore_options *pOptions,
+                                        uint64_t *pPrevious, const xllm_session_restore_options *pOptions,
                                         xllm_error *pError)
 {
     uint64_t uSequence = 0u;
@@ -481,6 +501,10 @@ static bool xllm_session__replay_record(xllm_session *pSession, xvalue *pRoot,
         !xllm_session__journal_fields_valid(pRoot, sOperation)) goto invalid;
     if (!xllm_session__load_branch(pSession, pRoot, pSession->bAdoptJournalBranch)) goto invalid;
     pSession->bAdoptJournalBranch = false;
+    /* A checkpoint may cover a sparse journal prefix. Its physical records
+     * still have a unique, strictly ascending sequence, even before the tail. */
+    if (uSequence <= *pPrevious) goto invalid;
+    *pPrevious = uSequence;
     if (uSequence <= pSession->uJournalSequence)
     {
         return true; /* covered by the snapshot: deduplicated */
@@ -675,6 +699,7 @@ static bool xllm_session__replay_journal(xllm_session *pSession, const char *sJo
             return false;
         }
         size_t iLineStart = 0u;
+        uint64_t previous = 0u;
         for (i = 0u; i < xrtValueCount(pRecords); ++i)
         {
             size_t iLineEnd = iLineStart;
@@ -692,7 +717,7 @@ static bool xllm_session__replay_journal(xllm_session *pSession, const char *sJo
             }
             uVersion = xllm_session__json_u64(pRecord, "version", 0u);
             if ((uVersion != XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION || !xllm_session__checksum_verify(pData + iLineStart, iLineLen)) ||
-                !xllm_session__replay_record(pSession, pRecord, NULL, pError))
+                !xllm_session__replay_record(pSession, pRecord, &previous, NULL, pError))
             {
                 if (uVersion != XLLM_SESSION_PERSISTENCE_SCHEMA_VERSION || !xllm_session__checksum_verify(pData + iLineStart, iLineLen))
                 {
@@ -997,6 +1022,7 @@ static bool xllm_session__restore_journal(xllm_session *pSession, const char *pD
                                           xllm_error *pError)
 {
     size_t iOffset = 0u, iRecords = 0u;
+    uint64_t previous = 0u;
     if (iBytes > pSession->tConfig.uJournalMaxBytes)
     {
         xllm_session__error(pError, XLLM_ERROR_LIMIT,
@@ -1064,7 +1090,7 @@ static bool xllm_session__restore_journal(xllm_session *pSession, const char *pD
         if (bOk)
         {
             xrtClearError();
-            bOk = xllm_session__replay_record(pSession, pRecord, pOptions, pError);
+            bOk = xllm_session__replay_record(pSession, pRecord, &previous, pOptions, pError);
             if (!bOk && xrtGetError() && xrtErrorKind(xrtGetError()) == XERR_MEMORY)
                 xllm_session__error(pError, XLLM_ERROR_OUT_OF_MEMORY,
                                     "out of memory replaying session journal");

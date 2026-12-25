@@ -75,7 +75,7 @@ bool xllm_session__restore_usage(xllm_session *pSession, xvalue *pUsage)
     pSession->bCacheReadReported = xrtValueObjectHas(pUsage, XRT_STR_LITERAL("cached_input_tokens"));
     if (pSession->bCacheReadReported &&
         !xllm_session__json_uint(pUsage, "cached_input_tokens", &uCached)) return false;
-    if (uCached > uFill) return false;
+    if (xrtValueCount(pUsage) != (pSession->bCacheReadReported ? 5u : 4u) || uCached > uFill) return false;
     pSession->bFillSeen = true;
     pSession->bFillExactValid = true;
     pSession->uFillExact = uFill;

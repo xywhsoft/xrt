@@ -1766,6 +1766,7 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
     xllm_session_entry *pEntry;
     size_t iCap;
     if (!pSession || !pMessage || uTurn > pSession->uCurrentTurn ||
+        (uFlags & ~(XLLM_SESSION_ENTRY_PINNED | XLLM_SESSION_ENTRY_SYNTHETIC)) ||
         pSession->uNextSequence == UINT64_MAX)
     {
         return false;

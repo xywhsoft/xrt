@@ -1364,6 +1364,9 @@ static void test_persistence_message_validation(void)
     static const char sAbsent[] = "out/xllm-session-tests/message_validation_absent.json";
     static const char* aInvalidMessages[] = {
         "\"content\":123",
+        "\"flags\":4",
+        "\"tool_calls\":null",
+        "\"retired_field\":true",
         "\"content\":\"a\\u0000b\"",
         "\"native\":123",
         "\"native\":\"{\"",
@@ -1471,6 +1474,21 @@ static void test_branch_journal_isolation(void)
     SESSION_CHECK(loaded && !strcmp(xllmSessionBranchId(other), xllmSessionBranchId(loaded)) &&
         xllmSessionCurrentTurn(loaded) == 1, "journal alone restores the durable branch ID");
     xllmSessionDestroy(loaded);
+    SESSION_CHECK(!xllmSessionAddText(other, 1u, XLLM_ROLE_USER, "unsafe", 4u),
+                  "unknown flags cannot be committed to live or durable history");
+    SESSION_CHECK(xllmSessionSave(other, file, &error), "checkpoint covers first journal record");
+    size_t length = 0;
+    bytes record = xrtFileReadAll(journal, &length);
+    xfile tail = xrtOpen(journal, XFILE_WRITE | XFILE_APPEND);
+    SESSION_CHECK(record && length && tail && xrtWriteFull(tail, record, length, NULL),
+                  "duplicate a checksummed covered record");
+    if (tail) (void)xrtClose(tail);
+    xrtFree(record);
+    loaded = xllmSessionRecover(file, journal, NULL, &error);
+    SESSION_CHECK(!loaded && error.eCode == XLLM_ERROR_PARSE,
+                  "covered records cannot silently repeat");
+    xllmSessionDestroy(loaded);
+    (void)xrtFileDelete(file);
     xllmSessionDestroy(source);
     xllmSessionDestroy(other);
     (void)xrtFileDelete(journal);

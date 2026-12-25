@@ -229,6 +229,17 @@ static bool xllm_session__write_u64_array(xllm_session_buf *pJson, const char *s
     return xllm_session__buf_char(pJson, ']');
 }
 
+bool xllm_session__only_keys(xvalue *object, const char *const *common, const char *const *fields)
+{
+    if (!xrtValueIs(object, XVALUE_OBJECT)) return false;
+    size_t count = xrtValueCount(object), matched = 0;
+    const char *const *groups[] = {common, fields};
+    for (size_t i = 0; i < 2; ++i)
+        for (const char *const *key = groups[i]; key && *key; ++key)
+            if (xrtValueObjectHas(object, xrtStrView(*key))) ++matched;
+    return matched == count;
+}
+
 bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
 {
     xstrview Source;
@@ -237,7 +248,7 @@ bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
     memset(Ref, 0, sizeof(*Ref));
     if (!Object)
         return true;
-    if (!xrtValueIs(Object, XVALUE_OBJECT) ||
+    if (!xrtValueIs(Object, XVALUE_OBJECT) || xrtValueCount(Object) != 5u ||
         !xrtValueGetString(xllm_session__json_get(Object, "source"), &Source) ||
         (Source.Size && (Source.Size != 64u || memchr(Source.Data, 0, Source.Size))) ||
         !xllm_session__json_uint(Object, "base", &Ref->uBaseSequence) ||
@@ -256,7 +267,7 @@ bool xllm_session__load_reference(xvalue *Entry, xllm_session_result_ref *Ref)
         xllm_session_asset *Asset = &Ref->tAssets[i];
         xvalue *Item = xrtValueArrayGet(Assets, i);
         xstrview Key, Digest;
-        if (!xrtValueGetString(xllm_session__json_get(Item, "key"), &Key) ||
+        if (xrtValueCount(Item) != 3u || !xrtValueGetString(xllm_session__json_get(Item, "key"), &Key) ||
             !Key.Size || Key.Size >= sizeof(Asset->sKey) || memchr(Key.Data, 0, Key.Size) ||
             !xrtValueGetString(xllm_session__json_get(Item, "sha256"), &Digest) ||
             Digest.Size != 64u || !xllm_session__json_uint(Item, "bytes", &Asset->uBytes))
@@ -591,6 +602,20 @@ static bool xllm_session__numeric_fields_valid(xvalue* pObject,
 
 static bool xllm_session__snapshot_fields_valid(xvalue* pRoot)
 {
+    static const char* const rootKeys[] = {
+        "format","version","branch_id","config","next_sequence","window_generation",
+        "model_profile","request_conditions","tool_tokens","checkpoint_sequence","current_turn",
+        "compacted_through","compaction_count","summary_generation","summary_prompt_at_birth",
+        "summary_output_at_birth","fill_seen","context_usage","summary","summary_assets",
+        "read_files","read_file_sequences","modified_files","modified_file_sequences","entries","checksum",NULL
+    };
+    static const char* const configKeys[] = {
+        "context_window_tokens","max_output_tokens","output_reserve_tokens","safety_reserve_tokens",
+        "recent_turns_to_keep","summary_max_tokens","summary_min_tokens","compaction_required_sections",
+        "compact_trigger","keep_recent_tokens","summary_max_bytes","user_message_cap_bytes",
+        "journal_max_bytes","window_mode","max_input_tokens","journal_durability","summary_style",NULL
+    };
+    if (!xllm_session__only_keys(pRoot, rootKeys, NULL)) return false;
     static const char* const aRoot[] = {
         "current_turn", "next_sequence", "checkpoint_sequence", "compacted_through", "compaction_count",
         "summary_prompt_at_birth", "summary_output_at_birth"
@@ -610,7 +635,7 @@ static bool xllm_session__snapshot_fields_valid(xvalue* pRoot)
          !xllm_session__json_uint_valid(pRoot, "fill_seen", 1u, false) ||
          !xllm_session__load_text(pRoot, "summary", &sText) ) return false;
     if ( !pConfig ) return true;
-    if ( !xrtValueIs(pConfig, XVALUE_OBJECT) ||
+    if ( !xllm_session__only_keys(pConfig, configKeys, NULL) ||
          !xllm_session__numeric_fields_valid(pConfig, aConfig32, sizeof(aConfig32) / sizeof(aConfig32[0]), UINT32_MAX) ||
          !xllm_session__numeric_fields_valid(pConfig, aConfig64, sizeof(aConfig64) / sizeof(aConfig64[0]), UINT64_MAX) ||
          !xllm_session__load_text(pConfig, "summary_style", &sText) ) return false;
@@ -646,7 +671,12 @@ bool xllm_session__load_message(xllm_message *pMessage, xvalue *pEntry,
     size_t i;
     uint64_t iRole;
     const char *sText;
-    if (!xllm_session__json_uint(pEntry, "role", &iRole) || iRole > XLLM_ROLE_TOOL)
+    static const char *const keys[] = {
+        "sequence","turn","flags","role","content","reasoning","tool_call_id","result_ref",
+        "issued_window","tool_calls","native","parts",NULL
+    };
+    if (!xllm_session__only_keys(pEntry, keys, NULL) ||
+        !xllm_session__json_uint(pEntry, "role", &iRole) || iRole > XLLM_ROLE_TOOL)
     {
         return false;
     }
@@ -660,7 +690,7 @@ bool xllm_session__load_message(xllm_message *pMessage, xvalue *pEntry,
     if (!xllm_session__load_text(pEntry, "tool_call_id", &sText)) goto fail;
     if (sText && !xllmMessageSetToolCallId(pMessage, sText))
         goto fail;
-    pCalls = xllm_session__json_get(pEntry, "tool_calls");
+    pCalls = xrtValueObjectGet(pEntry, XRT_STR_LITERAL("tool_calls"));
     if (pCalls && !xrtValueIs(pCalls, XVALUE_ARRAY)) goto fail;
     if (pCalls)
     {
@@ -671,7 +701,7 @@ bool xllm_session__load_message(xllm_message *pMessage, xvalue *pEntry,
             const char *sId = xllm_session__json_text(pCall, "id");
             const char *sName = xllm_session__json_text(pCall, "name");
             const char *sArguments = xllm_session__json_text(pCall, "arguments");
-            if (!xllm_session__load_text(pCall, "id", &sId) ||
+            if (xrtValueCount(pCall) != 3u || !xllm_session__load_text(pCall, "id", &sId) ||
                 !xllm_session__load_text(pCall, "name", &sName) ||
                 !xllm_session__load_text(pCall, "arguments", &sArguments) ||
                 !sName || !xllmMessageAddToolCall(pMessage, sId, sName, sArguments))
