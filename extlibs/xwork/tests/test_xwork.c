@@ -270,7 +270,7 @@ static xllm_result mock_complete(
     *ppResponse = NULL;
     if ( pRequest->pCancel || pRequest->uDeadline != XLLM_DEADLINE_NEVER )
         pMock->bSawContext = true;
-    if ( pRequest->iToolCount == 0u ) {
+    if (request_has_text(pRequest, "Create a precise continuation summary")) {
         ++pMock->uCompactionCalls;
         if ( pMock->uCompactionCalls == 1u ) {
             pResponse = mock_response("TRUNCATED_SECRET", 0u);
@@ -2763,8 +2763,7 @@ static xllm_result context_recovery_complete(void *data, const xllm_request *req
     const xllm_stream_callbacks *callbacks, xllm_response **response, xllm_error *error)
 {
     context_recovery_mock *mock=data;
-    bool summary=request->iMessageCount && request->pMessages[0].sContent &&
-        strstr(request->pMessages[0].sContent,"Create a precise continuation summary");
+    bool summary=request_has_text(request,"Create a precise continuation summary");
     uint64_t tokens=0u;
     for(size_t i=0;i<request->iMessageCount;++i) tokens+=xllmEstimateMessageTokens(&request->pMessages[i]);
     if(summary)
@@ -2772,7 +2771,7 @@ static xllm_result context_recovery_complete(void *data, const xllm_request *req
         ++mock->summaries;
         if(tokens>mock->largest_summary)mock->largest_summary=tokens;
         if(!mock->smallest_summary||tokens<mock->smallest_summary)mock->smallest_summary=tokens;
-        CHECK(tokens<=13876u && !request->iToolCount,"complete summary respects input budget without tool definitions");
+        CHECK(tokens+xllmEstimateToolTokens(request)<=13876u,"complete summary respects input budget with tool definitions");
         if(tokens<=2500u && !mock->reject_summary) return style_summary_complete(NULL,request,callbacks,response,error);
         CHECK(!mock->last_rejected || tokens<mock->last_rejected,"each rejected summary is rebuilt with a strictly smaller input");
         mock->last_rejected=tokens;

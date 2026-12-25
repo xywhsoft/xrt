@@ -1313,7 +1313,7 @@ static xllm_result mock_complete(void *pUserData, const xllm_request *pRequest,
     *ppResponse = NULL;
     if (pRequest->pCancel || pRequest->uDeadline != XLLM_DEADLINE_NEVER)
         pMock->bSawContext = true;
-    if (pRequest->iToolCount == 0u)
+    if (request_has_text(pRequest, "Create a precise continuation summary"))
     {
         ++pMock->uCompactionCalls;
         if (pMock->uCompactionCalls == 1u)

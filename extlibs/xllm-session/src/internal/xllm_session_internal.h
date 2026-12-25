@@ -151,6 +151,9 @@ struct xllm_compaction
     uint64_t uUsagePromptTokens; /* meta-call usage recorded by the host */
     uint64_t uUsageOutputTokens;
     char *sPrompt;
+    bool bPrefix;
+    uint64_t uBaseGeneration;
+    uint64_t uBaseNext;
     bool bCommitted;
 };
 

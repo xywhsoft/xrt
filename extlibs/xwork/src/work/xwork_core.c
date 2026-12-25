@@ -1843,7 +1843,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         if (xllmSessionGetStats(pAgent->pSession, &stats))
         {
             uint64_t Tools = xllmEstimateToolTokens(pRequest);
-            if (stats.bFillExactValid && Tools == stats.uToolTokens)
+            if (Tools == stats.uToolTokens)
                 attempt.uEstimatedInputTokens = stats.uDemandTokens;
             else
             {
@@ -1855,6 +1855,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     }
     else
     {
+        attempt.uEstimatedInputTokens=xllmEstimateToolTokens(pRequest);
         for (size_t i = 0; i < pRequest->iMessageCount; ++i)
         {
             uint64_t n = xllmEstimateMessageTokens(&pRequest->pMessages[i]);
@@ -1886,13 +1887,26 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         request.uMaxOutputTokens = route.uOutputLimit;
     /* An explicit task allowance is still binding. */
     if (route.uOutputLimit) request.bOmitOutputLimit = false;
-    if (purpose == XWORK_MODEL_AGENT)
+    if (purpose == XWORK_MODEL_SUMMARY && request.bCompactionTrigger) {
+        xllm_model_profile profile;
+        request.bCompactionTrigger = xllmClientGetModelProfile(route.pClient,&profile) &&
+            profile.eProvider==XLLM_PROVIDER_OPENAI_RESPONSES &&
+            (profile.uCapabilities & XLLM_CAP_NATIVE_COMPACTION)!=0;
+        if (request.bCompactionTrigger) {
+            /* Borrow a shorter view. The owned request still frees the tail. */
+            --request.iMessageCount;
+            request.bStream=true;
+        }
+    }
     {
         if (route.bHasTemperature) { request.bHasTemperature = true; request.fTemperature = route.fTemperature; }
         if (route.bHasTopP) { request.bHasTopP = true; request.fTopP = route.fTopP; }
         if (route.sExtraBodyJson) request.sExtraBodyJson = (char *)route.sExtraBodyJson;
-        request.eToolChoice = route.eToolChoice;
-        request.sNamedTool = (char *)route.sNamedTool;
+        /* A forced call makes a text handoff impossible. */
+        if (purpose == XWORK_MODEL_AGENT) {
+            request.eToolChoice = route.eToolChoice;
+            request.sNamedTool = (char *)route.sNamedTool;
+        }
         if (route.bDisableParallel) request.bParallelToolCalls = false;
         if (route.bDisableTools || route.eToolChoice == XLLM_TOOL_CHOICE_NONE)
         {

@@ -36,7 +36,7 @@ const char *xllm_session__summary_assets(const xllm_session *session)
 }
 
 static bool xllm_session__build_request_impl(const xllm_session *session, xllm_request *request,
-                                             bool view, xllm_error *error)
+                                             bool view, uint64_t through, xllm_error *error)
 {
     xllm_session_stats stats;
     const xllm_session_entry *system;
@@ -47,12 +47,12 @@ static bool xllm_session__build_request_impl(const xllm_session *session, xllm_r
                             "session rendering requires a request without existing messages");
         return false;
     }
-    if (stats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW || !stats.uNextMaxOutputTokens)
+    if (!through && (stats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW || !stats.uNextMaxOutputTokens))
     {
         xllm_session__error(error, XLLM_ERROR_LIMIT, "active context must be compacted before sending");
         return false;
     }
-    if (!request->uMaxOutputTokens || request->uMaxOutputTokens > stats.uNextMaxOutputTokens)
+    if (!through && (!request->uMaxOutputTokens || request->uMaxOutputTokens > stats.uNextMaxOutputTokens))
         request->uMaxOutputTokens = stats.uNextMaxOutputTokens;
     system = xllm_session__latest_pinned_system(session);
     for (unsigned pass = 0; pass < 2; ++pass)
@@ -64,6 +64,7 @@ static bool xllm_session__build_request_impl(const xllm_session *session, xllm_r
         {
             const xllm_session_entry *entry = &session->pEntries[i];
             bool pinned = (entry->uFlags & XLLM_SESSION_ENTRY_PINNED) != 0u;
+            if (through && !pinned && entry->uSequence > through) continue;
             if (pinned != (pass == 0) || !xllm_session__entry_is_rendered(session, entry, system))
                 continue;
             if (!(view ? xllmRequestAddMessageView(request, &entry->tMessage)
@@ -85,11 +86,39 @@ oom:
 bool xllmSessionBuildRequest(const xllm_session *pSession, xllm_request *pRequest,
                              xllm_error *pError)
 {
-    return xllm_session__build_request_impl(pSession, pRequest, false, pError);
+    return xllm_session__build_request_impl(pSession, pRequest, false, 0, pError);
 }
 
 bool xllmSessionBuildRequestView(const xllm_session *pSession, xllm_request *pRequest,
                                  xllm_error *pError)
 {
-    return xllm_session__build_request_impl(pSession, pRequest, true, pError);
+    return xllm_session__build_request_impl(pSession, pRequest, true, 0, pError);
+}
+
+bool xllmCompactionBuildRequest(const xllm_compaction *plan, const char *instruction,
+                                xllm_request *request, xllm_error *error)
+{
+    xllm_session_buf tail={0};
+    if (!plan || !instruction || !request || !plan->pSession ||
+        plan->pSession->pActiveCompaction!=plan || request->iMessageCount) {
+        xllm_session__error(error,XLLM_ERROR_INVALID_ARGUMENT,"inactive compaction plan");
+        return false;
+    }
+    /* Respect explicit custom prompt/serialization hooks. */
+    if (!plan->bPrefix)
+        return xllmRequestAddTextMessage(request,XLLM_ROLE_SYSTEM,instruction) &&
+               xllmRequestAddTextMessage(request,XLLM_ROLE_USER,plan->sPrompt);
+    if (!xllm_session__build_request_impl(plan->pSession,request,false,plan->uThroughSequence,error))
+        return false;
+    bool ok=xllm_session__buf_cstr(&tail,instruction) &&
+        xllm_session__buf_cstr(&tail,"\n\n") && xllm_session__buf_cstr(&tail,plan->sPrompt) &&
+        xllmRequestAddTextMessage(request,XLLM_ROLE_USER,tail.pData);
+    xllm_session__buf_unit(&tail);
+    if (!ok) xllm_session__error(error,XLLM_ERROR_OUT_OF_MEMORY,"cannot freeze compaction instructions");
+    return ok;
+}
+
+bool xllmCompactionUsesPrefix(const xllm_compaction *plan)
+{
+    return plan && plan->bPrefix;
 }

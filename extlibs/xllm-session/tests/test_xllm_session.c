@@ -78,6 +78,44 @@ static const char* test_pi_summary(const char* sGoal)
     return sBuffer;
 }
 
+static void test_prefix_handoff(void)
+{
+    xllm_error error;
+    xllm_session_config config;
+    xllmSessionConfigInit(&config);
+    config.uRecentTurnsToKeep=1;
+    config.uKeepRecentTokens=8;
+    config.uContextWindowTokens=200000;
+    xllm_session *session=xllmSessionCreate(&config,&error);
+    char *longText=malloc(80001);
+    memset(longText,'x',80000);
+    longText[80000]=0;
+    SESSION_CHECK(session && xllmSessionAddText(session,xllmSessionBeginTurn(session),XLLM_ROLE_SYSTEM,
+        "pinned",XLLM_SESSION_ENTRY_PINNED) &&
+        xllmSessionAddText(session,xllmSessionBeginTurn(session),XLLM_ROLE_USER,longText,0) &&
+        xllmSessionAddText(session,xllmSessionBeginTurn(session),XLLM_ROLE_USER,"recent",0),"large prefix");
+    xllm_request request;
+    xllmRequestInit(&request);
+    xllm_compaction *plan=xllmSessionPreparePrefixCompaction(session,true,0,&error);
+    SESSION_CHECK(plan && xllmCompactionBuildRequest(plan,"handoff",&request,&error) &&
+        request.iMessageCount==3 && !strcmp(request.pMessages[0].sContent,"pinned") &&
+        !strcmp(request.pMessages[1].sContent,longText) &&
+        strstr(request.pMessages[2].sContent,"handoff") && !strstr(request.pMessages[2].sContent,"recent"),
+        "prefix rendered once without retained suffix");
+    xllmRequestUnit(&request);
+    const char *head=test_pi_summary("Transfer earlier results.");
+    memcpy(longText,head,strlen(head));
+    longText[40000]=0;
+    xllm_response result={0};
+    result.eFinish=XLLM_FINISH_STOP;
+    result.sContent=longText;
+    SESSION_CHECK(plan && xllmSessionCommitCompactResponse(session,plan,&result,&error),
+        "accept a complete useful 40 KB summary without a local byte or output ceiling");
+    xllmCompactionDestroy(plan);
+    xllmSessionDestroy(session);
+    free(longText);
+}
+
 static void test_native_checkpoint(void)
 {
     char history[6000];
@@ -2505,6 +2543,7 @@ int main(void)
     test_default_profile();
     test_compaction_user_bridge();
     test_native_checkpoint();
+    test_prefix_handoff();
     test_add_reference();
     test_budget_compaction_persistence();
     test_journal_checkpoint_recovery();
