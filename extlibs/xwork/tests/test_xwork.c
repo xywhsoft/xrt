@@ -813,7 +813,7 @@ static void test_agent_loop(void)
         CHECK(uInterruptedTurn &&
             xllmSessionAddText(pSession, uInterruptedTurn, XLLM_ROLE_USER, "Finish this interrupted verification batch.", 0u) &&
             xllmSessionAddAssistantResponse(pSession, uInterruptedTurn, &tInterruptedResponse) &&
-            xllmSessionAddToolResult(pSession, uInterruptedTurn, "call_recovered_list", "status: success"),
+            xllmSessionAddToolResult(pSession, uInterruptedTurn, "call_recovered_list", "status: success", NULL),
             "interrupted batch fixture records one completed and one pending tool");
         CHECK(xllmSessionGetStats(pSession, &tInterruptedStats) && tInterruptedStats.uPendingToolCalls == 1u,
             "interrupted batch exposes one pending tool before resume");
@@ -2135,6 +2135,7 @@ static void test_compaction_styles(void)
 #include "path_boundary_cases.h"
 #include "delivery_cases.h"
 #include "result_budget_cases.h"
+#include "read_reference_cases.h"
 static unsigned recovery_policy_calls,recovery_notices;
 static bool recovery_opt_in,recovery_needs_change,recovery_repair_storage;
 static unsigned recovery_probes;
@@ -2401,6 +2402,7 @@ int main(int argc, char** argv)
     test_run_window_and_durable_recovery();
     test_write_delivery();
     test_result_budget();
+    test_read_references();
     printf("xwork agent: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
     return g_iFailures ? 1 : 0;
 }

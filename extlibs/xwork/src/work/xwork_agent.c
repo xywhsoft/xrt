@@ -446,10 +446,98 @@ static bool xwork__tool_allowed(xwork_agent *pAgent, const xwork_tool_entry *pTo
     return false;
 }
 
+/* A delta must be directly applicable to the complete visible version.
+ * Different line counts, missing final newline, or an expensive diff cause a
+ * fresh complete result. There are no reference chains. */
+static bool xwork__replacement_lines(xwork_buf *Delta, const char *Old, size_t OldBytes,
+                                     const char *New, size_t NewBytes)
+{
+    while (OldBytes && NewBytes)
+    {
+        const char *A = (const char *)memchr(Old, '\n', OldBytes);
+        const char *B = (const char *)memchr(New, '\n', NewBytes);
+        size_t Left, Right;
+        if (!!A != !!B)
+            return false;
+        Left = A ? (size_t)(A - Old) + 1u : OldBytes;
+        Right = B ? (size_t)(B - New) + 1u : NewBytes;
+        if ((Left != Right || memcmp(Old, New, Right)) &&
+            !xwork__buf_append(Delta, New, Right))
+            return false;
+        Old += Left;
+        OldBytes -= Left;
+        New += Right;
+        NewBytes -= Right;
+    }
+    return !OldBytes && !NewBytes;
+}
+
+static void xwork__finalize_source(xwork_agent *Agent, xwork_tool_output *Output,
+                                    char **Inline, size_t Header)
+{
+    xllm_session_result_ref *Source = &Output->tSource;
+    size_t Count, Bytes;
+    const char *Body;
+    if (!Source->sSourceId[0])
+        return;
+    Bytes = strlen(*Inline);
+    if (!Output->bSuccess || Output->iImageSize || !Output->sContent ||
+        strcmp(*Inline, Output->sContent) || Source->uBaseSequence ||
+        !Source->uBodyBytes || Source->uBodyStart > Bytes ||
+        Source->uBodyBytes > Bytes - Source->uBodyStart || Source->sSourceId[64] != 0)
+    {
+        memset(Source, 0, sizeof(*Source));
+        return;
+    }
+    Body = *Inline + Source->uBodyStart;
+    Count = Output->bRefreshSource ? 0u : xllmSessionEntryCount(Agent->pSession);
+    while (Count)
+    {
+        xllm_session_entry_view Entry = {0};
+        const xllm_session_result_ref *Base;
+        const char *Original;
+        const char *Id;
+        bool Same, Ok;
+        xwork_buf Delta = {0};
+        Entry.iSize = sizeof(Entry);
+        if (!xllmSessionEntryAt(Agent->pSession, --Count, &Entry))
+            break;
+        Base = Entry.pResultRef;
+        if (!Entry.bActive || !Base || Base->uBaseSequence ||
+            strcmp(Base->sSourceId, Source->sSourceId))
+            continue;
+        Id = Entry.pMessage->sToolCallId;
+        Original = Entry.pMessage->sContent + Base->uBodyStart;
+        Same = Base->uBodyBytes == Source->uBodyBytes &&
+               !memcmp(Original, Body, (size_t)Source->uBodyBytes);
+        Ok = xwork__buf_append(&Delta, *Inline, (size_t)Source->uBodyStart) &&
+             xwork__buf_appendf(&Delta, Same ?
+                "[Unchanged since %s read call %s for this path; use its contents.]" :
+                "[Compared to %s read call %s for this path: replacement lines below; "
+                "other numbered lines unchanged.]\n",
+                Output->bFullSource ? "full" : "range", Id);
+        if (Ok && !Same)
+            Ok = xwork__replacement_lines(&Delta, Original, (size_t)Base->uBodyBytes,
+                                          Body, (size_t)Source->uBodyBytes);
+        if (Ok && xwork__buf_append_cstr(&Delta, Body + Source->uBodyBytes) &&
+            Delta.iLen < Bytes)
+        {
+            free(*Inline);
+            *Inline = xwork__buf_detach(&Delta);
+            Source->uBaseSequence = Entry.uSequence;
+            Source->uBodyStart = Source->uBodyBytes = 0u;
+            return;
+        }
+        xwork__buf_unit(&Delta);
+        break;
+    }
+    Source->uBodyStart += Header;
+}
+
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
-    xwork_recovery_plan_entry *pRecovery,
+    xwork_recovery_plan_entry *pRecovery, xllm_session_result_ref *pSource,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied,
     unsigned char **ppImageBytes,           /* optional out: ownership moves to caller */
     size_t *piImageSize, char *psImageMime, /* optional out: >=32 bytes */
@@ -899,8 +987,11 @@ tool_ready:
         goto cleanup;
     if (!xwork__buf_appendf(&tSession, "status: %s\ntool: %s\n",
                             tOutput.bSuccess ? "success" : "error",
-                            pCall->sName ? pCall->sName : "") ||
-        !xwork__buf_append_cstr(&tSession, sInline))
+                            pCall->sName ? pCall->sName : ""))
+        goto oom;
+    if (!bReused)
+        xwork__finalize_source(pAgent, &tOutput, &sInline, tSession.iLen);
+    if (!xwork__buf_append_cstr(&tSession, sInline))
         goto oom;
     *ppSessionContent = xwork__buf_detach(&tSession);
     if (!*ppSessionContent)
@@ -912,6 +1003,8 @@ tool_ready:
             goto cleanup;
         bSaved = true;
     }
+    if (pSource)
+        *pSource = tOutput.tSource;
     if (pRecovery)
         pRecovery->tCall.tInfo.bResultSaved = bSaved;
     if (pbSuccess)
@@ -996,7 +1089,7 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
                                  char *psImageMime, xwork_error *pError)
 {
     return xwork__execute_tool_prepared(pAgent, pCall, uTurn, pOperationCancel, uOperationDeadline,
-                                        NULL, NULL, ppSessionContent, pbSuccess, pbEffectApplied,
+                                        NULL, NULL, NULL, ppSessionContent, pbSuccess, pbEffectApplied,
                                         ppImageBytes, piImageSize, psImageMime, pError);
 }
 
@@ -1677,6 +1770,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 bool bToolEffectApplied = false;
                 const xwork_tool_entry *pExecutedTool;
                 xwork_event tRecoveryEvent;
+                xllm_session_result_ref Source = {0};
                 memset(sToolImageMime, 0, sizeof(sToolImageMime));
                 if (!xllmSessionPendingToolCallAt(pAgent->pSession, 0u, &tPending) ||
                     tPending.uTurn != pRecovery->tCall.tInfo.uTurn ||
@@ -1703,7 +1797,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 {
                     eResult =
                         xwork__execute_tool_prepared(pAgent, &tCall, uTurn, NULL,
-                                            XLLM_DEADLINE_NEVER, NULL, pRecovery,
+                                            XLLM_DEADLINE_NEVER, NULL, pRecovery, &Source,
                                             &sToolResult, &bToolSuccess, &bToolEffectApplied,
                                             &pToolImage, &iToolImageSize, sToolImageMime, pError);
                     if (eResult != XWORK_RESULT_OK)
@@ -1747,7 +1841,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                         goto cleanup;
                     }
                 }
-                else if (!xllmSessionAddToolResult(pAgent->pSession, uTurn, tCall.sId, sToolResult))
+                else if (!xllmSessionAddToolResult(pAgent->pSession, uTurn, tCall.sId, sToolResult,
+                                                    Source.sSourceId[0] ? &Source : NULL))
                 {
                     free(sToolResult);
                     free(pToolImage);
@@ -2175,7 +2270,9 @@ retry_ordered_result:
                 else
                 {
                     bRecorded = xllmSessionAddToolResult(pAgent->pSession, uTurn, sCallId,
-                                                         pOutputs[i].sContent);
+                                                         pOutputs[i].sContent,
+                                                         pOutputs[i].tSource.sSourceId[0] ?
+                                                         &pOutputs[i].tSource : NULL);
                 }
                 if (!bRecorded)
                 {

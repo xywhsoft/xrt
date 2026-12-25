@@ -2082,7 +2082,7 @@ static void test_agent_loop(void)
                   xllmSessionAddAssistantResponse(pSession, uInterruptedTurn,
                                                   &tInterruptedResponse) &&
                   xllmSessionAddToolResult(pSession, uInterruptedTurn, "call_recovered_list",
-                                           "status: success"),
+                                           "status: success", NULL),
               "interrupted batch fixture records one completed and one pending tool");
         CHECK(xllmSessionGetStats(pSession, &tInterruptedStats) &&
                   tInterruptedStats.uPendingToolCalls == 1u,
@@ -6500,7 +6500,7 @@ static void test_resume_workspace_effects(void)
     xllmMessageUnit(&message);
     CHECK(xwork__resume_may_have_written(agent, &changed, &error) && !changed,
           "pending read recovery does not imply a write");
-    CHECK(xllmSessionAddToolResult(session, turn, "read-call", "read complete"),
+    CHECK(xllmSessionAddToolResult(session, turn, "read-call", "read complete", NULL),
           "read result retained");
     CHECK(xwork__resume_may_have_written(agent, &changed, &error) && !changed,
           "completed read recovery does not imply a write");
@@ -6512,7 +6512,7 @@ static void test_resume_workspace_effects(void)
     xllmMessageUnit(&message);
     CHECK(xwork__resume_may_have_written(agent, &changed, &error) && changed,
           "pending writes retain verification");
-    CHECK(xllmSessionAddToolResult(session, turn, "write-call", "write complete") &&
+    CHECK(xllmSessionAddToolResult(session, turn, "write-call", "write complete", NULL) &&
               xllmSessionAddText(session, turn, XLLM_ROLE_USER,
                                  "Completion verification gate: check",
                                  XLLM_SESSION_ENTRY_SYNTHETIC),

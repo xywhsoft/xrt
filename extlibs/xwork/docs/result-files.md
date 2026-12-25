@@ -31,6 +31,21 @@ The plan and execution context expose the resulting body allowance through
 limits stay independent, and a tool argument cannot widen the preview.
 A new attempt uses the original batch position even after partial delivery.
 
+### Referencing earlier reads
+
+A completed text file or explicitly completed line range carries an identity
+derived from its authority, resolved path, decoding and range. The page version
+is a short digest of the decoded, numbered content. The ledger stores the exact
+body offset and length separately from headers, so an encoding notice cannot
+move the comparison boundary. Partial byte pages and result-file reads remain
+independent pages.
+
+Only the new message can be shortened, and only if the earlier complete result
+is active. An unchanged file can refer to that result. Equal line counts allow
+replacement lines when they save bytes. Otherwise the new full version becomes
+the baseline. A refresh bypasses reuse. Compaction keeps the original and its
+references together. A read after their removal establishes a fresh baseline.
+
 ### Claiming an operation and delivering a result
 
 For a pending ledger call with an authorized writable store, xwork takes an

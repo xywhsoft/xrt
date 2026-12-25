@@ -157,6 +157,8 @@ bool xworkToolOutputSet(xwork_tool_output *pOutput, bool bSuccess, const char *s
     if (!sCopy)
         return false;
     free(pOutput->sContent);
+    memset(&pOutput->tSource, 0, sizeof(pOutput->tSource));
+    pOutput->bRefreshSource = pOutput->bFullSource = false;
     pOutput->sContent = sCopy;
     pOutput->bSuccess = bSuccess;
     return true;

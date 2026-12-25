@@ -12,12 +12,12 @@ bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value)
     return Ok;
 }
 
-static bool xwork__delivery_hash(const xwork_buf *Input, char Key[65])
+bool xwork__source_digest(const void *Data, size_t Length, char Key[65])
 {
     static const char Hex[] = "0123456789abcdef";
     uint8 Digest[32];
     size_t i;
-    if (!xrtSha256(Input->pData, Input->iLen, Digest))
+    if (!xrtSha256(Data, Length, Digest))
         return false;
     for (i = 0u; i < 32u; ++i)
     {
@@ -54,7 +54,7 @@ bool xwork__delivery_init(const xwork_agent *Agent, const xwork_tool_entry *Tool
         Branch, (unsigned long long)Turn,
         (unsigned long long)(Pending ? Pending->uAssistantSequence : 0u),
         (unsigned long long)(Pending ? Pending->uIssuedWindow : 0u), strlen(Id), Id) &&
-        xwork__delivery_hash(&Input, Delivery->Slot) &&
+        xwork__source_digest(Input.pData, Input.iLen, Delivery->Slot) &&
         xwork__buf_appendf(&Input, "\n%s:%llu:%llu:%u\n", XWORK_VERSION_TEXT,
             (unsigned long long)(Tool ? Tool->uImplementationVersion : 0u),
             (unsigned long long)(Tool ? Tool->uEffects : XWORK_TOOL_EFFECT_ALL),
@@ -65,7 +65,7 @@ bool xwork__delivery_init(const xwork_agent *Agent, const xwork_tool_entry *Tool
         Ok = xwork__buf_appendf(&Input, "%zu:", strlen(Field)) &&
              xwork__buf_append_cstr(&Input, Field);
     }
-    Ok = Ok && xwork__delivery_hash(&Input, Delivery->Key);
+    Ok = Ok && xwork__source_digest(Input.pData, Input.iLen, Delivery->Key);
     xwork__buf_unit(&Input);
     if (!Pending)
         memcpy(Delivery->Slot, Delivery->Key, sizeof(Delivery->Slot));
@@ -294,6 +294,20 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
         if (!Bytes || !xworkToolOutputSetImage(Output, Bytes, ByteCount, Mime))
             goto done;
     }
+    if (xwork__json_get(Object, "source"))
+    {
+        bool Ok;
+        const char *Source = xwork__json_text(Object, "source");
+        if (!Source || strlen(Source) != 64u || Image[0])
+            goto done;
+        memcpy(Output->tSource.sSourceId, Source, sizeof(Output->tSource.sSourceId));
+        Output->tSource.uBaseSequence = xwork__json_u64(Object, "base", 0u, &Ok);
+        if (!Ok) goto done;
+        Output->tSource.uBodyStart = xwork__json_u64(Object, "start", 0u, &Ok);
+        if (!Ok) goto done;
+        Output->tSource.uBodyBytes = xwork__json_u64(Object, "span", 0u, &Ok);
+        if (!Ok) goto done;
+    }
     *Effect = Applied;
     Result = 1;
 done:
@@ -360,6 +374,12 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, con
         !xwork__receipt_value(Object, "file", xrtValueString(xrtStrView(Locator))) ||
         !xwork__receipt_value(Object, "bytes", xrtValueUInt(Size)) ||
         !xwork__receipt_value(Object, "sha256", xrtValueString(xrtStrView(Digest))))
+        goto done;
+    if (Output->tSource.sSourceId[0] &&
+        (!xwork__receipt_value(Object, "source", xrtValueString(xrtStrView(Output->tSource.sSourceId))) ||
+         !xwork__receipt_value(Object, "base", xrtValueUInt(Output->tSource.uBaseSequence)) ||
+         !xwork__receipt_value(Object, "start", xrtValueUInt(Output->tSource.uBodyStart)) ||
+         !xwork__receipt_value(Object, "span", xrtValueUInt(Output->tSource.uBodyBytes))))
         goto done;
     Json = xrtJsonStringify(Object, false, &JsonSize);
     if (!Json || JsonSize > XWORK_RECEIPT_LIMIT || !xrtSha256(Json, JsonSize, Checksum))

@@ -236,7 +236,7 @@ static void test_write_delivery(void)
           "saved output wins even over retry and keeps bytes, success and effect with a smaller budget");
     xrtFree(Bytes);
     xworkRunResultUnit(&Run);
-    CHECK(!xllmSessionAddToolResult(Session, Turn, "t1-call-1", "duplicate") && !xrtFileExists(Target),
+    CHECK(!xllmSessionAddToolResult(Session, Turn, "t1-call-1", "duplicate", NULL) && !xrtFileExists(Target),
           "a duplicate completion cannot append another result");
 done:
     xllmResponseDestroy(Response);

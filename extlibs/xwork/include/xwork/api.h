@@ -363,6 +363,11 @@ typedef struct xwork_tool_output {
     unsigned char* pImageBytes;   /* owned */
     size_t iImageSize;
     char sImageMime[32];          /* "image/png" etc.; empty when no image */
+    /* Optional range in the full text. xwork finalizes a visible reference
+     * only against an active complete source with the same authority. */
+    xllm_session_result_ref tSource;
+    bool bRefreshSource;
+    bool bFullSource;
 } xwork_tool_output;
 
 typedef xwork_result (*xwork_tool_execute_fn)(

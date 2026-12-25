@@ -409,6 +409,7 @@ typedef struct xwork_tool_batch_output
     unsigned char *pImageBytes;
     size_t iImageSize;
     char sImageMime[32];
+    xllm_session_result_ref tSource;
 } xwork_tool_batch_output;
 
 struct xwork_agent_definition
@@ -708,7 +709,7 @@ size_t xwork__result_budget(const xwork_agent *Agent, const char *Name,
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
-    xwork_recovery_plan_entry *pRecovery,
+    xwork_recovery_plan_entry *pRecovery, xllm_session_result_ref *pSource,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied, unsigned char **ppImageBytes,
     size_t *piImageSize, char *psImageMime, xwork_error *pError);
 bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls, size_t iCallCount,
@@ -854,6 +855,7 @@ bool xwork__process_output_read(xwork_process_output *O, bool Err, uint64_t Offs
                                 unsigned char **Bytes, size_t *Size, uint64_t *Next, bool *Dropped);
 xwork_result xwork__tool_spawn(void *User, const xwork_tool_context *Context, const char *Arguments,
                                xwork_tool_output *Output, xwork_error *Error);
+bool xwork__source_digest(const void *Data, size_t Length, char Hex[65]);
 bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value);
 typedef struct xwork_delivery
 {

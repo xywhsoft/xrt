@@ -474,6 +474,11 @@ typedef struct xwork_tool_output {
     unsigned char* pImageBytes;   /* owned */
     size_t iImageSize;
     char sImageMime[32];          /* "image/png" etc.; empty when no image */
+    /* Optional range in the full text. xwork finalizes a visible reference
+     * only against an active complete source with the same authority. */
+    xllm_session_result_ref tSource;
+    bool bRefreshSource;
+    bool bFullSource;
 } xwork_tool_output;
 
 typedef xwork_result (*xwork_tool_execute_fn)(
@@ -2535,6 +2540,7 @@ typedef struct xwork_tool_batch_output
     unsigned char *pImageBytes;
     size_t iImageSize;
     char sImageMime[32];
+    xllm_session_result_ref tSource;
 } xwork_tool_batch_output;
 
 struct xwork_agent_definition
@@ -2834,7 +2840,7 @@ size_t xwork__result_budget(const xwork_agent *Agent, const char *Name,
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
-    xwork_recovery_plan_entry *pRecovery,
+    xwork_recovery_plan_entry *pRecovery, xllm_session_result_ref *pSource,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied, unsigned char **ppImageBytes,
     size_t *piImageSize, char *psImageMime, xwork_error *pError);
 bool xwork__execute_tool_batch(xwork_agent *pAgent, const xllm_tool_call *pCalls, size_t iCallCount,
@@ -2980,6 +2986,7 @@ bool xwork__process_output_read(xwork_process_output *O, bool Err, uint64_t Offs
                                 unsigned char **Bytes, size_t *Size, uint64_t *Next, bool *Dropped);
 xwork_result xwork__tool_spawn(void *User, const xwork_tool_context *Context, const char *Arguments,
                                xwork_tool_output *Output, xwork_error *Error);
+bool xwork__source_digest(const void *Data, size_t Length, char Hex[65]);
 bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value);
 typedef struct xwork_delivery
 {
@@ -7438,6 +7445,8 @@ bool xworkToolOutputSet(xwork_tool_output *pOutput, bool bSuccess, const char *s
     if (!sCopy)
         return false;
     free(pOutput->sContent);
+    memset(&pOutput->tSource, 0, sizeof(pOutput->tSource));
+    pOutput->bRefreshSource = pOutput->bFullSource = false;
     pOutput->sContent = sCopy;
     pOutput->bSuccess = bSuccess;
     return true;
@@ -12960,7 +12969,7 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
             goto done;
         }
     }
-    (void)xwork__json_bool(Args, "refresh", false, &Valid);
+    bool Refresh = xwork__json_bool(Args, "refresh", false, &Valid);
     if (!Valid)
         goto invalid;
     StartLine = xwork__json_u64(Args, "start_line", 1u, &Valid);
@@ -13150,6 +13159,9 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
         goto done;
     }
     Position=Reader.Position;
+    size_t BodyStart = Text.iLen;
+    uint64_t FirstLine = Line;
+    uint64_t FirstByte = Position;
     while (Position < Size && Lines < MaxLines)
     {
         uint32 Scalar;
@@ -13167,6 +13179,16 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
         Position=Reader.Position;
         AtLineStart=Scalar=='\n';
         if (AtLineStart) { ++Line; ++Lines; }
+    }
+    size_t BodyBytes = Text.iLen - BodyStart;
+    bool Full = !HasOffset && StartLine == 1u && Position == Size;
+    bool Range = !HasOffset && Lines == MaxLines && Position < Size;
+    if (Resolved && BodyBytes && (Full || Range))
+    {
+        char Version[65];
+        if (!xwork__source_digest(Text.pData + BodyStart, BodyBytes, Version) ||
+            !xwork__buf_appendf(&Text, "\npage_version=%.16s", Version))
+            goto memory;
     }
     if (InitialAscii && Reader.Codec.Page &&
         !xwork__buf_appendf(&Text,"\nencoding: %s (fallback code_page=%u after ASCII prefix)\n",
@@ -13191,6 +13213,25 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
         goto memory;
     if (!xworkToolOutputSet(Output, true, Text.pData))
         goto memory;
+    if (Resolved && BodyBytes && (Full || Range) && Context && Context->bDurableCall)
+    {
+        /* Compare decoded, numbered content. Display headers, including
+         * encoding detection and path corrections, are outside this span. */
+        xwork_buf Key = {0};
+        const char *Scope = Agent->sExecutionScope ? Agent->sExecutionScope : "";
+        bool Ok = xwork__buf_appendf(&Key, "read-1:%zu:%s:%zu:%s:%s:%llu:%llu:%llu",
+            strlen(Scope), Scope, strlen(Resolved), Resolved, Reader.Codec.Name,
+            (unsigned long long)FirstByte, (unsigned long long)FirstLine,
+            (unsigned long long)(Full ? 0u : MaxLines)) &&
+            xwork__source_digest(Key.pData, Key.iLen, Output->tSource.sSourceId);
+        xwork__buf_unit(&Key);
+        if (!Ok)
+            goto memory;
+        Output->tSource.uBodyStart = BodyStart;
+        Output->tSource.uBodyBytes = BodyBytes;
+        Output->bRefreshSource = Refresh;
+        Output->bFullSource = Full;
+    }
     xwork__codec_cache(&Reader,true);
     Result = XWORK_RESULT_OK;
     goto done;
@@ -16019,12 +16060,12 @@ bool xwork__receipt_value(xvalue *Object, const char *Key, xvalue *Value)
     return Ok;
 }
 
-static bool xwork__delivery_hash(const xwork_buf *Input, char Key[65])
+bool xwork__source_digest(const void *Data, size_t Length, char Key[65])
 {
     static const char Hex[] = "0123456789abcdef";
     uint8 Digest[32];
     size_t i;
-    if (!xrtSha256(Input->pData, Input->iLen, Digest))
+    if (!xrtSha256(Data, Length, Digest))
         return false;
     for (i = 0u; i < 32u; ++i)
     {
@@ -16061,7 +16102,7 @@ bool xwork__delivery_init(const xwork_agent *Agent, const xwork_tool_entry *Tool
         Branch, (unsigned long long)Turn,
         (unsigned long long)(Pending ? Pending->uAssistantSequence : 0u),
         (unsigned long long)(Pending ? Pending->uIssuedWindow : 0u), strlen(Id), Id) &&
-        xwork__delivery_hash(&Input, Delivery->Slot) &&
+        xwork__source_digest(Input.pData, Input.iLen, Delivery->Slot) &&
         xwork__buf_appendf(&Input, "\n%s:%llu:%llu:%u\n", XWORK_VERSION_TEXT,
             (unsigned long long)(Tool ? Tool->uImplementationVersion : 0u),
             (unsigned long long)(Tool ? Tool->uEffects : XWORK_TOOL_EFFECT_ALL),
@@ -16072,7 +16113,7 @@ bool xwork__delivery_init(const xwork_agent *Agent, const xwork_tool_entry *Tool
         Ok = xwork__buf_appendf(&Input, "%zu:", strlen(Field)) &&
              xwork__buf_append_cstr(&Input, Field);
     }
-    Ok = Ok && xwork__delivery_hash(&Input, Delivery->Key);
+    Ok = Ok && xwork__source_digest(Input.pData, Input.iLen, Delivery->Key);
     xwork__buf_unit(&Input);
     if (!Pending)
         memcpy(Delivery->Slot, Delivery->Key, sizeof(Delivery->Slot));
@@ -16301,6 +16342,20 @@ int xwork__receipt_load(xwork_agent *Agent, const xwork_delivery *Delivery,
         if (!Bytes || !xworkToolOutputSetImage(Output, Bytes, ByteCount, Mime))
             goto done;
     }
+    if (xwork__json_get(Object, "source"))
+    {
+        bool Ok;
+        const char *Source = xwork__json_text(Object, "source");
+        if (!Source || strlen(Source) != 64u || Image[0])
+            goto done;
+        memcpy(Output->tSource.sSourceId, Source, sizeof(Output->tSource.sSourceId));
+        Output->tSource.uBaseSequence = xwork__json_u64(Object, "base", 0u, &Ok);
+        if (!Ok) goto done;
+        Output->tSource.uBodyStart = xwork__json_u64(Object, "start", 0u, &Ok);
+        if (!Ok) goto done;
+        Output->tSource.uBodyBytes = xwork__json_u64(Object, "span", 0u, &Ok);
+        if (!Ok) goto done;
+    }
     *Effect = Applied;
     Result = 1;
 done:
@@ -16367,6 +16422,12 @@ bool xwork__receipt_save(xwork_agent *Agent, const xwork_delivery *Delivery, con
         !xwork__receipt_value(Object, "file", xrtValueString(xrtStrView(Locator))) ||
         !xwork__receipt_value(Object, "bytes", xrtValueUInt(Size)) ||
         !xwork__receipt_value(Object, "sha256", xrtValueString(xrtStrView(Digest))))
+        goto done;
+    if (Output->tSource.sSourceId[0] &&
+        (!xwork__receipt_value(Object, "source", xrtValueString(xrtStrView(Output->tSource.sSourceId))) ||
+         !xwork__receipt_value(Object, "base", xrtValueUInt(Output->tSource.uBaseSequence)) ||
+         !xwork__receipt_value(Object, "start", xrtValueUInt(Output->tSource.uBodyStart)) ||
+         !xwork__receipt_value(Object, "span", xrtValueUInt(Output->tSource.uBodyBytes))))
         goto done;
     Json = xrtJsonStringify(Object, false, &JsonSize);
     if (!Json || JsonSize > XWORK_RECEIPT_LIMIT || !xrtSha256(Json, JsonSize, Checksum))
@@ -23110,10 +23171,98 @@ static bool xwork__tool_allowed(xwork_agent *pAgent, const xwork_tool_entry *pTo
     return false;
 }
 
+/* A delta must be directly applicable to the complete visible version.
+ * Different line counts, missing final newline, or an expensive diff cause a
+ * fresh complete result. There are no reference chains. */
+static bool xwork__replacement_lines(xwork_buf *Delta, const char *Old, size_t OldBytes,
+                                     const char *New, size_t NewBytes)
+{
+    while (OldBytes && NewBytes)
+    {
+        const char *A = (const char *)memchr(Old, '\n', OldBytes);
+        const char *B = (const char *)memchr(New, '\n', NewBytes);
+        size_t Left, Right;
+        if (!!A != !!B)
+            return false;
+        Left = A ? (size_t)(A - Old) + 1u : OldBytes;
+        Right = B ? (size_t)(B - New) + 1u : NewBytes;
+        if ((Left != Right || memcmp(Old, New, Right)) &&
+            !xwork__buf_append(Delta, New, Right))
+            return false;
+        Old += Left;
+        OldBytes -= Left;
+        New += Right;
+        NewBytes -= Right;
+    }
+    return !OldBytes && !NewBytes;
+}
+
+static void xwork__finalize_source(xwork_agent *Agent, xwork_tool_output *Output,
+                                    char **Inline, size_t Header)
+{
+    xllm_session_result_ref *Source = &Output->tSource;
+    size_t Count, Bytes;
+    const char *Body;
+    if (!Source->sSourceId[0])
+        return;
+    Bytes = strlen(*Inline);
+    if (!Output->bSuccess || Output->iImageSize || !Output->sContent ||
+        strcmp(*Inline, Output->sContent) || Source->uBaseSequence ||
+        !Source->uBodyBytes || Source->uBodyStart > Bytes ||
+        Source->uBodyBytes > Bytes - Source->uBodyStart || Source->sSourceId[64] != 0)
+    {
+        memset(Source, 0, sizeof(*Source));
+        return;
+    }
+    Body = *Inline + Source->uBodyStart;
+    Count = Output->bRefreshSource ? 0u : xllmSessionEntryCount(Agent->pSession);
+    while (Count)
+    {
+        xllm_session_entry_view Entry = {0};
+        const xllm_session_result_ref *Base;
+        const char *Original;
+        const char *Id;
+        bool Same, Ok;
+        xwork_buf Delta = {0};
+        Entry.iSize = sizeof(Entry);
+        if (!xllmSessionEntryAt(Agent->pSession, --Count, &Entry))
+            break;
+        Base = Entry.pResultRef;
+        if (!Entry.bActive || !Base || Base->uBaseSequence ||
+            strcmp(Base->sSourceId, Source->sSourceId))
+            continue;
+        Id = Entry.pMessage->sToolCallId;
+        Original = Entry.pMessage->sContent + Base->uBodyStart;
+        Same = Base->uBodyBytes == Source->uBodyBytes &&
+               !memcmp(Original, Body, (size_t)Source->uBodyBytes);
+        Ok = xwork__buf_append(&Delta, *Inline, (size_t)Source->uBodyStart) &&
+             xwork__buf_appendf(&Delta, Same ?
+                "[Unchanged since %s read call %s for this path; use its contents.]" :
+                "[Compared to %s read call %s for this path: replacement lines below; "
+                "other numbered lines unchanged.]\n",
+                Output->bFullSource ? "full" : "range", Id);
+        if (Ok && !Same)
+            Ok = xwork__replacement_lines(&Delta, Original, (size_t)Base->uBodyBytes,
+                                          Body, (size_t)Source->uBodyBytes);
+        if (Ok && xwork__buf_append_cstr(&Delta, Body + Source->uBodyBytes) &&
+            Delta.iLen < Bytes)
+        {
+            free(*Inline);
+            *Inline = xwork__buf_detach(&Delta);
+            Source->uBaseSequence = Entry.uSequence;
+            Source->uBodyStart = Source->uBodyBytes = 0u;
+            return;
+        }
+        xwork__buf_unit(&Delta);
+        break;
+    }
+    Source->uBodyStart += Header;
+}
+
 xwork_result xwork__execute_tool_prepared(
     xwork_agent *pAgent, const xllm_tool_call *pCall, uint64_t uTurn, xcancel *pOperationCancel,
     uint64_t uOperationDeadline, const xwork_tool_batch_plan_entry *pPrepared,
-    xwork_recovery_plan_entry *pRecovery,
+    xwork_recovery_plan_entry *pRecovery, xllm_session_result_ref *pSource,
     char **ppSessionContent, bool *pbSuccess, bool *pbEffectApplied,
     unsigned char **ppImageBytes,           /* optional out: ownership moves to caller */
     size_t *piImageSize, char *psImageMime, /* optional out: >=32 bytes */
@@ -23563,8 +23712,11 @@ tool_ready:
         goto cleanup;
     if (!xwork__buf_appendf(&tSession, "status: %s\ntool: %s\n",
                             tOutput.bSuccess ? "success" : "error",
-                            pCall->sName ? pCall->sName : "") ||
-        !xwork__buf_append_cstr(&tSession, sInline))
+                            pCall->sName ? pCall->sName : ""))
+        goto oom;
+    if (!bReused)
+        xwork__finalize_source(pAgent, &tOutput, &sInline, tSession.iLen);
+    if (!xwork__buf_append_cstr(&tSession, sInline))
         goto oom;
     *ppSessionContent = xwork__buf_detach(&tSession);
     if (!*ppSessionContent)
@@ -23576,6 +23728,8 @@ tool_ready:
             goto cleanup;
         bSaved = true;
     }
+    if (pSource)
+        *pSource = tOutput.tSource;
     if (pRecovery)
         pRecovery->tCall.tInfo.bResultSaved = bSaved;
     if (pbSuccess)
@@ -23660,7 +23814,7 @@ xwork_result xwork__execute_tool(xwork_agent *pAgent, const xllm_tool_call *pCal
                                  char *psImageMime, xwork_error *pError)
 {
     return xwork__execute_tool_prepared(pAgent, pCall, uTurn, pOperationCancel, uOperationDeadline,
-                                        NULL, NULL, ppSessionContent, pbSuccess, pbEffectApplied,
+                                        NULL, NULL, NULL, ppSessionContent, pbSuccess, pbEffectApplied,
                                         ppImageBytes, piImageSize, psImageMime, pError);
 }
 
@@ -24341,6 +24495,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 bool bToolEffectApplied = false;
                 const xwork_tool_entry *pExecutedTool;
                 xwork_event tRecoveryEvent;
+                xllm_session_result_ref Source = {0};
                 memset(sToolImageMime, 0, sizeof(sToolImageMime));
                 if (!xllmSessionPendingToolCallAt(pAgent->pSession, 0u, &tPending) ||
                     tPending.uTurn != pRecovery->tCall.tInfo.uTurn ||
@@ -24367,7 +24522,7 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                 {
                     eResult =
                         xwork__execute_tool_prepared(pAgent, &tCall, uTurn, NULL,
-                                            XLLM_DEADLINE_NEVER, NULL, pRecovery,
+                                            XLLM_DEADLINE_NEVER, NULL, pRecovery, &Source,
                                             &sToolResult, &bToolSuccess, &bToolEffectApplied,
                                             &pToolImage, &iToolImageSize, sToolImageMime, pError);
                     if (eResult != XWORK_RESULT_OK)
@@ -24411,7 +24566,8 @@ static xwork_result xwork__agent_run_default(xwork_agent *pAgent, const char *sP
                         goto cleanup;
                     }
                 }
-                else if (!xllmSessionAddToolResult(pAgent->pSession, uTurn, tCall.sId, sToolResult))
+                else if (!xllmSessionAddToolResult(pAgent->pSession, uTurn, tCall.sId, sToolResult,
+                                                    Source.sSourceId[0] ? &Source : NULL))
                 {
                     free(sToolResult);
                     free(pToolImage);
@@ -24839,7 +24995,9 @@ retry_ordered_result:
                 else
                 {
                     bRecorded = xllmSessionAddToolResult(pAgent->pSession, uTurn, sCallId,
-                                                         pOutputs[i].sContent);
+                                                         pOutputs[i].sContent,
+                                                         pOutputs[i].tSource.sSourceId[0] ?
+                                                         &pOutputs[i].tSource : NULL);
                 }
                 if (!bRecorded)
                 {
@@ -25528,7 +25686,7 @@ static int32 xwork__batch_worker_proc(ptr pData)
         pWorker->pAgent, pWorker->pCall, pWorker->pContext ? pWorker->pContext->uTurn : 0u,
         pWorker->pContext ? pWorker->pContext->pCancel : NULL,
         pWorker->pContext ? pWorker->pContext->uDeadline : XLLM_DEADLINE_NEVER,
-        pWorker->pPlan, NULL, &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
+        pWorker->pPlan, NULL, &pWorker->pOutput->tSource, &pWorker->pOutput->sContent, &pWorker->pOutput->bSuccess,
         &pWorker->pOutput->bEffectApplied, &pWorker->pOutput->pImageBytes,
         &pWorker->pOutput->iImageSize, pWorker->pOutput->sImageMime, &pWorker->tError);
     return 0;

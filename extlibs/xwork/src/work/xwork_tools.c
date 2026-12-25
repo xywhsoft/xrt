@@ -1153,7 +1153,7 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
             goto done;
         }
     }
-    (void)xwork__json_bool(Args, "refresh", false, &Valid);
+    bool Refresh = xwork__json_bool(Args, "refresh", false, &Valid);
     if (!Valid)
         goto invalid;
     StartLine = xwork__json_u64(Args, "start_line", 1u, &Valid);
@@ -1343,6 +1343,9 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
         goto done;
     }
     Position=Reader.Position;
+    size_t BodyStart = Text.iLen;
+    uint64_t FirstLine = Line;
+    uint64_t FirstByte = Position;
     while (Position < Size && Lines < MaxLines)
     {
         uint32 Scalar;
@@ -1360,6 +1363,16 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
         Position=Reader.Position;
         AtLineStart=Scalar=='\n';
         if (AtLineStart) { ++Line; ++Lines; }
+    }
+    size_t BodyBytes = Text.iLen - BodyStart;
+    bool Full = !HasOffset && StartLine == 1u && Position == Size;
+    bool Range = !HasOffset && Lines == MaxLines && Position < Size;
+    if (Resolved && BodyBytes && (Full || Range))
+    {
+        char Version[65];
+        if (!xwork__source_digest(Text.pData + BodyStart, BodyBytes, Version) ||
+            !xwork__buf_appendf(&Text, "\npage_version=%.16s", Version))
+            goto memory;
     }
     if (InitialAscii && Reader.Codec.Page &&
         !xwork__buf_appendf(&Text,"\nencoding: %s (fallback code_page=%u after ASCII prefix)\n",
@@ -1384,6 +1397,25 @@ static xwork_result xwork__tool_read(void *UserData, const xwork_tool_context *C
         goto memory;
     if (!xworkToolOutputSet(Output, true, Text.pData))
         goto memory;
+    if (Resolved && BodyBytes && (Full || Range) && Context && Context->bDurableCall)
+    {
+        /* Compare decoded, numbered content. Display headers, including
+         * encoding detection and path corrections, are outside this span. */
+        xwork_buf Key = {0};
+        const char *Scope = Agent->sExecutionScope ? Agent->sExecutionScope : "";
+        bool Ok = xwork__buf_appendf(&Key, "read-1:%zu:%s:%zu:%s:%s:%llu:%llu:%llu",
+            strlen(Scope), Scope, strlen(Resolved), Resolved, Reader.Codec.Name,
+            (unsigned long long)FirstByte, (unsigned long long)FirstLine,
+            (unsigned long long)(Full ? 0u : MaxLines)) &&
+            xwork__source_digest(Key.pData, Key.iLen, Output->tSource.sSourceId);
+        xwork__buf_unit(&Key);
+        if (!Ok)
+            goto memory;
+        Output->tSource.uBodyStart = BodyStart;
+        Output->tSource.uBodyBytes = BodyBytes;
+        Output->bRefreshSource = Refresh;
+        Output->bFullSource = Full;
+    }
     xwork__codec_cache(&Reader,true);
     Result = XWORK_RESULT_OK;
     goto done;
