@@ -52,6 +52,7 @@ DWORD __xrtLocalSlotAlloc(xrt_local_slot* pSlot,
 	DWORD iIndex;
 	AcquireSRWLockExclusive(&__xrtLocalSlotLock);
 	if ( __xrtLocalSlotPhase != 0 ) {
+		pSlot->Error = ERROR_INVALID_PARAMETER;
 		ReleaseSRWLockExclusive(&__xrtLocalSlotLock);
 		SetLastError(ERROR_INVALID_PARAMETER);
 		return TLS_OUT_OF_INDEXES;
@@ -59,13 +60,31 @@ DWORD __xrtLocalSlotAlloc(xrt_local_slot* pSlot,
 	iIndex = bFiber ? FlsAlloc(pDestroy) : TlsAlloc();
 	if ( iIndex != TLS_OUT_OF_INDEXES ) {
 		pSlot->Index = iIndex;
-		pSlot->Order = iOrder;
+		pSlot->Order = (uint8)iOrder;
 		pSlot->Fiber = bFiber;
 		pSlot->Next = __xrtLocalSlots;
 		__xrtLocalSlots = pSlot;
+	} else {
+		pSlot->Error = GetLastError();
 	}
 	ReleaseSRWLockExclusive(&__xrtLocalSlotLock);
 	return iIndex;
+}
+
+/* 单槽惰性初始化。完成后只读状态，失败时所有调用者得到同一系统错误。 */
+bool __xrtLocalSlotEnsure(xrt_local_slot* pSlot,
+	VOID (WINAPI *pDestroy)(PVOID), unsigned iOrder, bool bFiber)
+{
+	int32 iState = __xrtMemoryInitBegin(&pSlot->InitState);
+
+	if ( iState == 0 ) {
+		DWORD iIndex = __xrtLocalSlotAlloc(pSlot, pDestroy, iOrder, bFiber);
+		iState = iIndex == TLS_OUT_OF_INDEXES ? 3 : 2;
+		__xrtMemoryPublish(&pSlot->InitState, iState);
+	}
+	if ( iState == 2 ) return true;
+	SetLastError(pSlot->Error);
+	return false;
 }
 
 /* Called by a failed lazy initializer, before any value is published. */

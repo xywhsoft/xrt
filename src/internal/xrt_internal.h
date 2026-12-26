@@ -160,7 +160,9 @@ ptr __xrtThreadCurrentDataFor(xthreadproc Proc);
 typedef struct xrt_local_slot {
 	struct xrt_local_slot* Next;
 	DWORD Index;
-	unsigned Order;
+	DWORD Error;
+	volatile int32 InitState;
+	uint8 Order;
 	bool Fiber;
 } xrt_local_slot;
 enum {
@@ -170,6 +172,8 @@ enum {
 	XRT_LOCAL_BORROWED = 3
 };
 DWORD __xrtLocalSlotAlloc(xrt_local_slot* pSlot,
+	VOID (WINAPI *pDestroy)(PVOID), unsigned iOrder, bool bFiber);
+bool __xrtLocalSlotEnsure(xrt_local_slot* pSlot,
 	VOID (WINAPI *pDestroy)(PVOID), unsigned iOrder, bool bFiber);
 bool __xrtLocalSlotFree(xrt_local_slot* pSlot);
 #endif

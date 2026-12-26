@@ -46138,7 +46138,9 @@ ptr __xrtThreadCurrentDataFor(xthreadproc Proc);
 typedef struct xrt_local_slot {
 	struct xrt_local_slot* Next;
 	DWORD Index;
-	unsigned Order;
+	DWORD Error;
+	volatile int32 InitState;
+	uint8 Order;
 	bool Fiber;
 } xrt_local_slot;
 enum {
@@ -46148,6 +46150,8 @@ enum {
 	XRT_LOCAL_BORROWED = 3
 };
 DWORD __xrtLocalSlotAlloc(xrt_local_slot* pSlot,
+	VOID (WINAPI *pDestroy)(PVOID), unsigned iOrder, bool bFiber);
+bool __xrtLocalSlotEnsure(xrt_local_slot* pSlot,
 	VOID (WINAPI *pDestroy)(PVOID), unsigned iOrder, bool bFiber);
 bool __xrtLocalSlotFree(xrt_local_slot* pSlot);
 #endif
@@ -67903,6 +67907,7 @@ DWORD __xrtLocalSlotAlloc(xrt_local_slot* pSlot,
 	DWORD iIndex;
 	AcquireSRWLockExclusive(&__xrtLocalSlotLock);
 	if ( __xrtLocalSlotPhase != 0 ) {
+		pSlot->Error = ERROR_INVALID_PARAMETER;
 		ReleaseSRWLockExclusive(&__xrtLocalSlotLock);
 		SetLastError(ERROR_INVALID_PARAMETER);
 		return TLS_OUT_OF_INDEXES;
@@ -67910,13 +67915,31 @@ DWORD __xrtLocalSlotAlloc(xrt_local_slot* pSlot,
 	iIndex = bFiber ? FlsAlloc(pDestroy) : TlsAlloc();
 	if ( iIndex != TLS_OUT_OF_INDEXES ) {
 		pSlot->Index = iIndex;
-		pSlot->Order = iOrder;
+		pSlot->Order = (uint8)iOrder;
 		pSlot->Fiber = bFiber;
 		pSlot->Next = __xrtLocalSlots;
 		__xrtLocalSlots = pSlot;
+	} else {
+		pSlot->Error = GetLastError();
 	}
 	ReleaseSRWLockExclusive(&__xrtLocalSlotLock);
 	return iIndex;
+}
+
+/* 单槽惰性初始化。完成后只读状态，失败时所有调用者得到同一系统错误。 */
+bool __xrtLocalSlotEnsure(xrt_local_slot* pSlot,
+	VOID (WINAPI *pDestroy)(PVOID), unsigned iOrder, bool bFiber)
+{
+	int32 iState = __xrtMemoryInitBegin(&pSlot->InitState);
+
+	if ( iState == 0 ) {
+		DWORD iIndex = __xrtLocalSlotAlloc(pSlot, pDestroy, iOrder, bFiber);
+		iState = iIndex == TLS_OUT_OF_INDEXES ? 3 : 2;
+		__xrtMemoryPublish(&pSlot->InitState, iState);
+	}
+	if ( iState == 2 ) return true;
+	SetLastError(pSlot->Error);
+	return false;
 }
 
 /* Called by a failed lazy initializer, before any value is published. */
@@ -119991,8 +120014,6 @@ XRT_API void xrtTempGet(const xtemparena* pArena, xtempinfo* pInfo)
 
 #if defined(_WIN32) || defined(_WIN64)
 
-static DWORD __xrtTempTlsIndex = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtTempTlsState;
 static xrt_local_slot __xrtTempSlot;
 
 
@@ -120013,19 +120034,7 @@ static VOID CALLBACK __xrtTempTlsDestroy(PVOID pValue)
 /* 初始化 Windows FLS 槽。 */
 static bool __xrtTempTlsEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtTempTlsState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtTempTlsIndex = __xrtLocalSlotAlloc(&__xrtTempSlot,
-			__xrtTempTlsDestroy, XRT_LOCAL_PAYLOAD, true);
-		InterlockedExchange(&__xrtTempTlsState,
-			__xrtTempTlsIndex != FLS_OUT_OF_INDEXES ? 2 : 3);
-		return __xrtTempTlsIndex != FLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(&__xrtTempTlsState, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
+	return __xrtLocalSlotEnsure(&__xrtTempSlot, __xrtTempTlsDestroy, XRT_LOCAL_PAYLOAD, true);
 }
 
 
@@ -120033,7 +120042,7 @@ static bool __xrtTempTlsEnsure(void)
 /* 读取当前 Windows 线程状态。 */
 static xrt_temp_thread_state* __xrtTempTlsGet(void)
 {
-	return __xrtTempTlsEnsure() ? (xrt_temp_thread_state*)FlsGetValue(__xrtTempTlsIndex) : NULL;
+	return __xrtTempTlsEnsure() ? (xrt_temp_thread_state*)FlsGetValue(__xrtTempSlot.Index) : NULL;
 }
 
 
@@ -120041,7 +120050,7 @@ static xrt_temp_thread_state* __xrtTempTlsGet(void)
 /* 写入当前 Windows 线程状态。 */
 static bool __xrtTempTlsSet(xrt_temp_thread_state* pState)
 {
-	return __xrtTempTlsEnsure() && (FlsSetValue(__xrtTempTlsIndex, pState) != 0);
+	return __xrtTempTlsEnsure() && (FlsSetValue(__xrtTempSlot.Index, pState) != 0);
 }
 
 #else

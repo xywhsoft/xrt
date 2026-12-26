@@ -11,7 +11,11 @@ BOOL WINAPI FlsSetValue(DWORD, PVOID);
 static int failAlloc, failFree, frees, drops, reentered;
 static DWORD WINAPI probeAlloc(VOID (WINAPI *callback)(PVOID))
 {
-    if (failAlloc) { failAlloc = 0; return FLS_OUT_OF_INDEXES; }
+    if (failAlloc) {
+        failAlloc = 0;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FLS_OUT_OF_INDEXES;
+    }
     return FlsAlloc(callback);
 }
 static BOOL WINAPI probeFree(DWORD index)
@@ -70,11 +74,16 @@ int main(int argc, char** argv)
 {
 #if defined(_WIN32) || defined(_WIN64)
     int before, fault = argc == 2 ? atoi(argv[1]) : 2;
+    xrt_local_slot failed = {0};
     failAlloc = 1;
-    testRequire(__xrtLocalSlotAlloc(&rejected, NULL, XRT_LOCAL_PAYLOAD, true)
-        == FLS_OUT_OF_INDEXES && __xrtLocalSlots == NULL, "allocation rollback");
-    testRequire(__xrtLocalSlotAlloc(&guard, NULL, XRT_LOCAL_BORROWED, true)
-        != FLS_OUT_OF_INDEXES, "guard alloc");
+    testRequire(!__xrtLocalSlotEnsure(&failed, NULL, XRT_LOCAL_PAYLOAD, true)
+        && GetLastError() == ERROR_NOT_ENOUGH_MEMORY && __xrtLocalSlots == NULL, "allocation rollback");
+    SetLastError(ERROR_INVALID_DATA);
+    testRequire(!__xrtLocalSlotEnsure(&failed, NULL, XRT_LOCAL_PAYLOAD, true)
+        && GetLastError() == ERROR_NOT_ENOUGH_MEMORY && __xrtLocalSlots == NULL, "cached allocation error");
+    testRequire(__xrtLocalSlotEnsure(&guard, NULL, XRT_LOCAL_BORROWED, true)
+        && __xrtLocalSlotEnsure(&guard, NULL, XRT_LOCAL_BORROWED, true)
+        && __xrtLocalSlots == &guard && guard.Next == NULL, "guard registered once");
     testRequire(__xrtLocalSlotAlloc(&payload, dropPayload, XRT_LOCAL_PAYLOAD, true)
         != FLS_OUT_OF_INDEXES, "payload alloc");
     testRequire(__xrtLocalSlotAlloc(&heapSlot, dropHeap, XRT_LOCAL_HEAP, true)
