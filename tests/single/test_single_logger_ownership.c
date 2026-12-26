@@ -66,13 +66,16 @@ int main(void)
  S=sink();assert(xrtLogSinkBindOwnershipV1(S,&Policy));
  xlogsink* Async=xrtLogAsync(S,NULL);assert(Async&&xrtLogSinkWorkerSafe(Async));
  assert(xrtLogAsyncStop(Async));
+ assert(xrtThreadState(__xrtLogAsyncState(Async)->Thread)==XTHREAD_FINISHED);
  assert(xrtOwnershipFreezeTryBegin(&Freeze));closure(xrtLogSinkOwnership(Async));
  assert(NodeCount==3);assert(Nodes[1].Ops->Count(Nodes[1].Data,&N)&&N==1);
  assert(Nodes[2].Ops->Count(Nodes[2].Data,&N)&&N==2);assert(xrtOwnershipScopeEnd(&Freeze));
  xrtLogSinkFree(Async);xrtLogSinkFree(S);assert(Drops==2);
  S=sink();assert(xrtLogSinkBindOwnershipV1(S,&Policy));
  xlogsink* Ring=xrtLogRing(S,NULL);assert(Ring&&xrtLogSinkWorkerSafe(Ring));assert(xrtLogRingStop(Ring));
+ assert(xrtThreadState(__xrtLogRingState(Ring)->Thread)==XTHREAD_FINISHED);
  assert(xrtOwnershipFreezeTryBegin(&Freeze));closure(xrtLogSinkOwnership(Ring));assert(NodeCount==3);
+ assert(Nodes[1].Ops->Count(Nodes[1].Data,&N)&&N==1);
  assert(xrtOwnershipScopeEnd(&Freeze));xrtLogSinkFree(Ring);xrtLogSinkFree(S);assert(Drops==3);
  assert(!xrtGetError());return 0;
 }

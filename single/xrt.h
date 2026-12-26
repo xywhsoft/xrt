@@ -43128,8 +43128,8 @@ XRT_API bool xrtLogAsyncStats(
 /* 返回后台最近一次错误的新引用；尚无错误时返回空且不设置错误。 */
 XRT_API xerror* xrtLogAsyncLastError(const xlogsink* pSink);
 
-/* Close admission, apply Shutdown policy, wait for final target flush. Does not
- * release the caller's sink reference. Rejects calls from its own worker. */
+/* 关闭写入入口，按 Shutdown 策略处理队列，等待最终刷新和工作线程结束。
+ * 保留调用方的 Sink 引用，拒绝工作线程停用自身。 */
 XRT_API bool xrtLogAsyncStop(xlogsink* pSink);
 
 
@@ -43227,7 +43227,8 @@ XRT_API bool xrtLogRingStats(
 /* 返回后台最近一次错误的新引用；尚无错误时返回空且不设置错误。 */
 XRT_API xerror* xrtLogRingLastError(const xlogsink* pSink);
 
-/* Close admission and drain accepted records through the final target flush. */
+/* 关闭写入入口，排空已接受的记录，等待最终刷新和工作线程结束。
+ * 保留调用方的 Sink 引用，拒绝工作线程停用自身。 */
 XRT_API bool xrtLogRingStop(xlogsink* pSink);
 
 
@@ -324880,7 +324881,6 @@ typedef struct xlogasyncstate {
 	xcond NotEmpty;
 	xcond NotFull;
 	xatomic64 WorkerId;
-	xatomic32 WorkerDone;
 	xlogasyncconfig Config;
 	xlogsink* Target;
 	xthread* Thread;
@@ -325532,7 +325532,6 @@ static int32 __xrtLogAsyncWorker(ptr pData)
 		xrtErrorFree(pWaitError);
 	}
 	__xrtLogAsyncFinalFlush(pState);
-	xrtAtomic32Store(&pState->WorkerDone, 1u, XMEMORY_RELEASE);
 	__xrtLogAsyncStateRelease(pState);
 	return 0;
 }
@@ -325797,7 +325796,6 @@ XRT_API xlogsink* xrtLogAsync(
 	pState->RefCount = 1;
 	pState->Config = *pConfig;
 	xrtAtomic64Init(&pState->WorkerId, 0u);
-	xrtAtomic32Init(&pState->WorkerDone, 0u);
 	pState->Target = xrtLogSinkRef(pTarget);
 	if ( pState->Target == NULL ) {
 		pCause = xrtTakeError();
@@ -325967,10 +325965,8 @@ XRT_API bool xrtLogAsyncStop(xlogsink* pSink)
 		return false;
 	}
 	__xrtLogAsyncClose(pState);
-	/* The sink reference keeps state alive. Completion is published after the
-	 * worker's final flush; joining/destroying the thread remains single-owner
-	 * destructor work, so concurrent stop callers never race a native join. */
-	while (!xrtAtomic32Load(&pState->WorkerDone, XMEMORY_ACQUIRE)) xrtSleep(1);
+	/* 调用方持有 Sink 引用。等待完成通知，不接管线程对象的销毁。 */
+	if ( xrtThreadWait(pState->Thread) != XWAIT_OK ) return false;
 	if (!xrtMutexLock(&pState->Lock)) return false;
 	pError = xrtErrorRef(pState->LastError);
 	if (!xrtMutexUnlock(&pState->Lock)) { xrtErrorFree(pError); return false; }
@@ -326166,7 +326162,6 @@ typedef struct xlogringstate {
 	size_t Stride;
 	xatomic32 Gate;
 	xatomic64 WorkerId;
-	xatomic32 WorkerDone;
 	xatomic64 Enqueued;
 	xatomic64 Processed;
 	xatomic64 Written;
@@ -326533,7 +326528,6 @@ static int32 __xrtLogRingWorker(ptr pData)
 		(void)xrtAtomic64FetchAdd(&pState->Flushes, 1u, XMEMORY_RELAXED);
 		(void)xrtAtomic64FetchAdd(&pState->Failed, 1u, XMEMORY_RELAXED);
 	}
-	xrtAtomic32Store(&pState->WorkerDone, 1u, XMEMORY_RELEASE);
 	__xrtLogRingStateRelease(pState);
 	return 0;
 }
@@ -326815,7 +326809,6 @@ static void __xrtLogRingAtomicsInit(xlogringstate* pState)
 {
 	xrtAtomic32Init(&pState->Gate, 0u);
 	xrtAtomic64Init(&pState->WorkerId, 0u);
-	xrtAtomic32Init(&pState->WorkerDone, 0u);
 	xrtAtomic64Init(&pState->Enqueued, 0u);
 	xrtAtomic64Init(&pState->Processed, 0u);
 	xrtAtomic64Init(&pState->Written, 0u);
@@ -327049,7 +327042,8 @@ XRT_API bool xrtLogRingStop(xlogsink* pSink)
 		return false;
 	}
 	__xrtLogRingClose(pState);
-	while (!xrtAtomic32Load(&pState->WorkerDone, XMEMORY_ACQUIRE)) xrtSleep(1);
+	/* 调用方持有 Sink 引用。等待完成通知，不接管线程对象的销毁。 */
+	if ( xrtThreadWait(pState->Thread) != XWAIT_OK ) return false;
 	if (!xrtMutexLock(&pState->ErrorLock)) return false;
 	pError = xrtErrorRef(pState->LastError);
 	if (!xrtMutexUnlock(&pState->ErrorLock)) { xrtErrorFree(pError); return false; }

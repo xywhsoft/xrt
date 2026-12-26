@@ -4099,8 +4099,8 @@ xlogresult xrtLogSourcePrintf(
 bool xrtLogAsyncStop(xlogsink* pSink);
 ```
 
-Close admission, apply Shutdown policy, wait for final target flush. Does not
-release the caller's sink reference. Rejects calls from its own worker.
+关闭写入入口，按 Shutdown 策略处理队列，等待最终刷新和工作线程结束。
+保留调用方的 Sink 引用，拒绝工作线程停用自身。
 
 #### 参数
 
@@ -4166,7 +4166,8 @@ true 表示完成，false 表示拒绝或失败；失败时的输出及数据所
 bool xrtLogRingStop(xlogsink* pSink);
 ```
 
-Close admission and drain accepted records through the final target flush.
+关闭写入入口，排空已接受的记录，等待最终刷新和工作线程结束。
+保留调用方的 Sink 引用，拒绝工作线程停用自身。
 
 #### 参数
 

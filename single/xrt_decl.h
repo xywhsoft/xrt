@@ -45593,8 +45593,8 @@ XRT_API bool xrtLogAsyncStats(
 /* 返回后台最近一次错误的新引用；尚无错误时返回空且不设置错误。 */
 XRT_API xerror* xrtLogAsyncLastError(const xlogsink* pSink);
 
-/* Close admission, apply Shutdown policy, wait for final target flush. Does not
- * release the caller's sink reference. Rejects calls from its own worker. */
+/* 关闭写入入口，按 Shutdown 策略处理队列，等待最终刷新和工作线程结束。
+ * 保留调用方的 Sink 引用，拒绝工作线程停用自身。 */
 XRT_API bool xrtLogAsyncStop(xlogsink* pSink);
 
 
@@ -45692,7 +45692,8 @@ XRT_API bool xrtLogRingStats(
 /* 返回后台最近一次错误的新引用；尚无错误时返回空且不设置错误。 */
 XRT_API xerror* xrtLogRingLastError(const xlogsink* pSink);
 
-/* Close admission and drain accepted records through the final target flush. */
+/* 关闭写入入口，排空已接受的记录，等待最终刷新和工作线程结束。
+ * 保留调用方的 Sink 引用，拒绝工作线程停用自身。 */
 XRT_API bool xrtLogRingStop(xlogsink* pSink);
 
 
