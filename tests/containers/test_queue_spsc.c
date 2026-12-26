@@ -100,8 +100,15 @@ static void testSPSCBasic(void)
 	testRequire(xrtSPSCQueueDrain(&tQueue, NULL, NULL) == 1u, "SPSC discard drain mismatch");
 	xrtSPSCQueueUnit(&tQueue);
 
-	pCreated = xrtSPSCQueueCreate(8u);
+	/* 跨过逐项和整批边界，并保留不足一批的尾部及空指针。 */
+	pCreated = xrtSPSCQueueCreate(128u);
 	testRequire(pCreated != NULL, "SPSC create failed");
+	for ( uintptr_t i = 0; i < 77u; i++ ) {
+		testRequire(xrtSPSCQueueTryPush(pCreated, (ptr)i) == XQUEUE_OK, "SPSC discard fill");
+	}
+	xrtSPSCQueueClose(pCreated);
+	testRequire(xrtSPSCQueueDrain(pCreated, NULL, NULL) == 77u, "SPSC discard batches");
+	testRequire(xrtSPSCQueueIsDrained(pCreated), "SPSC discard left items");
 	xrtSPSCQueueDestroy(pCreated);
 }
 

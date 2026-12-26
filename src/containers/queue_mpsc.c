@@ -391,6 +391,10 @@ XRT_API bool xrtMPSCQueueIsDrained(const xmpscqueue* pQueue)
 
 
 
+__xrtQueueDefineDiscard(__xrtMPSCQueueDiscard, xmpscqueue, xrtMPSCQueuePopBatch)
+
+
+
 /* 由唯一消费者排空元素；回调为空时直接丢弃指针值。 */
 XRT_API size_t xrtMPSCQueueDrain(
 	xmpscqueue* pQueue,
@@ -402,10 +406,12 @@ XRT_API size_t xrtMPSCQueueDrain(
 	ptr pItem;
 
 	while ( xrtMPSCQueueTryPop(pQueue, &pItem) == XQUEUE_OK ) {
+		iCount++;
 		if ( pDrain != NULL ) {
 			pDrain(pItem, pContext);
+		} else if ( iCount == XRT_INTERNAL_QUEUE_DISCARD_AFTER ) {
+			return iCount + __xrtMPSCQueueDiscard(pQueue);
 		}
-		iCount++;
 	}
 	return iCount;
 }

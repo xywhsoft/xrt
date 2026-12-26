@@ -49344,6 +49344,26 @@ static inline bool __xrtQueueItemsValid(
 
 
 
+/* 无回调时先逐项弹出，避免短队列承担批量调用的开销。 */
+#define XRT_INTERNAL_QUEUE_DISCARD_AFTER 8u
+
+
+
+/* 为三种队列生成类型匹配的丢弃循环。部分成功后继续，直到空、关闭或出错。 */
+#define __xrtQueueDefineDiscard(Name, QueueType, PopBatch) \
+	static size_t Name(QueueType* pQueue) \
+	{ \
+		ptr pItems[32]; \
+		size_t iCount = 0; \
+		size_t iBatch; \
+		while ( (iBatch = PopBatch(pQueue, pItems, sizeof(pItems) / sizeof(pItems[0])).Count) != 0 ) { \
+			iCount += iBatch; \
+		} \
+		return iCount; \
+	}
+
+
+
 #if defined(XRT_FEATURE_QUEUE_MPSC) || defined(XRT_FEATURE_QUEUE_MPMC)
 
 /* 初始化序列槽，使指定空环的每个逻辑位置都可由生产者预留。 */
@@ -84948,6 +84968,10 @@ XRT_API bool xrtMPSCQueueIsDrained(const xmpscqueue* pQueue)
 
 
 
+__xrtQueueDefineDiscard(__xrtMPSCQueueDiscard, xmpscqueue, xrtMPSCQueuePopBatch)
+
+
+
 /* 由唯一消费者排空元素；回调为空时直接丢弃指针值。 */
 XRT_API size_t xrtMPSCQueueDrain(
 	xmpscqueue* pQueue,
@@ -84959,10 +84983,12 @@ XRT_API size_t xrtMPSCQueueDrain(
 	ptr pItem;
 
 	while ( xrtMPSCQueueTryPop(pQueue, &pItem) == XQUEUE_OK ) {
+		iCount++;
 		if ( pDrain != NULL ) {
 			pDrain(pItem, pContext);
+		} else if ( iCount == XRT_INTERNAL_QUEUE_DISCARD_AFTER ) {
+			return iCount + __xrtMPSCQueueDiscard(pQueue);
 		}
-		iCount++;
 	}
 	return iCount;
 }
@@ -135352,6 +135378,10 @@ XRT_API bool xrtSPSCQueueIsDrained(const xspscqueue* pQueue)
 
 
 
+__xrtQueueDefineDiscard(__xrtSPSCQueueDiscard, xspscqueue, xrtSPSCQueuePopBatch)
+
+
+
 /* 排空当前可见元素；回调为空时直接丢弃指针值。 */
 XRT_API size_t xrtSPSCQueueDrain(
 	xspscqueue* pQueue,
@@ -135363,10 +135393,12 @@ XRT_API size_t xrtSPSCQueueDrain(
 	ptr pItem;
 
 	while ( xrtSPSCQueueTryPop(pQueue, &pItem) == XQUEUE_OK ) {
+		iCount++;
 		if ( pDrain != NULL ) {
 			pDrain(pItem, pContext);
+		} else if ( iCount == XRT_INTERNAL_QUEUE_DISCARD_AFTER ) {
+			return iCount + __xrtSPSCQueueDiscard(pQueue);
 		}
-		iCount++;
 	}
 	return iCount;
 }
@@ -135828,6 +135860,10 @@ XRT_API bool xrtMPMCQueueIsDrained(const xmpmcqueue* pQueue)
 
 
 
+__xrtQueueDefineDiscard(__xrtMPMCQueueDiscard, xmpmcqueue, xrtMPMCQueuePopBatch)
+
+
+
 /* 由任意消费者排空当前可领取元素；回调为空时直接丢弃指针值。 */
 XRT_API size_t xrtMPMCQueueDrain(
 	xmpmcqueue* pQueue,
@@ -135839,10 +135875,12 @@ XRT_API size_t xrtMPMCQueueDrain(
 	ptr pItem;
 
 	while ( xrtMPMCQueueTryPop(pQueue, &pItem) == XQUEUE_OK ) {
+		iCount++;
 		if ( pDrain != NULL ) {
 			pDrain(pItem, pContext);
+		} else if ( iCount == XRT_INTERNAL_QUEUE_DISCARD_AFTER ) {
+			return iCount + __xrtMPMCQueueDiscard(pQueue);
 		}
-		iCount++;
 	}
 	return iCount;
 }

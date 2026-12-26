@@ -101,6 +101,26 @@ static inline bool __xrtQueueItemsValid(
 
 
 
+/* 无回调时先逐项弹出，避免短队列承担批量调用的开销。 */
+#define XRT_INTERNAL_QUEUE_DISCARD_AFTER 8u
+
+
+
+/* 为三种队列生成类型匹配的丢弃循环。部分成功后继续，直到空、关闭或出错。 */
+#define __xrtQueueDefineDiscard(Name, QueueType, PopBatch) \
+	static size_t Name(QueueType* pQueue) \
+	{ \
+		ptr pItems[32]; \
+		size_t iCount = 0; \
+		size_t iBatch; \
+		while ( (iBatch = PopBatch(pQueue, pItems, sizeof(pItems) / sizeof(pItems[0])).Count) != 0 ) { \
+			iCount += iBatch; \
+		} \
+		return iCount; \
+	}
+
+
+
 #if defined(XRT_FEATURE_QUEUE_MPSC) || defined(XRT_FEATURE_QUEUE_MPMC)
 
 /* 初始化序列槽，使指定空环的每个逻辑位置都可由生产者预留。 */

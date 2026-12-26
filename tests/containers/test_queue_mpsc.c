@@ -115,8 +115,15 @@ static void testMPSCBasic(void)
 	testRequire(xrtMPSCQueueDrain(&tQueue, NULL, NULL) == 1u, "MPSC discard drain mismatch");
 	xrtMPSCQueueUnit(&tQueue);
 
-	pCreated = xrtMPSCQueueCreate(8u);
+	/* 跨过逐项和整批边界，并保留不足一批的尾部及空指针。 */
+	pCreated = xrtMPSCQueueCreate(128u);
 	testRequire(pCreated != NULL, "MPSC create failed");
+	for ( uintptr_t i = 0; i < 77u; i++ ) {
+		testRequire(xrtMPSCQueueTryPush(pCreated, (ptr)i) == XQUEUE_OK, "MPSC discard fill");
+	}
+	xrtMPSCQueueClose(pCreated);
+	testRequire(xrtMPSCQueueDrain(pCreated, NULL, NULL) == 77u, "MPSC discard batches");
+	testRequire(xrtMPSCQueueIsDrained(pCreated), "MPSC discard left items");
 	xrtMPSCQueueDestroy(pCreated);
 }
 
