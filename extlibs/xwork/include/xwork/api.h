@@ -777,7 +777,9 @@ typedef enum xwork_model_attempt_kind {
      * original receipt before admission and keep its key and principal. */
     XWORK_MODEL_RECONNECT,
     /* Replace a discarded agent draft with a new generation and receipt. */
-    XWORK_MODEL_STREAM_RETRY
+    XWORK_MODEL_STREAM_RETRY,
+    /* New input and receipt after a whole batch failed argument validation. */
+    XWORK_MODEL_ARGUMENT_CORRECTION
 } xwork_model_attempt_kind;
 
 typedef struct xwork_model_attempt {
@@ -846,7 +848,10 @@ typedef enum xwork_model_retry_mode {
     XWORK_MODEL_RETRY_RECONNECT,
     /* Opt in to a separate per-run budget. Only an interrupted, uncommitted
      * agent draft qualifies. Never applies to summaries or corrections. */
-    XWORK_MODEL_RETRY_STREAM
+    XWORK_MODEL_RETRY_STREAM,
+    /* Allow the agent one synthetic correction per run, independent of HTTP
+     * retries. Only a pre-hook XLLM_ERROR_TOOL_ARGUMENTS can qualify. */
+    XWORK_MODEL_RETRY_ARGUMENTS
 } xwork_model_retry_mode;
 
 typedef struct xwork_model_failure {

@@ -772,7 +772,8 @@ typedef struct xwork_compact_batch {
 
 xllm_result xwork__model_complete(xwork_agent *pAgent, xwork_run_result *run, uint32_t *remaining,
                                   xwork_compact_batch *batch,
-                                  xwork_model_purpose purpose, bool correction,
+                                  xwork_model_purpose purpose, xwork_model_attempt_kind initial,
+                                  bool *repairArguments,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError);

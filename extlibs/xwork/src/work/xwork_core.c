@@ -2118,11 +2118,14 @@ release:
 }
 
 xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uint32_t *remaining, xwork_compact_batch *batch,
-                                  xwork_model_purpose purpose, bool correction, const xllm_request *request,
+                                  xwork_model_purpose purpose, xwork_model_attempt_kind initial,
+                                  bool *repairArguments, const xllm_request *request,
                                   const xllm_stream_callbacks *callbacks,
                                   xllm_response **reply, xllm_error *error)
 {
-    xwork_model_attempt_kind kind = correction ? XWORK_MODEL_CORRECTION : XWORK_MODEL_INITIAL;
+    xwork_model_attempt_kind kind = initial;
+    bool correction = initial == XWORK_MODEL_CORRECTION || initial == XWORK_MODEL_ARGUMENT_CORRECTION;
+    if (repairArguments) *repairArguments = false;
     bool replaced = false;
     uint32_t attempts = 0, checkpoints = 0, probes = 0, reconnects = 0;
     xwork_reconnect bound = {0};
@@ -2169,6 +2172,14 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         if (exchanged && attempts < UINT32_MAX) ++attempts;
         if (result != XLLM_RESULT_ERROR || *reply || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;
+        /* A correction changes the input. Return to the agent to checkpoint
+         * it and acquire a new route, never resubmit the malformed exchange. */
+        if (error->eCode == XLLM_ERROR_TOOL_ARGUMENTS) {
+            if (repairArguments && purpose == XWORK_MODEL_AGENT && !correction && exchanged &&
+                failure.eMode == XWORK_MODEL_RETRY_ARGUMENTS)
+                *repairArguments = true;
+            return result;
+        }
         bool renew = failure.eMode == XWORK_MODEL_RETRY_REACQUIRE;
         bool reconnect = failure.eMode == XWORK_MODEL_RETRY_RECONNECT;
         bool stream = failure.eMode == XWORK_MODEL_RETRY_STREAM;
