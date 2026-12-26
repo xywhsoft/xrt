@@ -13535,10 +13535,16 @@ static xwork_result xwork__read_fail(xwork_agent *Agent, xwork_tool_output *Outp
                 "Use the supplied index and its exact topic links. Do not retry a missing index.\n",
                 Alias, Index);
     }
-    if (Saved)
-        xrtErrorFree(Saved);
     if (Ok)
         Ok = xworkToolOutputSet(Output, false, Text.pData);
+    if (Saved)
+    {
+        /* A completed tool result reports the filesystem failure. Preserve
+         * any newer error raised while building that result. */
+        if (Ok && xrtGetError() == Saved)
+            xrtClearError();
+        xrtErrorFree(Saved);
+    }
     xwork__buf_unit(&Text);
     return Ok ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
 }

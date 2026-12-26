@@ -2181,11 +2181,20 @@ static void test_image_passthrough(void)
         xwork_executor_ctx tECtx;
         xwork_executor_result tEResult;
         memset(&tCall, 0, sizeof(tCall));
-        tCall.sId = (char*)"img-1";
         tCall.sName = (char*)"read";
-        tCall.sArgumentsJson = (char*)"{\"path\":\"pic.dat\"}";
         memset(&tECtx, 0, sizeof(tECtx));
         tECtx.uDeadline = UINT64_MAX;
+        tCall.sId = (char*)"missing-1";
+        tCall.sArgumentsJson = (char*)"{\"path\":\"missing-read-file.txt\"}";
+        memset(&tEResult, 0, sizeof(tEResult));
+        xrtClearError();
+        CHECK(tExecutor.pExecute(tExecutor.pUserData, &tCall, &tECtx, &tEResult) &&
+            !tEResult.bSuccess && tEResult.sContent &&
+            strstr(tEResult.sContent, "file not found") &&
+            strstr(tEResult.sContent, "filesystem_error:") && xrtGetError() == NULL,
+            "handled read failure stays in the tool result without leaving a thread error");
+        tCall.sId = (char*)"img-1";
+        tCall.sArgumentsJson = (char*)"{\"path\":\"pic.dat\"}";
         memset(&tEResult, 0, sizeof(tEResult));
         CHECK(tExecutor.pExecute(tExecutor.pUserData, &tCall, &tECtx, &tEResult) &&
             tEResult.pImageBytes && tEResult.iImageSize == sizeof(sPng) &&
