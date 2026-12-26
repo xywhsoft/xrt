@@ -47353,7 +47353,16 @@ static inline uint32 __xrtAtomic32CompareValue(
 
 
 
-/* 读取 32 位原始原子值。 */
+/* 读取 32 位原始原子值。TinyCC 不内联这些短函数，队列逐槽读写时直接
+ * 展开指令。读写宏都保留编译器屏障，每个实参只求值一次。 */
+#if defined(XRT_INTERNAL_ATOMIC_TCC_X86)
+	#define __xrtAtomic32LoadValue(pValue, iOrder) ({ \
+		uint32 __xrtLoadResult; \
+		(void)(iOrder); \
+		__asm__ volatile ("movl (%1), %0" : "=r"(__xrtLoadResult) : "r"(pValue) : "memory"); \
+		__xrtLoadResult; \
+	})
+#else
 static inline uint32 __xrtAtomic32LoadValue(
 	const volatile uint32* pValue,
 	xmemoryorder iOrder
@@ -47361,15 +47370,11 @@ static inline uint32 __xrtAtomic32LoadValue(
 {
 	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
 		return __atomic_load_n(pValue, __xrtAtomicOrder(iOrder));
-	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86)
-		uint32 iValue;
-		(void)iOrder;
-		__asm__ volatile ("movl (%1), %0" : "=r"(iValue) : "r"(pValue) : "memory");
-		return iValue;
 	#else
 		return __xrtAtomic32CompareValue((volatile uint32*)pValue, 0u, 0u, iOrder, iOrder);
 	#endif
 }
+#endif
 
 
 
@@ -47410,7 +47415,17 @@ static inline uint32 __xrtAtomic32ExchangeValue(
 
 
 
-/* 写入 32 位原始原子值。 */
+/* 写入 32 位原始原子值。x86 对齐写满足 release，顺序一致写用隐式带锁的交换。 */
+#if defined(XRT_INTERNAL_ATOMIC_TCC_X86)
+	#define __xrtAtomic32StoreValue(pValue, iValue, iOrder) do { \
+		if ( (iOrder) == XMEMORY_SEQ_CST ) { \
+			uint32 __xrtStoreValue = (uint32)(iValue); \
+			__asm__ volatile ("xchgl %0, (%1)" : "+r"(__xrtStoreValue) : "r"(pValue) : "memory"); \
+		} else { \
+			__asm__ volatile ("movl %1, (%0)" : : "r"(pValue), "r"((uint32)(iValue)) : "memory"); \
+		} \
+	} while ( 0 )
+#else
 static inline void __xrtAtomic32StoreValue(
 	volatile uint32* pValue,
 	uint32 iValue,
@@ -47419,17 +47434,11 @@ static inline void __xrtAtomic32StoreValue(
 {
 	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
 		__atomic_store_n(pValue, iValue, __xrtAtomicOrder(iOrder));
-	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86)
-		/* 对齐写已满足 release，顺序一致写用隐式带锁的内存交换。 */
-		if ( iOrder == XMEMORY_SEQ_CST ) {
-			__asm__ volatile ("xchgl %0, (%1)" : "+r"(iValue) : "r"(pValue) : "memory");
-		} else {
-			__asm__ volatile ("movl %1, (%0)" : : "r"(pValue), "r"(iValue) : "memory");
-		}
 	#else
 		(void)__xrtAtomic32ExchangeValue(pValue, iValue, iOrder);
 	#endif
 }
+#endif
 
 
 
