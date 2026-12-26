@@ -498,8 +498,9 @@ static xerrkind __xrtExecutorSubmitItemsBody(
 	for ( uint32 i = 0; i < pExecutor->ThreadCount; i++ ) {
 		xrt_executor_worker* pWorker = &pExecutor->Workers[iIndex];
 		if ( __xrtExecutorSubmitTo(pExecutor, pWorker, pItems, pOwned, iCount) ) {
-			/* 只在发布工作时检查休眠数，关闭和销毁仍无条件广播。 */
-			if ( xrtAtomic32Load(&pExecutor->Sleepers, XMEMORY_SEQ_CST) ) {
+			/* 单项在锁内复查。批量若已被取完，跳过广播，关闭和销毁仍无条件唤醒。 */
+			if ( xrtAtomic32Load(&pExecutor->Sleepers, XMEMORY_SEQ_CST) &&
+				(iCount == 1 || __xrtExecutorHasWork(pExecutor)) ) {
 				__xrtExecutorWake(pExecutor, iCount > 1);
 			}
 			return XERR_NONE;
