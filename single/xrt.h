@@ -84349,7 +84349,7 @@ xqueueslot* __xrtQueueSlotsAllocate(size_t iCapacity)
 
 
 
-/* 判断序列槽存储与所有权字段是否自洽。 */
+/* 调用方已确认队列非空。统一验证槽环布局和所有权，失败时报告状态错误。 */
 bool __xrtQueueSlotsValid(
 	const void* pQueue,
 	size_t iQueueSize,
@@ -84360,20 +84360,18 @@ bool __xrtQueueSlotsValid(
 )
 {
 	if (
-		(pQueue == NULL) ||
-		(iQueueSize == 0) ||
 		(pSlots == NULL) ||
 		!__xrtQueueCapacityValid(iCapacity, 2u) ||
 		(iCapacity > (SIZE_MAX / sizeof(xqueueslot))) ||
 		(iMask != (iCapacity - 1u)) ||
 		(((uintptr_t)pSlots & (sizeof(ptr) - 1u)) != 0) ||
-		((pAllocation != NULL) && (pAllocation != pSlots))
+		((pAllocation != NULL) && (pAllocation != pSlots)) ||
+		!__xrtQueueStorageDisjoint(pQueue, iQueueSize, pSlots, iCapacity * sizeof(xqueueslot))
 	) {
+		__xrtErrorSetInvalidState();
 		return false;
 	}
-
-	return __xrtQueueStorageDisjoint(pQueue, iQueueSize, pSlots,
-		iCapacity * sizeof(xqueueslot));
+	return true;
 }
 
 
@@ -84535,21 +84533,10 @@ static bool __xrtMPSCQueueValid(const xmpscqueue* pQueue)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if (
-		!__xrtQueueSlotsValid(
-			pQueue,
-			sizeof(xmpscqueue),
-			pQueue->Slots,
-			pQueue->Allocation,
-			pQueue->Capacity,
-			pQueue->Mask
-		)
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-
-	return true;
+	return __xrtQueueSlotsValid(
+		pQueue, sizeof(*pQueue), pQueue->Slots,
+		pQueue->Allocation, pQueue->Capacity, pQueue->Mask
+	);
 }
 
 
@@ -135422,21 +135409,10 @@ static bool __xrtMPMCQueueValid(const xmpmcqueue* pQueue)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if (
-		!__xrtQueueSlotsValid(
-			pQueue,
-			sizeof(xmpmcqueue),
-			pQueue->Slots,
-			pQueue->Allocation,
-			pQueue->Capacity,
-			pQueue->Mask
-		)
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-
-	return true;
+	return __xrtQueueSlotsValid(
+		pQueue, sizeof(*pQueue), pQueue->Slots,
+		pQueue->Allocation, pQueue->Capacity, pQueue->Mask
+	);
 }
 
 

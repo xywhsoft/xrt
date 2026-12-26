@@ -11,21 +11,10 @@ static bool __xrtMPSCQueueValid(const xmpscqueue* pQueue)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if (
-		!__xrtQueueSlotsValid(
-			pQueue,
-			sizeof(xmpscqueue),
-			pQueue->Slots,
-			pQueue->Allocation,
-			pQueue->Capacity,
-			pQueue->Mask
-		)
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-
-	return true;
+	return __xrtQueueSlotsValid(
+		pQueue, sizeof(*pQueue), pQueue->Slots,
+		pQueue->Allocation, pQueue->Capacity, pQueue->Mask
+	);
 }
 
 
