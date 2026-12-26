@@ -308,8 +308,16 @@ static void live_stats(uint64 prior)
     xrtAtomic64Store(&test.pool->Submitted,prior,XMEMORY_RELEASE);
     xrtAtomic64Store(&test.pool->Load,prior<<32,XMEMORY_RELEASE);
     xexecutoritem items[32]={0};
-    for(size_t i=0;i<32;++i)items[i].Proc=noop;
+    for(size_t i=0;i<32;++i){items[i].Proc=noop;items[i].Data=&items[i];}
     for(size_t i=0;i<4096;i+=32)assert(xrtExecutorSubmitBatch(test.pool,items,32));
+    /* Count checks reverse links and tails. Check forward order before workers can drain the queues. */
+    xrtownershipref ref=xrtExecutorOwnership(test.pool);size_t refs;
+    assert(ref.Ops->Count(ref.Data,&refs)&&refs==4097);
+    for(size_t i=0;i<4;++i){
+        const xrt_executor_job* job=test.pool->Workers[i].Head;
+        for(size_t j=0;j<1024;++j,job=job->Next)assert(job&&job->Data==&items[j%32]);
+        assert(!job);
+    }
     assert(xrtExecutorClose(test.pool)&&xrtOwnershipScopeEnd(&freeze));
     double end=__xrtWaitAfter(10000);xexecutorstats stats;uint64 previous=prior;
     do{
