@@ -192,7 +192,7 @@ static void queued(void)
     for(size_t i=0;i<2;++i){assert(adapters[i]->Finish(jobs.items[i].Data,&test));adapters[i]->Drop(jobs.items[i].Data);}
     test.adapter->Drop(ref.Data);balance(&before);++queued_cases;
 }
-static void reuse(void)
+static void reuse(bool drop_before_run)
 {
     xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);ExecutorCase test;create(&test,1,1);
     ExecutorData* items[3]={new_data(&test),new_data(&test),new_data(&test)};
@@ -217,9 +217,15 @@ static void reuse(void)
     assert(adapter&&adapter->Hold(edges.items[0].Data));
     adapter->Drop(edges.items[0].Data);
     assert(ref.Ops->Count(ref.Data,&refs)&&refs==3);
+    /* Recycling a different, finished slot from a non-worker must leave this job queued. */
+    if(drop_before_run){
+        adapters[1]->Drop(jobs[1].Data);
+        assert(ref.Ops->Count(ref.Data,&refs)&&refs==2);
+    }
     assert(xrtOwnershipScopeEnd(&freeze));assert(xrtExecutorDestroy(test.pool));
     assert(xrtAtomic32Load(&test.runs,XMEMORY_ACQUIRE)==3&&xrtAtomic32Load(&test.drops,XMEMORY_ACQUIRE)==3);
-    adapters[1]->Drop(jobs[1].Data);balance(&before);++reuse_cases;
+    if(!drop_before_run)adapters[1]->Drop(jobs[1].Data);
+    balance(&before);++reuse_cases;
 }
 static void opaque(void)
 {
@@ -414,7 +420,7 @@ int main(void)
 {
     /* Warm the calling thread's lazy contexts before exact allocation ledgers. */
     assert(xrtMemDebugEnable(true));xrtClearError();assert(xrtTemp(8));assert(xrtTempClear());
-    for(unsigned i=0;i<16;++i){idle(1,(i&1)!=0);idle(3,(i&1)==0);queued();reuse();opaque();queue_ends();cleanup_tail();rejected();parallel();}
+    for(unsigned i=0;i<16;++i){idle(1,(i&1)!=0);idle(3,(i&1)==0);queued();reuse((i&1)!=0);opaque();queue_ends();cleanup_tail();rejected();parallel();}
     idle(8,false);live_stats(0);live_stats(UINT32_MAX-2047u);create_prefixes();
     wake_burst(1);wake_burst(4);
     close_during_submit(false);
