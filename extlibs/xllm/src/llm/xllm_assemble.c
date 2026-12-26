@@ -67,12 +67,17 @@ bool xllm__emit(xllm_call *pCall, const xllm_event *pEvent)
     if (!pCall || !pEvent) return true;
     /* Renew independently of observers. SSE framing, pings, empty deltas and
      * usage cannot keep a stalled stream alive or resurrect a timed-out call. */
-    if (pCall->bSse && !pCall->bDeferParse && pCall->pClient && pCall->pClient->uTimeoutMs &&
+    if (pCall->bSse && !pCall->bDeferParse && pCall->pClient &&
         xllm__stream_progress(pEvent))
     {
         uint64_t now = xllmClockUs();
         uint64_t old = xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE);
-        if (now < old && old < pCall->uScopeDeadline)
+        if (now < old) {
+            pCall->uLastProgressMs = now / UINT64_C(1000);
+            pCall->eLastProgress = pEvent->eKind == XLLM_EVENT_TEXT_DELTA ? XLLM_PROGRESS_TEXT :
+                pEvent->eKind == XLLM_EVENT_REASONING_DELTA ? XLLM_PROGRESS_REASONING : XLLM_PROGRESS_TOOL;
+        }
+        if (pCall->pClient->uTimeoutMs && now < old && old < pCall->uScopeDeadline)
         {
             uint64_t window = (uint64_t)pCall->pClient->uTimeoutMs * UINT64_C(1000);
             uint64_t next = window < pCall->uScopeDeadline - now ? now + window : pCall->uScopeDeadline;

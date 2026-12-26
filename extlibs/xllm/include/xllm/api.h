@@ -218,6 +218,13 @@ typedef struct xllm_error_cause {
     char sMessage[192];
 } xllm_error_cause;
 
+typedef enum xllm_progress_kind {
+    XLLM_PROGRESS_NONE = 0,
+    XLLM_PROGRESS_TEXT,
+    XLLM_PROGRESS_REASONING,
+    XLLM_PROGRESS_TOOL
+} xllm_progress_kind;
+
 typedef struct xllm_diagnostics {
     uint32_t uAttemptCount;
     uint32_t uMaxAttempts;
@@ -253,6 +260,9 @@ typedef struct xllm_diagnostics {
     /* An exact, case-insensitive Idempotency-Key extra header was present.
      * This records caller intent; the selected provider must honor the key. */
     bool bIdempotencyKeyPresent;
+    uint8_t uLastProgressKind; /* xllm_progress_kind, nonblank live SSE only */
+    uint16_t uResponseStatus; /* observed headers, independent of the failure code */
+    uint32_t uLastProgressMs; /* since transport start, saturates at UINT32_MAX */
 } xllm_diagnostics;
 
 typedef struct xllm_error {

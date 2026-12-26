@@ -86,6 +86,12 @@ static void xllm__capture_diagnostics(xllm_call *pCall, xllm_diagnostics *pOut)
         pOut->uMaxAttempts = pCall->uAttemptLimit;
     pOut->uRetryAfterMs = pCall->uRetryAfterMs;
     pOut->bResponseStarted = pCall->uHttpStatus != 0u;
+    pOut->uResponseStatus = (uint16_t)pCall->uHttpStatus;
+    pOut->uLastProgressKind = (uint8_t)pCall->eLastProgress;
+    if (pHttp->uStartedMs && pCall->uLastProgressMs > pHttp->uStartedMs) {
+        uint64_t elapsed = pCall->uLastProgressMs - pHttp->uStartedMs;
+        pOut->uLastProgressMs = elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
+    }
     pOut->bModelDataDelivered =
         pCall->bSawEvent || pCall->pResponse != NULL || pCall->bResponseTaken;
     pOut->bIdempotencyKeyPresent = pCall->bIdempotencyKeyPresent;
@@ -797,8 +803,12 @@ bool xllm__transport_headers(xllm_call *pCall, const xhttp1head *pHead)
     pHeader = xllm__header(pHead, "x-request-id");
     if (!pHeader)
         pHeader = xllm__header(pHead, "request-id");
-    if (pHeader)
+    pCall->sRequestId[0] = 0;
+    if (pHeader && pHeader->Value.Size < sizeof(pCall->sRequestId)) {
         xllm__copy_view(pCall->sRequestId, sizeof(pCall->sRequestId), pHeader->Value);
+        if (strspn(pCall->sRequestId, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:") !=
+            pHeader->Value.Size) pCall->sRequestId[0] = 0;
+    }
     pHeader = xllm__header(pHead, "content-type");
     if (pHeader)
         xllm__copy_view(pCall->sContentType, sizeof(pCall->sContentType), pHeader->Value);
@@ -1808,6 +1818,12 @@ xllm_result xllmCallWait(xllm_call *pCall, xllm_response **ppResponse, xllm_erro
 
 done:
     xllm__capture_diagnostics(pCall, &pCall->tError.tDiagnostics);
+    /* Preserve a validated receipt even when the body never finished. A
+     * successful response head is not an HTTP error for retry decisions. */
+    if (eResult != XLLM_RESULT_OK && !pCall->tError.sRequestId[0] &&
+        strspn(pCall->sRequestId, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:") ==
+        strlen(pCall->sRequestId))
+        xllm__copy_text(pCall->tError.sRequestId, sizeof(pCall->tError.sRequestId), pCall->sRequestId);
     pCall->tError.iTransportStatus = pCall->tError.tDiagnostics.iTransportStatus;
     pCall->tError.tDiagnostics.bRetryable = xllmErrorRetryable(&pCall->tError);
     if (ppResponse && *ppResponse)

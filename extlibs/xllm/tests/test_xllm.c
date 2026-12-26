@@ -279,7 +279,7 @@ static bool test_server_route(test_server_ctx* pCtx, xnetstream* pStream,
     }
     if ( test_view_contains(pRequest->Target, "/progress/") ||
          test_view_contains(pRequest->Target, "/stalled/") ) {
-        const char *head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        const char *head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Request-Id: req.12:ab\r\nConnection: close\r\n\r\n";
         const char *progress = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n";
         const char *idle = ": keepalive\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" \"}}]}\n\n";
         const char *end = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
@@ -2211,6 +2211,13 @@ static void test_stream_progress(void)
             else
                 CHECK(result == XLLM_RESULT_TIMEOUT && error.eCode == XLLM_ERROR_TIMEOUT,
                       "heartbeats cannot renew and caller deadlines remain absolute");
+            if (i == 2)
+                CHECK(!strcmp(error.sRequestId, "req.12:ab") && !error.iHttpStatus &&
+                      error.tDiagnostics.uResponseStatus == 200 &&
+                      error.tDiagnostics.uLastProgressKind == XLLM_PROGRESS_TEXT &&
+                      error.tDiagnostics.uLastProgressMs >= 90 &&
+                      error.tDiagnostics.uTotalDurationMs >= error.tDiagnostics.uLastProgressMs + 400,
+                      "a stalled stream retains the last nonblank delta and receipt");
             xllmResponseDestroy(response);
             xllmCallDestroy(call);
             xllmRequestUnit(&request);

@@ -378,6 +378,13 @@ typedef struct xllm_error_cause {
     char sMessage[192];
 } xllm_error_cause;
 
+typedef enum xllm_progress_kind {
+    XLLM_PROGRESS_NONE = 0,
+    XLLM_PROGRESS_TEXT,
+    XLLM_PROGRESS_REASONING,
+    XLLM_PROGRESS_TOOL
+} xllm_progress_kind;
+
 typedef struct xllm_diagnostics {
     uint32_t uAttemptCount;
     uint32_t uMaxAttempts;
@@ -413,6 +420,9 @@ typedef struct xllm_diagnostics {
     /* An exact, case-insensitive Idempotency-Key extra header was present.
      * This records caller intent; the selected provider must honor the key. */
     bool bIdempotencyKeyPresent;
+    uint8_t uLastProgressKind; /* xllm_progress_kind, nonblank live SSE only */
+    uint16_t uResponseStatus; /* observed headers, independent of the failure code */
+    uint32_t uLastProgressMs; /* since transport start, saturates at UINT32_MAX */
 } xllm_diagnostics;
 
 typedef struct xllm_error {
@@ -1430,6 +1440,8 @@ struct xllm_call
     uint64_t uDeadline;
     uint64_t uScopeDeadline;
     xatomic64 ProgressDeadline; /* transport writes, waiter and watchdog observe */
+    uint64_t uLastProgressMs;
+    xllm_progress_kind eLastProgress;
     bool bScopeAttached;
     bool bStreamWanted;
     bool bCompactionTrigger;
@@ -4346,12 +4358,17 @@ bool xllm__emit(xllm_call *pCall, const xllm_event *pEvent)
     if (!pCall || !pEvent) return true;
     /* Renew independently of observers. SSE framing, pings, empty deltas and
      * usage cannot keep a stalled stream alive or resurrect a timed-out call. */
-    if (pCall->bSse && !pCall->bDeferParse && pCall->pClient && pCall->pClient->uTimeoutMs &&
+    if (pCall->bSse && !pCall->bDeferParse && pCall->pClient &&
         xllm__stream_progress(pEvent))
     {
         uint64_t now = xllmClockUs();
         uint64_t old = xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE);
-        if (now < old && old < pCall->uScopeDeadline)
+        if (now < old) {
+            pCall->uLastProgressMs = now / UINT64_C(1000);
+            pCall->eLastProgress = pEvent->eKind == XLLM_EVENT_TEXT_DELTA ? XLLM_PROGRESS_TEXT :
+                pEvent->eKind == XLLM_EVENT_REASONING_DELTA ? XLLM_PROGRESS_REASONING : XLLM_PROGRESS_TOOL;
+        }
+        if (pCall->pClient->uTimeoutMs && now < old && old < pCall->uScopeDeadline)
         {
             uint64_t window = (uint64_t)pCall->pClient->uTimeoutMs * UINT64_C(1000);
             uint64_t next = window < pCall->uScopeDeadline - now ? now + window : pCall->uScopeDeadline;
@@ -10766,6 +10783,12 @@ static void xllm__capture_diagnostics(xllm_call *pCall, xllm_diagnostics *pOut)
         pOut->uMaxAttempts = pCall->uAttemptLimit;
     pOut->uRetryAfterMs = pCall->uRetryAfterMs;
     pOut->bResponseStarted = pCall->uHttpStatus != 0u;
+    pOut->uResponseStatus = (uint16_t)pCall->uHttpStatus;
+    pOut->uLastProgressKind = (uint8_t)pCall->eLastProgress;
+    if (pHttp->uStartedMs && pCall->uLastProgressMs > pHttp->uStartedMs) {
+        uint64_t elapsed = pCall->uLastProgressMs - pHttp->uStartedMs;
+        pOut->uLastProgressMs = elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
+    }
     pOut->bModelDataDelivered =
         pCall->bSawEvent || pCall->pResponse != NULL || pCall->bResponseTaken;
     pOut->bIdempotencyKeyPresent = pCall->bIdempotencyKeyPresent;
@@ -11477,8 +11500,12 @@ bool xllm__transport_headers(xllm_call *pCall, const xhttp1head *pHead)
     pHeader = xllm__header(pHead, "x-request-id");
     if (!pHeader)
         pHeader = xllm__header(pHead, "request-id");
-    if (pHeader)
+    pCall->sRequestId[0] = 0;
+    if (pHeader && pHeader->Value.Size < sizeof(pCall->sRequestId)) {
         xllm__copy_view(pCall->sRequestId, sizeof(pCall->sRequestId), pHeader->Value);
+        if (strspn(pCall->sRequestId, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:") !=
+            pHeader->Value.Size) pCall->sRequestId[0] = 0;
+    }
     pHeader = xllm__header(pHead, "content-type");
     if (pHeader)
         xllm__copy_view(pCall->sContentType, sizeof(pCall->sContentType), pHeader->Value);
@@ -12488,6 +12515,12 @@ xllm_result xllmCallWait(xllm_call *pCall, xllm_response **ppResponse, xllm_erro
 
 done:
     xllm__capture_diagnostics(pCall, &pCall->tError.tDiagnostics);
+    /* Preserve a validated receipt even when the body never finished. A
+     * successful response head is not an HTTP error for retry decisions. */
+    if (eResult != XLLM_RESULT_OK && !pCall->tError.sRequestId[0] &&
+        strspn(pCall->sRequestId, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:") ==
+        strlen(pCall->sRequestId))
+        xllm__copy_text(pCall->tError.sRequestId, sizeof(pCall->tError.sRequestId), pCall->sRequestId);
     pCall->tError.iTransportStatus = pCall->tError.tDiagnostics.iTransportStatus;
     pCall->tError.tDiagnostics.bRetryable = xllmErrorRetryable(&pCall->tError);
     if (ppResponse && *ppResponse)
