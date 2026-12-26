@@ -47345,6 +47345,14 @@ static inline uint32 __xrtAtomic32CompareValue(
 
 
 
+/* TinyCC x86 的顺序一致写入使用带锁交换或 CAS。自然对齐读取配合编译器屏障
+ * 即可满足所有合法加载顺序，不能用需要页面写权限的 CAS 模拟读取。 */
+#if defined(__TINYC__) && defined(_WIN32) && (defined(__i386__) || defined(__x86_64__))
+	#define XRT_INTERNAL_ATOMIC_TCC_X86
+#endif
+
+
+
 /* 读取 32 位原始原子值。 */
 static inline uint32 __xrtAtomic32LoadValue(
 	const volatile uint32* pValue,
@@ -47353,14 +47361,13 @@ static inline uint32 __xrtAtomic32LoadValue(
 {
 	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
 		return __atomic_load_n(pValue, __xrtAtomicOrder(iOrder));
+	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86)
+		uint32 iValue;
+		(void)iOrder;
+		__asm__ volatile ("movl (%1), %0" : "=r"(iValue) : "r"(pValue) : "memory");
+		return iValue;
 	#else
-		return __xrtAtomic32CompareValue(
-			(volatile uint32*)pValue,
-			0u,
-			0u,
-			iOrder,
-			iOrder
-		);
+		return __xrtAtomic32CompareValue((volatile uint32*)pValue, 0u, 0u, iOrder, iOrder);
 	#endif
 }
 
@@ -47588,14 +47595,18 @@ static inline uint64 __xrtAtomic64LoadValue(
 			__xrtAtomic64AlignedConst(pValue),
 			__xrtAtomicOrder(iOrder)
 		);
+	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86)
+		uint64 iValue;
+		(void)iOrder;
+		#if defined(__i386__)
+			/* x87 可精确往返 64 位整数。只对源地址执行一次 8 字节读取。 */
+			__asm__ volatile ("fildq (%1)\n\tfistpq %0" : "=m"(iValue) : "r"(pValue) : "memory");
+		#else
+			__asm__ volatile ("movq (%1), %0" : "=r"(iValue) : "r"(pValue) : "memory");
+		#endif
+		return iValue;
 	#else
-		return __xrtAtomic64CompareValue(
-			(volatile uint64*)pValue,
-			0u,
-			0u,
-			iOrder,
-			iOrder
-		);
+		return __xrtAtomic64CompareValue((volatile uint64*)pValue, 0u, 0u, iOrder, iOrder);
 	#endif
 }
 
@@ -47823,14 +47834,13 @@ static inline ptr __xrtAtomicPtrLoadValue(
 {
 	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
 		return __atomic_load_n(pValue, __xrtAtomicOrder(iOrder));
+	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86)
+		ptr pResult;
+		(void)iOrder;
+		__asm__ volatile ("mov (%1), %0" : "=r"(pResult) : "r"(pValue) : "memory");
+		return pResult;
 	#else
-		return __xrtAtomicPtrCompareValue(
-			(ptr volatile*)pValue,
-			NULL,
-			NULL,
-			iOrder,
-			iOrder
-		);
+		return __xrtAtomicPtrCompareValue((ptr volatile*)pValue, NULL, NULL, iOrder, iOrder);
 	#endif
 }
 
@@ -47886,6 +47896,10 @@ static inline void __xrtAtomicPtrStoreValue(
 		(void)__xrtAtomicPtrExchangeValue(pValue, pNew, iOrder);
 	#endif
 }
+
+
+
+#undef XRT_INTERNAL_ATOMIC_TCC_X86
 
 
 

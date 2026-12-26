@@ -1,5 +1,31 @@
 #include "../test.h"
 
+#if defined(__TINYC__) && defined(_WIN32) && (defined(__i386__) || defined(__x86_64__))
+	#include <winapi/windows.h>
+
+
+
+/* 只读页上的 Load 不允许用比较交换写回原值。 */
+static void testAtomicReadOnly(void)
+{
+	DWORD iOld;
+	uint64* pPage = (uint64*)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+	testRequire(pPage != NULL, "allocate atomic page");
+	xatomic32* p32 = (xatomic32*)pPage;
+	xatomic64* p64 = (xatomic64*)(pPage + 1);
+	xatomicptr* pPtr = (xatomicptr*)(pPage + 2);
+
+	xrtAtomic32Init(p32, UINT32_MAX);
+	xrtAtomic64Init(p64, UINT64_C(0x8000000000000001));
+	xrtAtomicPtrInit(pPtr, pPage);
+	testRequire(VirtualProtect(pPage, 4096, PAGE_READONLY, &iOld) != 0, "protect atomic page");
+	testRequire(xrtAtomic32Load(p32, XMEMORY_RELAXED) == UINT32_MAX, "read-only atomic32");
+	testRequire(xrtAtomic64Load(p64, XMEMORY_SEQ_CST) == UINT64_C(0x8000000000000001), "read-only atomic64");
+	testRequire(xrtAtomicPtrLoad(pPtr, XMEMORY_ACQUIRE) == pPage, "read-only atomic pointer");
+	testRequire(VirtualFree(pPage, 0, MEM_RELEASE) != 0, "free atomic page");
+}
+#endif
+
 
 
 typedef struct testatomicnested {
@@ -381,6 +407,9 @@ int main(void)
 {
 	testRequire(xrtAtomicIsLockFree(4u), "32-bit atomics should be lock-free on test target");
 	testRequire(xrtAtomicIsLockFree(8u), "64-bit atomics should be lock-free on test target");
+	#if defined(__TINYC__) && defined(_WIN32) && (defined(__i386__) || defined(__x86_64__))
+		testAtomicReadOnly();
+	#endif
 	testAtomic32();
 	testAtomic64();
 	testAtomicPointer();
