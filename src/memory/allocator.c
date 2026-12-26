@@ -37,11 +37,7 @@ static xallocator __xrtAllocator = {
 	__xrtSystemFree
 };
 static volatile int32 __xrtAllocatorLocked;
-#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-static xrt_spinlock __xrtAllocatorLock = { PTHREAD_MUTEX_INITIALIZER };
-#else
-static xrt_spinlock __xrtAllocatorLock = { 0 };
-#endif
+static xrt_spinlock __xrtAllocatorLock = XRT_INTERNAL_SPIN_INIT;
 
 
 

@@ -46404,10 +46404,13 @@ typedef struct xrt_error_context {
 
 /* 内部短临界区锁在 TinyCC POSIX 上使用 pthread mutex。 */
 #if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#define XRT_INTERNAL_SPIN_PTHREAD 1
+	#define XRT_INTERNAL_SPIN_INIT { PTHREAD_MUTEX_INITIALIZER }
 typedef struct xrt_spinlock {
 	pthread_mutex_t Mutex;
 } xrt_spinlock;
 #else
+	#define XRT_INTERNAL_SPIN_INIT { 0 }
 typedef struct xrt_spinlock {
 	volatile int32 Value;
 } xrt_spinlock;
@@ -46418,7 +46421,7 @@ typedef struct xrt_spinlock {
 /* 初始化内部短临界区锁。 */
 static inline void __xrtSpinInit(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_init(&pLock->Mutex, NULL);
 	#else
 		pLock->Value = 0;
@@ -46430,7 +46433,7 @@ static inline void __xrtSpinInit(xrt_spinlock* pLock)
 /* 释放内部短临界区锁占用的平台资源。 */
 static inline void __xrtSpinUnit(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_destroy(&pLock->Mutex);
 	#else
 		(void)pLock;
@@ -46442,7 +46445,7 @@ static inline void __xrtSpinUnit(xrt_spinlock* pLock)
 /* 进入内部短临界区。 */
 static inline void __xrtSpinLock(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_lock(&pLock->Mutex);
 	#else
 		uint32 iSpin = 0;
@@ -46471,7 +46474,7 @@ static inline void __xrtSpinLock(xrt_spinlock* pLock)
 /* 离开内部短临界区。 */
 static inline void __xrtSpinUnlock(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_unlock(&pLock->Mutex);
 	#elif defined(_MSC_VER)
 		(void)_InterlockedExchange((volatile long*)&pLock->Value, 0);
@@ -68554,9 +68557,9 @@ typedef union __xrtownershiplane {
 	unsigned char Padding[128];
 } __xrtownershiplane;
 
-#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-static xrt_spinlock __xrtOwnershipCoordinator = { PTHREAD_MUTEX_INITIALIZER };
-#define __XRT_OWNERSHIP_LANE_INIT { { { PTHREAD_MUTEX_INITIALIZER }, 0 } }
+static xrt_spinlock __xrtOwnershipCoordinator = XRT_INTERNAL_SPIN_INIT;
+#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+#define __XRT_OWNERSHIP_LANE_INIT { { XRT_INTERNAL_SPIN_INIT, 0 } }
 #define __XRT_OWNERSHIP_LANE_4 __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT
 #define __XRT_OWNERSHIP_LANE_16 __XRT_OWNERSHIP_LANE_4, __XRT_OWNERSHIP_LANE_4, __XRT_OWNERSHIP_LANE_4, __XRT_OWNERSHIP_LANE_4
 static __xrtownershiplane __xrtOwnershipLanes[XRT_OWNERSHIP_LANES] = {
@@ -68570,7 +68573,6 @@ static __xrtownershiplane __xrtOwnershipLanes[XRT_OWNERSHIP_LANES] = {
 #undef __XRT_OWNERSHIP_LANE_4
 #undef __XRT_OWNERSHIP_LANE_INIT
 #else
-static xrt_spinlock __xrtOwnershipCoordinator = {0};
 static __xrtownershiplane __xrtOwnershipLanes[XRT_OWNERSHIP_LANES];
 #endif
 static xrtownershipscope* __xrtOwnershipFrozen;
@@ -68752,11 +68754,7 @@ static xallocator __xrtAllocator = {
 	__xrtSystemFree
 };
 static volatile int32 __xrtAllocatorLocked;
-#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-static xrt_spinlock __xrtAllocatorLock = { PTHREAD_MUTEX_INITIALIZER };
-#else
-static xrt_spinlock __xrtAllocatorLock = { 0 };
-#endif
+static xrt_spinlock __xrtAllocatorLock = XRT_INTERNAL_SPIN_INIT;
 
 
 
@@ -70348,11 +70346,7 @@ static xerror __xrtInternalError = XRT_STATIC_ERROR(XERR_INTERNAL, 1, "xrt.core"
 /* 进程级错误处理器不拥有错误对象。 */
 static xerrorhandler __xrtErrorHandler = NULL;
 static ptr __xrtErrorHandlerData = NULL;
-#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-static xrt_spinlock __xrtErrorHandlerLock = { PTHREAD_MUTEX_INITIALIZER };
-#else
-static xrt_spinlock __xrtErrorHandlerLock = { 0 };
-#endif
+static xrt_spinlock __xrtErrorHandlerLock = XRT_INTERNAL_SPIN_INIT;
 
 
 
@@ -113492,11 +113486,7 @@ static bool __xrtValueObjectPolicyCallbacks(const xvalueobjectbacking*, const xv
 /* Mutators can run concurrently; this short lock protects ONLY intrusive link
  * writes. Enter after ownership mutation, never across allocation, RC, a user
  * callback or native teardown. Frozen enumeration needs no participant lock. */
-#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-static xrt_spinlock __xrtValueObjectDiscoveryLock = { PTHREAD_MUTEX_INITIALIZER };
-#else
-static xrt_spinlock __xrtValueObjectDiscoveryLock = {0};
-#endif
+static xrt_spinlock __xrtValueObjectDiscoveryLock = XRT_INTERNAL_SPIN_INIT;
 static xvalueobjectbacking* __xrtValueObjectDiscovery;
 static void __xrtValueObjectDiscoveryEnroll(xvalueobjectbacking* pObject)
 {
@@ -320207,7 +320197,7 @@ struct xlogger {
 
 
 /* 进程默认 Logger 用短临界区保护，旧对象在临界区外释放。 */
-static xrt_spinlock __xrtLogDefaultLock;
+static xrt_spinlock __xrtLogDefaultLock = XRT_INTERNAL_SPIN_INIT;
 static xlogger* __xrtLogDefaultLogger;
 
 
@@ -327565,11 +327555,7 @@ static bool __xrtEnvWritePlatform(cstr sName, cstr sValue, bool bRemove)
 #else
 
 /* TinyCC POSIX 的内部短锁需要静态 pthread 初始化器。 */
-#if defined(__TINYC__)
-static xrt_spinlock __xrtEnvLock = { PTHREAD_MUTEX_INITIALIZER };
-#else
-static xrt_spinlock __xrtEnvLock = { 0 };
-#endif
+static xrt_spinlock __xrtEnvLock = XRT_INTERNAL_SPIN_INIT;
 
 
 

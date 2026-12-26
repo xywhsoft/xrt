@@ -426,10 +426,13 @@ typedef struct xrt_error_context {
 
 /* 内部短临界区锁在 TinyCC POSIX 上使用 pthread mutex。 */
 #if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#define XRT_INTERNAL_SPIN_PTHREAD 1
+	#define XRT_INTERNAL_SPIN_INIT { PTHREAD_MUTEX_INITIALIZER }
 typedef struct xrt_spinlock {
 	pthread_mutex_t Mutex;
 } xrt_spinlock;
 #else
+	#define XRT_INTERNAL_SPIN_INIT { 0 }
 typedef struct xrt_spinlock {
 	volatile int32 Value;
 } xrt_spinlock;
@@ -440,7 +443,7 @@ typedef struct xrt_spinlock {
 /* 初始化内部短临界区锁。 */
 static inline void __xrtSpinInit(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_init(&pLock->Mutex, NULL);
 	#else
 		pLock->Value = 0;
@@ -452,7 +455,7 @@ static inline void __xrtSpinInit(xrt_spinlock* pLock)
 /* 释放内部短临界区锁占用的平台资源。 */
 static inline void __xrtSpinUnit(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_destroy(&pLock->Mutex);
 	#else
 		(void)pLock;
@@ -464,7 +467,7 @@ static inline void __xrtSpinUnit(xrt_spinlock* pLock)
 /* 进入内部短临界区。 */
 static inline void __xrtSpinLock(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_lock(&pLock->Mutex);
 	#else
 		uint32 iSpin = 0;
@@ -493,7 +496,7 @@ static inline void __xrtSpinLock(xrt_spinlock* pLock)
 /* 离开内部短临界区。 */
 static inline void __xrtSpinUnlock(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_unlock(&pLock->Mutex);
 	#elif defined(_MSC_VER)
 		(void)_InterlockedExchange((volatile long*)&pLock->Value, 0);

@@ -20,9 +20,9 @@ typedef union __xrtownershiplane {
 	unsigned char Padding[128];
 } __xrtownershiplane;
 
-#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-static xrt_spinlock __xrtOwnershipCoordinator = { PTHREAD_MUTEX_INITIALIZER };
-#define __XRT_OWNERSHIP_LANE_INIT { { { PTHREAD_MUTEX_INITIALIZER }, 0 } }
+static xrt_spinlock __xrtOwnershipCoordinator = XRT_INTERNAL_SPIN_INIT;
+#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+#define __XRT_OWNERSHIP_LANE_INIT { { XRT_INTERNAL_SPIN_INIT, 0 } }
 #define __XRT_OWNERSHIP_LANE_4 __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT
 #define __XRT_OWNERSHIP_LANE_16 __XRT_OWNERSHIP_LANE_4, __XRT_OWNERSHIP_LANE_4, __XRT_OWNERSHIP_LANE_4, __XRT_OWNERSHIP_LANE_4
 static __xrtownershiplane __xrtOwnershipLanes[XRT_OWNERSHIP_LANES] = {
@@ -36,7 +36,6 @@ static __xrtownershiplane __xrtOwnershipLanes[XRT_OWNERSHIP_LANES] = {
 #undef __XRT_OWNERSHIP_LANE_4
 #undef __XRT_OWNERSHIP_LANE_INIT
 #else
-static xrt_spinlock __xrtOwnershipCoordinator = {0};
 static __xrtownershiplane __xrtOwnershipLanes[XRT_OWNERSHIP_LANES];
 #endif
 static xrtownershipscope* __xrtOwnershipFrozen;

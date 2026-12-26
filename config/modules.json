@@ -6840,10 +6840,12 @@
 			],
 			"tests": [
 				"tests/concurrency/test_thread.c",
-				"tests/concurrency/test_thread_oom.c"
+				"tests/concurrency/test_thread_oom.c",
+				"tests/concurrency/test_internal_spin.c"
 			],
 			"single_tests": [
-				"tests/single/test_single_thread.c"
+				"tests/single/test_single_thread.c",
+				"tests/single/test_single_internal_spin.c"
 			],
 			"examples": [
 				"examples/concurrency/thread/main.c",

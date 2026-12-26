@@ -97,11 +97,7 @@ static bool __xrtValueObjectPolicyCallbacks(const xvalueobjectbacking*, const xv
 /* Mutators can run concurrently; this short lock protects ONLY intrusive link
  * writes. Enter after ownership mutation, never across allocation, RC, a user
  * callback or native teardown. Frozen enumeration needs no participant lock. */
-#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-static xrt_spinlock __xrtValueObjectDiscoveryLock = { PTHREAD_MUTEX_INITIALIZER };
-#else
-static xrt_spinlock __xrtValueObjectDiscoveryLock = {0};
-#endif
+static xrt_spinlock __xrtValueObjectDiscoveryLock = XRT_INTERNAL_SPIN_INIT;
 static xvalueobjectbacking* __xrtValueObjectDiscovery;
 static void __xrtValueObjectDiscoveryEnroll(xvalueobjectbacking* pObject)
 {
