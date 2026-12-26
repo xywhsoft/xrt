@@ -176,29 +176,32 @@ static int32 __xrtExecutorWorker(ptr pData)
 		xrtownershipscope Mutation = {0};
 		__xrtExecutorMutationBegin(&Mutation);
 		xrt_executor_job* pJob = NULL;
-		(void)xrtMutexLock(&pExecutor->SleepLock);
-		/* 先登记 Sleepers 再查排队数，提交方先增加排队数再查 Sleepers。
-		 * 四步使用同一全序，避免入睡和发布双方都读到零而丢失通知。 */
-		(void)xrtAtomic32FetchAdd(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
-		while ( !__xrtExecutorStopping(pExecutor) ) {
-			if ( __xrtExecutorHasWork(pExecutor) ) {
-				pJob = __xrtExecutorTake(pWorker);
-				if ( pJob != NULL ) break;
-			}
-			pWorker->Parked = true;
-			/* 先释放休眠锁再重新进入 mutation，避免与独占冻结形成锁反转。 */
-			__xrtExecutorMutationEnd(&Mutation);
-			(void)xrtCondWait(&pExecutor->Work, &pExecutor->SleepLock);
-			(void)xrtMutexUnlock(&pExecutor->SleepLock);
-			__xrtExecutorMutationBegin(&Mutation);
+		/* 唤醒后先在队列锁下取工作，取空才需要再次竞争休眠锁。 */
+		if ( pWorker->Parked && __xrtExecutorHasWork(pExecutor) ) pJob = __xrtExecutorTake(pWorker);
+		pWorker->Parked = false;
+		if ( !pJob ) {
 			(void)xrtMutexLock(&pExecutor->SleepLock);
-			pWorker->Parked = false;
+			if ( __xrtExecutorStopping(pExecutor) ) {
+				(void)xrtMutexUnlock(&pExecutor->SleepLock);
+				__xrtExecutorMutationEnd(&Mutation);
+				break;
+			}
+			/* 先登记再查排队数，提交方先发布再查 Sleepers。
+			 * 四步使用同一全序，避免双方都读到零而丢失通知。 */
+			(void)xrtAtomic32FetchAdd(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
+			if ( __xrtExecutorHasWork(pExecutor) ) pJob = __xrtExecutorTake(pWorker);
+			if ( !pJob ) {
+				pWorker->Parked = true;
+				/* 释放休眠锁后才重新进入 mutation，避免与独占冻结形成锁反转。 */
+				__xrtExecutorMutationEnd(&Mutation);
+				(void)xrtCondWait(&pExecutor->Work, &pExecutor->SleepLock);
+			}
+			(void)xrtAtomic32FetchSub(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
+			(void)xrtMutexUnlock(&pExecutor->SleepLock);
+			if ( !pJob ) continue;
 		}
-		(void)xrtAtomic32FetchSub(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
-		(void)xrtMutexUnlock(&pExecutor->SleepLock);
-		if ( pJob != NULL ) __xrtExecutorStartJobs(pExecutor, 1);
+		__xrtExecutorStartJobs(pExecutor, 1);
 		__xrtExecutorMutationEnd(&Mutation);
-		if ( pJob == NULL ) break;
 		do { pJob = __xrtExecutorRun(pWorker, pJob); } while ( pJob != NULL );
 	}
 	xrtownershipscope ExitMutation = {0};

@@ -233,7 +233,34 @@ static void opaque(void)
     assert(xrtOwnershipScopeEnd(&freeze));assert(xrtExecutorDestroy(test.pool));balance(&before);++opaque_cases;
 }
 static void block(ptr data)
-{ExecutorCase* test=data;xrtAtomic32Store(&test->started,1,XMEMORY_RELEASE);signal_wait(&test->gate);}
+{ExecutorCase* test=data;(void)xrtAtomic32FetchAdd(&test->started,1,XMEMORY_RELEASE);signal_wait(&test->gate);}
+/* Hold the workers outside mutation until the entire burst has been published.
+ * Each job blocks so all four workers must wake without help from Close. */
+static void wake_burst(unsigned batch)
+{
+    xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);ExecutorCase test;
+    xexecutor* pool=create(&test,4,8);
+    double end=__xrtWaitAfter(5000);
+    while(xrtAtomic32Load(&pool->Sleepers,XMEMORY_ACQUIRE)!=4){
+        assert(!__xrtWaitExpired(end));xrtThreadYield();
+    }
+    xrtownershipscope freeze={0};freeze_begin(&freeze);
+    xexecutoritem items[4]={0};
+    for(unsigned i=0;i<4;++i){items[i].Proc=block;items[i].Data=&test;}
+    for(unsigned i=0;i<8;i+=batch){
+        assert(xrtExecutorSubmitBatch(pool,items,batch));
+    }
+    assert(!xrtAtomic32Load(&test.started,XMEMORY_ACQUIRE));
+    assert(xrtOwnershipScopeEnd(&freeze));
+    end=__xrtWaitAfter(5000);
+    while(xrtAtomic32Load(&test.started,XMEMORY_ACQUIRE)<4){
+        assert(!__xrtWaitExpired(end));xrtThreadYield();
+    }
+    xrtAtomic32Store(&test.gate,1,XMEMORY_RELEASE);
+    assert(xrtExecutorClose(pool)&&xrtExecutorWaitFor(pool,5000)==XWAIT_OK);
+    assert(xrtAtomic32Load(&test.started,XMEMORY_ACQUIRE)==8);
+    assert(xrtExecutorDestroy(pool));balance(&before);
+}
 static int32 cancel_thread(ptr data)
 {ExecutorCase* test=data;assert(xrtExecutorCancel(test->pool));return 0;}
 static void check_progress(const xexecutorstats* stats)
@@ -381,6 +408,7 @@ int main(void)
     assert(xrtMemDebugEnable(true));xrtClearError();assert(xrtTemp(8));assert(xrtTempClear());
     for(unsigned i=0;i<16;++i){idle(1,(i&1)!=0);idle(3,(i&1)==0);queued();reuse();opaque();queue_ends();cleanup_tail();rejected();parallel();}
     idle(8,false);live_stats(0);live_stats(UINT32_MAX-2047u);create_prefixes();
+    wake_burst(1);wake_burst(4);
     close_during_submit(false);
     close_during_submit(true);
     for(unsigned i=0;i<16;++i)owned_exit_round(i%2+1,(i&2)!=0);
