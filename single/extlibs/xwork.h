@@ -883,7 +883,10 @@ typedef enum xwork_model_purpose {
 typedef enum xwork_model_attempt_kind {
     XWORK_MODEL_INITIAL,
     XWORK_MODEL_RETRY,
-    XWORK_MODEL_CORRECTION
+    XWORK_MODEL_CORRECTION,
+    /* Same operation, after a keyed transport interruption. Resolve the
+     * original receipt before admission and keep its key and principal. */
+    XWORK_MODEL_RECONNECT
 } xwork_model_attempt_kind;
 
 typedef struct xwork_model_attempt {
@@ -945,7 +948,11 @@ typedef enum xwork_model_retry_mode {
     XWORK_MODEL_RETRY_DENY,
     /* A lease is temporarily unavailable or an explicitly rejected credential
      * can be replaced once for this model step. Never overrides partial delivery. */
-    XWORK_MODEL_RETRY_REACQUIRE
+    XWORK_MODEL_RETRY_REACQUIRE,
+    /* Opt in only for a gateway enforcing Idempotency-Key and body equality.
+     * Reconnect is independent of generation retries. No delivered output
+     * may be replaced. The lease is always released before the wait. */
+    XWORK_MODEL_RETRY_RECONNECT
 } xwork_model_retry_mode;
 
 typedef struct xwork_model_failure {
@@ -9418,12 +9425,38 @@ static int32 xwork__summary_worker(ptr data)
     return 0;
 }
 
+/* This state lives only for one synchronous model step, never on the agent.
+ * A fresh credential is allowed, a different owner or operation is not. */
+typedef struct xwork_reconnect {
+    char key[97], identity[65];
+} xwork_reconnect;
+
+static bool xwork__bind_reconnect(xwork_reconnect *bound, const xwork_model_route *route, bool check)
+{
+    const char *key = NULL;
+    for (size_t i = 0; i < route->iHeaderCount; ++i) {
+        const char *name = route->pHeaders[i].sName, *target = "idempotency-key";
+        if (!name) return false;
+        while (*name && *target && tolower((unsigned char)*name) == *target) { ++name; ++target; }
+        if (*target || *name) continue;
+        if (key || !(key = route->pHeaders[i].sValue)) return false;
+    }
+    const char *owner = route->sReplayIdentity;
+    if (!owner || !*owner || strlen(owner) >= sizeof(bound->identity) ||
+        !key || !*key || strlen(key) >= sizeof(bound->key)) return false;
+    if (check) return !strcmp(bound->key, key) && !strcmp(bound->identity, owner);
+    strcpy(bound->key, key);
+    strcpy(bound->identity, owner);
+    return true;
+}
+
 static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool firstExchange,
                                   xwork_model_attempt_kind kind, bool correction, xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError, xwork_model_failure *failure,
-                                  xwork_model_admission *admission, xwork_compact_batch *batch)
+                                  xwork_model_admission *admission, xwork_compact_batch *batch,
+                                  xwork_reconnect *bound)
 {
     xwork_model_attempt attempt = {0};
     xwork_model_route route = {0};
@@ -9484,6 +9517,11 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     {
         pError->eCode = XLLM_ERROR_INVALID_ARGUMENT;
         snprintf(pError->sMessage, sizeof(pError->sMessage), "invalid model route");
+        goto release;
+    }
+    if (kind == XWORK_MODEL_RECONNECT && !xwork__bind_reconnect(bound, &route, true)) {
+        pError->eCode = XLLM_ERROR_INVALID_ARGUMENT;
+        strcpy(pError->sMessage, "reconnect identity changed");
         goto release;
     }
     if (route.pCancel) request.pCancel = route.pCancel;
@@ -9651,6 +9689,9 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     }
     if (result == XLLM_RESULT_ERROR && !*ppResponse && route.OnFailure)
         route.OnFailure(route.pLease, pError, true, failure);
+    if (failure->eMode == XWORK_MODEL_RETRY_RECONNECT &&
+        !xwork__bind_reconnect(bound, &route, kind == XWORK_MODEL_RECONNECT))
+        failure->eMode = XWORK_MODEL_RETRY_DENY;
     if (result == XLLM_RESULT_OK && purpose == XWORK_MODEL_AGENT && *ppResponse)
     {
         xllm_model_profile Profile;
@@ -9678,7 +9719,8 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
 {
     xwork_model_attempt_kind kind = correction ? XWORK_MODEL_CORRECTION : XWORK_MODEL_INITIAL;
     bool replaced = false;
-    uint32_t attempts = 0, checkpoints = 0;
+    uint32_t attempts = 0, checkpoints = 0, probes = 0, reconnects = 0;
+    xwork_reconnect bound = {0};
     for (;;)
     {
         if (remaining && !*remaining) {
@@ -9693,7 +9735,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         xwork_model_failure failure = {0};
         xwork_model_admission admission = XWORK_MODEL_REFUSE;
         xllm_result result = xwork__model_attempt(agent, run, attempts == 0, kind, correction,
-                                                  purpose, request, callbacks, reply, error, &failure, &admission, batch);
+                                                  purpose, request, callbacks, reply, error, &failure, &admission, batch, &bound);
         if (batch) return result; /* background work never waits for recovery */
         if (admission == XWORK_MODEL_STORAGE_UNAVAILABLE && result == XLLM_RESULT_ERROR)
         {
@@ -9715,6 +9757,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
             return result;
         }
         checkpoints = 0;
+        bool probing = kind == XWORK_MODEL_RECONNECT;
         kind = XWORK_MODEL_RETRY;
         bool exchanged = before != run->uModelCalls;
         if (exchanged && remaining && !--*remaining) return result;
@@ -9722,7 +9765,17 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         if (result != XLLM_RESULT_ERROR || *reply || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;
         bool renew = failure.eMode == XWORK_MODEL_RETRY_REACQUIRE;
-        if (renew) {
+        bool reconnect = failure.eMode == XWORK_MODEL_RETRY_RECONNECT;
+        if (reconnect) {
+            /* Probe failures cost no exchanges. Bound actual retransmissions
+             * in case the status endpoint works but the upload path is broken. */
+            if (error->tDiagnostics.bModelDataDelivered ||
+                (!exchanged && (!probing || error->eCode != XLLM_ERROR_NETWORK)) ||
+                (exchanged && (!error->tDiagnostics.bIdempotencyKeyPresent ||
+                    !((error->eCode == XLLM_ERROR_NETWORK && !error->iHttpStatus) ||
+                      error->iHttpStatus == 503) || ++reconnects > 3u))) return result;
+            kind = XWORK_MODEL_RECONNECT;
+        } else if (renew) {
             if (error->tDiagnostics.bModelDataDelivered ||
                 (exchanged && (replaced || (error->iHttpStatus != 401 && error->iHttpStatus != 403))))
                 return result;
@@ -9734,9 +9787,14 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
          * A refused, malformed or length-limited generation requires a decision. */
         bool draft = error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
             (error->eCode == XLLM_ERROR_NETWORK && error->tDiagnostics.bModelDataDelivered);
-        if (!renew && !draft && !xllmErrorRetryable(error)) return result;
-        if (run->uModelRetries >= agent->uModelRetries) return result;
+        if (!reconnect && !renew && !draft && !xllmErrorRetryable(error)) return result;
+        if (!reconnect && run->uModelRetries >= agent->uModelRetries) return result;
         uint64_t wait = error->tDiagnostics.uRetryAfterMs;
+        if (reconnect) {
+            uint32_t backoff = 1000u << probes;
+            if (probes < 5u) ++probes;
+            if (wait < backoff) wait = backoff;
+        }
         if (!wait) wait = 100u << (run->uModelRetries < 5 ? run->uModelRetries : 5);
         if (wait < failure.uMinimumDelayMs) wait = failure.uMinimumDelayMs;
         if (wait > 60000u) return result;
@@ -9776,7 +9834,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
             event.iTextLength = sizeof("stream_restart") - 1;
             if (!xwork__emit(agent, &event)) return XLLM_RESULT_CANCELLED;
         }
-        ++run->uModelRetries;
+        if (!reconnect) ++run->uModelRetries;
     }
 }
 

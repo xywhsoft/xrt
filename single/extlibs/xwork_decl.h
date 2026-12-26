@@ -4312,7 +4312,10 @@ typedef enum xwork_model_purpose {
 typedef enum xwork_model_attempt_kind {
     XWORK_MODEL_INITIAL,
     XWORK_MODEL_RETRY,
-    XWORK_MODEL_CORRECTION
+    XWORK_MODEL_CORRECTION,
+    /* Same operation, after a keyed transport interruption. Resolve the
+     * original receipt before admission and keep its key and principal. */
+    XWORK_MODEL_RECONNECT
 } xwork_model_attempt_kind;
 
 typedef struct xwork_model_attempt {
@@ -4374,7 +4377,11 @@ typedef enum xwork_model_retry_mode {
     XWORK_MODEL_RETRY_DENY,
     /* A lease is temporarily unavailable or an explicitly rejected credential
      * can be replaced once for this model step. Never overrides partial delivery. */
-    XWORK_MODEL_RETRY_REACQUIRE
+    XWORK_MODEL_RETRY_REACQUIRE,
+    /* Opt in only for a gateway enforcing Idempotency-Key and body equality.
+     * Reconnect is independent of generation retries. No delivered output
+     * may be replaced. The lease is always released before the wait. */
+    XWORK_MODEL_RETRY_RECONNECT
 } xwork_model_retry_mode;
 
 typedef struct xwork_model_failure {
