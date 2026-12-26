@@ -49364,20 +49364,10 @@ bool __xrtQueueSlotsValid(
 
 
 
-/* 读取槽位序列号并计算它相对指定逻辑位置的有符号代次差。 */
-static inline int32 __xrtQueueSlotDiff(
-	const xqueueslot* pSlot,
-	uint32 iPosition,
-	uint32 iOffset
-)
-{
-	uint32 iSequence = __xrtAtomic32LoadValue(
-		&pSlot->Sequence.Value,
-		XMEMORY_ACQUIRE
-	);
-
-	return (int32)(iSequence - (iPosition + iOffset));
-}
+/* 用宏避免 TinyCC 扫描每个槽时额外调用函数。各参数只求值一次，代次差按 32 位回绕。 */
+#define __xrtQueueSlotDiff(pSlot, iPosition, iOffset) \
+	((int32)(__xrtAtomic32LoadValue(&(pSlot)->Sequence.Value, XMEMORY_ACQUIRE) - \
+		((iPosition) + (iOffset))))
 
 
 
