@@ -9,6 +9,18 @@ static void testRingReturnYield(void)
 	xrtAtomic32Store(&ReturnWaiting, 1u, XMEMORY_RELEASE);
 	xrtThreadYield();
 }
+
+/* 在刷新栅栏入队处检查关闭方能看见它，再模拟入队失败。 */
+static xatomic32* FlushGate;
+static xqueueresult testRingPush(xmpscqueue* pQueue, ptr pItem)
+{
+	if ( FlushGate == NULL ) return xrtMPSCQueueTryPush(pQueue, pItem);
+	testRequire(xrtAtomic32Load(FlushGate, XMEMORY_ACQUIRE) == 1u,
+		"Ring flush published without writer admission");
+	return XQUEUE_ERROR;
+}
+
+#define xrtMPSCQueueTryPush testRingPush
 #define xrtThreadYield testRingReturnYield
 #define xrtLogRingConfigInit testRingConfigInit
 #define xrtLogRing testRingCreate
@@ -24,6 +36,7 @@ XRT_API const xrtownershipadapterv1* testRingOwnershipAdapterV1(xrtownershipref)
 #include "../../src/logging/logger_ring.c"
 #undef xrtLogRingSinkOwnershipV1Get
 #undef xrtLogRingOwnershipAdapterV1
+#undef xrtMPSCQueueTryPush
 #undef xrtThreadYield
 #undef xrtLogRingConfigInit
 #undef xrtLogRing
@@ -99,6 +112,17 @@ int main(void)
 	testRequire(xrtMPMCQueueTryPop(&State.Free, &pItem) == XQUEUE_EMPTY,
 		"Ring return queue has a duplicate slot");
 	xrtMPMCQueueUnit(&State.Free);
-	puts("[PASS] Logger ring delayed slot return");
+
+	__xrtLogRingAtomicsInit(&State);
+	testRequire(xrtMutexInit(&State.ManageLock), "Ring flush lock init failed");
+	FlushGate = &State.Gate;
+	testRequire(!__xrtLogRingFlush(&State) && xrtErrorKind(xrtGetError()) == XERR_STATE,
+		"Ring flush queue failure not reported");
+	FlushGate = NULL;
+	xrtClearError();
+	testRequire(xrtAtomic32Load(&State.Gate, XMEMORY_ACQUIRE) == 0u,
+		"Ring failed flush blocked shutdown");
+	testRequire(xrtMutexUnit(&State.ManageLock), "Ring flush lock unit failed");
+	puts("[PASS] Logger ring delayed slot return and flush admission");
 	return 0;
 }

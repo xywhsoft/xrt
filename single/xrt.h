@@ -326265,19 +326265,19 @@ static xqueueresult __xrtLogRingSlotReturn(
 
 
 /* 尝试进入生产者区；关闭位一旦发布，后续生产者立即失败。 */
-static bool __xrtLogRingWriterEnter(xlogringstate* pState)
+static bool __xrtLogRingWriterEnter(xlogringstate* pState, cstr sOperation)
 {
 	uint32 iGate = xrtAtomic32Load(&pState->Gate, XMEMORY_ACQUIRE);
 
 	for ( ;; ) {
 		if ( (iGate & XLOG_RING_GATE_CLOSED) != 0u ) {
 			__xrtLogErrorSet(XERR_CLOSED, XLOG_ERROR_RING_CLOSED,
-				"ring-write", "ring log sink is closed");
+				sOperation, "ring log sink is closed");
 			return false;
 		}
 		if ( (iGate & XLOG_RING_GATE_WRITERS) == XLOG_RING_GATE_WRITERS ) {
 			__xrtLogErrorSet(XERR_RANGE, XLOG_ERROR_RING_QUEUE,
-				"ring-write", "ring producer count overflow");
+				sOperation, "ring producer count overflow");
 			return false;
 		}
 		if (
@@ -326582,7 +326582,7 @@ static xlogresult __xrtLogRingWrite(
 		);
 		return XLOG_RESULT_DROPPED;
 	}
-	if ( !__xrtLogRingWriterEnter(pState) ) {
+	if ( !__xrtLogRingWriterEnter(pState, "ring-write") ) {
 		return XLOG_RESULT_ERROR;
 	}
 	if ( !__xrtLogOwnedSize(pRecord, &iSize) ) {
@@ -326698,18 +326698,10 @@ static bool __xrtLogRingFlush(ptr pUserData)
 		);
 		return false;
 	}
-	(void)xrtMutexLock(&pState->ManageLock);
-	if (
-		(xrtAtomic32Load(&pState->Gate, XMEMORY_ACQUIRE) &
-		 XLOG_RING_GATE_CLOSED) != 0u
-	) {
+	if ( !xrtMutexLock(&pState->ManageLock) ) return false;
+	/* 刷新栅栏也是 Ready 的生产者。关闭方必须等它完成入队。 */
+	if ( !__xrtLogRingWriterEnter(pState, "ring-flush") ) {
 		(void)xrtMutexUnlock(&pState->ManageLock);
-		__xrtLogErrorSet(
-			XERR_CLOSED,
-			XLOG_ERROR_RING_CLOSED,
-			"ring-flush",
-			"ring log sink is closed"
-		);
 		return false;
 	}
 
@@ -326718,24 +326710,20 @@ static bool __xrtLogRingFlush(ptr pUserData)
 	pState->Flush.Result = false;
 	iTicket = xrtAtomic64Load(&pState->Flush.Ticket, XMEMORY_RELAXED) + 1u;
 	xrtAtomic64Store(&pState->Flush.Ticket, iTicket, XMEMORY_RELEASE);
-	for ( ;; ) {
+	do {
 		Queue = xrtMPSCQueueTryPush(&pState->Ready, &pState->Flush);
-		if ( Queue == XQUEUE_OK ) {
-			break;
-		}
-		if ( Queue != XQUEUE_FULL ) {
-			(void)xrtMutexUnlock(&pState->ManageLock);
-			__xrtLogErrorSet(
-				Queue == XQUEUE_CLOSED ? XERR_CLOSED : XERR_STATE,
-				Queue == XQUEUE_CLOSED
-					? XLOG_ERROR_RING_CLOSED
-					: XLOG_ERROR_RING_QUEUE,
-				"ring-flush",
-				"failed to enqueue ring log flush barrier"
-			);
-			return false;
-		}
-		xrtThreadYield();
+		if ( Queue == XQUEUE_FULL ) xrtThreadYield();
+	} while ( Queue == XQUEUE_FULL );
+	__xrtLogRingWriterLeave(pState);
+	if ( Queue != XQUEUE_OK ) {
+		(void)xrtMutexUnlock(&pState->ManageLock);
+		__xrtLogErrorSet(
+			Queue == XQUEUE_CLOSED ? XERR_CLOSED : XERR_STATE,
+			Queue == XQUEUE_CLOSED ? XLOG_ERROR_RING_CLOSED : XLOG_ERROR_RING_QUEUE,
+			"ring-flush",
+			"failed to enqueue ring log flush barrier"
+		);
+		return false;
 	}
 	while (
 		xrtAtomic64Load(&pState->Flush.Done, XMEMORY_ACQUIRE) != iTicket
