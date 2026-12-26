@@ -2501,6 +2501,11 @@ static void test_usage_presence(void)
          "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"reasoning_tokens\":2,"
          "\"completion_tokens_details\":{\"reasoning_tokens\":0},\"prompt_tokens_details\":{\"cached_tokens\":0}}}",
          XLLM_USAGE_CACHE_READ | XLLM_USAGE_REASONING},
+        {XLLM_PROVIDER_OPENAI_COMPAT,
+         "{\"choices\":[{\"message\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],"
+         "\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"reasoning_tokens\":\"unknown\","
+         "\"prompt_tokens_details\":{\"cached_tokens\":-1}}}",
+         0u},
         {XLLM_PROVIDER_OPENAI_RESPONSES,
          "{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}],"
          "\"usage\":{\"input_tokens\":12,\"output_tokens\":3,\"input_tokens_details\":{\"cached_tokens\":null}}}",
@@ -2524,11 +2529,13 @@ static void test_usage_presence(void)
         xllmClientSetHooks(client, &hooks);
         xllmRequestInit(&request);
         request.bStream = false;
+        xrtClearError();
         CHECK(xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "usage") &&
               xllmClientComplete(client, &request, NULL, &response, &error) == XLLM_RESULT_OK &&
               response && response->tUsage.uReported == (XLLM_USAGE_INPUT | XLLM_USAGE_OUTPUT | cases[i].fields) &&
               response->tUsage.uTotalTokens == 15u && !response->tUsage.uCachedInputTokens &&
               !response->tUsage.uReasoningTokens, "distinguish zero, absent and derived usage");
+        CHECK(xrtGetError() == NULL, "optional usage counters do not leave a thread error");
         xllmResponseDestroy(response);
         xllmRequestUnit(&request);
         xllmClientDestroy(client);

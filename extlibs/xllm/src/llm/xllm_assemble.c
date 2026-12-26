@@ -37,7 +37,8 @@ uint64_t xllm__usage_read(xllm_usage *usage, xllm_usage_field field,
                           xvalue *object, const char *key)
 {
     int64 value;
-    if (!xrtValueGetInt(xllm__json_get(object, key), &value) || value < 0)
+    xvalue *item = xllm__json_get(object, key);
+    if (!item || xrtValueType(item) != XVALUE_INT || !xrtValueGetInt(item, &value) || value < 0)
         return 0u;
     usage->uReported |= (uint32_t)field;
     return (uint64_t)value;
