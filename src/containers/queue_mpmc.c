@@ -380,18 +380,7 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 				XMEMORY_RELAXED
 			) == iHead
 		) {
-			for ( size_t i = 0; i < iReady; i++ ) {
-				uint32 iPosition = iHead + (uint32)i;
-				xqueueslot* pSlot = &pQueue->Slots[iPosition & pQueue->Mask];
-
-				pItems[i] = pSlot->Item;
-				pSlot->Item = NULL;
-				__xrtAtomic32StoreValue(
-					&pSlot->Sequence.Value,
-					iPosition + (uint32)pQueue->Capacity,
-					XMEMORY_RELEASE
-				);
-			}
+			__xrtQueueSequenceTake(pQueue->Slots, pQueue->Capacity, iHead, pItems, iReady);
 			return __xrtQueueBatchResult(XQUEUE_OK, iReady);
 		}
 		__xrtAtomicPause();

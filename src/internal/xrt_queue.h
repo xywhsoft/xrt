@@ -163,6 +163,31 @@ static inline size_t __xrtQueueSequenceReady(
 
 
 
+/* 取走已独占的连续槽，逐个发布下一圈可用的序号。 */
+static inline void __xrtQueueSequenceTake(
+	xqueueslot* pSlots,
+	size_t iCapacity,
+	uint32 iHead,
+	ptr* pItems,
+	size_t iReady
+)
+{
+	for ( size_t i = 0; i < iReady; i++ ) {
+		uint32 iPosition = iHead + (uint32)i;
+		xqueueslot* pSlot = &pSlots[iPosition & ((uint32)iCapacity - 1u)];
+
+		pItems[i] = pSlot->Item;
+		pSlot->Item = NULL;
+		__xrtAtomic32StoreValue(
+			&pSlot->Sequence.Value,
+			iPosition + (uint32)iCapacity,
+			XMEMORY_RELEASE
+		);
+	}
+}
+
+
+
 /* 在已经验证的序列槽环上由任意生产者尝试压入一个元素。 */
 xqueueresult __xrtQueueSequenceTryPush(
 	xqueueslot* pSlots,
