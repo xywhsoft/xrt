@@ -24,6 +24,42 @@ static xlogresult testSingleLogRingWrite(
 
 
 
+/* 逐个限制状态、就绪队列、空槽队列和固定存储，校验失败时没有遗留分配。 */
+static bool testRingInitBudget(xlogsink* pTarget)
+{
+	xlogringconfig Config;
+	size_t iState = sizeof(xlogringstate);
+	size_t iQueue = 64u * sizeof(xqueueslot);
+	size_t Limits[] = { iState - 1u, iState, iState + iQueue, iState + 2u * iQueue };
+
+	if ( !xrtLogRingConfigInit(&Config) ) return false;
+	Config.Capacity = 64u;
+	for ( size_t i = 0; i < sizeof(Limits) / sizeof(Limits[0]); i++ ) {
+		xallocationbudget* pBudget;
+		xallocationscope Scope = { 0 };
+		xallocationbudgetinfo Info = { 0 };
+		xlogsink* pRing;
+
+		Info.Size = sizeof(Info);
+		if ( !xrtAllocationBudgetCreate(Limits[i], &pBudget) ) return false;
+		if ( !xrtAllocationBudgetEnter(pBudget, &Scope) ) {
+			xrtAllocationBudgetFree(pBudget);
+			return false;
+		}
+		pRing = xrtLogRing(pTarget, &Config);
+		if ( !xrtAllocationBudgetLeave(&Scope) ) return false;
+		xrtClearError();
+		bool Ok = !pRing && xrtAllocationBudgetInfo(pBudget, &Info) &&
+			Info.Rejections && !Info.LiveCount && !Info.LiveBytes;
+		xrtAllocationBudgetFree(pBudget);
+		if ( pRing ) xrtLogSinkFree(pRing);
+		if ( !Ok ) return false;
+	}
+	return true;
+}
+
+
+
 /* 验证 Ring 单头闭包只拉入两种队列、线程和 Logger 核心。 */
 int main(void)
 {
@@ -53,6 +89,10 @@ int main(void)
 	pTarget = xrtLogSinkCreate(&TargetConfig);
 	if ( pTarget == NULL ) {
 		return 1;
+	}
+	if ( !testRingInitBudget(pTarget) ) {
+		xrtLogSinkFree(pTarget);
+		return 6;
 	}
 	pRing = xrtLogRing(pTarget, NULL);
 	if ( pRing == NULL ) {

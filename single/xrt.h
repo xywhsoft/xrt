@@ -326540,11 +326540,14 @@ static void __xrtLogRingStateRelease(xlogringstate* pState)
 	if ( xrtOwnershipRefRelease(&pState->RefCount) != 0 ) {
 		return;
 	}
-	for ( size_t i = 0; i < pState->Capacity; i++ ) {
-		xlogringslot* pSlot = __xrtLogRingSlot(pState, i);
+	/* 最后一个引用释放时已无并发读写。只有异常退出后仍有待处理记录才需扫描槽。 */
+	if ( xrtAtomic64Load(&pState->Queued, XMEMORY_RELAXED) != 0u ) {
+		for ( size_t i = 0; i < pState->Capacity; i++ ) {
+			xlogringslot* pSlot = __xrtLogRingSlot(pState, i);
 
-		if ( pSlot->Owned ) {
-			__xrtLogOwnedClear(__xrtLogRingSlotRecord(pSlot));
+			if ( pSlot->Owned ) {
+				__xrtLogOwnedClear(__xrtLogRingSlotRecord(pSlot));
+			}
 		}
 	}
 	xrtErrorFree(pState->Flush.Error);
@@ -326884,29 +326887,17 @@ XRT_API xlogsink* xrtLogRing(
 		xrtFree(pState);
 		return NULL;
 	}
-	if ( !xrtMPSCQueueInit(&pState->Ready, pState->Capacity) ) {
-		(void)xrtMutexUnit(&pState->ErrorLock);
-		(void)xrtMutexUnit(&pState->ManageLock);
-		xrtLogSinkFree(pState->Target);
-		xrtFree(pState);
-		return NULL;
-	}
-	if ( !xrtMPMCQueueInit(&pState->Free, pState->Capacity) ) {
-		xrtMPSCQueueUnit(&pState->Ready);
-		(void)xrtMutexUnit(&pState->ErrorLock);
-		(void)xrtMutexUnit(&pState->ManageLock);
-		xrtLogSinkFree(pState->Target);
-		xrtFree(pState);
+	/* 两把锁均已初始化。未创建的队列和槽保持零值，统一由状态释放路径回收。 */
+	if (
+		!xrtMPSCQueueInit(&pState->Ready, pState->Capacity) ||
+		!xrtMPMCQueueInit(&pState->Free, pState->Capacity)
+	) {
+		__xrtLogRingStateRelease(pState);
 		return NULL;
 	}
 	pState->Storage = xrtCalloc(1u, iTotal);
 	if ( pState->Storage == NULL ) {
-		xrtMPMCQueueUnit(&pState->Free);
-		xrtMPSCQueueUnit(&pState->Ready);
-		(void)xrtMutexUnit(&pState->ErrorLock);
-		(void)xrtMutexUnit(&pState->ManageLock);
-		xrtLogSinkFree(pState->Target);
-		xrtFree(pState);
+		__xrtLogRingStateRelease(pState);
 		return NULL;
 	}
 	for ( size_t i = 0; i < pState->Capacity; i++ ) {
@@ -326914,13 +326905,7 @@ XRT_API xlogsink* xrtLogRing(
 
 		pSlot->Kind = XLOG_RING_ITEM_RECORD;
 		if ( xrtMPMCQueueTryPush(&pState->Free, pSlot) != XQUEUE_OK ) {
-			xrtFree(pState->Storage);
-			xrtMPMCQueueUnit(&pState->Free);
-			xrtMPSCQueueUnit(&pState->Ready);
-			(void)xrtMutexUnit(&pState->ErrorLock);
-			(void)xrtMutexUnit(&pState->ManageLock);
-			xrtLogSinkFree(pState->Target);
-			xrtFree(pState);
+			__xrtLogRingStateRelease(pState);
 			return NULL;
 		}
 	}
@@ -326954,11 +326939,7 @@ XRT_API xlogsink* xrtLogRing(
 	}
 
 	pCause = xrtTakeError();
-	__xrtLogRingClose(pState);
-	(void)xrtThreadWait(pState->Thread);
-	xrtThreadDestroy(pState->Thread);
-	pState->Thread = NULL;
-	__xrtLogRingStateRelease(pState);
+	__xrtLogRingDrop(pState);
 	__xrtErrorSetOwned(__xrtLogErrorCreate(
 		XERR_MEMORY,
 		XLOG_ERROR_RING_CONFIG,
