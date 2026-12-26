@@ -104,19 +104,16 @@ static XRT_THREAD_LOCAL xallocationscope* __xrtBudgetScope;
 static xallocationscope* __xrtBudgetTop(void) { return __xrtBudgetScope; }
 static bool __xrtBudgetSetTop(xallocationscope* p) { __xrtBudgetScope=p;return true; }
 #elif defined(_WIN32) || defined(_WIN64)
-static DWORD __xrtBudgetTls=TLS_OUT_OF_INDEXES;
-static volatile LONG __xrtBudgetTlsState;
 static xrt_local_slot __xrtBudgetSlot;
 static xallocationscope* __xrtBudgetTop(void)
-{return InterlockedCompareExchange(&__xrtBudgetTlsState,0,0)==2?(xallocationscope*)TlsGetValue(__xrtBudgetTls):NULL;}
+{
+	return __xrtMemoryLoad(&__xrtBudgetSlot.InitState) == 2 ?
+		(xallocationscope*)TlsGetValue(__xrtBudgetSlot.Index) : NULL;
+}
 static bool __xrtBudgetSetTop(xallocationscope* p)
 {
-	if(InterlockedCompareExchange(&__xrtBudgetTlsState,1,0)==0){
-		__xrtBudgetTls=__xrtLocalSlotAlloc(&__xrtBudgetSlot,NULL,XRT_LOCAL_BORROWED,false);
-		InterlockedExchange(&__xrtBudgetTlsState,__xrtBudgetTls==TLS_OUT_OF_INDEXES?3:2);
-	}
-	while(InterlockedCompareExchange(&__xrtBudgetTlsState,0,0)==1)Sleep(0);
-	return InterlockedCompareExchange(&__xrtBudgetTlsState,0,0)==2&&TlsSetValue(__xrtBudgetTls,p);
+	return __xrtLocalSlotEnsure(&__xrtBudgetSlot, NULL, XRT_LOCAL_BORROWED, false) &&
+		TlsSetValue(__xrtBudgetSlot.Index, p);
 }
 #else
 static pthread_key_t __xrtBudgetTls;

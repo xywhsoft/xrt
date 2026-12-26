@@ -46513,6 +46513,29 @@ static inline int32 __xrtAtomicRefCompareExchange(volatile int32* pValue, int32 
 
 
 
+#if !defined(__TINYC__) || defined(_WIN32) || defined(_WIN64)
+/* 私有对齐状态字。热路径只读，发布前的写入对观察者可见。 */
+static inline int32 __xrtMemoryLoad(const volatile int32* pState)
+{
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		return __atomic_load_n(pState, __ATOMIC_ACQUIRE);
+	#elif defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
+		/* x86 自然对齐的 32 位读取具有 acquire 顺序。 */
+		int32 iState;
+		__asm__ volatile ("movl (%1), %0" : "=r"(iState) : "r"(pState) : "memory");
+		return iState;
+	#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
+		int32 iState = *pState;
+		_ReadWriteBarrier();
+		return iState;
+	#else
+		return __xrtAtomicRefLoad(pState);
+	#endif
+}
+#endif
+
+
+
 /* 冻结尝试不排队，普通加锁也只在首次尝试失败时退避。 */
 static inline bool __xrtSpinTryLock(xrt_spinlock* pLock)
 {
@@ -46704,20 +46727,6 @@ xrt_error_context* __xrtErrorContextSwap(xrt_error_context* pContext);
 
 
 #if !defined(__TINYC__) || defined(_WIN32) || defined(_WIN64)
-/* 私有对齐状态字。热路径只读，发布前的写入对观察者可见。 */
-static inline int32 __xrtMemoryLoad(const volatile int32* pState)
-{
-	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
-		return __atomic_load_n(pState, __ATOMIC_ACQUIRE);
-	#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
-		int32 iState = *pState;
-		_ReadWriteBarrier();
-		return iState;
-	#else
-		return __xrtAtomicRefLoad(pState);
-	#endif
-}
-
 static inline void __xrtMemoryPublish(volatile int32* pState, int32 iState)
 {
 	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
@@ -69013,19 +69022,16 @@ static XRT_THREAD_LOCAL xallocationscope* __xrtBudgetScope;
 static xallocationscope* __xrtBudgetTop(void) { return __xrtBudgetScope; }
 static bool __xrtBudgetSetTop(xallocationscope* p) { __xrtBudgetScope=p;return true; }
 #elif defined(_WIN32) || defined(_WIN64)
-static DWORD __xrtBudgetTls=TLS_OUT_OF_INDEXES;
-static volatile LONG __xrtBudgetTlsState;
 static xrt_local_slot __xrtBudgetSlot;
 static xallocationscope* __xrtBudgetTop(void)
-{return InterlockedCompareExchange(&__xrtBudgetTlsState,0,0)==2?(xallocationscope*)TlsGetValue(__xrtBudgetTls):NULL;}
+{
+	return __xrtMemoryLoad(&__xrtBudgetSlot.InitState) == 2 ?
+		(xallocationscope*)TlsGetValue(__xrtBudgetSlot.Index) : NULL;
+}
 static bool __xrtBudgetSetTop(xallocationscope* p)
 {
-	if(InterlockedCompareExchange(&__xrtBudgetTlsState,1,0)==0){
-		__xrtBudgetTls=__xrtLocalSlotAlloc(&__xrtBudgetSlot,NULL,XRT_LOCAL_BORROWED,false);
-		InterlockedExchange(&__xrtBudgetTlsState,__xrtBudgetTls==TLS_OUT_OF_INDEXES?3:2);
-	}
-	while(InterlockedCompareExchange(&__xrtBudgetTlsState,0,0)==1)Sleep(0);
-	return InterlockedCompareExchange(&__xrtBudgetTlsState,0,0)==2&&TlsSetValue(__xrtBudgetTls,p);
+	return __xrtLocalSlotEnsure(&__xrtBudgetSlot, NULL, XRT_LOCAL_BORROWED, false) &&
+		TlsSetValue(__xrtBudgetSlot.Index, p);
 }
 #else
 static pthread_key_t __xrtBudgetTls;
@@ -83559,38 +83565,15 @@ static void __xrtThreadSetSystemError(cstr sOperation, int iCode, cstr sMessage)
 
 #if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
 
-static DWORD __xrtThreadTlsIndex = TLS_OUT_OF_INDEXES;
-static volatile LONG __xrtThreadTlsState;
 static xrt_local_slot __xrtThreadSlot;
-
-
-
-/* 为 TinyCC Windows 构建准备当前线程对象的系统 TLS 槽。 */
-static bool __xrtThreadTlsEnsure(void)
-{
-	LONG iState = InterlockedCompareExchange(&__xrtThreadTlsState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtThreadTlsIndex = __xrtLocalSlotAlloc(&__xrtThreadSlot,
-			NULL, XRT_LOCAL_BORROWED, false);
-		InterlockedExchange(
-			&__xrtThreadTlsState,
-			__xrtThreadTlsIndex != TLS_OUT_OF_INDEXES ? 2 : 3
-		);
-		return __xrtThreadTlsIndex != TLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(&__xrtThreadTlsState, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
-}
 
 
 
 /* 读取 TinyCC Windows 当前线程对象。 */
 static xthread* __xrtThreadCurrentGet(void)
 {
-	return __xrtThreadTlsEnsure() ? (xthread*)TlsGetValue(__xrtThreadTlsIndex) : NULL;
+	return __xrtMemoryLoad(&__xrtThreadSlot.InitState) == 2 ?
+		(xthread*)TlsGetValue(__xrtThreadSlot.Index) : NULL;
 }
 
 
@@ -83598,8 +83581,8 @@ static xthread* __xrtThreadCurrentGet(void)
 /* 绑定 TinyCC Windows 当前线程对象。 */
 static void __xrtThreadCurrentSet(xthread* pThread)
 {
-	if ( __xrtThreadTlsEnsure() ) {
-		(void)TlsSetValue(__xrtThreadTlsIndex, pThread);
+	if ( __xrtLocalSlotEnsure(&__xrtThreadSlot, NULL, XRT_LOCAL_BORROWED, false) ) {
+		(void)TlsSetValue(__xrtThreadSlot.Index, pThread);
 	}
 }
 
@@ -93054,8 +93037,6 @@ static void __xrtThreadKeySetSystemError(cstr sOperation, int iCode, cstr sMessa
 
 #if defined(_WIN32) || defined(_WIN64)
 
-static DWORD __xrtThreadKeyStateIndex = TLS_OUT_OF_INDEXES;
-static volatile LONG __xrtThreadKeyStateInit;
 static xrt_local_slot __xrtThreadKeyStateSlot;
 
 
@@ -93063,22 +93044,7 @@ static xrt_local_slot __xrtThreadKeyStateSlot;
 /* 创建保存每线程清理链的 Windows TLS 索引。 */
 static bool __xrtThreadKeyStateEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtThreadKeyStateInit, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtThreadKeyStateIndex = __xrtLocalSlotAlloc(&__xrtThreadKeyStateSlot,
-			NULL, XRT_LOCAL_BORROWED, false);
-		InterlockedExchange(
-			&__xrtThreadKeyStateInit,
-			__xrtThreadKeyStateIndex != TLS_OUT_OF_INDEXES ? 2 : 3
-		);
-		return __xrtThreadKeyStateIndex != TLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(
-		&__xrtThreadKeyStateInit, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
+	return __xrtLocalSlotEnsure(&__xrtThreadKeyStateSlot, NULL, XRT_LOCAL_BORROWED, false);
 }
 
 
@@ -93086,10 +93052,10 @@ static bool __xrtThreadKeyStateEnsure(void)
 /* 返回当前原生线程的值清理链。 */
 static xthreadkeystate* __xrtThreadKeyStateGet(void)
 {
-	if ( __xrtThreadKeyStateInit != 2 ) {
+	if ( __xrtMemoryLoad(&__xrtThreadKeyStateSlot.InitState) != 2 ) {
 		return NULL;
 	}
-	return (xthreadkeystate*)TlsGetValue(__xrtThreadKeyStateIndex);
+	return (xthreadkeystate*)TlsGetValue(__xrtThreadKeyStateSlot.Index);
 }
 
 
@@ -93098,7 +93064,7 @@ static xthreadkeystate* __xrtThreadKeyStateGet(void)
 static bool __xrtThreadKeyStateSet(xthreadkeystate* pState)
 {
 	if ( !__xrtThreadKeyStateEnsure() ||
-		 !TlsSetValue(__xrtThreadKeyStateIndex, pState) ) {
+		 !TlsSetValue(__xrtThreadKeyStateSlot.Index, pState) ) {
 		__xrtThreadKeySetSystemError(
 			"state",
 			(int)GetLastError(),
@@ -93712,8 +93678,6 @@ typedef struct xrt_memdebug_fail_state {
 
 #if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
 
-static DWORD __xrtMemDebugFailFls = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtMemDebugFailFlsState;
 static xrt_local_slot __xrtMemDebugFailSlot;
 
 
@@ -93729,31 +93693,8 @@ static void NTAPI __xrtMemDebugFailLocalFree(PVOID pData)
 /* 线程安全地创建 TinyCC Windows 故障状态槽。 */
 static bool __xrtMemDebugFailFlsEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(
-		&__xrtMemDebugFailFlsState,
-		1,
-		0
-	);
-
-	if ( iState == 0 ) {
-		__xrtMemDebugFailFls = __xrtLocalSlotAlloc(
-			&__xrtMemDebugFailSlot, __xrtMemDebugFailLocalFree,
-			XRT_LOCAL_PAYLOAD, true
-		);
-		(void)InterlockedExchange(
-			&__xrtMemDebugFailFlsState,
-			__xrtMemDebugFailFls == FLS_OUT_OF_INDEXES ? 3 : 2
-		);
-		return __xrtMemDebugFailFls != FLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(
-		&__xrtMemDebugFailFlsState,
-		0,
-		0
-	)) == 1 ) {
-		(void)SwitchToThread();
-	}
-	return iState == 2;
+	return __xrtLocalSlotEnsure(&__xrtMemDebugFailSlot,
+		__xrtMemDebugFailLocalFree, XRT_LOCAL_PAYLOAD, true);
 }
 
 
@@ -93771,9 +93712,7 @@ static xrt_memdebug_fail_state* __xrtMemDebugFailStateGet(
 		}
 		return NULL;
 	}
-	pState = (xrt_memdebug_fail_state*)FlsGetValue(
-		__xrtMemDebugFailFls
-	);
+	pState = (xrt_memdebug_fail_state*)FlsGetValue(__xrtMemDebugFailSlot.Index);
 	if ( (pState != NULL) || !bCreate ) {
 		return pState;
 	}
@@ -93785,7 +93724,7 @@ static xrt_memdebug_fail_state* __xrtMemDebugFailStateGet(
 		__xrtErrorSetOutOfMemory();
 		return NULL;
 	}
-	if ( !FlsSetValue(__xrtMemDebugFailFls, pState) ) {
+	if ( !FlsSetValue(__xrtMemDebugFailSlot.Index, pState) ) {
 		free(pState);
 		__xrtErrorSetInvalidState();
 		return NULL;
@@ -99256,8 +99195,6 @@ typedef struct xrt_future_notify_context {
 
 #if defined(_WIN32) || defined(_WIN64)
 
-static DWORD __xrtFutureNotifyKey = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtFutureNotifyKeyState;
 static xrt_local_slot __xrtFutureNotifySlot;
 
 
@@ -99265,23 +99202,7 @@ static xrt_local_slot __xrtFutureNotifySlot;
 /* 进程内只创建一次 Fiber 本地通知槽，使 Windows 协程切换不会混用派发队列。 */
 static bool __xrtFutureNotifyKeyEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtFutureNotifyKeyState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtFutureNotifyKey = __xrtLocalSlotAlloc(&__xrtFutureNotifySlot,
-			NULL, XRT_LOCAL_BORROWED, true);
-		InterlockedExchange(
-			&__xrtFutureNotifyKeyState,
-			__xrtFutureNotifyKey != FLS_OUT_OF_INDEXES ? 2 : 3
-		);
-		return __xrtFutureNotifyKey != FLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(
-		&__xrtFutureNotifyKeyState, 0, 0
-	)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
+	return __xrtLocalSlotEnsure(&__xrtFutureNotifySlot, NULL, XRT_LOCAL_BORROWED, true);
 }
 
 
@@ -99289,8 +99210,8 @@ static bool __xrtFutureNotifyKeyEnsure(void)
 /* 返回当前 Fiber 正在使用的通知队列。 */
 static xrt_future_notify_context* __xrtFutureNotifyContextGet(void)
 {
-	return __xrtFutureNotifyKeyEnsure() ?
-		(xrt_future_notify_context*)FlsGetValue(__xrtFutureNotifyKey) : NULL;
+	return __xrtMemoryLoad(&__xrtFutureNotifySlot.InitState) == 2 ?
+		(xrt_future_notify_context*)FlsGetValue(__xrtFutureNotifySlot.Index) : NULL;
 }
 
 
@@ -99299,7 +99220,7 @@ static xrt_future_notify_context* __xrtFutureNotifyContextGet(void)
 static bool __xrtFutureNotifyContextSet(xrt_future_notify_context* pContext)
 {
 	return __xrtFutureNotifyKeyEnsure() &&
-		(FlsSetValue(__xrtFutureNotifyKey, pContext) != 0);
+		(FlsSetValue(__xrtFutureNotifySlot.Index, pContext) != 0);
 }
 
 #elif defined(__TINYC__)
@@ -120031,18 +119952,11 @@ static VOID CALLBACK __xrtTempTlsDestroy(PVOID pValue)
 
 
 
-/* 初始化 Windows FLS 槽。 */
-static bool __xrtTempTlsEnsure(void)
-{
-	return __xrtLocalSlotEnsure(&__xrtTempSlot, __xrtTempTlsDestroy, XRT_LOCAL_PAYLOAD, true);
-}
-
-
-
 /* 读取当前 Windows 线程状态。 */
 static xrt_temp_thread_state* __xrtTempTlsGet(void)
 {
-	return __xrtTempTlsEnsure() ? (xrt_temp_thread_state*)FlsGetValue(__xrtTempSlot.Index) : NULL;
+	return __xrtMemoryLoad(&__xrtTempSlot.InitState) == 2 ?
+		(xrt_temp_thread_state*)FlsGetValue(__xrtTempSlot.Index) : NULL;
 }
 
 
@@ -120050,7 +119964,8 @@ static xrt_temp_thread_state* __xrtTempTlsGet(void)
 /* 写入当前 Windows 线程状态。 */
 static bool __xrtTempTlsSet(xrt_temp_thread_state* pState)
 {
-	return __xrtTempTlsEnsure() && (FlsSetValue(__xrtTempSlot.Index, pState) != 0);
+	return __xrtLocalSlotEnsure(&__xrtTempSlot, __xrtTempTlsDestroy, XRT_LOCAL_PAYLOAD, true) &&
+		(FlsSetValue(__xrtTempSlot.Index, pState) != 0);
 }
 
 #else
@@ -139737,50 +139652,20 @@ static void __xrtCoSetSystemError(cstr sOperation, int iCode, cstr sMessage)
 
 #if defined(_WIN32) || defined(_WIN64)
 
-static DWORD __xrtCoTlsIndex = TLS_OUT_OF_INDEXES;
-static volatile LONG __xrtCoTlsState;
 static xrt_local_slot __xrtCoSlot;
-static DWORD __xrtCoTlsError = ERROR_NOT_ENOUGH_MEMORY;
 
 
 
 /* 创建原生线程共享的 TLS 槽，不能使用会随 Fiber 切换的 FLS。 */
 static bool __xrtCoTlsEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtCoTlsState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtCoTlsIndex = __xrtLocalSlotAlloc(&__xrtCoSlot,
-			NULL, XRT_LOCAL_BORROWED, false);
-		if ( __xrtCoTlsIndex == TLS_OUT_OF_INDEXES ) {
-			__xrtCoTlsError = GetLastError();
-		}
-		InterlockedExchange(
-			&__xrtCoTlsState,
-			__xrtCoTlsIndex != TLS_OUT_OF_INDEXES ? 2 : 3
-		);
-		if ( __xrtCoTlsIndex == TLS_OUT_OF_INDEXES ) {
-			__xrtCoSetSystemError(
-				"runtime",
-				(int)__xrtCoTlsError,
-				"coroutine runtime TLS allocation failed"
-			);
-			return false;
-		}
-		return true;
-	}
-	while ( (iState = InterlockedCompareExchange(&__xrtCoTlsState, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	if ( iState != 2 ) {
-		__xrtCoSetSystemError(
-			"runtime",
-			(int)__xrtCoTlsError,
-			"coroutine runtime TLS allocation failed"
-		);
-		return false;
-	}
-	return true;
+	if ( __xrtLocalSlotEnsure(&__xrtCoSlot, NULL, XRT_LOCAL_BORROWED, false) ) return true;
+	__xrtCoSetSystemError(
+		"runtime",
+		(int)__xrtCoSlot.Error,
+		"coroutine runtime TLS allocation failed"
+	);
+	return false;
 }
 
 
@@ -139790,20 +139675,17 @@ xrt_co_runtime* __xrtCoRuntimeGet(bool bCreate)
 {
 	xrt_co_runtime* pRuntime;
 
-	if ( (__xrtCoTlsState != 2) && !bCreate ) {
+	if ( bCreate ? !__xrtCoTlsEnsure() : __xrtMemoryLoad(&__xrtCoSlot.InitState) != 2 ) {
 		return NULL;
 	}
-	if ( !__xrtCoTlsEnsure() ) {
-		return NULL;
-	}
-	pRuntime = (xrt_co_runtime*)TlsGetValue(__xrtCoTlsIndex);
+	pRuntime = (xrt_co_runtime*)TlsGetValue(__xrtCoSlot.Index);
 	if ( (pRuntime == NULL) && bCreate ) {
 		pRuntime = (xrt_co_runtime*)xrtCalloc(1, sizeof(xrt_co_runtime));
 		if ( pRuntime == NULL ) {
 			return NULL;
 		}
 		pRuntime->OwnerThreadId = xrtThreadCurrentId();
-		if ( !TlsSetValue(__xrtCoTlsIndex, pRuntime) ) {
+		if ( !TlsSetValue(__xrtCoSlot.Index, pRuntime) ) {
 			int iCode = (int)GetLastError();
 
 			xrtFree(pRuntime);
@@ -139873,7 +139755,7 @@ bool __xrtCoRuntimeDetach(void)
 		pRuntime->MainFiber = NULL;
 		pRuntime->CallerFiber = NULL;
 	}
-	if ( !TlsSetValue(__xrtCoTlsIndex, NULL) ) {
+	if ( !TlsSetValue(__xrtCoSlot.Index, NULL) ) {
 		__xrtCoSetSystemError(
 			"detach",
 			(int)GetLastError(),
@@ -240010,8 +239892,6 @@ static void __xrtRandAutoSeed(xrng* pRng)
 
 #if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
 
-static DWORD __xrtRandFls = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtRandFlsState = 0;
 static xrt_local_slot __xrtRandSlot;
 
 
@@ -240027,19 +239907,7 @@ static void NTAPI __xrtRandLocalFree(PVOID pData)
 /* 线程安全地创建 TinyCC 使用的 FLS 槽。 */
 static bool __xrtRandFlsEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtRandFlsState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtRandFls = __xrtLocalSlotAlloc(&__xrtRandSlot,
-			__xrtRandLocalFree, XRT_LOCAL_PAYLOAD, true);
-		InterlockedExchange(&__xrtRandFlsState,
-			__xrtRandFls == FLS_OUT_OF_INDEXES ? 3 : 2);
-		return __xrtRandFls != FLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(&__xrtRandFlsState, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
+	return __xrtLocalSlotEnsure(&__xrtRandSlot, __xrtRandLocalFree, XRT_LOCAL_PAYLOAD, true);
 }
 
 
@@ -240053,7 +239921,7 @@ xrng* __xrtRandCurrent(void)
 		__xrtErrorSetInvalidState();
 		return NULL;
 	}
-	pRng = (xrng*)FlsGetValue(__xrtRandFls);
+	pRng = (xrng*)FlsGetValue(__xrtRandSlot.Index);
 	if ( pRng != NULL ) {
 		return pRng;
 	}
@@ -240063,7 +239931,7 @@ xrng* __xrtRandCurrent(void)
 		return NULL;
 	}
 	__xrtRandAutoSeed(pRng);
-	if ( !FlsSetValue(__xrtRandFls, pRng) ) {
+	if ( !FlsSetValue(__xrtRandSlot.Index, pRng) ) {
 		xrtFree(pRng);
 		__xrtErrorSetInvalidState();
 		return NULL;

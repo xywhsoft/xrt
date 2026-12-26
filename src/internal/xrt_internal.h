@@ -535,6 +535,29 @@ static inline int32 __xrtAtomicRefCompareExchange(volatile int32* pValue, int32 
 
 
 
+#if !defined(__TINYC__) || defined(_WIN32) || defined(_WIN64)
+/* 私有对齐状态字。热路径只读，发布前的写入对观察者可见。 */
+static inline int32 __xrtMemoryLoad(const volatile int32* pState)
+{
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		return __atomic_load_n(pState, __ATOMIC_ACQUIRE);
+	#elif defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
+		/* x86 自然对齐的 32 位读取具有 acquire 顺序。 */
+		int32 iState;
+		__asm__ volatile ("movl (%1), %0" : "=r"(iState) : "r"(pState) : "memory");
+		return iState;
+	#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
+		int32 iState = *pState;
+		_ReadWriteBarrier();
+		return iState;
+	#else
+		return __xrtAtomicRefLoad(pState);
+	#endif
+}
+#endif
+
+
+
 /* 冻结尝试不排队，普通加锁也只在首次尝试失败时退避。 */
 static inline bool __xrtSpinTryLock(xrt_spinlock* pLock)
 {

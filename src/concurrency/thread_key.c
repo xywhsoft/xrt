@@ -76,8 +76,6 @@ static void __xrtThreadKeySetSystemError(cstr sOperation, int iCode, cstr sMessa
 
 #if defined(_WIN32) || defined(_WIN64)
 
-static DWORD __xrtThreadKeyStateIndex = TLS_OUT_OF_INDEXES;
-static volatile LONG __xrtThreadKeyStateInit;
 static xrt_local_slot __xrtThreadKeyStateSlot;
 
 
@@ -85,22 +83,7 @@ static xrt_local_slot __xrtThreadKeyStateSlot;
 /* 创建保存每线程清理链的 Windows TLS 索引。 */
 static bool __xrtThreadKeyStateEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtThreadKeyStateInit, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtThreadKeyStateIndex = __xrtLocalSlotAlloc(&__xrtThreadKeyStateSlot,
-			NULL, XRT_LOCAL_BORROWED, false);
-		InterlockedExchange(
-			&__xrtThreadKeyStateInit,
-			__xrtThreadKeyStateIndex != TLS_OUT_OF_INDEXES ? 2 : 3
-		);
-		return __xrtThreadKeyStateIndex != TLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(
-		&__xrtThreadKeyStateInit, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
+	return __xrtLocalSlotEnsure(&__xrtThreadKeyStateSlot, NULL, XRT_LOCAL_BORROWED, false);
 }
 
 
@@ -108,10 +91,10 @@ static bool __xrtThreadKeyStateEnsure(void)
 /* 返回当前原生线程的值清理链。 */
 static xthreadkeystate* __xrtThreadKeyStateGet(void)
 {
-	if ( __xrtThreadKeyStateInit != 2 ) {
+	if ( __xrtMemoryLoad(&__xrtThreadKeyStateSlot.InitState) != 2 ) {
 		return NULL;
 	}
-	return (xthreadkeystate*)TlsGetValue(__xrtThreadKeyStateIndex);
+	return (xthreadkeystate*)TlsGetValue(__xrtThreadKeyStateSlot.Index);
 }
 
 
@@ -120,7 +103,7 @@ static xthreadkeystate* __xrtThreadKeyStateGet(void)
 static bool __xrtThreadKeyStateSet(xthreadkeystate* pState)
 {
 	if ( !__xrtThreadKeyStateEnsure() ||
-		 !TlsSetValue(__xrtThreadKeyStateIndex, pState) ) {
+		 !TlsSetValue(__xrtThreadKeyStateSlot.Index, pState) ) {
 		__xrtThreadKeySetSystemError(
 			"state",
 			(int)GetLastError(),
