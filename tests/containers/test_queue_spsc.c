@@ -22,6 +22,15 @@ static void testQueueDrain(ptr pItem, ptr pContext)
 
 
 
+/* 回调只能拿走当前一项，重入时其余元素应仍可领取。 */
+static void testSPSCDrainAgain(ptr pItem, ptr pContext)
+{
+	testRequire(pItem == NULL, "SPSC reentrant drain first item");
+	testRequire(xrtSPSCQueueDrain((xspscqueue*)pContext, NULL, NULL) == 77u, "SPSC nested drain");
+}
+
+
+
 /* 验证拥有型 SPSC 的容量、空值、批量、关闭和重置合同。 */
 static void testSPSCBasic(void)
 {
@@ -103,11 +112,11 @@ static void testSPSCBasic(void)
 	/* 跨过逐项和整批边界，并保留不足一批的尾部及空指针。 */
 	pCreated = xrtSPSCQueueCreate(128u);
 	testRequire(pCreated != NULL, "SPSC create failed");
-	for ( uintptr_t i = 0; i < 77u; i++ ) {
+	for ( uintptr_t i = 0; i < 78u; i++ ) {
 		testRequire(xrtSPSCQueueTryPush(pCreated, (ptr)i) == XQUEUE_OK, "SPSC discard fill");
 	}
 	xrtSPSCQueueClose(pCreated);
-	testRequire(xrtSPSCQueueDrain(pCreated, NULL, NULL) == 77u, "SPSC discard batches");
+	testRequire(xrtSPSCQueueDrain(pCreated, testSPSCDrainAgain, pCreated) == 1u, "SPSC outer drain");
 	testRequire(xrtSPSCQueueIsDrained(pCreated), "SPSC discard left items");
 	xrtSPSCQueueDestroy(pCreated);
 }

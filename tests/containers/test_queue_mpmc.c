@@ -109,11 +109,20 @@ static void testMPMCBasic(void)
 	/* 跨过逐项和整批边界，并保留不足一批的尾部及空指针。 */
 	pCreated = xrtMPMCQueueCreate(128u);
 	testRequire(pCreated != NULL, "MPMC create failed");
-	for ( uintptr_t i = 0; i < 77u; i++ ) {
+	for ( uintptr_t i = 0; i < 122u; i++ ) {
 		testRequire(xrtMPMCQueueTryPush(pCreated, (ptr)i) == XQUEUE_OK, "MPMC discard fill");
 	}
 	xrtMPMCQueueClose(pCreated);
+
+	/* 部分成功后继续检查下一槽，报告损坏，修复后能从原位置接着排空。 */
+	pCreated->Slots[45].Sequence.Value += (uint32)pCreated->Capacity;
+	xrtClearError();
+	testRequire(xrtMPMCQueueDrain(pCreated, NULL, NULL) == 45u, "MPMC discard prefix");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "MPMC discard slot error");
+	pCreated->Slots[45].Sequence.Value -= (uint32)pCreated->Capacity;
+	xrtClearError();
 	testRequire(xrtMPMCQueueDrain(pCreated, NULL, NULL) == 77u, "MPMC discard batches");
+	testRequire(!xrtGetError(), "MPMC discard recovery error");
 	testRequire(xrtMPMCQueueIsDrained(pCreated), "MPMC discard left items");
 	xrtMPMCQueueDestroy(pCreated);
 }

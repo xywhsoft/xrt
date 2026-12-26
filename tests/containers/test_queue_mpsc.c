@@ -118,11 +118,20 @@ static void testMPSCBasic(void)
 	/* 跨过逐项和整批边界，并保留不足一批的尾部及空指针。 */
 	pCreated = xrtMPSCQueueCreate(128u);
 	testRequire(pCreated != NULL, "MPSC create failed");
-	for ( uintptr_t i = 0; i < 77u; i++ ) {
+	for ( uintptr_t i = 0; i < 122u; i++ ) {
 		testRequire(xrtMPSCQueueTryPush(pCreated, (ptr)i) == XQUEUE_OK, "MPSC discard fill");
 	}
 	xrtMPSCQueueClose(pCreated);
+
+	/* 部分成功后继续检查下一槽，报告损坏，修复后能从原位置接着排空。 */
+	pCreated->Slots[45].Sequence.Value += (uint32)pCreated->Capacity;
+	xrtClearError();
+	testRequire(xrtMPSCQueueDrain(pCreated, NULL, NULL) == 45u, "MPSC discard prefix");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "MPSC discard slot error");
+	pCreated->Slots[45].Sequence.Value -= (uint32)pCreated->Capacity;
+	xrtClearError();
 	testRequire(xrtMPSCQueueDrain(pCreated, NULL, NULL) == 77u, "MPSC discard batches");
+	testRequire(!xrtGetError(), "MPSC discard recovery error");
 	testRequire(xrtMPSCQueueIsDrained(pCreated), "MPSC discard left items");
 	xrtMPSCQueueDestroy(pCreated);
 }
