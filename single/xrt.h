@@ -124367,10 +124367,16 @@ xrt_executor_job* __xrtExecutorJobReleaseInMutation(xrt_executor_job* pJob, xrt_
 	pJob->ShellPin = false; pJob->OwnershipCleared = false; pJob->Finished = false; pJob->Previous = NULL;
 
 	xrt_executor_job* pNext = NULL;
+	/* 窃取任务完成后先取本地队尾，再借归还槽位的锁继续取原队首。 */
+	if (pWorker && pOwner != pWorker) {
+		__xrtSpinLock(&pWorker->Lock);
+		pNext = __xrtExecutorPopLocked(pWorker, true);
+		__xrtSpinUnlock(&pWorker->Lock);
+	}
 	__xrtSpinLock(&pOwner->Lock);
 	pJob->Next = pOwner->Free; pOwner->Free = pJob; ++pOwner->FreeCount;
-	/* 仅本地工作线程合并取队尾，取消和外部释放只归还槽位。 */
 	if (pOwner == pWorker) pNext = __xrtExecutorPopLocked(pOwner, true);
+	else if (pWorker && !pNext) pNext = __xrtExecutorPopLocked(pOwner, false);
 	__xrtSpinUnlock(&pOwner->Lock);
 	if (bPinned) {
 		if (!xrtMutexLock(&pExecutor->OwnershipLock)) abort();
