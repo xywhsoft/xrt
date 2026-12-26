@@ -236,6 +236,25 @@ static void testMPSCBufferAndAlias(void)
 	testRequire(xrtMPSCQueueTryPop(&tQueue, &pOutput) == XQUEUE_OK, "external MPSC recovery pop failed");
 	testRequire(pOutput == pValue, "external MPSC recovery value mismatch");
 
+	/* 头尾仍在位置 1，首槽却已进入下一圈。操作必须报错并保留现场。 */
+	pStorage[1].Sequence.Value = 5u;
+	xrtClearError();
+	testRequire(
+		xrtMPSCQueueTryPush(&tQueue, pValue) == XQUEUE_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE,
+		"MPSC push accepted a future slot"
+	);
+	xrtClearError();
+	Batch = xrtMPSCQueuePushBatch(&tQueue, &pValue, 1u);
+	testRequire(
+		Batch.Result == XQUEUE_ERROR && Batch.Count == 0u &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE &&
+		tQueue.Head.Position.Value == 1u && tQueue.Tail.Position.Value == 1u &&
+		pStorage[1].Sequence.Value == 5u && pStorage[1].Item == NULL,
+		"MPSC batch push did not preserve the invalid queue"
+	);
+	pStorage[1].Sequence.Value = 1u;
+
 	/* 静态摘要损坏必须报告状态错误。 */
 	pSavedSlots = tQueue.Slots;
 	iSavedMask = tQueue.Mask;

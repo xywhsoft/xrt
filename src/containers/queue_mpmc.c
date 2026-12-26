@@ -244,7 +244,9 @@ XRT_API xqueueresult xrtMPMCQueueTryPop(xmpmcqueue* pQueue, ptr* pItem)
 			continue;
 		}
 		if ( iDiff > 0 ) {
-			__xrtAtomicPause();
+			if ( !__xrtQueueSequenceRetry(&pQueue->Head.Position.Value, pSlot, iHead, 1u) ) {
+				return XQUEUE_ERROR;
+			}
 			continue;
 		}
 		if (
@@ -254,17 +256,10 @@ XRT_API xqueueresult xrtMPMCQueueTryPop(xmpmcqueue* pQueue, ptr* pItem)
 			return XQUEUE_EMPTY;
 		}
 
-		/* 关闭后重新确认槽位和头游标，避免把并发领取误判为终态。 */
-		iDiff = __xrtQueueSlotDiff(pSlot, iHead, 1u);
-		if ( iDiff >= 0 ) {
-			__xrtAtomicPause();
-			continue;
-		}
+		/* 取得关闭状态后再次确认槽位和头游标。 */
 		if (
-			__xrtAtomic32LoadValue(
-				&pQueue->Head.Position.Value,
-				XMEMORY_ACQUIRE
-			) != iHead
+			__xrtQueueSlotDiff(pSlot, iHead, 1u) >= 0 ||
+			__xrtAtomic32LoadValue(&pQueue->Head.Position.Value, XMEMORY_ACQUIRE) != iHead
 		) {
 			__xrtAtomicPause();
 			continue;
@@ -309,7 +304,11 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 		iReady = __xrtQueueSequenceReady(pQueue->Slots, pQueue->Mask, iHead, 1u, iCapacity, &iDiff);
 		if ( iReady == 0 ) {
 			if ( iDiff > 0 ) {
-				__xrtAtomicPause();
+				const xqueueslot* pSlot = &pQueue->Slots[iHead & pQueue->Mask];
+
+				if ( !__xrtQueueSequenceRetry(&pQueue->Head.Position.Value, pSlot, iHead, 1u) ) {
+					return __xrtQueueBatchResult(XQUEUE_ERROR, 0);
+				}
 				continue;
 			}
 			if (
@@ -321,21 +320,10 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 				return __xrtQueueBatchResult(XQUEUE_EMPTY, 0);
 			}
 
-			/* 关闭后重新读取槽位，处理发布可见性和消费者竞争。 */
-			iDiff = __xrtQueueSlotDiff(
-				&pQueue->Slots[iHead & pQueue->Mask],
-				iHead,
-				1u
-			);
-			if ( iDiff >= 0 ) {
-				__xrtAtomicPause();
-				continue;
-			}
+			/* 取得关闭状态后再次确认槽位和头游标。 */
 			if (
-				__xrtAtomic32LoadValue(
-					&pQueue->Head.Position.Value,
-					XMEMORY_ACQUIRE
-				) != iHead
+				__xrtQueueSlotDiff(&pQueue->Slots[iHead & pQueue->Mask], iHead, 1u) >= 0 ||
+				__xrtAtomic32LoadValue(&pQueue->Head.Position.Value, XMEMORY_ACQUIRE) != iHead
 			) {
 				__xrtAtomicPause();
 				continue;

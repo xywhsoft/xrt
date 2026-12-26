@@ -49371,6 +49371,28 @@ bool __xrtQueueSlotsValid(
 
 
 
+/* 首槽序号超前时，发布它的线程已先推进游标。若游标未变，再读一次
+ * 槽和游标，避免将旧快照当作损坏，也避免在损坏的外部槽上永久自旋。 */
+static inline bool __xrtQueueSequenceRetry(
+	const volatile uint32* pCursor,
+	const xqueueslot* pSlot,
+	uint32 iPosition,
+	uint32 iOffset
+)
+{
+	if (
+		__xrtAtomic32LoadValue(pCursor, XMEMORY_RELAXED) != iPosition ||
+		__xrtQueueSlotDiff(pSlot, iPosition, iOffset) <= 0 ||
+		__xrtAtomic32LoadValue(pCursor, XMEMORY_RELAXED) != iPosition
+	) {
+		return true;
+	}
+	__xrtErrorSetInvalidState();
+	return false;
+}
+
+
+
 /* 从当前游标向前检查至多一圈。首槽不可用时，代次差决定流控或重试。 */
 static inline size_t __xrtQueueSequenceReady(
 	const xqueueslot* pSlots,
@@ -84420,7 +84442,9 @@ xqueueresult __xrtQueueSequenceTryPush(
 		if ( iDiff < 0 ) {
 			return XQUEUE_FULL;
 		}
-		__xrtAtomicPause();
+		if ( !__xrtQueueSequenceRetry(pTail, pSlot, iTail, 0u) ) {
+			return XQUEUE_ERROR;
+		}
 	}
 }
 
@@ -84453,7 +84477,9 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 			if ( iDiff < 0 ) {
 				return __xrtQueueBatchResult(XQUEUE_FULL, 0);
 			}
-			__xrtAtomicPause();
+			if ( !__xrtQueueSequenceRetry(pTail, &pSlots[iTail & iMask], iTail, 0u) ) {
+				return __xrtQueueBatchResult(XQUEUE_ERROR, 0);
+			}
 			continue;
 		}
 		if (
@@ -135642,7 +135668,9 @@ XRT_API xqueueresult xrtMPMCQueueTryPop(xmpmcqueue* pQueue, ptr* pItem)
 			continue;
 		}
 		if ( iDiff > 0 ) {
-			__xrtAtomicPause();
+			if ( !__xrtQueueSequenceRetry(&pQueue->Head.Position.Value, pSlot, iHead, 1u) ) {
+				return XQUEUE_ERROR;
+			}
 			continue;
 		}
 		if (
@@ -135652,17 +135680,10 @@ XRT_API xqueueresult xrtMPMCQueueTryPop(xmpmcqueue* pQueue, ptr* pItem)
 			return XQUEUE_EMPTY;
 		}
 
-		/* 关闭后重新确认槽位和头游标，避免把并发领取误判为终态。 */
-		iDiff = __xrtQueueSlotDiff(pSlot, iHead, 1u);
-		if ( iDiff >= 0 ) {
-			__xrtAtomicPause();
-			continue;
-		}
+		/* 取得关闭状态后再次确认槽位和头游标。 */
 		if (
-			__xrtAtomic32LoadValue(
-				&pQueue->Head.Position.Value,
-				XMEMORY_ACQUIRE
-			) != iHead
+			__xrtQueueSlotDiff(pSlot, iHead, 1u) >= 0 ||
+			__xrtAtomic32LoadValue(&pQueue->Head.Position.Value, XMEMORY_ACQUIRE) != iHead
 		) {
 			__xrtAtomicPause();
 			continue;
@@ -135707,7 +135728,11 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 		iReady = __xrtQueueSequenceReady(pQueue->Slots, pQueue->Mask, iHead, 1u, iCapacity, &iDiff);
 		if ( iReady == 0 ) {
 			if ( iDiff > 0 ) {
-				__xrtAtomicPause();
+				const xqueueslot* pSlot = &pQueue->Slots[iHead & pQueue->Mask];
+
+				if ( !__xrtQueueSequenceRetry(&pQueue->Head.Position.Value, pSlot, iHead, 1u) ) {
+					return __xrtQueueBatchResult(XQUEUE_ERROR, 0);
+				}
 				continue;
 			}
 			if (
@@ -135719,21 +135744,10 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 				return __xrtQueueBatchResult(XQUEUE_EMPTY, 0);
 			}
 
-			/* 关闭后重新读取槽位，处理发布可见性和消费者竞争。 */
-			iDiff = __xrtQueueSlotDiff(
-				&pQueue->Slots[iHead & pQueue->Mask],
-				iHead,
-				1u
-			);
-			if ( iDiff >= 0 ) {
-				__xrtAtomicPause();
-				continue;
-			}
+			/* 取得关闭状态后再次确认槽位和头游标。 */
 			if (
-				__xrtAtomic32LoadValue(
-					&pQueue->Head.Position.Value,
-					XMEMORY_ACQUIRE
-				) != iHead
+				__xrtQueueSlotDiff(&pQueue->Slots[iHead & pQueue->Mask], iHead, 1u) >= 0 ||
+				__xrtAtomic32LoadValue(&pQueue->Head.Position.Value, XMEMORY_ACQUIRE) != iHead
 			) {
 				__xrtAtomicPause();
 				continue;

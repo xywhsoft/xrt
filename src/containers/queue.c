@@ -170,7 +170,9 @@ xqueueresult __xrtQueueSequenceTryPush(
 		if ( iDiff < 0 ) {
 			return XQUEUE_FULL;
 		}
-		__xrtAtomicPause();
+		if ( !__xrtQueueSequenceRetry(pTail, pSlot, iTail, 0u) ) {
+			return XQUEUE_ERROR;
+		}
 	}
 }
 
@@ -203,7 +205,9 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 			if ( iDiff < 0 ) {
 				return __xrtQueueBatchResult(XQUEUE_FULL, 0);
 			}
-			__xrtAtomicPause();
+			if ( !__xrtQueueSequenceRetry(pTail, &pSlots[iTail & iMask], iTail, 0u) ) {
+				return __xrtQueueBatchResult(XQUEUE_ERROR, 0);
+			}
 			continue;
 		}
 		if (

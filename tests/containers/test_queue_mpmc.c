@@ -224,6 +224,25 @@ static void testMPMCBufferAndAlias(void)
 	testRequire(xrtMPMCQueueTryPop(&tQueue, &pOutput) == XQUEUE_OK, "external MPMC recovery pop failed");
 	testRequire(pOutput == pValue, "external MPMC recovery value mismatch");
 
+	/* 头尾仍在位置 1，首槽却已进入下一圈。操作必须报错并保留现场。 */
+	pStorage[1].Sequence.Value = 5u;
+	xrtClearError();
+	testRequire(
+		xrtMPMCQueueTryPop(&tQueue, &pOutput) == XQUEUE_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE && pOutput == pValue,
+		"MPMC pop accepted a future slot"
+	);
+	xrtClearError();
+	Batch = xrtMPMCQueuePopBatch(&tQueue, &pOutput, 1u);
+	testRequire(
+		Batch.Result == XQUEUE_ERROR && Batch.Count == 0u &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE && pOutput == pValue &&
+		tQueue.Head.Position.Value == 1u && tQueue.Tail.Position.Value == 1u &&
+		pStorage[1].Sequence.Value == 5u && pStorage[1].Item == NULL,
+		"MPMC batch pop did not preserve the invalid queue"
+	);
+	pStorage[1].Sequence.Value = 1u;
+
 	pSavedSlots = tQueue.Slots;
 	iSavedMask = tQueue.Mask;
 	tQueue.Slots = (xqueueslot*)(void*)&tQueue;

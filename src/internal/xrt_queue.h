@@ -137,6 +137,28 @@ bool __xrtQueueSlotsValid(
 
 
 
+/* 首槽序号超前时，发布它的线程已先推进游标。若游标未变，再读一次
+ * 槽和游标，避免将旧快照当作损坏，也避免在损坏的外部槽上永久自旋。 */
+static inline bool __xrtQueueSequenceRetry(
+	const volatile uint32* pCursor,
+	const xqueueslot* pSlot,
+	uint32 iPosition,
+	uint32 iOffset
+)
+{
+	if (
+		__xrtAtomic32LoadValue(pCursor, XMEMORY_RELAXED) != iPosition ||
+		__xrtQueueSlotDiff(pSlot, iPosition, iOffset) <= 0 ||
+		__xrtAtomic32LoadValue(pCursor, XMEMORY_RELAXED) != iPosition
+	) {
+		return true;
+	}
+	__xrtErrorSetInvalidState();
+	return false;
+}
+
+
+
 /* 从当前游标向前检查至多一圈。首槽不可用时，代次差决定流控或重试。 */
 static inline size_t __xrtQueueSequenceReady(
 	const xqueueslot* pSlots,
