@@ -969,6 +969,7 @@ typedef struct restart_fixture {
     uint64_t estimated;
     bool reject;
     unsigned ready, released, retry, storage, waits, cooling, delay;
+    unsigned reconnect, probes;
 } restart_fixture;
 
 static bool restart_include(void *data, const char *name)
@@ -1031,6 +1032,7 @@ static void restart_failure(void *data, const xllm_error *error, bool exchanged,
     failure->uMinimumDelayMs = fixture->delay;
     if (fixture->veto) failure->eMode = XWORK_MODEL_RETRY_DENY;
     if (fixture->renew) failure->eMode = XWORK_MODEL_RETRY_REACQUIRE;
+    if (fixture->reconnect) failure->eMode = XWORK_MODEL_RETRY_RECONNECT;
 }
 
 static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
@@ -1050,6 +1052,15 @@ static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
     route->OnFailure = restart_failure;
     route->Release = restart_release;
     restart_fixture *fixture = data;
+    if (fixture->reconnect) {
+        static const xllm_header same = {"Idempotency-Key", "original"};
+        static const xllm_header other = {"Idempotency-Key", "other"};
+        bool probe = attempt->eKind == XWORK_MODEL_RECONNECT;
+        if (probe) ++fixture->probes;
+        route->sReplayIdentity = probe && fixture->reconnect == 3 ? "changed" : "owner";
+        route->pHeaders = probe && fixture->reconnect == 2 ? &other : &same;
+        route->iHeaderCount = fixture->reconnect == 4 ? 0 : 1;
+    }
     if (fixture->cooling) {
         --fixture->cooling;
         error->eCode = XLLM_ERROR_RATE_LIMIT;
@@ -1451,6 +1462,24 @@ static void test_stream_restart(void)
     xworkRunResultUnit(&result);
     xworkAgentDestroy(agent);
     xllmSessionDestroy(session);
+    config.uModelRetries = 0;
+    for (unsigned mode = 1; mode <= 5; ++mode) {
+        restart_fixture saved = fixture;
+        memset(&fixture, 0, sizeof(fixture));
+        fixture.reconnect = mode;
+        if (mode != 5) fixture.refused = 503;
+        config.pSession = xllmSessionCreate(&sc, &model_error);
+        agent = xworkAgentCreate(&config, &error);
+        CHECK(agent && xworkAgentRun(agent, "Reply once", &result, &error) ==
+              (mode == 1 ? XWORK_RESULT_OK : XWORK_RESULT_ERROR) &&
+              result.uModelCalls == (mode == 1 ? 2u : 1u) && result.uModelRetries == 0 &&
+              fixture.probes == (mode <= 3 ? 1u : 0u) && fixture.ready == result.uModelCalls,
+              "only the original keyed operation and principal can reconnect before delivery");
+        xworkRunResultUnit(&result);
+        xworkAgentDestroy(agent);
+        xllmSessionDestroy(config.pSession);
+        fixture = saved;
+    }
     config.pSession = xllmSessionCreate(&sc, &model_error);
     config.uModelRetries = 8;
     fixture.refused = 403;
