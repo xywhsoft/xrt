@@ -684,7 +684,7 @@ typedef struct xlogringconfig {
 	size_t RecordLimit;
 	size_t Batch;
 	size_t StackSize;
-	uint64 IdleWait;
+	int64 IdleWait;
 } xlogringconfig;
 ```
 
@@ -696,7 +696,7 @@ typedef struct xlogringconfig {
 | `RecordLimit` | `size_t` | 单条上限 |
 | `Batch` | `size_t` | 批量大小 |
 | `StackSize` | `size_t` | 栈大小 |
-| `IdleWait` | `uint64` | IdleWait |
+| `IdleWait` | `int64` | 空闲等待毫秒数。默认 1，设为 0 时让出时间片，负数会导致创建失败。 |
 
 
 ### `xlogringstats`

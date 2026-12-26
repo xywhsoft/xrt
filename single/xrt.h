@@ -326785,6 +326785,7 @@ static bool __xrtLogRingConfigValid(const xlogringconfig* pConfig)
 		(pConfig->Capacity != 0u) &&
 		(pConfig->Capacity <= XRT_QUEUE_MAX_CAPACITY) &&
 		(pConfig->RecordLimit >= sizeof(xlogrecord)) &&
+		(pConfig->IdleWait >= 0) &&
 		(pConfig->Batch != 0u) &&
 		(pConfig->Batch <= XLOG_RING_BATCH_MAX);
 }

@@ -129,6 +129,10 @@ int main(void)
 	Config.Capacity = 2u;
 	Config.RecordLimit = 192u;
 	Config.Batch = 2u;
+	Config.IdleWait = -1;
+	testRequire(xrtLogRing(pTarget, &Config) == NULL, "negative ring idle wait accepted");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "negative ring idle wait error");
+	xrtClearError();
 	Config.IdleWait = 0;
 	pRing = xrtLogRing(pTarget, &Config);
 	testRequire(pRing != NULL, "Logger ring create failed");
