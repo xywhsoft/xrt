@@ -509,9 +509,6 @@ XRT_API size_t xrtSPSCQueueDrain(
 	size_t iCount = 0;
 	ptr pItem;
 
-	if ( !__xrtSPSCQueueValid(pQueue) ) {
-		return 0;
-	}
 	while ( xrtSPSCQueueTryPop(pQueue, &pItem) == XQUEUE_OK ) {
 		if ( pDrain != NULL ) {
 			pDrain(pItem, pContext);

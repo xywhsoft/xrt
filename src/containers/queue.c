@@ -252,13 +252,13 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 
 /* 返回头尾游标并发快照对应的有界近似数量。 */
 size_t __xrtQueueSequenceCount(
-	const volatile uint32* pHead,
-	const volatile uint32* pTail,
+	const xqueuecursor32* pHead,
+	const xqueuecursor32* pTail,
 	size_t iCapacity
 )
 {
-	uint32 iHead = __xrtAtomic32LoadValue(pHead, XMEMORY_ACQUIRE);
-	uint32 iTail = __xrtAtomic32LoadValue(pTail, XMEMORY_ACQUIRE);
+	uint32 iHead = __xrtAtomic32LoadValue(&pHead->Position.Value, XMEMORY_ACQUIRE);
+	uint32 iTail = __xrtAtomic32LoadValue(&pTail->Position.Value, XMEMORY_ACQUIRE);
 	size_t iCount = (uint32)(iTail - iHead);
 
 	return iCount < iCapacity ? iCount : iCapacity;

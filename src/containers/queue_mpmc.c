@@ -369,13 +369,8 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 /* 返回包含已预留生产和消费区间的并发近似元素数量。 */
 XRT_API size_t xrtMPMCQueueCount(const xmpmcqueue* pQueue)
 {
-	return
-		__xrtMPMCQueueValid(pQueue) ?
-		__xrtQueueSequenceCount(
-			&pQueue->Head.Position.Value,
-			&pQueue->Tail.Position.Value,
-			pQueue->Capacity
-		) : 0;
+	return __xrtMPMCQueueValid(pQueue) ?
+		__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) : 0;
 }
 
 
@@ -404,7 +399,8 @@ XRT_API bool xrtMPMCQueueIsClosed(const xmpmcqueue* pQueue)
 /* 判断队列是否已经关闭且没有尚未领取的元素。 */
 XRT_API bool xrtMPMCQueueIsDrained(const xmpmcqueue* pQueue)
 {
-	return xrtMPMCQueueIsClosed(pQueue) && (xrtMPMCQueueCount(pQueue) == 0);
+	return xrtMPMCQueueIsClosed(pQueue) &&
+		(__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) == 0);
 }
 
 
@@ -419,9 +415,6 @@ XRT_API size_t xrtMPMCQueueDrain(
 	size_t iCount = 0;
 	ptr pItem;
 
-	if ( !__xrtMPMCQueueValid(pQueue) ) {
-		return 0;
-	}
 	while ( xrtMPMCQueueTryPop(pQueue, &pItem) == XQUEUE_OK ) {
 		if ( pDrain != NULL ) {
 			pDrain(pItem, pContext);
@@ -439,7 +432,7 @@ XRT_API bool xrtMPMCQueueReset(xmpmcqueue* pQueue)
 	if ( !__xrtMPMCQueueValid(pQueue) ) {
 		return false;
 	}
-	if ( xrtMPMCQueueCount(pQueue) != 0 ) {
+	if ( __xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) != 0 ) {
 		__xrtErrorSetAgain();
 		return false;
 	}

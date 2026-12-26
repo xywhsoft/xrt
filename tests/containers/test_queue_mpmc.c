@@ -88,6 +88,7 @@ static void testMPMCBasic(void)
 	/* 关闭发生在全部生产者停止之后，消费者仍可并发排空。 */
 	xrtMPMCQueueClose(&tQueue);
 	testRequire(xrtMPMCQueueIsClosed(&tQueue), "MPMC close state mismatch");
+	testRequire(!xrtMPMCQueueIsDrained(&tQueue), "closed nonempty MPMC should not be drained");
 	testRequire(xrtMPMCQueueTryPush(&tQueue, &pValues[5]) == XQUEUE_CLOSED, "closed MPMC push mismatch");
 	Batch = xrtMPMCQueuePushBatch(&tQueue, pInput, 1u);
 	testRequire((Batch.Result == XQUEUE_CLOSED) && (Batch.Count == 0u), "closed MPMC batch push mismatch");
@@ -260,6 +261,9 @@ static void testMPMCBufferAndAlias(void)
 	xrtClearError();
 	testRequire(xrtMPMCQueueCount(&tQueue) == 0u, "corrupt MPMC count should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "corrupt MPMC error mismatch");
+	xrtClearError();
+	testRequire(xrtMPMCQueueDrain(&tQueue, NULL, NULL) == 0u, "corrupt MPMC drain should fail");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "corrupt MPMC drain error mismatch");
 	tQueue.Mask = iSavedMask;
 	pStorage[0].Item = pValue;
 	xrtMPMCQueueUnit(&tQueue);

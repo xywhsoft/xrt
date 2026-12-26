@@ -94,6 +94,7 @@ static void testMPSCBasic(void)
 	/* MPSC 只允许在所有生产者停止并返回后关闭。 */
 	xrtMPSCQueueClose(&tQueue);
 	testRequire(xrtMPSCQueueIsClosed(&tQueue), "MPSC close state mismatch");
+	testRequire(!xrtMPSCQueueIsDrained(&tQueue), "closed nonempty MPSC should not be drained");
 	testRequire(xrtMPSCQueueTryPush(&tQueue, &pValues[5]) == XQUEUE_CLOSED, "closed MPSC push mismatch");
 	Batch = xrtMPSCQueuePushBatch(&tQueue, pInput, 1u);
 	testRequire(
@@ -273,6 +274,9 @@ static void testMPSCBufferAndAlias(void)
 	xrtClearError();
 	testRequire(xrtMPSCQueueCount(&tQueue) == 0u, "corrupt MPSC count should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "corrupt MPSC error mismatch");
+	xrtClearError();
+	testRequire(xrtMPSCQueueDrain(&tQueue, NULL, NULL) == 0u, "corrupt MPSC drain should fail");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "corrupt MPSC drain error mismatch");
 	tQueue.Mask = iSavedMask;
 	pStorage[0].Item = pValue;
 	xrtMPSCQueueUnit(&tQueue);

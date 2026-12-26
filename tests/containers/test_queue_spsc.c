@@ -84,6 +84,7 @@ static void testSPSCBasic(void)
 
 	xrtSPSCQueueClose(&tQueue);
 	testRequire(xrtSPSCQueueIsClosed(&tQueue), "SPSC close state mismatch");
+	testRequire(!xrtSPSCQueueIsDrained(&tQueue), "closed nonempty SPSC should not be drained");
 	testRequire(xrtSPSCQueueTryPush(&tQueue, &pValues[5]) == XQUEUE_CLOSED, "closed SPSC push mismatch");
 	testRequire(xrtSPSCQueueDrain(&tQueue, testQueueDrain, &tDrain) == 1u, "SPSC drain count mismatch");
 	testRequire(
@@ -239,6 +240,9 @@ static void testSPSCBufferAndAlias(void)
 	xrtClearError();
 	testRequire(xrtSPSCQueueCount(&tQueue) == 0u, "corrupt SPSC count should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "corrupt SPSC error mismatch");
+	xrtClearError();
+	testRequire(xrtSPSCQueueDrain(&tQueue, NULL, NULL) == 0u, "corrupt SPSC drain should fail");
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "corrupt SPSC drain error mismatch");
 	tQueue.Allocation = pSavedAllocation;
 	tQueue.Mask = iSavedMask;
 	xrtSPSCQueueUnit(&tQueue);

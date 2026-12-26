@@ -238,8 +238,8 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 
 /* 返回头尾游标并发快照对应的有界近似数量。 */
 size_t __xrtQueueSequenceCount(
-	const volatile uint32* pHead,
-	const volatile uint32* pTail,
+	const xqueuecursor32* pHead,
+	const xqueuecursor32* pTail,
 	size_t iCapacity
 );
 
