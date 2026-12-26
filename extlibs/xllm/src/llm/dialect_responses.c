@@ -98,6 +98,44 @@ static bool xllm__responses_copy_field(xllm_buf *pBuf, xvalue *pItem, const char
         xllm__buf_append_char(pBuf, ':') && xllm__write_value(pBuf, pValue));
 }
 
+/* Keep ciphertext out of text, tool output, events and other providers.
+ * Only the opaque field is replayable, never arbitrary provider JSON. */
+static bool xllm__responses_checkpoint(xllm_call *call, xvalue *items)
+{
+    xvalue *checkpoint = NULL;
+    char scope[65];
+    xllm_buf data = {0};
+    xllm_response *response;
+    for (size_t i=0;items && i<xrtValueCount(items);++i) {
+        xvalue *item=xrtValueArrayGet(items,i);
+        xstrview type=xllm__json_text(item,"type");
+        if (xllm__view_is(type,"function_call")) goto invalid;
+        if (!xllm__view_is(type,"compaction")) continue;
+        if (checkpoint || !xllm__json_text(item,"encrypted_content").Size) goto invalid;
+        xstrview status=xllm__json_text(item,"status");
+        if (status.Size && !xllm__view_is(status,"completed")) goto invalid;
+        checkpoint=item;
+    }
+    if (!checkpoint || !xllm__replay_scope(call->pClient,call->sSelectedModel,call->sReplayIdentity,scope)) goto invalid;
+    response=xllm__assemble_ensure(call);
+    if (!response || !xllm__buf_append_cstr(&data,XLLM_CHECKPOINT_PREFIX) ||
+        !xllm__buf_append_cstr(&data,scope) ||
+        !xllm__buf_append_cstr(&data,"\",\"encrypted_content\":") ||
+        !xllm__write_value(&data,xllm__json_get(checkpoint,"encrypted_content")) ||
+        !xllm__buf_append_char(&data,'}')) {
+        xllm__buf_reset(&data);
+        xllm__error_set(&call->tError,XLLM_ERROR_OUT_OF_MEMORY,"cannot retain checkpoint");
+        return false;
+    }
+    xllm__free(response->sCheckpoint);
+    response->sCheckpoint=xllm__buf_detach(&data);
+    return response->sCheckpoint!=NULL;
+invalid:
+    xllm__error_set(&call->tError,XLLM_ERROR_PROTOCOL,"expected one complete Responses checkpoint");
+    strcpy(call->tError.sProviderCode,"invalid_compaction");
+    return false;
+}
+
 static bool xllm__responses_capture(xllm_call *pCall, xvalue *pOutput)
 {
     xllm_buf tBuf = {0};
@@ -105,6 +143,7 @@ static bool xllm__responses_capture(xllm_call *pCall, xvalue *pOutput)
     size_t i, n, count = 0;
     bool needed = false;
     xllm_response *pResponse;
+    if (pCall->bCompactionTrigger) return xllm__responses_checkpoint(pCall,pOutput);
     if (!pOutput || xrtValueType(pOutput) != XVALUE_ARRAY) return true;
     n = xrtValueCount(pOutput);
     for (i = 0; i < n; ++i) {
@@ -245,6 +284,22 @@ static bool xllm__responses_append_items(xllm_buf *pBuf, const xllm_request *pRe
             return false;
         }
         bFirst = false;
+        if (pMessage->sNative && !strncmp(pMessage->sNative,XLLM_CHECKPOINT_PREFIX,sizeof(XLLM_CHECKPOINT_PREFIX)-1u)) {
+            xvalue *checkpoint=NULL;
+            if ((!scope[0] && !xllm__replay_scope(pClient,sModel,pRequest->sReplayIdentity,scope)) ||
+                !xllm__replay_read(pMessage,XLLM_CHECKPOINT_PREFIX,scope,&checkpoint) ||
+                !checkpoint || !xllm__json_text(checkpoint,"encrypted_content").Size) {
+                xrtValueRelease(checkpoint);
+                xllm__error_set(pError,XLLM_ERROR_INVALID_ARGUMENT,"invalid or foreign Responses checkpoint");
+                return false;
+            }
+            bool ok=xllm__buf_append_cstr(pBuf,"{\"type\":\"compaction\",\"encrypted_content\":") &&
+                xllm__write_value(pBuf,xllm__json_get(checkpoint,"encrypted_content")) &&
+                xllm__buf_append_char(pBuf,'}');
+            xrtValueRelease(checkpoint);
+            if (!ok) return false;
+            continue;
+        }
         if (pMessage->eRole == XLLM_ROLE_ASSISTANT && !pMessage->iPartCount &&
             pMessage->sNative && !strncmp(pMessage->sNative, XLLM_RESPONSES_REPLAY_PREFIX,
                                            sizeof(XLLM_RESPONSES_REPLAY_PREFIX) - 1u)) {
@@ -427,6 +482,9 @@ static bool xllm__responses_append_items(xllm_buf *pBuf, const xllm_request *pRe
             }
         }
     }
+    if (pRequest->bCompactionTrigger &&
+        ((!bFirst && !xllm__buf_append_char(pBuf,',')) ||
+         !xllm__buf_append_cstr(pBuf,"{\"type\":\"compaction_trigger\"}"))) return false;
     return true;
 }
 
@@ -477,7 +535,8 @@ static char *xllm__responses_build_request(xllm_client *pClient, const xllm_requ
             goto oom;
     }
     uMaxTokens =
-        pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens;
+        pRequest->bOmitOutputLimit ? 0u :
+        (pRequest->uMaxOutputTokens ? pRequest->uMaxOutputTokens : pClient->uMaxOutputTokens);
     if (uMaxTokens)
     {
         (void)snprintf(sValue, sizeof(sValue), "%u", (unsigned)uMaxTokens);
@@ -701,6 +760,14 @@ static bool xllm__responses_put(xllm_call *call, xvalue *item, size_t pos, bool 
         pos = i;
         break;
     }
+    if (call->bCompactionTrigger && !indexed && i == n && pos < n &&
+        xllm__view_is(xllm__json_text(item,"type"),"compaction")) {
+        old=xrtValueArrayGet(items,pos);
+        /* Some services repeat an anonymous output_item.done at completion. */
+        if (xllm__view_is(xllm__json_text(old,"type"),"compaction") &&
+            !xllm__json_text(item,"id").Size && !xllm__json_text(old,"id").Size)
+            i=pos;
+    }
     if (!indexed && i == n && pos < n && xrtValueIs(xrtValueArrayGet(items, pos), XVALUE_OBJECT))
         pos = n;
     if (pos > n && !indexed) pos = n;
@@ -721,6 +788,10 @@ static bool xllm__responses_put(xllm_call *call, xvalue *item, size_t pos, bool 
         if (!xrtValueArraySet(items, pos, item)) goto oom;
         return true;
     }
+    if (call->bCompactionTrigger && xllm__view_is(xllm__json_text(item,"type"),"compaction") &&
+        xllm__json_text(old,"encrypted_content").Size &&
+        !xllm__json_same(xllm__json_get(old,"encrypted_content"),xllm__json_get(item,"encrypted_content")))
+        return xllm__responses_error(call,"provider changed checkpoint content");
     if (xllm__json_text(old, "id").Size && xllm__json_text(item, "id").Size &&
         !xllm__responses_same_id(old, item))
         return xllm__responses_error(call, "conflicting provider output identifiers");
@@ -800,6 +871,12 @@ static bool xllm__responses_complete(xllm_call *call, xvalue *response)
     if (!r || !xllm__responses_status(call, response) ||
         !xllm__assemble_metadata(call, xllm__json_text(response, "id"),
                                   xllm__json_text(response, "model"))) return false;
+    if (call->bCompactionTrigger) {
+        size_t count=0;
+        for (i=0;output && i<xrtValueCount(output);++i)
+            if (xllm__view_is(xllm__json_text(xrtValueArrayGet(output,i),"type"),"compaction") && ++count>1)
+                return xllm__responses_checkpoint(call,output);
+    }
     for (i = 0; output && i < xrtValueCount(output); ++i)
         if (!xllm__responses_put(call, xrtValueArrayGet(output, i), i, false)) return false;
     output = call->pResponsesItems;
@@ -1105,7 +1182,8 @@ static bool xllm__responses_decode_json(xllm_call *pCall, xstrview tBody)
         }
     }
     pOutput = xllm__json_get(pRoot, "output");
-    if (bOk) bOk = xllm__responses_capture(pCall, pOutput);
+    if (bOk && !(pCall->bCompactionTrigger && xllm__view_is(xllm__json_text(pRoot, "status"), "incomplete")))
+        bOk = xllm__responses_capture(pCall, pOutput);
     if (pOutput && xrtValueType(pOutput) == XVALUE_ARRAY)
     {
         size_t uCount = xrtValueCount(pOutput);

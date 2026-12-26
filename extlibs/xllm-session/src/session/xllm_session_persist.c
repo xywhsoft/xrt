@@ -518,6 +518,9 @@ bool xllmSessionSave(const xllm_session *pSession, const char *sPath, xllm_error
     if (pSession->sSummary)
     {
         if (!xllm_session__json_string(&tJson, pSession->sSummary) ||
+            (pSession->tSummaryMessage.sNative &&
+             (!xllm_session__buf_cstr(&tJson,",\"summary_checkpoint\":") ||
+              !xllm_session__json_string(&tJson,pSession->tSummaryMessage.sNative))) ||
             !xllm_session__buf_cstr(&tJson, ",\"summary_assets\":") ||
             !xllm_session__json_string(&tJson, xllm_session__summary_assets(pSession)))
             goto oom;
@@ -641,7 +644,7 @@ static bool xllm_session__snapshot_fields_valid(xvalue* pRoot)
         "format","version","branch_id","config","next_sequence","window_generation",
         "model_profile","request_conditions","tool_tokens","checkpoint_sequence","current_turn",
         "compacted_through","compaction_count","summary_generation","summary_prompt_at_birth",
-        "summary_output_at_birth","fill_seen","context_usage","summary","summary_assets",
+        "summary_output_at_birth","fill_seen","context_usage","summary","summary_assets","summary_checkpoint",
         "read_files","read_file_sequences","modified_files","modified_file_sequences","entries","checksum",NULL
     };
     static const char* const configKeys[] = {
@@ -879,13 +882,16 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
     uSavedCompacted = xllm_session__json_u64(pRoot, "compacted_through", 0u);
     uSavedCompactions = xllm_session__json_u64(pRoot, "compaction_count", 0u);
     sSummary = xllm_session__json_text(pRoot, "summary");
+    const char *checkpoint = xllm_session__json_text(pRoot,"summary_checkpoint");
+    if (xllm_session__json_get(pRoot,"summary_checkpoint") && (!checkpoint || !sSummary))
+        goto fail;
     if (sSummary)
     {
         pSession->sSummary = xllm_session__strdup(sSummary);
         const char *assets = NULL;
         if (!pSession->sSummary || !xllm_session__load_text(pRoot, "summary_assets", &assets) ||
             !assets || !xllm_session__freeze_summary(pSession, sSummary, uSavedCompacted,
-                                                      assets, &pSession->tSummaryMessage))
+                                                      assets, checkpoint, &pSession->tSummaryMessage))
             goto fail;
     }
     pEntries = xllm_session__json_get(pRoot, "entries");

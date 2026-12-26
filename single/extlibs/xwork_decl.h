@@ -3623,7 +3623,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 23u
+#define XWORK_ABI_VERSION 24u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -4554,6 +4554,7 @@ typedef struct xwork_agent_config {
     uint32_t uConsecutiveFailureLimit;
     uint32_t uMaxManagedProcesses;
     uint32_t uCompletionVerificationRetries; /* Premature final answers after a write; default 2. */
+    bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;       /* Retries after a structurally rejected summary. */
     uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
     xwork_result_limits ResultLimits;
@@ -4625,6 +4626,7 @@ typedef struct xwork_agent_definition_config {
     uint32_t uConsecutiveFailureLimit;
     uint32_t uMaxManagedTasks;
     uint32_t uCompletionVerificationRetries;
+    bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
     xwork_result_limits ResultLimits;
@@ -4794,6 +4796,11 @@ XRT_API bool xworkToolResultWriterWriteText(
  * otherwise exceed its inline budget. At most 8192 bytes. A failed offer
  * leaves capture intact. xwork always owns the final status and locator. */
 XRT_API bool xworkToolResultWriterSetPreview(xwork_tool_result_writer* pWriter, const char* sText);
+/* After a successful, authorized Skill body load, offer the complete text for
+ * exact reuse within the active transcript. Never mark search results, checks
+ * or resource pages. This is optional and does not skip the tool callback. */
+XRT_API bool xworkToolResultWriterMarkSkill(xwork_tool_result_writer* Writer,
+    const char* Name, const char* Arguments);
 XRT_API bool xworkToolResultWriterSetImage(
     xwork_tool_result_writer* pWriter,
     const unsigned char* pData, size_t iSize, const char* sMime);

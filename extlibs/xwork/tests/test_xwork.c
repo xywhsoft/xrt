@@ -5,6 +5,7 @@
 #include "../src/internal/xwork_internal.h"
 #include "model_peer.h"
 TEST_PEER(context_recovery_complete)
+TEST_PEER(overlap_model)
 TEST_PEER(delegate_model_call)
 TEST_PEER(mock_complete)
 TEST_PEER(no_safe_history_complete)
@@ -270,7 +271,7 @@ static xllm_result mock_complete(
     *ppResponse = NULL;
     if ( pRequest->pCancel || pRequest->uDeadline != XLLM_DEADLINE_NEVER )
         pMock->bSawContext = true;
-    if ( pRequest->iToolCount == 0u ) {
+    if (request_has_text(pRequest, "Create a precise continuation summary")) {
         ++pMock->uCompactionCalls;
         if ( pMock->uCompactionCalls == 1u ) {
             pResponse = mock_response("TRUNCATED_SECRET", 0u);
@@ -673,7 +674,7 @@ static void test_agent_loop(void)
     CHECK(tResult.uCompactions >= 1u && tMock.uCompactionCalls == tResult.uCompactions + 2u &&
         tResult.uRejectedCompactionSummaries == 1u,
         "rejected compaction is corrected before the durable checkpoint advances");
-    CHECK(tEvents.uCompactions == tResult.uCompactions && tEvents.uRejectedCompactions == 1u &&
+    CHECK(tEvents.uCompactions == tResult.uCompactions && tEvents.uRejectedCompactions == 2u &&
         tEvents.bCompactionQualityMetadata && tEvents.uErrors == 0u,
         "compaction quality and completion events are balanced");
     CHECK(tEvents.uModelStarts == tResult.uAgentTurns && tEvents.uModelDone == tResult.uAgentTurns &&
@@ -799,9 +800,11 @@ static void test_agent_loop(void)
     CHECK(!xrtFileExists((str)"tests/outside.txt"), "workspace escape tool call could not access outside path");
     CHECK(tError.eCode == XWORK_ERROR_NONE, "successful run does not leak a stale recoverable tool error");
     uCompactionsBeforeExplicit = tMock.uCompactionCalls;
-    CHECK(xworkAgentCompact(pAgent, &tError) == XWORK_RESULT_OK, "explicit safe-prefix compaction completes after the run");
+    CHECK(xworkAgentCompact(pAgent, &tError) == XWORK_RESULT_ERROR &&
+          strstr(tError.sMessage, "would not reduce") != NULL,
+          "replacing a short prefix by a longer checkpoint is rejected before commit");
     CHECK(tMock.uCompactionCalls == uCompactionsBeforeExplicit + 1u &&
-        tEvents.uCompactions + tEvents.uRejectedCompactions + 1u == tMock.uCompactionCalls,
+        tEvents.uCompactions + tEvents.uRejectedCompactions == tMock.uCompactionCalls,
         "explicit compaction adds one model summary and lifecycle event");
 
     {
@@ -2761,8 +2764,7 @@ static xllm_result context_recovery_complete(void *data, const xllm_request *req
     const xllm_stream_callbacks *callbacks, xllm_response **response, xllm_error *error)
 {
     context_recovery_mock *mock=data;
-    bool summary=request->iMessageCount && request->pMessages[0].sContent &&
-        strstr(request->pMessages[0].sContent,"Create a precise continuation summary");
+    bool summary=request_has_text(request,"Create a precise continuation summary");
     uint64_t tokens=0u;
     for(size_t i=0;i<request->iMessageCount;++i) tokens+=xllmEstimateMessageTokens(&request->pMessages[i]);
     if(summary)
@@ -2770,7 +2772,7 @@ static xllm_result context_recovery_complete(void *data, const xllm_request *req
         ++mock->summaries;
         if(tokens>mock->largest_summary)mock->largest_summary=tokens;
         if(!mock->smallest_summary||tokens<mock->smallest_summary)mock->smallest_summary=tokens;
-        CHECK(tokens<=13876u && !request->iToolCount,"complete summary respects input budget without tool definitions");
+        CHECK(tokens+xllmEstimateToolTokens(request)<=13876u,"complete summary respects input budget with tool definitions");
         if(tokens<=2500u && !mock->reject_summary) return style_summary_complete(NULL,request,callbacks,response,error);
         CHECK(!mock->last_rejected || tokens<mock->last_rejected,"each rejected summary is rebuilt with a strictly smaller input");
         mock->last_rejected=tokens;
@@ -2780,6 +2782,89 @@ static xllm_result context_recovery_complete(void *data, const xllm_request *req
     xllmErrorInit(error);error->eCode=XLLM_ERROR_UPSTREAM;error->iHttpStatus=mock->status;
     snprintf(error->sProviderCode,sizeof(error->sProviderCode),"%s",mock->status==413?"request_too_large":"1261");
     return XLLM_RESULT_ERROR;
+}
+
+typedef struct overlap_fixture {
+    xmutex *lock;
+    bool model,tool,overlapped,reject,saw_result;
+    unsigned calls,reads,summaries;
+} overlap_fixture;
+
+static void overlap_barrier(overlap_fixture *f, bool model)
+{
+    for (int i=0;i<500;i++) {
+        xrtMutexLock(f->lock);
+        if (model) f->model=true; else f->tool=true;
+        bool both=f->model && f->tool;
+        if (both && !i) f->overlapped=true;
+        xrtMutexUnlock(f->lock);
+        if (both) return;
+        xrtSleep(2);
+    }
+    xrtMutexLock(f->lock);
+    if (model) f->model=false; else f->tool=false;
+    xrtMutexUnlock(f->lock);
+}
+
+static xwork_result overlap_read(void *data,const xwork_tool_context *ctx,const char *args,
+                                 xwork_tool_output *out,xwork_error *error)
+{
+    overlap_fixture *f=data;
+    (void)ctx;(void)args;(void)error;
+    ++f->reads;
+    overlap_barrier(f,false);
+    return xworkToolOutputSet(out,true,"preserve-this-read") ? XWORK_RESULT_OK : XWORK_RESULT_ERROR;
+}
+
+static xllm_result overlap_model(void *data,const xllm_request *request,const xllm_stream_callbacks *callbacks,
+                                  xllm_response **response,xllm_error *error)
+{
+    overlap_fixture *f=data;
+    if (request_has_text(request,"Create a precise continuation summary")) {
+        ++f->summaries;
+        overlap_barrier(f,true);
+        if (!f->reject) return style_summary_complete(NULL,request,callbacks,response,error);
+        *response=mock_response("invalid",0);
+    } else if (++f->calls==1) {
+        *response=mock_response("",1);
+        if (!*response || !mock_set_call(*response,0,"read-1","overlap_read","{}")) return XLLM_RESULT_ERROR;
+        (*response)->tUsage.uInputTokens=13200;
+    } else {
+        f->saw_result=request_has_text(request,"preserve-this-read");
+        *response=mock_response("Done. The read is complete.",0);
+    }
+    return *response ? XLLM_RESULT_OK : XLLM_RESULT_ERROR;
+}
+
+static void test_async_checkpoint(void)
+{
+    for (unsigned reject=0;reject<2;++reject) {
+        xllm_session_config c;xllmSessionConfigInit(&c);
+        c.uContextWindowTokens=c.uMaxInputTokens=15000;
+        c.uMaxOutputTokens=c.uOutputReserveTokens=1024;
+        c.uSafetyReserveTokens=100;c.uKeepRecentTokens=1000;c.uRecentTurnsToKeep=1;
+        xllm_session *s=xllmSessionCreate(&c,NULL);
+        char text[2501];memset(text,'x',2500);text[2500]=0;
+        for (int i=0;i<5;++i) {
+            uint64_t turn=xllmSessionBeginTurn(s);
+            CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,text,0) &&
+                xllmSessionAddText(s,turn,XLLM_ROLE_ASSISTANT,text,0),"seed overlap test");
+        }
+        overlap_fixture f={0};f.reject=reject!=0;f.lock=xrtMutexCreate();
+        xwork_agent_config a;xworkAgentConfigInit(&a);
+        a.pSession=s;a.sModel="mock-model";a.sWorkspaceRoot=".";a.bAutoSaveSession=false;
+        a.OnAcquireModel=acquire_overlap_model;a.pModelUserData=&f;a.bAsyncCompaction=true;
+        xwork_error e;xwork_agent *agent=xworkAgentCreate(&a,&e);xwork_run_result run={0};
+        xwork_tool_definition tool={0};tool.sName="overlap_read";tool.sDescription="Read fixture";
+        tool.sParametersJson="{\"type\":\"object\"}";tool.uEffects=XWORK_TOOL_EFFECT_READ;
+        tool.OnExecute=overlap_read;tool.pUserData=&f;
+        CHECK(agent && xworkAgentRegisterTool(agent,&tool,&e) &&
+            xworkAgentRun(agent,"Read the fixture.",&run,&e)==XWORK_RESULT_OK,"async turn completes");
+        CHECK(f.overlapped && f.calls==2 && f.reads==1 && f.summaries==1 && f.saw_result &&
+            run.uCompactions==1-reject,"summary and read overlap, preserve one result on success and rejection");
+        xworkRunResultUnit(&run);xworkAgentDestroy(agent);xllmSessionDestroy(s);
+        xrtMutexDestroy(f.lock);
+    }
 }
 
 static void test_context_rejection_recovery(void)
@@ -2827,7 +2912,8 @@ static void test_context_recovery_retry_budget(void)
         xllm_session_config c;xllmSessionConfigInit(&c);xllm_error model_error;
         xllm_session *s=xllmSessionCreate(&c,&model_error);CHECK(s!=NULL,"retry-budget session creates");if(!s)continue;
         uint64_t turn=xllmSessionBeginTurn(s);
-        CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,"completed old request",0u)&&
+        char original[3001]; memset(original,'a',3000); original[3000]=0;
+        CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,mode ? "completed old request" : original,0u)&&
             xllmSessionAddText(s,turn,XLLM_ROLE_ASSISTANT,"completed old answer",0u),"retry-budget safe history exists");
         if(mode)
         {
@@ -3073,6 +3159,7 @@ int main(int argc, char** argv)
     test_portable_skill();
     test_skill_catalog();
     test_context_recovery_retry_budget();
+    test_async_checkpoint();
     test_compaction_without_safe_history();
     test_path_boundaries();
     test_process_text_normalization();
@@ -3096,6 +3183,7 @@ int main(int argc, char** argv)
     test_report_delivery();
     test_result_budget();
     test_read_references();
+    test_skill_references();
     printf("xwork agent: %s (%d failures)\n", g_iFailures ? "FAIL" : "PASS", g_iFailures);
     return g_iFailures ? 1 : 0;
 }

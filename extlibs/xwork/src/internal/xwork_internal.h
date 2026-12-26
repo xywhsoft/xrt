@@ -63,6 +63,7 @@ struct xwork_tool_result_writer
     uint64_t uArtifactId;
     xwork_tool_output *pOutput;
     char *sPreview;
+    char sSkillSource[65];
     xwork_buf tText;
     size_t iMaxBytes;
     size_t iImageBytes;
@@ -393,6 +394,7 @@ typedef struct xwork_recovery_plan
 
 typedef struct xwork_tool_batch_plan_entry
 {
+    const xwork_tool_batch_plan *pBatch;
     size_t iSequence;
     uint32_t uWave;
     char *sToolName;
@@ -410,6 +412,7 @@ struct xwork_tool_batch_plan
     xwork_tool_catalog *pCatalog;
     uint64_t uRunId;
     xwork_tool_batch_plan_entry *pEntries;
+    const struct xwork_tool_batch_output *pOutputs; /* borrowed until workers join */
     size_t iEntryCount;
     uint32_t uWaveCount;
 };
@@ -461,6 +464,7 @@ struct xwork_agent_definition
     uint32_t uMaxSubagentDepth;
     uint32_t uMaxConcurrentSubagents;
     uint32_t uCompletionVerificationRetries;
+    bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries;
     xwork_result_limits ResultLimits;
@@ -554,6 +558,7 @@ struct xwork_agent
     uint32_t uMaxSubagentDepth;
     uint32_t uMaxConcurrentSubagents;
     uint32_t uCompletionVerificationRetries;
+    bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;
     uint32_t uModelRetries;
     xwork_result_limits ResultLimits;
@@ -756,7 +761,17 @@ xwork_result xwork__progress_batch(xwork_agent *agent, xwork_progress *state,
     bool *warn, xwork_run_result *run, xwork_error *error);
 void xwork__tool_batch_outputs_unit(xwork_tool_batch_output *pOutputs, size_t iOutputCount);
 
-xllm_result xwork__model_complete(xwork_agent *pAgent, xwork_run_result *run,
+typedef struct xwork_compact_batch {
+    const xllm_tool_call *calls;
+    size_t count;
+    const xwork_executor_ctx *ctx;
+    xwork_tool_batch_output *outputs;
+    xwork_error *error;
+    bool started, ok;
+} xwork_compact_batch;
+
+xllm_result xwork__model_complete(xwork_agent *pAgent, xwork_run_result *run, uint32_t *remaining,
+                                  xwork_compact_batch *batch,
                                   xwork_model_purpose purpose, bool correction,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,

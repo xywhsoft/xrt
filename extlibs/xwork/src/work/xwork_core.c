@@ -1490,6 +1490,7 @@ xwork_agent *xwork__agent_create_bound(const xwork_agent_config *pConfig, xwork_
         pConfig->uMaxConcurrentSubagents ? pConfig->uMaxConcurrentSubagents : 4u;
     pAgent->uCompletionVerificationRetries =
         pConfig->uCompletionVerificationRetries ? pConfig->uCompletionVerificationRetries : 2u;
+    pAgent->bAsyncCompaction = pConfig->bAsyncCompaction;
     pAgent->uCompactionQualityRetries = pConfig->uCompactionQualityRetries;
     pAgent->uModelRetries = pConfig->uModelRetries;
     pAgent->ResultLimits = pConfig->ResultLimits;
@@ -1812,12 +1813,29 @@ static bool xwork__guard_draft(void *data, const xllm_event *event)
     return !guard->next || !guard->next->OnEvent || guard->next->OnEvent(guard->next->pUserData, event);
 }
 
+/* The owner holds the route lease and all request storage until join.
+ * No agent, session, callback bridge or persistence access on this thread. */
+typedef struct xwork_summary_job {
+    xllm_client *client;
+    const xllm_request *request;
+    xllm_response **response;
+    xllm_error *error;
+    xllm_result result;
+} xwork_summary_job;
+
+static int32 xwork__summary_worker(ptr data)
+{
+    xwork_summary_job *job=data;
+    job->result=xllmClientComplete(job->client,job->request,NULL,job->response,job->error);
+    return 0;
+}
+
 static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool firstExchange,
                                   xwork_model_attempt_kind kind, bool correction, xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
                                   xllm_response **ppResponse, xllm_error *pError, xwork_model_failure *failure,
-                                  xwork_model_admission *admission)
+                                  xwork_model_admission *admission, xwork_compact_batch *batch)
 {
     xwork_model_attempt attempt = {0};
     xwork_model_route route = {0};
@@ -1843,7 +1861,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         if (xllmSessionGetStats(pAgent->pSession, &stats))
         {
             uint64_t Tools = xllmEstimateToolTokens(pRequest);
-            if (stats.bFillExactValid && Tools == stats.uToolTokens)
+            if (Tools == stats.uToolTokens)
                 attempt.uEstimatedInputTokens = stats.uDemandTokens;
             else
             {
@@ -1855,6 +1873,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     }
     else
     {
+        attempt.uEstimatedInputTokens=xllmEstimateToolTokens(pRequest);
         for (size_t i = 0; i < pRequest->iMessageCount; ++i)
         {
             uint64_t n = xllmEstimateMessageTokens(&pRequest->pMessages[i]);
@@ -1884,13 +1903,28 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     if (route.sReasoningEffort) request.sReasoningEffort = (char *)route.sReasoningEffort;
     if (route.uOutputLimit && (!request.uMaxOutputTokens || route.uOutputLimit < request.uMaxOutputTokens))
         request.uMaxOutputTokens = route.uOutputLimit;
-    if (purpose == XWORK_MODEL_AGENT)
+    /* An explicit task allowance is still binding. */
+    if (route.uOutputLimit) request.bOmitOutputLimit = false;
+    if (purpose == XWORK_MODEL_SUMMARY && request.bCompactionTrigger) {
+        xllm_model_profile profile;
+        request.bCompactionTrigger = xllmClientGetModelProfile(route.pClient,&profile) &&
+            profile.eProvider==XLLM_PROVIDER_OPENAI_RESPONSES &&
+            (profile.uCapabilities & XLLM_CAP_NATIVE_COMPACTION)!=0;
+        if (request.bCompactionTrigger) {
+            /* Borrow a shorter view. The owned request still frees the tail. */
+            --request.iMessageCount;
+            request.bStream=true;
+        }
+    }
     {
         if (route.bHasTemperature) { request.bHasTemperature = true; request.fTemperature = route.fTemperature; }
         if (route.bHasTopP) { request.bHasTopP = true; request.fTopP = route.fTopP; }
         if (route.sExtraBodyJson) request.sExtraBodyJson = (char *)route.sExtraBodyJson;
-        request.eToolChoice = route.eToolChoice;
-        request.sNamedTool = (char *)route.sNamedTool;
+        /* A forced call makes a text handoff impossible. */
+        if (purpose == XWORK_MODEL_AGENT) {
+            request.eToolChoice = route.eToolChoice;
+            request.sNamedTool = (char *)route.sNamedTool;
+        }
         if (route.bDisableParallel) request.bParallelToolCalls = false;
         if (route.bDisableTools || route.eToolChoice == XLLM_TOOL_CHOICE_NONE)
         {
@@ -1991,7 +2025,32 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
     guard.repeated = false;
     const xllm_stream_callbacks checked = { &guard, xwork__guard_draft };
     bool protect = purpose == XWORK_MODEL_AGENT && request.bStream;
-    result = xllmClientComplete(route.pClient, &request, protect ? &checked : pCallbacks, ppResponse, pError);
+    if (batch && !batch->started && purpose==XWORK_MODEL_SUMMARY) {
+        xwork_summary_job job={route.pClient,&request,ppResponse,pError,XLLM_RESULT_ERROR};
+        xthread *worker=xrtThreadCreate(xwork__summary_worker,&job,0);
+        if (worker) {
+            batch->started=true;
+            batch->ok=xwork__execute_tool_batch(pAgent,batch->calls,batch->count,batch->ctx,
+                                                  batch->outputs,batch->error);
+            (void)xrtThreadWait(worker);
+            xrtThreadDestroy(worker);
+        } else {
+            /* No side effect yet. The caller still runs the batch once. */
+            (void)xwork__summary_worker(&job);
+        }
+        result=job.result;
+    } else {
+        result = xllmClientComplete(route.pClient, &request, protect ? &checked : pCallbacks, ppResponse, pError);
+    }
+    /* A native trigger has no text instruction. A "shorter" repair would
+     * repeat exactly the same billable request. Preserve the usage only. */
+    if (request.bCompactionTrigger && result==XLLM_RESULT_OK && *ppResponse &&
+        (*ppResponse)->eFinish==XLLM_FINISH_LENGTH) {
+        result=XLLM_RESULT_ERROR;
+        pError->eCode=XLLM_ERROR_PROTOCOL;
+        strcpy(pError->sProviderCode,"partial_length");
+        strcpy(pError->sMessage,"provider truncated the native compaction checkpoint");
+    }
     if (protect) xrtSecureZero(guard.bytes, sizeof(guard.bytes));
     if (guard.repeated && !xwork__is_cancelled(pAgent) &&
         (!request.pCancel || !xrtCancelRequested(request.pCancel))) {
@@ -2024,7 +2083,7 @@ release:
     return result;
 }
 
-xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
+xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uint32_t *remaining, xwork_compact_batch *batch,
                                   xwork_model_purpose purpose, bool correction, const xllm_request *request,
                                   const xllm_stream_callbacks *callbacks,
                                   xllm_response **reply, xllm_error *error)
@@ -2034,11 +2093,20 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
     uint32_t attempts = 0, checkpoints = 0;
     for (;;)
     {
+        if (remaining && !*remaining) {
+            xllmErrorInit(error);
+            error->eCode = XLLM_ERROR_LIMIT;
+            strcpy(error->sProviderCode, "compaction_exhausted");
+            strcpy(error->sMessage, "compaction request budget exhausted");
+            *reply = NULL;
+            return XLLM_RESULT_ERROR;
+        }
         uint64_t before = run->uModelCalls;
         xwork_model_failure failure = {0};
         xwork_model_admission admission = XWORK_MODEL_REFUSE;
         xllm_result result = xwork__model_attempt(agent, run, attempts == 0, kind, correction,
-                                                  purpose, request, callbacks, reply, error, &failure, &admission);
+                                                  purpose, request, callbacks, reply, error, &failure, &admission, batch);
+        if (batch) return result; /* background work never waits for recovery */
         if (admission == XWORK_MODEL_STORAGE_UNAVAILABLE && result == XLLM_RESULT_ERROR)
         {
             /* No request was sent. Drop the lease before waiting, then bind
@@ -2061,6 +2129,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run,
         checkpoints = 0;
         kind = XWORK_MODEL_RETRY;
         bool exchanged = before != run->uModelCalls;
+        if (exchanged && remaining && !--*remaining) return result;
         if (exchanged && attempts < UINT32_MAX) ++attempts;
         if (result != XLLM_RESULT_ERROR || *reply || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;

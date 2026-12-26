@@ -14,6 +14,14 @@ The model loads and invokes one discovered tool. The example checks the
 original reasoning item, message phase, receipt and tool output on the wire,
 then revokes the server and checks both the saved selection and dependent Skill.
 
+After checking access and writing the full instruction result, a read-only
+tool can call `xworkToolResultWriterMarkSkill` with its Skill identifier and
+raw arguments. Include version and origin in the rendered result. An exact
+repeat can point to a complete active source in the same Agent's ledger.
+Within one batch, use a shared serial group so earlier loads finish first.
+Every invocation still runs and checks access. Resource pages, searches and
+validation results should never be marked.
+
 Skill catalogs copy their inputs and pin the highest priority source per ID.
 The host checks live access at search, invocation and resource read, including
 after a blocking read. Keep the catalog alive while using any selection.

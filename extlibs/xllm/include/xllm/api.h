@@ -340,6 +340,7 @@ typedef struct xllm_tool_call {
 
 /* Ordered provider metadata stored in the existing message-native JSON slot.
  * Text and call arguments remain in the normal, editable message fields. */
+#define XLLM_CHECKPOINT_PREFIX "{\"xllm_checkpoint_v1\":\""
 #define XLLM_RESPONSES_REPLAY_PREFIX "{\"xllm_responses_v1\":\""
 
 #define XLLM_ANTHROPIC_REPLAY_PREFIX "{\"xllm_anthropic_v1\":\""
@@ -462,6 +463,7 @@ typedef struct xllm_response {
     uint32_t uHttpStatus;
     xllm_diagnostics tDiagnostics;
     xllm_stats tStats;
+    char* sCheckpoint; /* owned, scoped opaque Responses checkpoint; never assistant text */
     char* sResponsesReplay; /* owned, dialect-specific continuation for xllmMessageFromResponse */
 } xllm_response;
 
@@ -549,6 +551,7 @@ typedef uint64_t xllm_capability_flags;
 /* GLM gateways advertising named effort levels in addition to the binary
  * thinking switch. Plain GLM endpoints do not implicitly opt in. */
 #define XLLM_CAP_GLM_REASONING_EFFORT  (1ull << 14)
+#define XLLM_CAP_NATIVE_COMPACTION   (1ull << 15)
 
 typedef enum xllm_window_mode {
     XLLM_WINDOW_UNSPECIFIED = 0,
@@ -606,6 +609,7 @@ XRT_API bool xllmMessageAddToolCall(xllm_message* pMessage, const char* sId, con
 XRT_API bool xllmMessageAddPart(xllm_message* pMessage, const xllm_part* pPart);
 /* Recognizes the SDK's structured continuation metadata. Tool outputs are
  * independent of this state and may still be reduced by history policies. */
+XRT_API bool xllmCheckpointValid(const char* checkpoint);
 XRT_API bool xllmMessageHasReplay(const xllm_message* pMessage);
 XRT_API bool xllmMessageSetNative(xllm_message* pMessage, const char* sNativeJson);
 
@@ -659,6 +663,10 @@ typedef struct xllm_request {
     char* sNamedTool;
     uint32_t uReasoningBudgetTokens;   /* thinking budget for dialects that take one */
     uint32_t uMaxOutputTokens;
+    /* Retain the physical budget for admission and required fields (Messages).
+     * Skip optional output fields rather than inheriting the client default. */
+    bool bOmitOutputLimit;
+    bool bCompactionTrigger; /* Responses V2, negotiated per provider */
     double fTemperature;
     bool bHasTemperature;
     double fTopP;

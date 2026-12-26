@@ -543,6 +543,12 @@ static void test_build_json(void)
         CHECK(sJson && strstr(sJson, "\"role\":\"developer\"") && strstr(sJson, "\"role\":\"system\"") == NULL, "new-model dialect maps system to the developer role");
         CHECK(sJson && strstr(sJson, "reasoning_content") == NULL && strstr(sJson, "tool_stream") == NULL, "new-model dialect omits GLM-only history and tool fields");
         xllmFree(sJson);
+        tRequest.bOmitOutputLimit = true;
+        sJson = xllmClientBuildRequestJson(pNewApiClient, &tRequest, &tError);
+        CHECK(sJson && !strstr(sJson, "max_completion_tokens") && !strstr(sJson, "max_tokens"),
+              "provider-managed Chat output omits both optional controls");
+        xllmFree(sJson);
+        tRequest.bOmitOutputLimit = false;
         xllmClientDestroy(pNewApiClient);
     }
     xllmErrorInit(&tError);
@@ -781,7 +787,50 @@ static void test_dialect_responses(void)
         strstr(sJson, "{\"type\":\"function\",\"name\":\"read_file\"") && strstr(sJson, "\"strict\":true"),
         "responses reasoning effort and function tools");
     xllmFree(sJson);
+    tRequest.bOmitOutputLimit = true;
+    tRequest.uMaxOutputTokens = 4096;
+    sJson = xllmClientBuildRequestJson(pClient, &tRequest, &tError);
+    CHECK(sJson && !strstr(sJson, "max_output_tokens") && strstr(sJson, "\"effort\":\"low\""),
+          "provider-managed Responses output preserves effort without inheriting a client cap");
+    xllmFree(sJson);
     xllmRequestUnit(&tRequest);
+    {
+        static const char ok[] =
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"compaction\",\"id\":\"c1\",\"encrypted_content\":\"opaque-checkpoint\"}}\n\n"
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"compaction\",\"id\":\"c1\",\"encrypted_content\":\"opaque-checkpoint\"}]}}\n\n";
+        static const char bad[] = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"a\"},{\"type\":\"compaction\",\"encrypted_content\":\"b\"}]}}\n\n";
+        for (int n=0;n<2;n++) {
+            const char *wire=n?bad:ok;
+            xllm_call *call=calloc(1,sizeof(*call));
+            call->pClient=pClient;
+            call->sSelectedModel=xllm__strdup(pClient->sModel);
+            call->pDialect=xllm__dialect_responses();
+            call->bSse=call->bStreamWanted=call->bCompactionTrigger=true;
+            call->uHttpStatus=200;
+            bool complete=xllm__sse_feed(call,wire,strlen(wire)) && xllm__sse_finish(call) && xllm__assemble_finalize(call);
+            if (n) CHECK(!complete && !strcmp(call->tError.sProviderCode,"invalid_compaction"),"reject duplicate checkpoints");
+            else {
+                xllm_message msg;
+                xllmMessageInit(&msg,XLLM_ROLE_ASSISTANT);
+                xllmRequestInit(&tRequest);
+                CHECK(complete && xllmCheckpointValid(call->pResponse->sCheckpoint) &&
+                    xllmMessageSetNative(&msg,call->pResponse->sCheckpoint) &&
+                    xllmRequestAddMessage(&tRequest,&msg), "complete scoped checkpoint from SSE");
+                tRequest.bCompactionTrigger=true;
+                sJson=xllmClientBuildRequestJson(pClient,&tRequest,&tError);
+                CHECK(sJson && strstr(sJson,"\"compaction\",\"encrypted_content\":\"opaque-checkpoint\"},{\"type\":\"compaction_trigger\"}") &&
+                      !strstr(sJson,"xllm_checkpoint"), "wire order and opaque checkpoint replay");
+                xllmFree(sJson);
+                xllmRequestSetModel(&tRequest,"unrelated");
+                sJson=xllmClientBuildRequestJson(pClient,&tRequest,&tError);
+                CHECK(!sJson,"deny checkpoint replay to a different model");
+                xllmFree(sJson);
+                xllmMessageUnit(&msg);
+                xllmRequestUnit(&tRequest);
+            }
+            xllmCallDestroy(call);
+        }
+    }
     {
         static const char replay[] =
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Wait\"}\n\n"

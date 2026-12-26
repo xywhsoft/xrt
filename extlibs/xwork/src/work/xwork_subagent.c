@@ -768,7 +768,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     {
         tSessionConfig.uSummaryMaxTokens = tSessionConfig.uMaxOutputTokens;
     }
-    if (tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
+    if (tSessionConfig.uSummaryMaxTokens && tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
     {
         tSessionConfig.uSummaryMinTokens = tSessionConfig.uSummaryMaxTokens;
     }
@@ -801,6 +801,7 @@ static bool xwork__delegate_compose(xwork_delegate_args *pArgs, xwork_error *pEr
     tDefinitionConfig.uMaxConcurrentSubagents = pArgs->pScope->uMaxActive;
     tDefinitionConfig.uCompletionVerificationRetries =
         pArgs->pParent->uCompletionVerificationRetries;
+    tDefinitionConfig.bAsyncCompaction = pArgs->pParent->bAsyncCompaction;
     tDefinitionConfig.uCompactionQualityRetries = pArgs->pParent->uCompactionQualityRetries;
     tDefinitionConfig.uModelRetries = pArgs->pParent->uModelRetries;
     tDefinitionConfig.ResultLimits = pArgs->pParent->ResultLimits;
@@ -1085,7 +1086,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     {
         tSessionConfig.uSummaryMaxTokens = uMaxOutput;
     }
-    if (tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
+    if (tSessionConfig.uSummaryMaxTokens && tSessionConfig.uSummaryMinTokens > tSessionConfig.uSummaryMaxTokens)
     {
         tSessionConfig.uSummaryMinTokens = tSessionConfig.uSummaryMaxTokens;
     }
@@ -1137,6 +1138,7 @@ xwork_result xworkAgentRunReadOnlySubagent(xwork_agent *pParent,
     tAgentConfig.uConsecutiveFailureLimit = pParent->uConsecutiveFailureLimit;
     tAgentConfig.uMaxManagedProcesses = 1u;
     tAgentConfig.uCompletionVerificationRetries = 1u;
+    tAgentConfig.bAsyncCompaction = pParent->bAsyncCompaction;
     tAgentConfig.uCompactionQualityRetries = pParent->uCompactionQualityRetries;
     tAgentConfig.uModelRetries = pParent->uModelRetries;
     tAgentConfig.ResultLimits = pParent->ResultLimits;

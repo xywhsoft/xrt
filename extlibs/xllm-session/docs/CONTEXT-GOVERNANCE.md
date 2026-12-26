@@ -54,20 +54,24 @@ An unrepresentable prompt-plus-output usage total saturates at `UINT64_MAX`
 with `bFillExactValid` still true. Neither usage addition nor the next-turn
 increment may wrap into a lower pressure state.
 
-Session compaction is a transaction with a deterministic quality gate. A
-candidate summary must:
+Use `xllmSessionPreparePrefixCompaction` to select a safe cut, then build
+an owned request with `xllmCompactionBuildRequest`. The request keeps pinned
+messages, the previous checkpoint and all covered entries in their original
+roles. The recent suffix stays outside the request. Custom text serialization
+hooks cannot flatten opaque history.
 
-- fit `uSummaryMinTokens..uSummaryMaxTokens` (the minimum increases for large
-  source prefixes);
-- contain all headings selected by `uCompactionRequiredSections`;
-- preserve the eight default sections: objective, constraints, architecture
-  and decisions, completed work, repository state, verification evidence, open
-  issues and risks, and exact next actions.
+A text handoff must meet the configured minimum and populate the headings
+of the selected style. The default token and byte maxima are zero, which
+disables those optional local checks. `xllmCompactionEvaluateSummary` reports
+the text policy and section masks. A native Responses checkpoint uses the
+opaque validation path instead.
 
-`xllmCompactionEvaluateSummary()` exposes the source/summary token estimates,
-present and missing section masks, and the final decision. Commit calls the
-same evaluator, so a host cannot accidentally checkpoint a summary that it
-would reject during preview. The policy is persisted with the session.
+For model responses, `xllmSessionCommitCompactResponse` validates completion,
+rechecks the snapshot and compares the entire proposed window to the current
+window before journaling. A non-saving candidate leaves history untouched.
+Deferred soft work is scoped to this in-memory render generation. Explicit or
+hard-limit attempts may still proceed. Hosts supplying their own text can
+use `xllmSessionCommitCompaction` directly.
 
 The evaluator is intentionally structural and deterministic. The workflow
 layer owns model retries and richer task-specific checks; the session layer

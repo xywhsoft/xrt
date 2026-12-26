@@ -694,7 +694,7 @@ static void xllm_session__quality_of(xllm_session *pSession, const char *sSummar
     pQuality->uPresentSections = uPresent;
     pQuality->uMissingSections = uRequired & ~uPresent;
     pQuality->bAccepted = sSummary != NULL && sSummary[0] != '\0' &&
-                          pQuality->uSummaryBytes <= pQuality->uMaximumSummaryBytes &&
+                          (!pQuality->uMaximumSummaryBytes || pQuality->uSummaryBytes <= pQuality->uMaximumSummaryBytes) &&
                           pQuality->uMissingSections == 0u;
 }
 
@@ -826,13 +826,14 @@ xllm_compaction *xllmSessionPrepareCompaction(xllm_session *pSession, bool bForc
     return xllmSessionPrepareCompactionWithBudget(pSession, bForce, 0u, pError);
 }
 
-xllm_compaction *xllmSessionPrepareCompactionWithBudget(xllm_session *pSession, bool bForce,
+static xllm_compaction *xllm_session__prepare(xllm_session *pSession, bool bForce, bool prefix,
                                                         uint64_t uPromptBudgetTokens,
                                                         xllm_error *pError)
 {
     xllm_session_stats tStats;
     xllm_compaction *pCompaction = NULL;
     xllm_compaction_plan tPlan = {0};
+    uint64_t estimate=0;
     char *sCandidates = NULL;
     char *sPrompt = NULL;
     if (pError)
@@ -846,6 +847,19 @@ xllm_compaction *xllmSessionPrepareCompactionWithBudget(xllm_session *pSession, 
     if (!pSession || !xllmSessionGetStats(pSession, &tStats))
     {
         xllm_session__error(pError, XLLM_ERROR_INVALID_ARGUMENT, "session is required");
+        return NULL;
+    }
+    if (pSession->pOps && ((pSession->pOps->pSerialize &&
+        pSession->pOps->pSerialize!=xllm_session__default_serialize) ||
+        (pSession->pOps->pBuildPrompt && pSession->pOps->pBuildPrompt!=xllm_session__default_build_prompt)))
+        prefix=false;
+    if (!prefix && pSession->tSummaryMessage.sNative) {
+        xllm_session__error(pError,XLLM_ERROR_INVALID_ARGUMENT,"opaque history requires prefix compaction");
+        return NULL;
+    }
+    if (pSession->bDeferredCompaction && pSession->uDeferredWindow == pSession->uRenderGeneration &&
+        !bForce && tStats.ePressure != XLLM_SESSION_PRESSURE_OVERFLOW) {
+        xllm_session__compaction_no_prefix(pError);
         return NULL;
     }
     if (pSession->uCompactionCount == UINT64_MAX || pSession->uSummaryGeneration == UINT32_MAX ||
@@ -950,6 +964,24 @@ retry_smaller_prefix:
                         tPlan.uPrefixThroughSequence != 0u ? tPlan.uPrefixThroughSequence
                                                            : tPlan.uThroughSequence,
                         NULL);
+    if (prefix) {
+        const xllm_session_entry *system=xllm_session__latest_pinned_system(pSession);
+        uint64_t through=tPlan.uPrefixThroughSequence ? tPlan.uPrefixThroughSequence : tPlan.uThroughSequence;
+        sPrompt=xllm_session__strdup(xllm_session__style(pSession)->sInstruction);
+        if (!sPrompt) {
+            xllm_session__error(pError,XLLM_ERROR_OUT_OF_MEMORY,"cannot freeze handoff instruction");
+            return NULL;
+        }
+        estimate=xllmEstimateTextTokens(sPrompt);
+        if (pSession->sSummary) estimate+=xllmEstimateMessageTokens(&pSession->tSummaryMessage);
+        for (size_t i=0; i<pSession->iEntryCount; ++i) {
+            const xllm_session_entry *entry=&pSession->pEntries[i];
+            if ((entry->uSequence<=through || (entry->uFlags & XLLM_SESSION_ENTRY_PINNED)) &&
+                xllm_session__entry_is_rendered(pSession,entry,system))
+                estimate+=entry->uEstimatedTokens;
+        }
+        goto check_budget;
+    }
     if (tPlan.uThroughSequence > pSession->uCompactedThrough &&
         !xllm_session__ops_serialize(pSession, pSession->uCompactedThrough, tPlan.uThroughSequence,
                                      &sCandidates, pError))
@@ -1012,7 +1044,9 @@ retry_smaller_prefix:
     }
     free(sCandidates);
     sCandidates = NULL;
-    if (xllmEstimateTextTokens(sPrompt) > uBudget)
+    estimate=xllmEstimateTextTokens(sPrompt);
+check_budget:
+    if (estimate > uBudget)
     {
         free(sPrompt); sPrompt = NULL;
         uint64_t uThrough = tPlan.uPrefixThroughSequence ? tPlan.uPrefixThroughSequence : tPlan.uThroughSequence;
@@ -1058,13 +1092,28 @@ retry_smaller_prefix:
     pCompaction->uThroughSequence =
         tPlan.uPrefixThroughSequence != 0u ? tPlan.uPrefixThroughSequence : tPlan.uThroughSequence;
     pCompaction->sPrompt = sPrompt;
-    pCompaction->uEstimatedTokens = xllmEstimateTextTokens(sPrompt);
+    pCompaction->uEstimatedTokens = estimate;
+    pCompaction->bPrefix = prefix;
+    pCompaction->uBaseGeneration = pSession->uRenderGeneration;
+    pCompaction->uBaseNext = pSession->uNextSequence;
     pSession->eCompactionResumeState = pSession->eState;
     pSession->pActiveCompaction = pCompaction;
     xllm_session__state_set(pSession, XLLM_SESSION_STATE_COMPACTION_PREPARED);
     xllm_session__event(pSession, XLLM_SESSION_EVENT_COMPACT_PROMPT, 0u,
                         pCompaction->uEstimatedTokens, NULL);
     return pCompaction;
+}
+
+xllm_compaction *xllmSessionPrepareCompactionWithBudget(xllm_session *session, bool force,
+                                                        uint64_t budget, xllm_error *error)
+{
+    return xllm_session__prepare(session,force,false,budget,error);
+}
+
+xllm_compaction *xllmSessionPreparePrefixCompaction(xllm_session *session, bool force,
+                                                     uint64_t budget, xllm_error *error)
+{
+    return xllm_session__prepare(session,force,true,budget,error);
 }
 
 bool xllmCompactionBegin(xllm_compaction *pCompaction, xllm_error *pError)
@@ -1188,7 +1237,8 @@ bool xllmCompactionNormalizeSummary(const xllm_compaction *C,const char *Candida
     if(Output)*Output=NULL;
     if(!Output||!xllmCompactionEvaluateSummary(C,Candidate,&Q,Error)||
         Q.bAccepted||!Q.uMissingSections||Q.uSummaryTokens<Q.uMinimumSummaryTokens||
-        Q.uSummaryTokens>Q.uMaximumSummaryTokens||Q.uSummaryBytes>Q.uMaximumSummaryBytes)return false;
+        (Q.uMaximumSummaryTokens&&Q.uSummaryTokens>Q.uMaximumSummaryTokens)||
+        (Q.uMaximumSummaryBytes&&Q.uSummaryBytes>Q.uMaximumSummaryBytes))return false;
     const xllm_session_style *Style=xllm_session__style(C->pSession);
     for(size_t I=0;I<Style->iSectionCount;I++){
         if(!(Q.uMissingSections&Style->pSections[I].uFlag))continue;
@@ -1201,8 +1251,8 @@ bool xllmCompactionNormalizeSummary(const xllm_compaction *C,const char *Candida
 fail:xllm_session__buf_unit(&B);return false;
 }
 
-bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompaction,
-                                 const char *sSummary, xllm_error *pError)
+static bool xllm_session__commit_checkpoint(xllm_session *pSession, xllm_compaction *pCompaction,
+                                 const char *sSummary, const xllm_response *response, xllm_error *pError)
 {
     xllm_compaction_quality tQuality;
     char *sCopy;
@@ -1225,12 +1275,22 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
                             "invalid or stale compaction transaction");
         return false;
     }
+    if (pCompaction->uBaseGeneration != pSession->uRenderGeneration ||
+        pCompaction->uBaseNext != pSession->uNextSequence) {
+        xllm_session__error(pError,XLLM_ERROR_INVALID_ARGUMENT,"compaction snapshot changed");
+        return false;
+    }
     if (!xllm_session__plan_pair_safe(pSession, pCompaction->uThroughSequence))
     {
         xllm_session__error(pError, XLLM_ERROR_HOOK, "compaction plan breaks tool-call pairing");
         return false;
     }
-    if (!xllmCompactionEvaluateSummary(pCompaction, sSummary, &tQuality, pError))
+    const char *checkpoint = response ? response->sCheckpoint : NULL;
+    if (checkpoint) {
+        memset(&tQuality,0,sizeof(tQuality));
+        tQuality.bAccepted = xllmCheckpointValid(checkpoint);
+    }
+    else if (!xllmCompactionEvaluateSummary(pCompaction, sSummary, &tQuality, pError))
     {
         return false;
     }
@@ -1251,15 +1311,61 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
     xllm_message bridge;
     sCopy = xllm_session__strdup(sSummary);
     if (!sCopy || !xllm_session__freeze_summary(pSession, sSummary,
-                                                pCompaction->uThroughSequence, NULL, &bridge))
+                                                pCompaction->uThroughSequence, NULL, checkpoint, &bridge))
     {
         free(sCopy);
         xllm_session__error(pError, XLLM_ERROR_OUT_OF_MEMORY, "failed to store compaction summary");
         return false;
     }
+    uint64_t discount = 0;
+    bool defer = false;
+    if (response) {
+        xllm_session_stats before, after;
+        /* The projection borrows the unchanged ledger. No hooks, journal,
+         * allocation or mutation of the live window during measurement. */
+        xllm_session preview = *pSession;
+        preview.sSummary = sCopy;
+        preview.tSummaryMessage = bridge;
+        preview.uCompactedThrough = pCompaction->uThroughSequence;
+        preview.bStatsDirty = true;
+        preview.bFillExactValid = false;
+        preview.uRetainedDiscount = 0;
+        if (!xllmSessionGetStats(pSession, &before) || !xllmSessionGetStats(&preview, &after)) {
+            xllmMessageUnit(&bridge);
+            free(sCopy);
+            xllm_session__error(pError, XLLM_ERROR_PROTOCOL, "cannot measure checkpoint");
+            return false;
+        }
+        /* Credit overestimation only on surviving entries present when the
+         * provider reported usage. Charge new summary, tools and suffix in full. */
+        if (pSession->bFillExactValid && before.uActiveTokens > before.uDemandTokens) {
+            uint64_t retained = 0;
+            const xllm_session_entry *system = xllm_session__latest_pinned_system(&preview);
+            for (size_t i=0;i<preview.iEntryCount;i++) {
+                const xllm_session_entry *e=&preview.pEntries[i];
+                if (e->uSequence <= pSession->uFillSequence &&
+                    xllm_session__entry_is_rendered(&preview,e,system))
+                    retained += e->uEstimatedTokens;
+            }
+            discount = (uint64_t)((long double)retained *
+                (before.uActiveTokens - before.uDemandTokens) / before.uActiveTokens);
+        }
+        if (discount >= after.uActiveTokens) discount = 0;
+        if (after.uActiveTokens >= before.uActiveTokens ||
+            after.uActiveTokens - discount >= before.uDemandTokens) {
+            pSession->uDeferredWindow = pSession->uRenderGeneration;
+            pSession->bDeferredCompaction = true;
+            xllmMessageUnit(&bridge);
+            free(sCopy);
+            xllm_session__error(pError, XLLM_ERROR_LIMIT, "checkpoint would not reduce context usage");
+            if (pError) strcpy(pError->sProviderCode, "compaction_no_gain");
+            return false;
+        }
+        defer = after.uActiveTokens - discount >= after.uCompactThresholdTokens;
+    }
     if (!xllm_session__journal_append_compaction(
             pSession, pCompaction->uThroughSequence, pSession->uSummaryGeneration + 1u,
-            pCompaction->uUsagePromptTokens, pCompaction->uUsageOutputTokens, sSummary))
+            pCompaction->uUsagePromptTokens, pCompaction->uUsageOutputTokens, sSummary, checkpoint))
     {
         xllmMessageUnit(&bridge);
         free(sCopy);
@@ -1277,6 +1383,10 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
     ++pSession->uSummaryGeneration;
     pSession->bStatsDirty = true;
     ++pSession->uRenderGeneration;
+    pSession->uCalibratedWindow = pSession->uRenderGeneration;
+    pSession->uRetainedDiscount = discount;
+    pSession->uDeferredWindow = pSession->uRenderGeneration;
+    pSession->bDeferredCompaction = defer;
     pSession->uSummaryPromptAtBirth = pCompaction->uUsagePromptTokens;
     pSession->uSummaryOutputAtBirth = pCompaction->uUsageOutputTokens;
     pCompaction->bCommitted = true;
@@ -1300,6 +1410,25 @@ bool xllmSessionCommitCompaction(xllm_session *pSession, xllm_compaction *pCompa
     return true;
 }
 
+bool xllmSessionCommitCompaction(xllm_session *session, xllm_compaction *plan,
+                                 const char *summary, xllm_error *error)
+{
+    return xllm_session__commit_checkpoint(session,plan,summary,NULL,error);
+}
+
+bool xllmSessionCommitCompactResponse(xllm_session *session, xllm_compaction *plan,
+                                      const xllm_response *response, xllm_error *error)
+{
+    if (!response || response->iToolCallCount || response->sRefusal ||
+        response->eFinish != XLLM_FINISH_STOP) {
+        xllm_session__error(error,XLLM_ERROR_PROTOCOL,"incomplete checkpoint response");
+        return false;
+    }
+    xllmCompactionSetUsage(plan,&response->tUsage);
+    return xllm_session__commit_checkpoint(session,plan,
+        response->sCheckpoint ? XLLM_SESSION_CHECKPOINT_LABEL : response->sContent,response,error);
+}
+
 void xllmCompactionDestroy(xllm_compaction *pCompaction)
 {
     if (!pCompaction)
@@ -1312,4 +1441,14 @@ void xllmCompactionDestroy(xllm_compaction *pCompaction)
     }
     free(pCompaction->sPrompt);
     free(pCompaction);
+}
+
+void xllmCompactionDefer(xllm_compaction *plan)
+{
+    xllm_session *session=plan ? plan->pSession : NULL;
+    if (session && session->pActiveCompaction==plan &&
+        session->uRenderGeneration==plan->uBaseGeneration) {
+        session->bDeferredCompaction=true;
+        session->uDeferredWindow=session->uRenderGeneration;
+    }
 }
