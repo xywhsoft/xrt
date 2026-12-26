@@ -47419,6 +47419,13 @@ static inline void __xrtAtomic32StoreValue(
 {
 	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
 		__atomic_store_n(pValue, iValue, __xrtAtomicOrder(iOrder));
+	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86)
+		/* 对齐写已满足 release，顺序一致写用隐式带锁的内存交换。 */
+		if ( iOrder == XMEMORY_SEQ_CST ) {
+			__asm__ volatile ("xchgl %0, (%1)" : "+r"(iValue) : "r"(pValue) : "memory");
+		} else {
+			__asm__ volatile ("movl %1, (%0)" : : "r"(pValue), "r"(iValue) : "memory");
+		}
 	#else
 		(void)__xrtAtomic32ExchangeValue(pValue, iValue, iOrder);
 	#endif
@@ -47438,6 +47445,10 @@ static inline uint32 __xrtAtomic32FetchAddValue(
 	#elif defined(_MSC_VER)
 		(void)iOrder;
 		return (uint32)_InterlockedExchangeAdd((volatile long*)pValue, (long)iValue);
+	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86)
+		(void)iOrder;
+		__asm__ volatile ("lock; xaddl %0, (%1)" : "+r"(iValue) : "r"(pValue) : "cc", "memory");
+		return iValue;
 	#elif defined(__TINYC__)
 		uint32 iOld = __xrtAtomic32LoadValue(pValue, XMEMORY_RELAXED);
 		uint32 iActual;
@@ -47625,6 +47636,9 @@ static inline uint64 __xrtAtomic64ExchangeValue(
 			iValue,
 			__xrtAtomicOrder(iOrder)
 		);
+	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86)
+		(void)iOrder;
+		return (uint64)InterlockedExchange64((volatile LONG64*)pValue, (LONG64)iValue);
 	#else
 		uint64 iOld = __xrtAtomic64LoadValue(pValue, XMEMORY_RELAXED);
 		uint64 iActual;
@@ -47680,6 +47694,13 @@ static inline uint64 __xrtAtomic64FetchAddValue(
 			iValue,
 			__xrtAtomicOrder(iOrder)
 		);
+	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86) && defined(__x86_64__)
+		(void)iOrder;
+		__asm__ volatile ("lock; xaddq %0, (%1)" : "+r"(iValue) : "r"(pValue) : "cc", "memory");
+		return iValue;
+	#elif defined(XRT_INTERNAL_ATOMIC_TCC_X86)
+		(void)iOrder;
+		return (uint64)InterlockedExchangeAdd64((volatile LONG64*)pValue, (LONG64)iValue);
 	#elif defined(_MSC_VER) || defined(__TINYC__)
 		uint64 iOld = __xrtAtomic64LoadValue(pValue, XMEMORY_RELAXED);
 		uint64 iActual;

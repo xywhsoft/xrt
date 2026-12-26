@@ -5,6 +5,7 @@
 
 #define TEST_ATOMIC_THREAD_COUNT 4
 #define TEST_ATOMIC_ITERATIONS 100000
+#define TEST_ATOMIC_STEP64 UINT64_C(0x100000001)
 
 
 
@@ -21,12 +22,21 @@ typedef struct testatomicstate {
 static int testAtomicWorker(ptr pData)
 {
 	testatomicstate* pState = (testatomicstate*)pData;
+	const uint32 iLimit = TEST_ATOMIC_THREAD_COUNT * TEST_ATOMIC_ITERATIONS;
+	uint32 iLast32 = 0;
+	uint64 iLast64 = 0;
 
 	for ( size_t i = 0; i < TEST_ATOMIC_ITERATIONS; i++ ) {
 		uint64 iExpected;
+		uint32 iOld32 = xrtAtomic32FetchAdd(&pState->Counter32, 1u, XMEMORY_RELAXED);
+		uint64 iOld64 = xrtAtomic64FetchAdd(&pState->Counter64, TEST_ATOMIC_STEP64, XMEMORY_RELAXED);
 
-		(void)xrtAtomic32FetchAdd(&pState->Counter32, 1u, XMEMORY_RELAXED);
-		(void)xrtAtomic64FetchAdd(&pState->Counter64, 1u, XMEMORY_RELAXED);
+		/* 同一线程看到的旧值必须递增，且 64 位增量的高低半部不能丢失。 */
+		if ( (iOld32 >= iLimit) || (iOld64 >= iLimit * TEST_ATOMIC_STEP64) ||
+			 (i && (iOld32 <= iLast32 || iOld64 <= iLast64)) ||
+			 (iOld64 >> 32) != (uint32)iOld64 ) return 1;
+		iLast32 = iOld32;
+		iLast64 = iOld64;
 		iExpected = xrtAtomic64Load(&pState->CounterCAS, XMEMORY_RELAXED);
 		while (
 			!xrtAtomic64CompareExchange(
@@ -92,7 +102,7 @@ int main(void)
 		"atomic32 concurrent updates were lost"
 	);
 	testRequire(
-		xrtAtomic64Load(&tState.Counter64, XMEMORY_RELAXED) == iExpected,
+		xrtAtomic64Load(&tState.Counter64, XMEMORY_RELAXED) == iExpected * TEST_ATOMIC_STEP64,
 		"atomic64 concurrent updates were lost"
 	);
 	testRequire(
