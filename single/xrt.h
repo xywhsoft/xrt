@@ -46442,35 +46442,6 @@ static inline void __xrtSpinUnit(xrt_spinlock* pLock)
 
 
 
-/* 进入内部短临界区。 */
-static inline void __xrtSpinLock(xrt_spinlock* pLock)
-{
-	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
-		(void)pthread_mutex_lock(&pLock->Mutex);
-	#else
-		uint32 iSpin = 0;
-
-		#if defined(_MSC_VER)
-			while ( _InterlockedCompareExchange((volatile long*)&pLock->Value, 1, 0) != 0 ) {
-		#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-			while ( InterlockedCompareExchange((volatile LONG*)&pLock->Value, 1, 0) != 0 ) {
-		#else
-			while ( __sync_val_compare_and_swap(&pLock->Value, 0, 1) != 0 ) {
-		#endif
-			iSpin++;
-			if ( (iSpin & 0x3FFu) == 0 ) {
-				#if defined(_WIN32) || defined(_WIN64)
-					(void)SwitchToThread();
-				#else
-					(void)sched_yield();
-				#endif
-			}
-		}
-	#endif
-}
-
-
-
 /* 离开内部短临界区。 */
 static inline void __xrtSpinUnlock(xrt_spinlock* pLock)
 {
@@ -46533,6 +46504,34 @@ static inline int32 __xrtAtomicRefCompareExchange(volatile int32* pValue, int32 
 		return iActual;
 	#else
 		return (int32)__sync_val_compare_and_swap(pValue, iExpected, iValue);
+	#endif
+}
+
+
+
+/* 冻结尝试不排队，普通加锁也只在首次尝试失败时退避。 */
+static inline bool __xrtSpinTryLock(xrt_spinlock* pLock)
+{
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+		return pthread_mutex_trylock(&pLock->Mutex) == 0;
+	#else
+		return __xrtAtomicRefCompareExchange(&pLock->Value, 1, 0) == 0;
+	#endif
+}
+
+
+
+/* 竞争路径只保留一份，避免在每个调用点展开退避循环。 */
+#if !defined(XRT_INTERNAL_SPIN_PTHREAD)
+void __xrtSpinWait(xrt_spinlock* pLock);
+#endif
+
+static inline void __xrtSpinLock(xrt_spinlock* pLock)
+{
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+		(void)pthread_mutex_lock(&pLock->Mutex);
+	#else
+		if ( !__xrtSpinTryLock(pLock) ) __xrtSpinWait(pLock);
 	#endif
 }
 
@@ -67860,6 +67859,38 @@ struct xregexsetmatcher {
 
 #include <errno.h>
 
+/* 逐步拉开重试间隔，轮询仅作提示，仍须成功取得锁才能进入临界区。 */
+#if !defined(XRT_INTERNAL_SPIN_PTHREAD)
+void __xrtSpinWait(xrt_spinlock* pLock)
+{
+	unsigned delay = 1, rounds = 0;
+	do {
+		for ( unsigned i = 0; i < delay; ++i ) {
+			#if defined(_MSC_VER)
+				YieldProcessor();
+			#elif defined(__i386__) || defined(__x86_64__)
+				__asm__ volatile ("pause");
+			#elif defined(__aarch64__)
+				__asm__ volatile ("yield");
+			#else
+				__atomic_signal_fence(__ATOMIC_SEQ_CST);
+			#endif
+		}
+		if ( delay < 16 ) delay *= 2;
+		if ( ++rounds == 32 ) {
+			#if defined(_WIN32) || defined(_WIN64)
+				(void)SwitchToThread();
+			#else
+				(void)sched_yield();
+			#endif
+			rounds = 0;
+		}
+	} while ( __xrtMemoryLoad(&pLock->Value) || !__xrtSpinTryLock(pLock) );
+}
+#endif
+
+
+
 #if defined(_WIN32) || defined(_WIN64)
 static SRWLOCK __xrtLocalSlotLock = SRWLOCK_INIT;
 static xrt_local_slot* __xrtLocalSlots;
@@ -68588,15 +68619,6 @@ static __xrtownershiplane* __xrtOwnershipLane(uint64 iThread)
 	return &__xrtOwnershipLanes[(iThread * UINT64_C(0x9E3779B97F4A7C15)) >> (64 - XRT_OWNERSHIP_LANE_BITS)];
 }
 
-static bool __xrtOwnershipTryLock(xrt_spinlock* pLock)
-{
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-		return pthread_mutex_trylock(&pLock->Mutex) == 0;
-	#else
-		return __xrtAtomicRefCompareExchange(&pLock->Value, 1, 0) == 0;
-	#endif
-}
-
 static void __xrtOwnershipUnlockLanes(size_t iAcquired)
 {
 	while (iAcquired != 0) __xrtSpinUnlock(&__xrtOwnershipLanes[--iAcquired].State.Lock);
@@ -68661,10 +68683,10 @@ XRT_API bool xrtOwnershipFreezeTryBegin(xrtownershipscope* pScope)
 {
 	size_t iAcquired = 0;
 	if (!__xrtOwnershipScopeEmpty(pScope)) return __xrtOwnershipScopeInvalid(pScope);
-	if (!__xrtOwnershipTryLock(&__xrtOwnershipCoordinator)) return false;
+	if (!__xrtSpinTryLock(&__xrtOwnershipCoordinator)) return false;
 	while (iAcquired < XRT_OWNERSHIP_LANES) {
 		__xrtownershiplane* pLane = &__xrtOwnershipLanes[iAcquired];
-		if (!__xrtOwnershipTryLock(&pLane->State.Lock)) break;
+		if (!__xrtSpinTryLock(&pLane->State.Lock)) break;
 		++iAcquired;
 		if (__xrtOwnershipFrozen != NULL || pLane->State.Mutators != 0) break;
 	}
@@ -69000,47 +69022,6 @@ static uint64 __xrtBudgetOwner(void)
 	return __xrtNativeThreadId(pthread_self());
 #endif
 }
-/* 只在额度竞争时退避。轮询仅是提示，仍须成功 CAS 才能读写计费状态。 */
-#if !defined(__TINYC__)
-static void __xrtBudgetWait(xrt_spinlock* pLock)
-{
-	unsigned delay = 1, rounds = 0;
-	do {
-		for ( unsigned i = 0; i < delay; ++i ) {
-			#if defined(_MSC_VER)
-				YieldProcessor();
-			#elif defined(__i386__) || defined(__x86_64__)
-				__asm__ volatile ("pause");
-			#elif defined(__aarch64__)
-				__asm__ volatile ("yield");
-			#else
-				__atomic_signal_fence(__ATOMIC_SEQ_CST);
-			#endif
-		}
-		if ( delay < 16 ) delay *= 2;
-		if ( ++rounds == 32 ) {
-			#if defined(_WIN32) || defined(_WIN64)
-				(void)SwitchToThread();
-			#else
-				(void)sched_yield();
-			#endif
-			rounds = 0;
-		}
-	} while ( __xrtMemoryLoad(&pLock->Value) ||
-		__xrtAtomicRefCompareExchange(&pLock->Value, 1, 0) != 0 );
-}
-#endif
-
-static inline void __xrtBudgetLock(xallocationbudget* p)
-{
-	#if defined(__TINYC__)
-		__xrtSpinLock(&p->Lock);
-	#else
-		if ( __xrtAtomicRefCompareExchange(&p->Lock.Value, 1, 0) != 0 )
-			__xrtBudgetWait(&p->Lock);
-	#endif
-}
-
 /* 显式引用和块引用沿用原来的合计上限。以下检查均持有额度锁。 */
 static bool __xrtBudgetCanRetain(const xallocationbudget* p)
 {
@@ -69061,7 +69042,7 @@ static void __xrtBudgetUnlockAfterDrop(xallocationbudget* p)
 static void __xrtBudgetDrop(xallocationbudget* p)
 {
 	if ( !p ) return;
-	__xrtBudgetLock(p);
+	__xrtSpinLock(&p->Lock);
 	--p->Refs;
 	__xrtBudgetUnlockAfterDrop(p);
 }
@@ -69070,7 +69051,7 @@ static bool __xrtBudgetCharge(xallocationbudget* p, size_t bytes)
 {
 	if ( !p ) return true;
 	if ( !bytes ) bytes = 1;
-	__xrtBudgetLock(p);
+	__xrtSpinLock(&p->Lock);
 	bool ok = bytes <= p->Info.Limit - p->Info.LiveBytes && __xrtBudgetCanRetain(p);
 	if ( ok ) {
 		p->Info.LiveBytes += bytes;
@@ -69092,7 +69073,7 @@ static void __xrtBudgetUncharge(xallocationbudget* p, size_t bytes)
 {
 	if ( !p ) return;
 	if ( !bytes ) bytes = 1;
-	__xrtBudgetLock(p);
+	__xrtSpinLock(&p->Lock);
 	p->Info.LiveBytes -= bytes;
 	--p->Info.LiveCount;
 	__xrtBudgetUnlockAfterDrop(p);
@@ -69109,26 +69090,26 @@ XRT_API void xrtAllocationBudgetFree(xallocationbudget* p) {__xrtBudgetDrop(p);}
 XRT_API bool xrtAllocationBudgetAddRef(xallocationbudget* p)
 {
 	if(!p){__xrtErrorSetInvalidArgument();return false;}
-	__xrtBudgetLock(p);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
+	__xrtSpinLock(&p->Lock);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
 	if(!ok)__xrtErrorSetOutOfMemory();
 	return ok;
 }
 XRT_API bool xrtAllocationBudgetInfo(xallocationbudget* p,xallocationbudgetinfo* out)
 {
 	if(!p||!out||out->Size!=sizeof(*out)){__xrtErrorSetInvalidArgument();return false;}
-	__xrtBudgetLock(p);*out=p->Info;__xrtSpinUnlock(&p->Lock);return true;
+	__xrtSpinLock(&p->Lock);*out=p->Info;__xrtSpinUnlock(&p->Lock);return true;
 }
 XRT_API bool xrtAllocationBudgetSetLimit(xallocationbudget* p,size_t limit)
 {
 	if(!p||!limit){__xrtErrorSetInvalidArgument();return false;}
-	__xrtBudgetLock(p);bool ok=limit>=p->Info.LiveBytes;if(ok)p->Info.Limit=limit;__xrtSpinUnlock(&p->Lock);
+	__xrtSpinLock(&p->Lock);bool ok=limit>=p->Info.LiveBytes;if(ok)p->Info.Limit=limit;__xrtSpinUnlock(&p->Lock);
 	if(!ok)__xrtErrorSetInvalidArgument();
 	return ok;
 }
 XRT_API bool xrtAllocationBudgetEnter(xallocationbudget* p,xallocationscope* scope)
 {
 	if(!p||!scope||scope->Owner||scope->Budget||scope->Previous||scope->Rejections){__xrtErrorSetInvalidArgument();return false;}
-	__xrtBudgetLock(p);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
+	__xrtSpinLock(&p->Lock);bool ok=__xrtBudgetCanRetain(p);if(ok)++p->Refs;__xrtSpinUnlock(&p->Lock);
 	if(!ok){__xrtErrorSetOutOfMemory();return false;}
 	scope->Previous=__xrtBudgetTop();scope->Budget=p;scope->Owner=__xrtBudgetOwner();
 	if(!__xrtBudgetSetTop(scope)){memset(scope,0,sizeof(*scope));__xrtBudgetDrop(p);__xrtErrorSetOutOfMemory();return false;}return true;

@@ -4,9 +4,41 @@
 	#define _DARWIN_C_SOURCE 1
 #endif
 
-#include "../internal/xrt_internal.h"
+#include "../internal/xrt_memory.h"
 
 #include <errno.h>
+
+/* 逐步拉开重试间隔，轮询仅作提示，仍须成功取得锁才能进入临界区。 */
+#if !defined(XRT_INTERNAL_SPIN_PTHREAD)
+void __xrtSpinWait(xrt_spinlock* pLock)
+{
+	unsigned delay = 1, rounds = 0;
+	do {
+		for ( unsigned i = 0; i < delay; ++i ) {
+			#if defined(_MSC_VER)
+				YieldProcessor();
+			#elif defined(__i386__) || defined(__x86_64__)
+				__asm__ volatile ("pause");
+			#elif defined(__aarch64__)
+				__asm__ volatile ("yield");
+			#else
+				__atomic_signal_fence(__ATOMIC_SEQ_CST);
+			#endif
+		}
+		if ( delay < 16 ) delay *= 2;
+		if ( ++rounds == 32 ) {
+			#if defined(_WIN32) || defined(_WIN64)
+				(void)SwitchToThread();
+			#else
+				(void)sched_yield();
+			#endif
+			rounds = 0;
+		}
+	} while ( __xrtMemoryLoad(&pLock->Value) || !__xrtSpinTryLock(pLock) );
+}
+#endif
+
+
 
 #if defined(_WIN32) || defined(_WIN64)
 static SRWLOCK __xrtLocalSlotLock = SRWLOCK_INIT;

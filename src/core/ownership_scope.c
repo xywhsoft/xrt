@@ -51,15 +51,6 @@ static __xrtownershiplane* __xrtOwnershipLane(uint64 iThread)
 	return &__xrtOwnershipLanes[(iThread * UINT64_C(0x9E3779B97F4A7C15)) >> (64 - XRT_OWNERSHIP_LANE_BITS)];
 }
 
-static bool __xrtOwnershipTryLock(xrt_spinlock* pLock)
-{
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-		return pthread_mutex_trylock(&pLock->Mutex) == 0;
-	#else
-		return __xrtAtomicRefCompareExchange(&pLock->Value, 1, 0) == 0;
-	#endif
-}
-
 static void __xrtOwnershipUnlockLanes(size_t iAcquired)
 {
 	while (iAcquired != 0) __xrtSpinUnlock(&__xrtOwnershipLanes[--iAcquired].State.Lock);
@@ -124,10 +115,10 @@ XRT_API bool xrtOwnershipFreezeTryBegin(xrtownershipscope* pScope)
 {
 	size_t iAcquired = 0;
 	if (!__xrtOwnershipScopeEmpty(pScope)) return __xrtOwnershipScopeInvalid(pScope);
-	if (!__xrtOwnershipTryLock(&__xrtOwnershipCoordinator)) return false;
+	if (!__xrtSpinTryLock(&__xrtOwnershipCoordinator)) return false;
 	while (iAcquired < XRT_OWNERSHIP_LANES) {
 		__xrtownershiplane* pLane = &__xrtOwnershipLanes[iAcquired];
-		if (!__xrtOwnershipTryLock(&pLane->State.Lock)) break;
+		if (!__xrtSpinTryLock(&pLane->State.Lock)) break;
 		++iAcquired;
 		if (__xrtOwnershipFrozen != NULL || pLane->State.Mutators != 0) break;
 	}

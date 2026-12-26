@@ -464,35 +464,6 @@ static inline void __xrtSpinUnit(xrt_spinlock* pLock)
 
 
 
-/* 进入内部短临界区。 */
-static inline void __xrtSpinLock(xrt_spinlock* pLock)
-{
-	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
-		(void)pthread_mutex_lock(&pLock->Mutex);
-	#else
-		uint32 iSpin = 0;
-
-		#if defined(_MSC_VER)
-			while ( _InterlockedCompareExchange((volatile long*)&pLock->Value, 1, 0) != 0 ) {
-		#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-			while ( InterlockedCompareExchange((volatile LONG*)&pLock->Value, 1, 0) != 0 ) {
-		#else
-			while ( __sync_val_compare_and_swap(&pLock->Value, 0, 1) != 0 ) {
-		#endif
-			iSpin++;
-			if ( (iSpin & 0x3FFu) == 0 ) {
-				#if defined(_WIN32) || defined(_WIN64)
-					(void)SwitchToThread();
-				#else
-					(void)sched_yield();
-				#endif
-			}
-		}
-	#endif
-}
-
-
-
 /* 离开内部短临界区。 */
 static inline void __xrtSpinUnlock(xrt_spinlock* pLock)
 {
@@ -555,6 +526,34 @@ static inline int32 __xrtAtomicRefCompareExchange(volatile int32* pValue, int32 
 		return iActual;
 	#else
 		return (int32)__sync_val_compare_and_swap(pValue, iExpected, iValue);
+	#endif
+}
+
+
+
+/* 冻结尝试不排队，普通加锁也只在首次尝试失败时退避。 */
+static inline bool __xrtSpinTryLock(xrt_spinlock* pLock)
+{
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+		return pthread_mutex_trylock(&pLock->Mutex) == 0;
+	#else
+		return __xrtAtomicRefCompareExchange(&pLock->Value, 1, 0) == 0;
+	#endif
+}
+
+
+
+/* 竞争路径只保留一份，避免在每个调用点展开退避循环。 */
+#if !defined(XRT_INTERNAL_SPIN_PTHREAD)
+void __xrtSpinWait(xrt_spinlock* pLock);
+#endif
+
+static inline void __xrtSpinLock(xrt_spinlock* pLock)
+{
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+		(void)pthread_mutex_lock(&pLock->Mutex);
+	#else
+		if ( !__xrtSpinTryLock(pLock) ) __xrtSpinWait(pLock);
 	#endif
 }
 
