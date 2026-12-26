@@ -422,9 +422,6 @@ static bool __xrtExecutorSubmitTo(
 	size_t iCount
 )
 {
-	xrt_executor_job* pFirst = NULL;
-	xrt_executor_job* pLast = NULL;
-
 	__xrtSpinLock(&pWorker->Lock);
 	if ( (pWorker->Queued >
 		(pExecutor->QueueLimit - iCount)) ||
@@ -432,10 +429,13 @@ static bool __xrtExecutorSubmitTo(
 		__xrtSpinUnlock(&pWorker->Lock);
 		return false;
 	}
+	/* 空闲链前 iCount 项已按提交顺序相连，复用 Next，只补反向链接。 */
+	xrt_executor_job* pJob = pWorker->Free;
+	xrt_executor_job* pLast = pWorker->Tail;
+	if ( pLast ) pLast->Next = pJob;
+	else pWorker->Head = pJob;
 	for ( size_t i = 0; i < iCount; i++ ) {
-		xrt_executor_job* pJob = pWorker->Free;
 		if (!pJob || __xrtAtomicRefLoad(&pJob->RefCount) != 0) abort();
-		pWorker->Free = pJob->Next;
 		pJob->RefCount = 1;
 		pJob->DataPolicy = pOwned ? pOwned[i].Policy : NULL;
 		pJob->Proc = pOwned ? pOwned[i].Policy->Proc : pItems[i].Proc;
@@ -443,20 +443,11 @@ static bool __xrtExecutorSubmitTo(
 		pJob->Destroy = pOwned ? pOwned[i].Policy->Drop : pItems[i].Destroy;
 		pJob->DestroyContext = pOwned ? NULL : pItems[i].DestroyContext;
 		pJob->Previous = pLast;
-		if ( pLast == NULL ) {
-			pFirst = pJob;
-		} else {
-			pLast->Next = pJob;
-		}
 		pLast = pJob;
+		pJob = pJob->Next;
 	}
+	pWorker->Free = pJob;
 	pLast->Next = NULL;
-	if ( pWorker->Tail == NULL ) {
-		pWorker->Head = pFirst;
-	} else {
-		pFirst->Previous = pWorker->Tail;
-		pWorker->Tail->Next = pFirst;
-	}
 	pWorker->Tail = pLast;
 	pWorker->FreeCount -= iCount;
 	pWorker->Queued += (uint32)iCount;
