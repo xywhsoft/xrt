@@ -970,6 +970,7 @@ typedef struct restart_fixture {
     bool reject;
     unsigned ready, released, retry, storage, waits, cooling, delay;
     unsigned reconnect, probes;
+    unsigned stream_limit, stream_retries;
 } restart_fixture;
 
 static bool restart_include(void *data, const char *name)
@@ -1033,6 +1034,10 @@ static void restart_failure(void *data, const xllm_error *error, bool exchanged,
     if (fixture->veto) failure->eMode = XWORK_MODEL_RETRY_DENY;
     if (fixture->renew) failure->eMode = XWORK_MODEL_RETRY_REACQUIRE;
     if (fixture->reconnect) failure->eMode = XWORK_MODEL_RETRY_RECONNECT;
+    if (fixture->stream_limit) {
+        failure->eMode = XWORK_MODEL_RETRY_STREAM;
+        failure->uStreamRetryLimit = fixture->stream_limit;
+    }
 }
 
 static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
@@ -1041,6 +1046,7 @@ static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
     (void)error;
     CHECK(attempt->uAgentId != 0, "attempt scoped by agent");
     if (attempt->eKind == XWORK_MODEL_RETRY) ++((restart_fixture *)data)->retry;
+    if (attempt->eKind == XWORK_MODEL_STREAM_RETRY) ++((restart_fixture *)data)->stream_retries;
     route->sModel = "stream-route";
     route->uOutputLimit = 128u;
     route->bHasTemperature = true;
@@ -1463,6 +1469,26 @@ static void test_stream_restart(void)
     xworkAgentDestroy(agent);
     xllmSessionDestroy(session);
     config.uModelRetries = 0;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        restart_fixture saved = fixture;
+        memset(&fixture, 0, sizeof(fixture));
+        fixture.stream_limit = 1;
+        fixture.always_interrupt = mode == 1;
+        if (mode == 2) fixture.refused = 503;
+        config.pSession = xllmSessionCreate(&sc, &model_error);
+        agent = xworkAgentCreate(&config, &error);
+        CHECK(agent && xworkAgentRun(agent, "Reply once", &result, &error) ==
+              (!mode ? XWORK_RESULT_OK : XWORK_RESULT_ERROR) &&
+              !result.uModelRetries && !result.uToolCalls &&
+              result.uStreamRetries == (mode == 2 ? 0u : 1u) &&
+              fixture.stream_retries == result.uStreamRetries &&
+              fixture.attempts == 1 + result.uStreamRetries,
+              "only interrupted drafts can spend the independent stream budget");
+        xworkRunResultUnit(&result);
+        xworkAgentDestroy(agent);
+        xllmSessionDestroy(config.pSession);
+        fixture = saved;
+    }
     for (unsigned mode = 1; mode <= 5; ++mode) {
         restart_fixture saved = fixture;
         memset(&fixture, 0, sizeof(fixture));

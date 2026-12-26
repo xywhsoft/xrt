@@ -83,7 +83,7 @@ extern "C" {
 #define XWORK_VERSION_MINOR 0
 #define XWORK_VERSION_PATCH 0
 #define XWORK_VERSION_TEXT "4.0.0"
-#define XWORK_ABI_VERSION 24u
+#define XWORK_ABI_VERSION 25u
 #define XWORK_EVENT_SCHEMA_VERSION 4u
 #define XWORK_EVENT_SNAPSHOT_MAX_RECORDS 1024u
 #define XWORK_ARTIFACT_READ_DEFAULT_BYTES (64u * 1024u)
@@ -775,7 +775,9 @@ typedef enum xwork_model_attempt_kind {
     XWORK_MODEL_CORRECTION,
     /* Same operation, after a keyed transport interruption. Resolve the
      * original receipt before admission and keep its key and principal. */
-    XWORK_MODEL_RECONNECT
+    XWORK_MODEL_RECONNECT,
+    /* Replace a discarded agent draft with a new generation and receipt. */
+    XWORK_MODEL_STREAM_RETRY
 } xwork_model_attempt_kind;
 
 typedef struct xwork_model_attempt {
@@ -841,12 +843,16 @@ typedef enum xwork_model_retry_mode {
     /* Opt in only for a gateway enforcing Idempotency-Key and body equality.
      * Reconnect is independent of generation retries. No delivered output
      * may be replaced. The lease is always released before the wait. */
-    XWORK_MODEL_RETRY_RECONNECT
+    XWORK_MODEL_RETRY_RECONNECT,
+    /* Opt in to a separate per-run budget. Only an interrupted, uncommitted
+     * agent draft qualifies. Never applies to summaries or corrections. */
+    XWORK_MODEL_RETRY_STREAM
 } xwork_model_retry_mode;
 
 typedef struct xwork_model_failure {
     xwork_model_retry_mode eMode;
     uint32_t uMinimumDelayMs; /* host cooldown, never shortens Retry-After */
+    uint32_t uStreamRetryLimit; /* absolute cap for XWORK_MODEL_RETRY_STREAM */
     char sCategory[64]; /* optional public diagnostic code, never raw provider text */
 } xwork_model_failure;
 
@@ -1051,6 +1057,7 @@ typedef struct xwork_run_result {
     uint64_t uAgentTurns;
     uint64_t uModelCalls; /* includes retries and summary calls */
     uint64_t uModelRetries;
+    uint64_t uStreamRetries; /* independent draft replacements only */
     uint64_t uToolCalls;
     uint64_t uCompactions;
     uint64_t uRejectedCompactionSummaries;

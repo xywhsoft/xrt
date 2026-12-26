@@ -2171,6 +2171,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
             xllmErrorIsContextLimit(error)) return result;
         bool renew = failure.eMode == XWORK_MODEL_RETRY_REACQUIRE;
         bool reconnect = failure.eMode == XWORK_MODEL_RETRY_RECONNECT;
+        bool stream = failure.eMode == XWORK_MODEL_RETRY_STREAM;
         if (reconnect) {
             /* Probe failures cost no exchanges. Bound actual retransmissions
              * in case the status endpoint works but the upload path is broken. */
@@ -2185,6 +2186,8 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
                 (exchanged && (replaced || (error->iHttpStatus != 401 && error->iHttpStatus != 403))))
                 return result;
             if (exchanged) replaced = true;
+        } else if (stream) {
+            if (!exchanged || purpose != XWORK_MODEL_AGENT || correction) return result;
         } else if (failure.eMode != XWORK_MODEL_RETRY_DEFAULT ||
                    (!exchanged && (error->eCode != XLLM_ERROR_RATE_LIMIT ||
                                    !error->tDiagnostics.uRetryAfterMs))) return result;
@@ -2193,14 +2196,18 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         bool draft = error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
             (error->eCode == XLLM_ERROR_NETWORK && error->tDiagnostics.bModelDataDelivered);
         if (!reconnect && !renew && !draft && !xllmErrorRetryable(error)) return result;
-        if (!reconnect && run->uModelRetries >= agent->uModelRetries) return result;
+        if (stream) {
+            if (!draft || run->uStreamRetries >= failure.uStreamRetryLimit) return result;
+            kind = XWORK_MODEL_STREAM_RETRY;
+        } else if (!reconnect && run->uModelRetries >= agent->uModelRetries) return result;
         uint64_t wait = error->tDiagnostics.uRetryAfterMs;
         if (reconnect) {
             uint32_t backoff = 1000u << probes;
             if (probes < 5u) ++probes;
             if (wait < backoff) wait = backoff;
         }
-        if (!wait) wait = 100u << (run->uModelRetries < 5 ? run->uModelRetries : 5);
+        uint64_t retries = stream ? run->uStreamRetries : run->uModelRetries;
+        if (!wait) wait = 100u << (retries < 5 ? retries : 5);
         if (wait < failure.uMinimumDelayMs) wait = failure.uMinimumDelayMs;
         if (wait > 60000u) return result;
         uint64_t until = xllmClockUs() + wait * 1000u;
@@ -2222,6 +2229,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == strlen(failure.sCategory))
             event.sProviderCode = failure.sCategory;
         if (renew) event.sFinishReason = "reacquire";
+        if (stream) event.sFinishReason = "stream_restart";
         if (!xwork__emit(agent, &event)) return XLLM_RESULT_CANCELLED;
         while (xllmClockUs() < until && !xwork__is_cancelled(agent)) xrtSleep(10);
         if (xwork__operation_status(agent) == XWORK_OPERATION_TIMED_OUT) return XLLM_RESULT_TIMEOUT;
@@ -2239,7 +2247,8 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
             event.iTextLength = sizeof("stream_restart") - 1;
             if (!xwork__emit(agent, &event)) return XLLM_RESULT_CANCELLED;
         }
-        if (!reconnect) ++run->uModelRetries;
+        if (stream) ++run->uStreamRetries;
+        else if (!reconnect) ++run->uModelRetries;
     }
 }
 
