@@ -950,16 +950,18 @@ bool xllm__assemble_finalize(xllm_call *pCall)
             if (!xllm__replace(&pTool->sArgumentsJson, "{}"))
                 goto oom;
         }
-        if (pCall->pDialect == xllm__dialect_responses() &&
-            !xrtJsonValid(xrtStrView(pTool->sArgumentsJson)))
+    }
+    /* Check structural completeness first, then all argument strings. Only
+     * this pre-hook failure is safe for a new, corrected model generation. */
+    for (i = 0u; i < pResponse->iToolCallCount; ++i)
+    {
+        if (!xrtJsonValid(xrtStrView(pResponse->pToolCalls[i].sArgumentsJson)))
         {
-            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL, "invalid final tool arguments");
-            xllm__copy_text(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
-                            "unfinished_tool_call");
+            xllm__error_set(&pCall->tError, XLLM_ERROR_TOOL_ARGUMENTS,
+                            "provider returned invalid tool-call arguments JSON");
             return false;
         }
     }
-    /* Validate the whole batch before any per-tool hook observes it. */
     for (i = 0u; i < pResponse->iToolCallCount; ++i)
     {
         xllm_block *pToolBlock;
@@ -978,12 +980,12 @@ bool xllm__assemble_finalize(xllm_call *pCall)
                 memset(pTool, 0, sizeof(*pTool));
                 continue; /* dropped: no block, compacted below */
             }
-        }
-        if (!xrtJsonValid((xstrview){pTool->sArgumentsJson, strlen(pTool->sArgumentsJson)}))
-        {
-            xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE,
-                            "provider returned invalid tool-call arguments JSON");
-            return false;
+            if (!pTool->sArgumentsJson || !xrtJsonValid(xrtStrView(pTool->sArgumentsJson)))
+            {
+                xllm__error_set(&pCall->tError, XLLM_ERROR_HOOK,
+                                "tool hook produced invalid arguments JSON");
+                return false;
+            }
         }
         for (j = 0u; j < pResponse->iBlockCount; ++j)
         {

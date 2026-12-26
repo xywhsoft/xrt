@@ -2414,6 +2414,38 @@ static void test_malformed_parser(void)
     xllmCallDestroy(pCall);
 }
 
+static void test_invalid_argument_batch(void)
+{
+    const char *body =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":["
+        "{\"index\":0,\"id\":\"ok\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},"
+        "{\"index\":1,\"id\":\"bad\",\"function\":{\"name\":\"write\",\"arguments\":\"{\"}}]},"
+        "\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    xllm_client *client = test_make_client("http://127.0.0.1:1/v1", XLLM_PROVIDER_OPENAI_COMPAT);
+    test_hook_state state = {0};
+    xllm_hooks hooks = {0};
+    xllm_request request;
+    xllm_error error;
+    xllm_response *response = NULL;
+    CHECK(client != NULL, "invalid arguments test client");
+    if (!client) return;
+    state.sRawPre = body;
+    hooks.pOnResponseBody = test_hook_on_raw;
+    hooks.pOnToolCall = test_hook_on_tool;
+    hooks.pUserData = &state;
+    xllmClientSetHooks(client, &hooks);
+    xllmRequestInit(&request);
+    (void)xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "batch");
+    CHECK(xllmClientComplete(client, &request, NULL, &response, &error) == XLLM_RESULT_ERROR &&
+          !response && error.eCode == XLLM_ERROR_TOOL_ARGUMENTS &&
+          !strcmp(xllmErrorCodeName(error.eCode), "invalid_tool_arguments") &&
+          !xllmErrorRetryable(&error) && !state.iToolFires[0] && !state.iToolFires[1],
+          "malformed second call prevents every tool hook and transport retry");
+    xllmResponseDestroy(response);
+    xllmRequestUnit(&request);
+    xllmClientDestroy(client);
+}
+
 static void test_stream_terminal_contract(void)
 {
     static const struct {
@@ -3113,6 +3145,7 @@ int main(void)
     test_tls_private_ca();
     test_fragmented_parser();
     test_malformed_parser();
+    test_invalid_argument_batch();
     test_stream_terminal_contract();
     test_responses_incomplete_json();
     test_output_limit_contract();

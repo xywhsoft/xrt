@@ -329,7 +329,10 @@ typedef enum xllm_error_code {
     XLLM_ERROR_LIMIT,   /* a single message exceeds the configured byte cap */
     XLLM_ERROR_HOOK,    /* a host-supplied session hook failed or re-entered */
     XLLM_ERROR_INCOMPLETE_RESPONSE, /* valid stream ended before model termination */
-    XLLM_ERROR_OUTPUT_LIMIT /* output cap interrupted a tool-call generation */
+    XLLM_ERROR_OUTPUT_LIMIT, /* output cap interrupted a tool-call generation */
+    /* Finished generation with invalid tool argument JSON. The entire batch
+     * was rejected before any per-tool hook or dispatch. Never replay as HTTP. */
+    XLLM_ERROR_TOOL_ARGUMENTS
 } xllm_error_code;
 
 typedef enum xllm_error_domain {
@@ -2194,7 +2197,8 @@ void xllm__copy_view(char *sDst, size_t iCap, xstrview tValue)
 bool xllmErrorIsContextLimit(const xllm_error *error)
 {
     if (!error || error->eCode == XLLM_ERROR_CANCELLED || error->eCode == XLLM_ERROR_TIMEOUT ||
-        error->eCode == XLLM_ERROR_OUTPUT_LIMIT || error->tDiagnostics.bModelDataDelivered)
+        error->eCode == XLLM_ERROR_OUTPUT_LIMIT || error->eCode == XLLM_ERROR_TOOL_ARGUMENTS ||
+        error->tDiagnostics.bModelDataDelivered)
         return false;
     return (error->eCode == XLLM_ERROR_LIMIT && !strcmp(error->sProviderCode, "request_too_large")) ||
            error->iHttpStatus == 413 || !strcmp(error->sProviderCode, "context_length_exceeded") ||
@@ -2233,6 +2237,7 @@ static xllm_error_domain xllm__error_default_domain(xllm_error_code eCode)
     case XLLM_ERROR_OUTPUT_LIMIT:
     case XLLM_ERROR_PROTOCOL:
     case XLLM_ERROR_PARSE:
+    case XLLM_ERROR_TOOL_ARGUMENTS:
         return XLLM_ERROR_DOMAIN_PARSER;
     case XLLM_ERROR_HOOK:
         return XLLM_ERROR_DOMAIN_HOOK;
@@ -2266,6 +2271,7 @@ static xllm_error_stage xllm__error_default_stage(xllm_error_code eCode)
     case XLLM_ERROR_OUTPUT_LIMIT:
     case XLLM_ERROR_PROTOCOL:
     case XLLM_ERROR_PARSE:
+    case XLLM_ERROR_TOOL_ARGUMENTS:
         return XLLM_ERROR_STAGE_PARSE;
     case XLLM_ERROR_HOOK:
         return XLLM_ERROR_STAGE_HOOK;
@@ -2299,6 +2305,7 @@ static const char *xllm__error_default_operation(xllm_error_code eCode)
     case XLLM_ERROR_OUTPUT_LIMIT:
     case XLLM_ERROR_PROTOCOL:
     case XLLM_ERROR_PARSE:
+    case XLLM_ERROR_TOOL_ARGUMENTS:
         return "parse-response";
     case XLLM_ERROR_HOOK:
         return "host-hook";
@@ -2397,6 +2404,8 @@ const char *xllmErrorCodeName(xllm_error_code eCode)
         return "incomplete_response";
     case XLLM_ERROR_OUTPUT_LIMIT:
         return "output_limit";
+    case XLLM_ERROR_TOOL_ARGUMENTS:
+        return "invalid_tool_arguments";
     case XLLM_ERROR_PARSE:
         return "parse";
     case XLLM_ERROR_LIMIT:
@@ -2499,7 +2508,8 @@ bool xllmErrorRetryable(const xllm_error *pError)
 {
     int32_t iHttpStatus;
     bool bSafeToRepeat;
-    if (!pError || pError->eCode == XLLM_ERROR_NONE || pError->tDiagnostics.bModelDataDelivered)
+    if (!pError || pError->eCode == XLLM_ERROR_NONE || pError->eCode == XLLM_ERROR_TOOL_ARGUMENTS ||
+        pError->tDiagnostics.bModelDataDelivered)
     {
         return false;
     }
@@ -5241,16 +5251,18 @@ bool xllm__assemble_finalize(xllm_call *pCall)
             if (!xllm__replace(&pTool->sArgumentsJson, "{}"))
                 goto oom;
         }
-        if (pCall->pDialect == xllm__dialect_responses() &&
-            !xrtJsonValid(xrtStrView(pTool->sArgumentsJson)))
+    }
+    /* Check structural completeness first, then all argument strings. Only
+     * this pre-hook failure is safe for a new, corrected model generation. */
+    for (i = 0u; i < pResponse->iToolCallCount; ++i)
+    {
+        if (!xrtJsonValid(xrtStrView(pResponse->pToolCalls[i].sArgumentsJson)))
         {
-            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL, "invalid final tool arguments");
-            xllm__copy_text(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
-                            "unfinished_tool_call");
+            xllm__error_set(&pCall->tError, XLLM_ERROR_TOOL_ARGUMENTS,
+                            "provider returned invalid tool-call arguments JSON");
             return false;
         }
     }
-    /* Validate the whole batch before any per-tool hook observes it. */
     for (i = 0u; i < pResponse->iToolCallCount; ++i)
     {
         xllm_block *pToolBlock;
@@ -5269,12 +5281,12 @@ bool xllm__assemble_finalize(xllm_call *pCall)
                 memset(pTool, 0, sizeof(*pTool));
                 continue; /* dropped: no block, compacted below */
             }
-        }
-        if (!xrtJsonValid((xstrview){pTool->sArgumentsJson, strlen(pTool->sArgumentsJson)}))
-        {
-            xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE,
-                            "provider returned invalid tool-call arguments JSON");
-            return false;
+            if (!pTool->sArgumentsJson || !xrtJsonValid(xrtStrView(pTool->sArgumentsJson)))
+            {
+                xllm__error_set(&pCall->tError, XLLM_ERROR_HOOK,
+                                "tool hook produced invalid arguments JSON");
+                return false;
+            }
         }
         for (j = 0u; j < pResponse->iBlockCount; ++j)
         {

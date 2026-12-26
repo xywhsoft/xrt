@@ -169,7 +169,10 @@ typedef enum xllm_error_code {
     XLLM_ERROR_LIMIT,   /* a single message exceeds the configured byte cap */
     XLLM_ERROR_HOOK,    /* a host-supplied session hook failed or re-entered */
     XLLM_ERROR_INCOMPLETE_RESPONSE, /* valid stream ended before model termination */
-    XLLM_ERROR_OUTPUT_LIMIT /* output cap interrupted a tool-call generation */
+    XLLM_ERROR_OUTPUT_LIMIT, /* output cap interrupted a tool-call generation */
+    /* Finished generation with invalid tool argument JSON. The entire batch
+     * was rejected before any per-tool hook or dispatch. Never replay as HTTP. */
+    XLLM_ERROR_TOOL_ARGUMENTS
 } xllm_error_code;
 
 typedef enum xllm_error_domain {
