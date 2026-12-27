@@ -320365,14 +320365,14 @@ static void __xrtLogCallbackError(cstr sOperation, cstr sMessage)
 
 
 
-/* 增加 Sink 快照引用。 */
+/* 增加快照引用。与 Logger、Sink 一样，状态检查与计数更新共用变更区。 */
 static xlogsinksnapshot* __xrtLogSnapshotRef(xlogsinksnapshot* pSnapshot)
 {
 	if (!pSnapshot) return NULL;
 	xrtownershipscope Scope = {0};
 	if (!xrtOwnershipMutationBegin(&Scope)) return NULL;
 	bool Allowed = !pSnapshot->OwnershipClaim && !pSnapshot->OwnershipCleared;
-	int32 Count = Allowed ? xrtOwnershipRefRetain(&pSnapshot->RefCount) : -1;
+	int32 Count = Allowed ? xrtRefRetain(&pSnapshot->RefCount) : -1;
 	(void)xrtOwnershipScopeEnd(&Scope);
 	if (Count < 0) { __xrtErrorSetInvalidState(); return NULL; }
 	return pSnapshot;
@@ -320606,7 +320606,7 @@ XRT_API xlogger* xrtLogRef(xlogger* pLogger)
 	xrtownershipscope Scope = {0};
 	if (!xrtOwnershipMutationBegin(&Scope)) return NULL;
 	bool Allowed = !pLogger->OwnershipClaim && !pLogger->OwnershipCleared;
-	int32 Count = Allowed ? xrtOwnershipRefRetain(&pLogger->RefCount) : -1;
+	int32 Count = Allowed ? xrtRefRetain(&pLogger->RefCount) : -1;
 	(void)xrtOwnershipScopeEnd(&Scope);
 	if (Count < 0) { __xrtErrorSetInvalidState(); return NULL; }
 	return pLogger;
@@ -320721,7 +320721,7 @@ XRT_API xlogsink* xrtLogSinkRef(xlogsink* pSink)
 	xrtownershipscope Scope = {0};
 	if (!xrtOwnershipMutationBegin(&Scope)) return NULL;
 	bool Allowed = !pSink->OwnershipClaim && !pSink->OwnershipCleared;
-	int32 Count = Allowed ? xrtOwnershipRefRetain(&pSink->RefCount) : -1;
+	int32 Count = Allowed ? xrtRefRetain(&pSink->RefCount) : -1;
 	(void)xrtOwnershipScopeEnd(&Scope);
 	if (Count < 0) { __xrtErrorSetInvalidState(); return NULL; }
 	return pSink;

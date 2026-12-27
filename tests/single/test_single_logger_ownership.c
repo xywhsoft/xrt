@@ -55,6 +55,12 @@ int main(void)
  for(size_t I=0;I<NodeCount;++I){A[I]=adapter(Nodes[I]);assert(A[I]->Hold(Nodes[I].Data));}
  for(size_t I=0;I<NodeCount;++I)assert(A[I]->Claim(Nodes[I].Data,&Token));
  assert(!xrtLogRef(L));xrtClearError();
+ /* 已认领的 Logger、快照和 Sink 都必须拒绝新引用，原有计数保持不变。 */
+ for(size_t I=0;I<NodeCount;++I) {
+  assert(!A[I]->Hold(Nodes[I].Data)&&xrtErrorKind(xrtGetError())==XERR_STATE);
+  xrtClearError();
+  assert(Nodes[I].Ops->Count(Nodes[I].Data,&N)&&N==2);
+ }
  for(size_t I=0;I<NodeCount;++I)A[I]->Clear(Nodes[I].Data,&Token);
  assert(xrtOwnershipScopeEnd(&Freeze));assert(!Drops);
  for(size_t I=0;I<NodeCount;++I){assert(A[I]->Finish(Nodes[I].Data,&Token));assert(A[I]->Finish(Nodes[I].Data,&Token));}
