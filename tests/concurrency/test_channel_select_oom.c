@@ -89,6 +89,12 @@ int main(void)
 		"ready Select allocated under OOM"
 	);
 
+	testRequire(xrtChannelTrySend(&tReady, &tReady) == XCHANNEL_OK,
+		"large ready select setup failed");
+	tResult = xrtChannelSelect(arrCase, 9u);
+	testRequire(tResult.Wait == XWAIT_OK && tResult.Index == 0 && pItem == &tReady,
+		"large ready Select allocated under OOM");
+
 	arrCase[0] = xrtChannelCaseRecv(
 		&arrBlocked[0],
 		&arrOutput[0]

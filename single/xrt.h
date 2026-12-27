@@ -138146,20 +138146,15 @@ xchannelselectresult __xrtChannelSelectWait(
 
 	bAllocated = iCount > XRT_CHANNEL_SELECT_INLINE_CASES;
 	if ( bAllocated ) {
-		pWaiters = (xrt_channel_select_waiter*)xrtMalloc(
-			iCount * sizeof(xrt_channel_select_waiter)
-		);
+		/* 交由分配器校验节点总字节数，避免窄平台乘法回绕。 */
+		pWaiters = (xrt_channel_select_waiter*)xrtCalloc(iCount, sizeof(*pWaiters));
 		if ( pWaiters == NULL ) {
 			return __xrtChannelSelectEmpty(XWAIT_ERROR);
 		}
 	} else {
 		pWaiters = arrInline;
+		memset(pWaiters, 0, iCount * sizeof(*pWaiters));
 	}
-	memset(
-		pWaiters,
-		0,
-		iCount * sizeof(xrt_channel_select_waiter)
-	);
 	memset(&tSelect, 0, sizeof(tSelect));
 	xrtAtomic32Init(
 		&tSelect.Winner,

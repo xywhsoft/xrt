@@ -314,6 +314,7 @@ static void testChannelSelectTimeout(void)
 {
 	xchannel tChannel;
 	xchannelcase tCase;
+	xchannelcase arrCase[9];
 	xchannelselectresult tResult;
 	xrt_channel_impl* pImpl;
 	ptr pItem = (ptr)(uintptr_t)1u;
@@ -342,6 +343,13 @@ static void testChannelSelectTimeout(void)
 		pImpl->SelectWaiters == NULL,
 		"select timeout leaked registration"
 	);
+
+	/* 跨过 8 个栈内节点的边界，超时后同一通道上的所有堆节点都要移除。 */
+	for ( size_t i = 0; i < 9u; i++ ) arrCase[i] = tCase;
+	tResult = xrtChannelSelectFor(arrCase, 9u, INT64_C(20));
+	testRequire(tResult.Wait == XWAIT_TIMEOUT && tResult.Index == XCHANNEL_SELECT_NONE &&
+		(uintptr_t)pItem == 1u && pImpl->SelectWaiters == NULL,
+		"heap select timeout leaked a registration or changed output");
 	testRequire(xrtChannelUnit(&tChannel), "select timeout unit failed");
 }
 
