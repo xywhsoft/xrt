@@ -42,6 +42,7 @@ struct xtaskpool {
 	bool Closed;
 	bool Cancelling;
 	bool Shutdown;
+	volatile int32 FullHint; /* 锁外只作提示，提交结果由池锁内的状态决定。 */
 	xrt_task_job* Head;
 	xrt_task_job* Tail;
 	xrt_task_job* RunningHead;
@@ -254,6 +255,7 @@ static xrt_task_job* __xrtTaskPoolPruneCancelledLocked(xtaskpool* pPool)
 	pPool->Tail = pPrevious;
 	if ( pCancelledHead != NULL ) {
 		*ppCancelled = NULL;
+		(void)__xrtAtomicRefCompareExchange(&pPool->FullHint, 0, 1);
 		pPool->QueueStamp = 0;
 		(void)xrtCondBroadcast(&pPool->Space);
 	} else if ( pPool->QueueLimit >= 64 ) {
@@ -359,6 +361,9 @@ static int32 __xrtTaskPoolWorker(ptr pData)
 		}
 		pPool->RunningHead = pJob;
 		pPool->QueueStamp = 0;
+		if ( pPool->QueueDepth == pPool->QueueLimit ) {
+			(void)__xrtAtomicRefCompareExchange(&pPool->FullHint, 0, 1);
+		}
 		pPool->QueueDepth--;
 		pPool->Queued--;
 		pPool->Running++;
@@ -592,7 +597,29 @@ static xfuture* __xrtTaskPoolSubmitBody(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
+	/* 立即提交遇到满队列时，先尝试回收槽位，避免为确定拒绝的任务
+	 * 分配作业和 Future。已取消的传入任务仍须受理，等待提交保留原流程。 */
+	if ( !bWait && __xrtAtomicRefLoad(&pPool->FullHint) ) {
+		(void)xrtMutexLock(&pPool->Lock);
+		if ( !pPool->Closed && pPool->QueueDepth == pPool->QueueLimit &&
+			(!pArgs || !xrtCancelRequested(pArgs->Cancel)) ) {
+			pCancelledList = __xrtTaskPoolPruneCancelledLocked(pPool);
+			if ( !pCancelledList ) {
+				pPool->Rejected++;
+				(void)xrtMutexUnlock(&pPool->Lock);
+				__xrtErrorSetAgain();
+				return NULL;
+			}
+		}
+		(void)xrtMutexUnlock(&pPool->Lock);
+	}
 	pJob = __xrtTaskCreateOwned(pProc, pData, pArgs, pDataPolicy, &pFuture);
+	/* 先读取传入参数，再在锁外运行旧任务的析构；分配失败也要完成回收。 */
+	if ( pCancelledList ) {
+		if ( !pJob ) pWaitError = xrtTakeError();
+		__xrtTaskPoolFinishCancelled(pPool, pCancelledList);
+		if ( pWaitError ) __xrtErrorRestoreOwned(pWaitError);
+	}
 	if ( pJob == NULL ) {
 		return NULL;
 	}
@@ -689,7 +716,9 @@ static xfuture* __xrtTaskPoolSubmitBody(
 				pPool->Head = pJob;
 			}
 			pPool->Tail = pJob;
-			pPool->QueueDepth++;
+			if ( ++pPool->QueueDepth == pPool->QueueLimit ) {
+				(void)__xrtAtomicRefCompareExchange(&pPool->FullHint, 1, 0);
+			}
 			(void)xrtCondSignal(&pPool->Work);
 		}
 	} else {
@@ -1013,6 +1042,7 @@ static bool __xrtTaskPoolCancelBody(xtaskpool* pPool)
 	pPool->Head = NULL;
 	pPool->Tail = NULL;
 	pPool->QueueDepth = 0;
+	(void)__xrtAtomicRefCompareExchange(&pPool->FullHint, 0, 1);
 	(void)xrtCondBroadcast(&pPool->Work);
 	(void)xrtCondBroadcast(&pPool->Space);
 	(void)xrtMutexUnlock(&pPool->Lock);

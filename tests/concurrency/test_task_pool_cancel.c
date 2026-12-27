@@ -138,11 +138,18 @@ static void testTaskRepeatedFull(testtaskcancel* pContext)
 	for ( i = 0; i < 2; i++ ) {
 		int j;
 
+		#if defined(XRT_FEATURE_MEMORY_DEBUG)
+			testRequire(xrtMemDebugFailAfter(0), "full queue OOM setup failed");
+		#endif
 		for ( j = 0; j < 4; j++ ) {
 			testRequire(!xrtTaskSubmit(pPool, testTaskCancelQueued, pContext, &tArgs) &&
 				xrtErrorKind(xrtGetError()) == XERR_AGAIN, "repeated full rejection failed");
 			xrtClearError();
 		}
+		#if defined(XRT_FEATURE_MEMORY_DEBUG)
+			testRequire(!xrtMemDebugFailTriggered(), "full rejection allocated a job");
+			xrtMemDebugFailClear();
+		#endif
 		testRequire(!xrtCancelRequested(pChild) && pContext->Destroyed == i,
 			"repeated full changed cancellation or ownership");
 		testRequire(i ? xrtCancelRequest(pRoot) : xrtFutureCancel(arrJobs[Limit - 1]),
@@ -155,9 +162,28 @@ static void testTaskRepeatedFull(testtaskcancel* pContext)
 		xrtFutureState(arrJobs[Limit / 2]) == XFUTURE_CANCELLED && pContext->Destroyed == 3,
 		"full queue missed cancelled jobs");
 	arrJobs[Limit + 2] = xrtTaskSubmit(pPool, testTaskCancelQueued, pContext, &tArgs);
-	testRequire(arrJobs[Limit + 2] && xrtTaskPoolCancel(pPool) &&
+	testRequire(arrJobs[Limit + 2] != NULL, "repeated full refill failed");
+	tArgs.Cancel = pChild;
+	xfuture* pCancelled = xrtTaskSubmit(pPool, testTaskCancelQueued, pContext, &tArgs);
+	testRequire(pCancelled && xrtFutureState(pCancelled) == XFUTURE_CANCELLED &&
+		pContext->Destroyed == 4, "full queue rejected an already cancelled task");
+	xrtFutureDestroy(pCancelled);
+	#if defined(XRT_FEATURE_MEMORY_DEBUG)
+		/* 已取消作业已摘出，替补分配失败也必须完成摘出的作业。 */
+		tArgs.Cancel = NULL;
+		testRequire(xrtFutureCancel(arrJobs[Limit + 2]) && xrtMemDebugFailAfter(0),
+			"reclaim OOM setup failed");
+		testRequire(!xrtTaskSubmit(pPool, testTaskCancelQueued, pContext, &tArgs) &&
+			xrtMemDebugFailTriggered() && xrtErrorKind(xrtGetError()) == XERR_MEMORY,
+			"reclaim OOM error mismatch");
+		xrtMemDebugFailClear();
+		xrtClearError();
+		testRequire(xrtFutureState(arrJobs[Limit + 2]) == XFUTURE_CANCELLED &&
+			pContext->Destroyed == 5, "reclaim OOM lost detached task");
+	#endif
+	testRequire(xrtTaskPoolCancel(pPool) &&
 		xrtTaskPoolWaitFor(pPool, INT64_C(2000)) == XWAIT_OK &&
-		pContext->Hits == 1 && pContext->Destroyed == Limit + 4,
+		pContext->Hits == 1 && pContext->Destroyed == Limit + 5,
 		"repeated full drain mismatch");
 	for ( i = 0; i < Limit + 3; i++ ) xrtFutureDestroy(arrJobs[i]);
 	xrtFutureDestroy(pRunning);

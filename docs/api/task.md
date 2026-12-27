@@ -994,7 +994,7 @@ void xrtTaskGroupDestroy(xtaskgroup* pGroup)
 
 仍无可用槽位时，调用方可以选择立即返回或等待背压解除：
 
-- `xrtTaskSubmit`：立即尝试，队列已满时返回空并设置 `XERR_AGAIN`。
+- `xrtTaskSubmit`：立即尝试。若可在创建作业前确认队列已满且没有可回收的槽位，直接返回空并设置 `XERR_AGAIN`。传入的任务已请求取消时，仍受理并返回取消态 Future。
 - `xrtTaskSubmitWait`：一直等待槽位。
 - `xrtTaskSubmitFor`：在相对毫秒数内等待槽位。
 - `xrtTaskSubmitFor`：等待到指定单调时钟截止时间。
