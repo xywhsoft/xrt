@@ -194245,10 +194245,10 @@ XRT_API bool xrtTlsCompressedCertificateEncode(
 
 #if defined(XRT_FEATURE_BUFFER)
 
-/* 转换为字节数组，交给公开数组入口校验布局。 */
+/* 映射到字节数组，供扩容及数组操作复用。 */
 static bool __xrtBufferAsArray(const xbuffer* pBuffer, xarray* pArray)
 {
-	if ( (pBuffer == NULL) || (pArray == NULL) ) {
+	if ( pBuffer == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -194264,10 +194264,29 @@ static bool __xrtBufferAsArray(const xbuffer* pBuffer, xarray* pArray)
 
 
 
-/* 直接操作存储或调用内部数组函数时，先在这里校验。 */
-static bool __xrtBufferArray(const xbuffer* pBuffer, xarray* pArray)
+/* 字节缓冲的分配起点就是数据起点，容量也就是字节数。 */
+static bool __xrtBufferLayoutValid(bytes pData, size_t iSize, size_t iCapacity)
 {
-	return __xrtBufferAsArray(pBuffer, pArray) && __xrtArrayValid(pArray);
+	if ( iSize > iCapacity ) return false;
+	if ( !iCapacity ) return pData == NULL;
+	return ((uintptr_t)pData & (XRT_ARRAY_ALIGNMENT_DEFAULT - 1u)) == 0 &&
+		__xrtRangeValid(pData, iCapacity);
+}
+
+
+
+/* 直接检查公开布局，避免为已有容量内的操作构造数组。 */
+static bool __xrtBufferValid(const xbuffer* pBuffer)
+{
+	if ( !pBuffer ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( !__xrtBufferLayoutValid(pBuffer->Data, pBuffer->Size, pBuffer->Capacity) ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	return true;
 }
 
 
@@ -194282,72 +194301,20 @@ static void __xrtBufferSync(xbuffer* pBuffer, const xarray* pArray)
 
 
 
-/* 验证字节视图及其与缓冲分配区的关系，并返回有效区偏移。 */
-static bool __xrtBufferSource(
+/* 只有容量不足时才借用数组的增长策略，失败时不写回。 */
+static bool __xrtBufferGrow(
 	const xbuffer* pBuffer,
-	xbytesview Data,
-	bool* pAlias,
-	size_t* pOffset
+	size_t iNeed,
+	bytes* pData,
+	size_t* pCapacity
 )
 {
-	uintptr_t iBuffer;
-	uintptr_t iSource;
+	xarray tArray;
 
-	*pAlias = false;
-	*pOffset = 0;
-	if ( !__xrtRangeValid(Data.Data, Data.Size) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( (Data.Size == 0) || (pBuffer->Data == NULL) ) {
-		return true;
-	}
-	if ( !__xrtRangesOverlap(
-		pBuffer->Data,
-		pBuffer->Capacity,
-		Data.Data,
-		Data.Size
-	) ) {
-		return true;
-	}
-
-	iBuffer = (uintptr_t)pBuffer->Data;
-	iSource = (uintptr_t)Data.Data;
-	if (
-		(iSource < iBuffer) ||
-		((iSource - iBuffer) > pBuffer->Size) ||
-		(Data.Size > (pBuffer->Size - (size_t)(iSource - iBuffer)))
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-
-	*pAlias = true;
-	*pOffset = (size_t)(iSource - iBuffer);
-	return true;
-}
-
-
-
-/* 验证所有权槽没有位于任一被释放或接管的内存中。 */
-static bool __xrtBufferTakeSlotValid(
-	const xbuffer* pBuffer,
-	const bytes* pData,
-	bytes pOwned,
-	size_t iCapacity
-)
-{
-	if (
-		!__xrtRangeValid(pOwned, iCapacity) ||
-		__xrtRangesOverlap(pBuffer, sizeof(*pBuffer), pOwned, iCapacity) ||
-		__xrtRangesOverlap(pData, sizeof(*pData), pBuffer->Data, pBuffer->Capacity) ||
-		__xrtRangesOverlap(pData, sizeof(*pData), pOwned, iCapacity) ||
-		__xrtRangesOverlap(pBuffer->Data, pBuffer->Capacity, pOwned, iCapacity)
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-
+	if ( !__xrtBufferAsArray(pBuffer, &tArray) ||
+		 !__xrtArrayReserveValid(&tArray, iNeed) ) return false;
+	*pData = tArray.Data;
+	*pCapacity = tArray.Capacity;
 	return true;
 }
 
@@ -194410,12 +194377,7 @@ XRT_API void xrtBufferDestroy(xbuffer* pBuffer)
 /* 清空有效内容但保留容量。 */
 XRT_API void xrtBufferClear(xbuffer* pBuffer)
 {
-	xarray tArray;
-
-	if ( !__xrtBufferArray(pBuffer, &tArray) ) {
-		return;
-	}
-	pBuffer->Size = 0;
+	if ( __xrtBufferValid(pBuffer) ) pBuffer->Size = 0;
 }
 
 
@@ -194423,11 +194385,7 @@ XRT_API void xrtBufferClear(xbuffer* pBuffer)
 /* 返回当前有效内容的借用视图。 */
 XRT_API xbytesview xrtBufferView(const xbuffer* pBuffer)
 {
-	xarray tArray;
-
-	if ( !__xrtBufferArray(pBuffer, &tArray) ) {
-		return (xbytesview){ NULL, 0 };
-	}
+	if ( !__xrtBufferValid(pBuffer) ) return (xbytesview){ NULL, 0 };
 	return (xbytesview){ pBuffer->Data, pBuffer->Size };
 }
 
@@ -194436,14 +194394,9 @@ XRT_API xbytesview xrtBufferView(const xbuffer* pBuffer)
 /* 保证缓冲至少具有指定容量，实际容量可以按几何策略增长。 */
 XRT_API bool xrtBufferReserve(xbuffer* pBuffer, size_t iCapacity)
 {
-	xarray tArray;
-
-	if ( !__xrtBufferArray(pBuffer, &tArray) ||
-		 !__xrtArrayReserveValid(&tArray, iCapacity) ) {
-		return false;
-	}
-	__xrtBufferSync(pBuffer, &tArray);
-	return true;
+	return __xrtBufferValid(pBuffer) &&
+		(iCapacity <= pBuffer->Capacity ||
+		 __xrtBufferGrow(pBuffer, iCapacity, &pBuffer->Data, &pBuffer->Capacity));
 }
 
 
@@ -194451,13 +194404,11 @@ XRT_API bool xrtBufferReserve(xbuffer* pBuffer, size_t iCapacity)
 /* 调整有效长度，扩展区域全部填零，缩小时保留容量。 */
 XRT_API bool xrtBufferResize(xbuffer* pBuffer, size_t iSize)
 {
-	xarray tArray;
-
-	if ( !__xrtBufferAsArray(pBuffer, &tArray) ||
-		 !xrtArrayResize(&tArray, iSize) ) {
-		return false;
+	if ( !xrtBufferReserve(pBuffer, iSize) ) return false;
+	if ( iSize > pBuffer->Size ) {
+		memset(pBuffer->Data + pBuffer->Size, 0, iSize - pBuffer->Size);
 	}
-	__xrtBufferSync(pBuffer, &tArray);
+	pBuffer->Size = iSize;
 	return true;
 }
 
@@ -194481,17 +194432,23 @@ XRT_API bool xrtBufferTrim(xbuffer* pBuffer)
 /* 在末尾增加未初始化字节并返回首地址。 */
 XRT_API bytes xrtBufferAdd(xbuffer* pBuffer, size_t iSize)
 {
-	xarray tArray;
 	bytes pData;
 
-	if ( !__xrtBufferArray(pBuffer, &tArray) ) {
+	if ( !__xrtBufferValid(pBuffer) ) return NULL;
+	if ( !iSize ) {
+		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pData = (bytes)__xrtArrayAddValid(&tArray, iSize);
-	if ( pData == NULL ) {
-		return NULL;
+	if ( iSize > pBuffer->Capacity - pBuffer->Size ) {
+		if ( iSize > SIZE_MAX - pBuffer->Size ) {
+			__xrtErrorSetSizeOverflow();
+			return NULL;
+		}
+		if ( !__xrtBufferGrow(pBuffer, pBuffer->Size + iSize,
+			&pBuffer->Data, &pBuffer->Capacity) ) return NULL;
 	}
-	__xrtBufferSync(pBuffer, &tArray);
+	pData = pBuffer->Data + pBuffer->Size;
+	pBuffer->Size += iSize;
 	return pData;
 }
 
@@ -194520,29 +194477,58 @@ XRT_API bytes xrtBufferInsertSpace(
 
 
 
+/* 赋值、追加和随机写入共享来源校验与扩容。 */
+static bool __xrtBufferWriteBytes(xbuffer* pBuffer, size_t iOffset, cbytes pSource, size_t iSize)
+{
+	bytes pTarget;
+	size_t iEnd, iCapacity;
+	uintptr_t iSource, iBase;
+	bool bAlias;
+
+	if ( !__xrtBufferValid(pBuffer) ) return false;
+	if ( !iSize ) return true;
+	if ( !__xrtRangeValid(pSource, iSize) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	pTarget = pBuffer->Data;
+	iCapacity = pBuffer->Capacity;
+	iSource = (uintptr_t)pSource;
+	iBase = (uintptr_t)pTarget;
+	/* 两个区间的末地址均已校验，可直接比较半开区间。 */
+	bAlias = iCapacity && iSource < iBase + iCapacity && iSource + iSize > iBase;
+	if ( bAlias && (iSource < iBase || iSource + iSize > iBase + pBuffer->Size) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( iSize > SIZE_MAX - iOffset ) {
+		__xrtErrorSetSizeOverflow();
+		return false;
+	}
+
+	/* 来源也可能引用缓冲结构的字段，复制完成后再发布新布局。 */
+	iEnd = iOffset + iSize;
+	if ( iEnd > iCapacity ) {
+		if ( !__xrtBufferGrow(pBuffer, iEnd, &pTarget, &iCapacity) ) return false;
+		if ( bAlias ) pSource = pTarget + (iSource - iBase);
+	}
+	if ( iOffset > pBuffer->Size ) {
+		memset(pTarget + pBuffer->Size, 0, iOffset - pBuffer->Size);
+	}
+	memmove(pTarget + iOffset, pSource, iSize);
+	pBuffer->Data = pTarget;
+	pBuffer->Capacity = iCapacity;
+	if ( iEnd > pBuffer->Size ) pBuffer->Size = iEnd;
+	return true;
+}
+
+
+
 /* 用字节视图替换全部有效内容，失败时保留原缓冲。 */
 XRT_API bool xrtBufferAssign(xbuffer* pBuffer, xbytesview Data)
 {
-	xarray tArray;
-	bool bAlias;
-	size_t iOffset;
-	cbytes pSource;
-
-	if ( !__xrtBufferArray(pBuffer, &tArray) ||
-		 !__xrtBufferSource(pBuffer, Data, &bAlias, &iOffset) ) {
-		return false;
-	}
-	if ( Data.Size == 0 ) {
-		pBuffer->Size = 0;
-		return true;
-	}
-	if ( !__xrtArrayReserveValid(&tArray, Data.Size) ) {
-		return false;
-	}
-	pSource = bAlias ? tArray.Data + iOffset : Data.Data;
-	memmove(tArray.Data, pSource, Data.Size);
-	tArray.Count = Data.Size;
-	__xrtBufferSync(pBuffer, &tArray);
+	if ( !__xrtBufferWriteBytes(pBuffer, 0, Data.Data, Data.Size) ) return false;
+	pBuffer->Size = Data.Size;
 	return true;
 }
 
@@ -194551,7 +194537,7 @@ XRT_API bool xrtBufferAssign(xbuffer* pBuffer, xbytesview Data)
 /* 复制追加字节视图，允许来源是缓冲自身的有效子视图。 */
 XRT_API bool xrtBufferAppend(xbuffer* pBuffer, xbytesview Data)
 {
-	return xrtBufferWrite(pBuffer, pBuffer ? pBuffer->Size : 0, Data);
+	return __xrtBufferWriteBytes(pBuffer, pBuffer ? pBuffer->Size : 0, Data.Data, Data.Size);
 }
 
 
@@ -194594,34 +194580,7 @@ XRT_API bool xrtBufferWrite(
 	xbytesview Data
 )
 {
-	xarray tArray;
-	bool bAlias;
-	size_t iSourceOffset;
-	size_t iEnd;
-	cbytes pSource;
-
-	if ( !__xrtBufferArray(pBuffer, &tArray) ||
-		 !__xrtBufferSource(pBuffer, Data, &bAlias, &iSourceOffset) ) {
-		return false;
-	}
-	if ( Data.Size == 0 ) {
-		return true;
-	}
-	if ( Data.Size > (SIZE_MAX - iOffset) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	iEnd = iOffset + Data.Size;
-	if ( iEnd > tArray.Count ) {
-		if ( !__xrtArrayReserveValid(&tArray, iEnd) ) return false;
-		/* 被写入的部分无需先清零，只填充旧末尾与写入起点之间的空洞。 */
-		if ( iOffset > tArray.Count ) memset(tArray.Data + tArray.Count, 0, iOffset - tArray.Count);
-		tArray.Count = iEnd;
-	}
-	pSource = bAlias ? tArray.Data + iSourceOffset : Data.Data;
-	memmove(tArray.Data + iOffset, pSource, Data.Size);
-	__xrtBufferSync(pBuffer, &tArray);
-	return true;
+	return __xrtBufferWriteBytes(pBuffer, iOffset, Data.Data, Data.Size);
 }
 
 
@@ -194653,11 +194612,10 @@ XRT_API bool xrtBufferSetTake(
 	size_t iCapacity
 )
 {
-	xarray tArray;
 	bytes pOwned;
 	bytes pOld;
 
-	if ( !__xrtBufferArray(pBuffer, &tArray) ) {
+	if ( !__xrtBufferValid(pBuffer) ) {
 		return false;
 	}
 	if ( pData == NULL ) {
@@ -194666,15 +194624,13 @@ XRT_API bool xrtBufferSetTake(
 	}
 	pOwned = *pData;
 	if (
-		(iSize > iCapacity) ||
-		((iCapacity == 0) && (pOwned != NULL)) ||
-		((pOwned != NULL) &&
-		 (((uintptr_t)pOwned & (XRT_ARRAY_ALIGNMENT_DEFAULT - 1u)) != 0))
+		!__xrtBufferLayoutValid(pOwned, iSize, iCapacity) ||
+		__xrtRangesOverlap(pBuffer, sizeof(*pBuffer), pOwned, iCapacity) ||
+		__xrtRangesOverlap(pData, sizeof(*pData), pBuffer->Data, pBuffer->Capacity) ||
+		__xrtRangesOverlap(pData, sizeof(*pData), pOwned, iCapacity) ||
+		__xrtRangesOverlap(pBuffer->Data, pBuffer->Capacity, pOwned, iCapacity)
 	) {
 		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( !__xrtBufferTakeSlotValid(pBuffer, pData, pOwned, iCapacity) ) {
 		return false;
 	}
 
@@ -194696,10 +194652,9 @@ XRT_API bytes xrtBufferTake(
 	size_t* pCapacity
 )
 {
-	xarray tArray;
 	bytes pData;
 
-	if ( !__xrtBufferArray(pBuffer, &tArray) ) {
+	if ( !__xrtBufferValid(pBuffer) ) {
 		return NULL;
 	}
 	if (
