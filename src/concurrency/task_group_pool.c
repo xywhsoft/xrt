@@ -13,16 +13,8 @@ typedef struct xrt_task_group_pool_start {
 	const xtaskargs* Args;
 	double Deadline;
 	xcancel* Cancel;
-	bool Wait;
+	xcancel* GroupCancel;
 } xrt_task_group_pool_start;
-
-
-
-/* 把组取消转发到一次性的组合容量等待令牌。 */
-static void __xrtTaskGroupPoolCancel(ptr pData)
-{
-	(void)xrtCancelRequest((xcancel*)pData);
-}
 
 
 
@@ -32,7 +24,7 @@ static xfuture* __xrtTaskGroupPoolStart(ptr pData)
 	xrt_task_group_pool_start* pStart =
 		(xrt_task_group_pool_start*)pData;
 
-	if ( !pStart->Wait ) {
+	if ( !pStart->GroupCancel ) {
 		return xrtTaskSubmit(
 			pStart->Pool,
 			pStart->Proc,
@@ -40,44 +32,20 @@ static xfuture* __xrtTaskGroupPoolStart(ptr pData)
 			pStart->Args
 		);
 	}
-	return __xrtTaskSubmitUntilCancel(
+	return __xrtTaskPoolSubmitWait(
 		pStart->Pool,
 		pStart->Proc,
 		pStart->Data,
 		pStart->Args,
 		pStart->Deadline,
-		pStart->Cancel
+		pStart->Cancel,
+		pStart->GroupCancel
 	);
 }
 
 
 
-/* 保存失败错误，再释放组合取消对象，避免清理覆盖原始原因。 */
-static xfuture* __xrtTaskGroupPoolFinish(
-	xfuture* pFuture,
-	xcancelwatch* pWatch,
-	xcancel* pCombined,
-	xcancel* pGroupCancel
-)
-{
-	xerror* pError = pFuture == NULL ? xrtTakeError() : NULL;
-
-	xrtCancelUnwatch(pWatch);
-	xrtCancelDestroy(pCombined);
-	xrtCancelDestroy(pGroupCancel);
-	if ( pFuture == NULL ) {
-		if ( pError != NULL ) {
-			__xrtErrorRestoreOwned(pError);
-		} else {
-			__xrtErrorSetInternal();
-		}
-	}
-	return pFuture;
-}
-
-
-
-/* 统一实现立即提交和带组合取消的容量等待提交。 */
+/* 组令牌只在容量等待期间借给任务池。 */
 static xfuture* __xrtTaskGroupPoolSubmit(
 	xtaskgroup* pGroup,
 	xtaskpool* pPool,
@@ -89,61 +57,23 @@ static xfuture* __xrtTaskGroupPoolSubmit(
 	xcancel* pCancel
 )
 {
-	xrt_task_group_pool_start tStart;
-	xcancel* pGroupCancel = NULL;
-	xcancel* pCombined = NULL;
-	xcancelwatch* pWatch = NULL;
-	xfuture* pFuture;
+	xrt_task_group_pool_start tStart = { pPool, pProc, pData, pArgs, iDeadline, pCancel, NULL };
 
-	if ( (pGroup == NULL) || (pPool == NULL) || (pProc == NULL) ) {
+	if ( !pGroup || !pPool || !pProc ) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	memset(&tStart, 0, sizeof(tStart));
-	tStart.Pool = pPool;
-	tStart.Proc = pProc;
-	tStart.Data = pData;
-	tStart.Args = pArgs;
-	tStart.Deadline = iDeadline;
-	tStart.Wait = bWait;
-	if ( !bWait ) {
-		return xrtTaskGroupStart(
-			pGroup,
-			__xrtTaskGroupPoolStart,
-			&tStart
-		);
+	if ( bWait ) {
+		tStart.GroupCancel = xrtTaskGroupCancelToken(pGroup);
+		if ( !tStart.GroupCancel ) return NULL;
 	}
-
-	/* 子令牌继承调用方取消，监听再把组取消并入同一个等待源。 */
-	pGroupCancel = xrtTaskGroupCancelToken(pGroup);
-	if ( pGroupCancel == NULL ) {
-		return NULL;
+	xfuture* pFuture = xrtTaskGroupStart(pGroup, __xrtTaskGroupPoolStart, &tStart);
+	if ( tStart.GroupCancel ) {
+		xerror* pError = pFuture ? NULL : xrtTakeError();
+		xrtCancelDestroy(tStart.GroupCancel);
+		if ( pError ) __xrtErrorRestoreOwned(pError);
 	}
-	pCombined = xrtCancelChild(pCancel);
-	if ( pCombined == NULL ) {
-		xrtCancelDestroy(pGroupCancel);
-		return NULL;
-	}
-	pWatch = xrtCancelWatch(
-		pGroupCancel,
-		__xrtTaskGroupPoolCancel,
-		pCombined
-	);
-	if ( pWatch == NULL ) {
-		return __xrtTaskGroupPoolFinish(NULL, NULL, pCombined, pGroupCancel);
-	}
-	tStart.Cancel = pCombined;
-	pFuture = xrtTaskGroupStart(
-		pGroup,
-		__xrtTaskGroupPoolStart,
-		&tStart
-	);
-	return __xrtTaskGroupPoolFinish(
-		pFuture,
-		pWatch,
-		pCombined,
-		pGroupCancel
-	);
+	return pFuture;
 }
 
 

@@ -50966,6 +50966,12 @@ void __xrtTaskDestroy(xrt_task_job* pJob, bool bDestroyData);
 
 #if defined(XRT_FEATURE_TASK_POOL)
 
+/* 任务组和调用方可独立中断容量等待。 */
+xfuture* __xrtTaskPoolSubmitWait(xtaskpool* pPool, xtaskproc pProc, ptr pData,
+	const xtaskargs* pArgs, double iDeadline, xcancel* pCaller, xcancel* pGroupCancel);
+
+
+
 /* One real pool reference for an accepted native resource whose finalizer may
  * be posted later. The resource is not graph-admitted: its credit remains an
  * external pool root until physical resource cleanup returns. */
@@ -121197,6 +121203,15 @@ typedef enum xrt_task_submit_stop {
 
 
 
+/* 等待取消仅限容量等待期间，不会成为已受理任务的父令牌。 */
+typedef struct xrt_task_pool_wait {
+	double Deadline;
+	xcancel* Caller;
+	xcancel* Group;
+} xrt_task_pool_wait;
+
+
+
 /* 按立即或可等待模式提交，并且只在受理成功后取得任务数据所有权。 */
 static xfuture* __xrtTaskPoolSubmitBody(
 	xtaskpool* pPool,
@@ -121206,21 +121221,19 @@ static xfuture* __xrtTaskPoolSubmitBody(
 	xfutureownershiptrace pResultTrace,
 	const xfuturepayloadownershipv1* pResultPolicy,
 	const xtaskdataownershipv1* pDataPolicy,
-	bool bWait,
-	double iDeadline,
-	xcancel* pWaitCancel
+	const xrt_task_pool_wait* pWait
 )
 {
 	xrt_task_job* pJob;
 	xfuture* pFuture;
-	xcancelwatch* pTaskWatch = NULL;
-	xcancelwatch* pWaitWatch = NULL;
+	xcancelwatch* arrWatch[3]; /* 任务、调用方和任务组。 */
+	size_t iWatches = 0;
 	xerror* pWaitError = NULL;
 	xrt_task_job* pCancelledList = NULL;
 	xrt_task_submit_stop Stop = XRT_TASK_SUBMIT_NONE;
 	bool bCancelled = false;
-	bool bWorker = false;
-	bool bWorkerChecked = false;
+	bool bPrepared = false;
+	xcancel* pTaskCancel = NULL;
 
 	if ( (pPool == NULL) || (pProc == NULL) ) {
 		__xrtErrorSetInvalidArgument();
@@ -121228,7 +121241,7 @@ static xfuture* __xrtTaskPoolSubmitBody(
 	}
 	/* 立即提交遇到满队列时，先尝试回收槽位，避免为确定拒绝的任务
 	 * 分配作业和 Future。已取消的传入任务仍须受理，等待提交保留原流程。 */
-	if ( !bWait && __xrtAtomicRefLoad(&pPool->FullHint) ) {
+	if ( !pWait && __xrtAtomicRefLoad(&pPool->FullHint) ) {
 		(void)xrtMutexLock(&pPool->Lock);
 		if ( !pPool->Closed && pPool->QueueDepth == pPool->QueueLimit &&
 			(!pArgs || !xrtCancelRequested(pArgs->Cancel)) ) {
@@ -121254,35 +121267,7 @@ static xfuture* __xrtTaskPoolSubmitBody(
 	}
 	pJob->ResultTrace = pResultTrace;
 	pJob->ResultPolicy = pResultPolicy;
-	if ( bWait && (pArgs != NULL) && (pArgs->Cancel != NULL) ) {
-		pTaskWatch = xrtCancelWatch(
-			pJob->Cancel,
-			__xrtTaskPoolWakeWaiters,
-			pPool
-		);
-		if ( pTaskWatch == NULL ) {
-			__xrtTaskDestroy(pJob, false);
-			return NULL;
-		}
-	}
-	if ( bWait && (pWaitCancel != NULL) ) {
-		pWaitWatch = xrtCancelWatch(
-			pWaitCancel,
-			__xrtTaskPoolWakeWaiters,
-			pPool
-		);
-		if ( pWaitWatch == NULL ) {
-			pWaitError = xrtTakeError();
-			xrtCancelUnwatch(pTaskWatch);
-			__xrtTaskDestroy(pJob, false);
-			if ( pWaitError != NULL ) {
-				__xrtErrorRestoreOwned(pWaitError);
-			} else {
-				__xrtErrorSetInternal();
-			}
-			return NULL;
-		}
-	}
+	if ( pWait && pArgs && pArgs->Cancel ) pTaskCancel = pJob->Cancel;
 
 	(void)xrtMutexLock(&pPool->Lock);
 	for ( ;; ) {
@@ -121295,37 +121280,50 @@ static xfuture* __xrtTaskPoolSubmitBody(
 			break;
 		}
 
+		if ( !pWait ) {
+			Stop = XRT_TASK_SUBMIT_FULL;
+		} else if ( !bPrepared && __xrtTaskPoolIsWorker(pPool) ) {
+			Stop = XRT_TASK_SUBMIT_WORKER;
+		} else if ( (pWait->Caller && xrtCancelRequested(pWait->Caller)) ||
+			(pWait->Group && xrtCancelRequested(pWait->Group)) ) {
+			Stop = XRT_TASK_SUBMIT_CANCELLED;
+		} else if ( __xrtWaitExpired(pWait->Deadline) ) {
+			Stop = XRT_TASK_SUBMIT_TIMEOUT;
+		} else if ( !bPrepared && (pTaskCancel || pWait->Caller || pWait->Group) ) {
+			xcancel* arrCancel[] = { pTaskCancel, pWait->Caller, pWait->Group };
+
+			/* 注册时可能同步回调。锁外装配后必须重新检查槽位、关闭及取消。 */
+			(void)xrtMutexUnlock(&pPool->Lock);
+			for ( size_t i = 0; i < sizeof(arrCancel) / sizeof(arrCancel[0]); i++ ) {
+				if ( !arrCancel[i] ) continue;
+				arrWatch[iWatches] = xrtCancelWatch(arrCancel[i], __xrtTaskPoolWakeWaiters, pPool);
+				if ( !arrWatch[iWatches] ) {
+					Stop = XRT_TASK_SUBMIT_ERROR;
+					pWaitError = xrtTakeError();
+					goto Cleanup;
+				}
+				iWatches++;
+			}
+			bPrepared = true;
+			(void)xrtMutexLock(&pPool->Lock);
+			continue;
+		}
+
+		/* 有可回收槽位时仍优先受理。把扫描放在监听注册之后，避免首次阻塞扫两遍。 */
 		pCancelledList = __xrtTaskPoolPruneCancelledLocked(pPool);
 		if ( pCancelledList != NULL ) {
 			(void)xrtMutexUnlock(&pPool->Lock);
 			__xrtTaskPoolFinishCancelled(pPool, pCancelledList);
 			(void)xrtMutexLock(&pPool->Lock);
+			Stop = XRT_TASK_SUBMIT_NONE;
 			continue;
 		}
-		if ( !bWait ) {
-			Stop = XRT_TASK_SUBMIT_FULL;
-			break;
-		}
-		if ( !bWorkerChecked ) {
-			bWorker = __xrtTaskPoolIsWorker(pPool);
-			bWorkerChecked = true;
-		}
-		if ( bWorker ) {
-			Stop = XRT_TASK_SUBMIT_WORKER;
-			break;
-		}
-		if ( (pWaitCancel != NULL) && xrtCancelRequested(pWaitCancel) ) {
-			Stop = XRT_TASK_SUBMIT_CANCELLED;
-			break;
-		}
-		if ( __xrtWaitExpired(iDeadline) ) {
-			Stop = XRT_TASK_SUBMIT_TIMEOUT;
-			break;
-		}
+		if ( Stop != XRT_TASK_SUBMIT_NONE ) break;
+		bPrepared = true;
 		if ( __xrtCondWaitUntil(
 			&pPool->Space,
 			&pPool->Lock,
-			iDeadline
+			pWait->Deadline
 		) == XWAIT_ERROR ) {
 			Stop = XRT_TASK_SUBMIT_ERROR;
 			pWaitError = xrtTakeError();
@@ -121354,8 +121352,8 @@ static xfuture* __xrtTaskPoolSubmitBody(
 		pPool->Rejected++;
 	}
 	(void)xrtMutexUnlock(&pPool->Lock);
-	xrtCancelUnwatch(pWaitWatch);
-	xrtCancelUnwatch(pTaskWatch);
+Cleanup:
+	while ( iWatches ) xrtCancelUnwatch(arrWatch[--iWatches]);
 
 	if ( Stop != XRT_TASK_SUBMIT_NONE ) {
 		__xrtTaskDestroy(pJob, false);
@@ -121385,11 +121383,11 @@ static xfuture* __xrtTaskPoolSubmitBody(
 static xfuture* __xrtTaskPoolSubmit(xtaskpool* pPool, xtaskproc pProc, ptr pData,
 	const xtaskargs* pArgs, xfutureownershiptrace pResultTrace,
 	const xfuturepayloadownershipv1* pResultPolicy, const xtaskdataownershipv1* pDataPolicy,
-	bool bWait, double iDeadline, xcancel* pWaitCancel)
+	const xrt_task_pool_wait* pWait)
 {
 	if (!__xrtTaskPoolEnter(pPool, false)) return NULL;
 	xfuture* pFuture = __xrtTaskPoolSubmitBody(pPool, pProc, pData, pArgs,
-		pResultTrace, pResultPolicy, pDataPolicy, bWait, iDeadline, pWaitCancel);
+		pResultTrace, pResultPolicy, pDataPolicy, pWait);
 	__xrtTaskPoolLeave(pPool); return pFuture;
 }
 
@@ -121411,8 +121409,6 @@ XRT_API xfuture* xrtTaskSubmit(
 		NULL,
 		NULL,
 		NULL,
-		false,
-		INFINITY,
 		NULL
 	);
 }
@@ -121432,7 +121428,7 @@ XRT_API xfuture* xrtTaskSubmitTraced(
 		return NULL;
 	}
 	return __xrtTaskPoolSubmit(pPool, pProc, pData, pArgs,
-		pResultTrace, NULL, NULL, false, INFINITY, NULL);
+		pResultTrace, NULL, NULL, NULL);
 }
 
 XRT_API xfuture* xrtTaskSubmitOwnedPolicyV1(xtaskpool* pPool, xtaskproc pProc,
@@ -121442,7 +121438,7 @@ XRT_API xfuture* xrtTaskSubmitOwnedPolicyV1(xtaskpool* pPool, xtaskproc pProc,
 		__xrtErrorSetInvalidArgument(); return NULL;
 	}
 	return __xrtTaskPoolSubmit(pPool, pProc, pData, pArgs,
-		pPolicy->Trace, pPolicy, NULL, false, INFINITY, NULL);
+		pPolicy->Trace, pPolicy, NULL, NULL);
 }
 
 XRT_API xfuture* xrtTaskSubmitOwnedJobV1(xtaskpool* pPool, ptr pData, xcancel* pCancel,
@@ -121457,7 +121453,17 @@ XRT_API xfuture* xrtTaskSubmitOwnedJobV1(xtaskpool* pPool, ptr pData, xcancel* p
 	}
 	xtaskargs Args = {pCancel, pDataPolicy->Drop, NULL};
 	return __xrtTaskPoolSubmit(pPool, pDataPolicy->Proc, pData, &Args,
-		pResultPolicy->Trace, pResultPolicy, pDataPolicy, false, INFINITY, NULL);
+		pResultPolicy->Trace, pResultPolicy, pDataPolicy, NULL);
+}
+
+
+
+xfuture* __xrtTaskPoolSubmitWait(xtaskpool* pPool, xtaskproc pProc, ptr pData,
+	const xtaskargs* pArgs, double iDeadline, xcancel* pCaller, xcancel* pGroupCancel)
+{
+	xrt_task_pool_wait Wait = { iDeadline, pCaller, pGroupCancel };
+
+	return __xrtTaskPoolSubmit(pPool, pProc, pData, pArgs, NULL, NULL, NULL, &Wait);
 }
 
 
@@ -121538,18 +121544,7 @@ XRT_API xfuture* __xrtTaskSubmitUntilCancel(
 {
     if ( !__xrtWaitValid(iDeadline) ) { return NULL; }
 
-	return __xrtTaskPoolSubmit(
-		pPool,
-		pProc,
-		pData,
-		pArgs,
-		NULL,
-		NULL,
-		NULL,
-		true,
-		iDeadline,
-		pCancel
-	);
+	return __xrtTaskPoolSubmitWait(pPool, pProc, pData, pArgs, iDeadline, pCancel, NULL);
 }
 
 
@@ -251467,16 +251462,8 @@ typedef struct xrt_task_group_pool_start {
 	const xtaskargs* Args;
 	double Deadline;
 	xcancel* Cancel;
-	bool Wait;
+	xcancel* GroupCancel;
 } xrt_task_group_pool_start;
-
-
-
-/* 把组取消转发到一次性的组合容量等待令牌。 */
-static void __xrtTaskGroupPoolCancel(ptr pData)
-{
-	(void)xrtCancelRequest((xcancel*)pData);
-}
 
 
 
@@ -251486,7 +251473,7 @@ static xfuture* __xrtTaskGroupPoolStart(ptr pData)
 	xrt_task_group_pool_start* pStart =
 		(xrt_task_group_pool_start*)pData;
 
-	if ( !pStart->Wait ) {
+	if ( !pStart->GroupCancel ) {
 		return xrtTaskSubmit(
 			pStart->Pool,
 			pStart->Proc,
@@ -251494,44 +251481,20 @@ static xfuture* __xrtTaskGroupPoolStart(ptr pData)
 			pStart->Args
 		);
 	}
-	return __xrtTaskSubmitUntilCancel(
+	return __xrtTaskPoolSubmitWait(
 		pStart->Pool,
 		pStart->Proc,
 		pStart->Data,
 		pStart->Args,
 		pStart->Deadline,
-		pStart->Cancel
+		pStart->Cancel,
+		pStart->GroupCancel
 	);
 }
 
 
 
-/* 保存失败错误，再释放组合取消对象，避免清理覆盖原始原因。 */
-static xfuture* __xrtTaskGroupPoolFinish(
-	xfuture* pFuture,
-	xcancelwatch* pWatch,
-	xcancel* pCombined,
-	xcancel* pGroupCancel
-)
-{
-	xerror* pError = pFuture == NULL ? xrtTakeError() : NULL;
-
-	xrtCancelUnwatch(pWatch);
-	xrtCancelDestroy(pCombined);
-	xrtCancelDestroy(pGroupCancel);
-	if ( pFuture == NULL ) {
-		if ( pError != NULL ) {
-			__xrtErrorRestoreOwned(pError);
-		} else {
-			__xrtErrorSetInternal();
-		}
-	}
-	return pFuture;
-}
-
-
-
-/* 统一实现立即提交和带组合取消的容量等待提交。 */
+/* 组令牌只在容量等待期间借给任务池。 */
 static xfuture* __xrtTaskGroupPoolSubmit(
 	xtaskgroup* pGroup,
 	xtaskpool* pPool,
@@ -251543,61 +251506,23 @@ static xfuture* __xrtTaskGroupPoolSubmit(
 	xcancel* pCancel
 )
 {
-	xrt_task_group_pool_start tStart;
-	xcancel* pGroupCancel = NULL;
-	xcancel* pCombined = NULL;
-	xcancelwatch* pWatch = NULL;
-	xfuture* pFuture;
+	xrt_task_group_pool_start tStart = { pPool, pProc, pData, pArgs, iDeadline, pCancel, NULL };
 
-	if ( (pGroup == NULL) || (pPool == NULL) || (pProc == NULL) ) {
+	if ( !pGroup || !pPool || !pProc ) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	memset(&tStart, 0, sizeof(tStart));
-	tStart.Pool = pPool;
-	tStart.Proc = pProc;
-	tStart.Data = pData;
-	tStart.Args = pArgs;
-	tStart.Deadline = iDeadline;
-	tStart.Wait = bWait;
-	if ( !bWait ) {
-		return xrtTaskGroupStart(
-			pGroup,
-			__xrtTaskGroupPoolStart,
-			&tStart
-		);
+	if ( bWait ) {
+		tStart.GroupCancel = xrtTaskGroupCancelToken(pGroup);
+		if ( !tStart.GroupCancel ) return NULL;
 	}
-
-	/* 子令牌继承调用方取消，监听再把组取消并入同一个等待源。 */
-	pGroupCancel = xrtTaskGroupCancelToken(pGroup);
-	if ( pGroupCancel == NULL ) {
-		return NULL;
+	xfuture* pFuture = xrtTaskGroupStart(pGroup, __xrtTaskGroupPoolStart, &tStart);
+	if ( tStart.GroupCancel ) {
+		xerror* pError = pFuture ? NULL : xrtTakeError();
+		xrtCancelDestroy(tStart.GroupCancel);
+		if ( pError ) __xrtErrorRestoreOwned(pError);
 	}
-	pCombined = xrtCancelChild(pCancel);
-	if ( pCombined == NULL ) {
-		xrtCancelDestroy(pGroupCancel);
-		return NULL;
-	}
-	pWatch = xrtCancelWatch(
-		pGroupCancel,
-		__xrtTaskGroupPoolCancel,
-		pCombined
-	);
-	if ( pWatch == NULL ) {
-		return __xrtTaskGroupPoolFinish(NULL, NULL, pCombined, pGroupCancel);
-	}
-	tStart.Cancel = pCombined;
-	pFuture = xrtTaskGroupStart(
-		pGroup,
-		__xrtTaskGroupPoolStart,
-		&tStart
-	);
-	return __xrtTaskGroupPoolFinish(
-		pFuture,
-		pWatch,
-		pCombined,
-		pGroupCancel
-	);
+	return pFuture;
 }
 
 

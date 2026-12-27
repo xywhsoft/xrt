@@ -356,7 +356,17 @@ static void testTaskWaitTimeout(void)
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_TIMEOUT,
 		"capacity timeout error mismatch");
 	testRequire(tContext.Destroyed == 0, "capacity timeout consumed task data");
+
+	/* 已取消的队尾可立即回收，即使同时超时和取消等待也应受理。 */
+	tContext.Cancel = xrtCancelCreate();
+	testRequire(tContext.Cancel && xrtCancelRequest(tContext.Cancel) && xrtFutureCancel(pQueued),
+		"capacity reclaim cancellation setup failed");
+	tContext.Submitted = xrtTaskSubmitForCancel(tContext.Pool, testTaskWaitQueued,
+		&tContext, &tArgs, 0, tContext.Cancel);
+	testRequire(tContext.Submitted && xrtFutureState(pQueued) == XFUTURE_CANCELLED,
+		"reclaimable capacity lost to timeout or wait cancellation");
 	testTaskWaitCleanup(&tContext, pRunning, pQueued);
+	testRequire(tContext.Hits == 2 && tContext.Destroyed == 1, "replacement ownership mismatch");
 }
 
 

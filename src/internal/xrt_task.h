@@ -80,6 +80,12 @@ void __xrtTaskDestroy(xrt_task_job* pJob, bool bDestroyData);
 
 #if defined(XRT_FEATURE_TASK_POOL)
 
+/* 任务组和调用方可独立中断容量等待。 */
+xfuture* __xrtTaskPoolSubmitWait(xtaskpool* pPool, xtaskproc pProc, ptr pData,
+	const xtaskargs* pArgs, double iDeadline, xcancel* pCaller, xcancel* pGroupCancel);
+
+
+
 /* One real pool reference for an accepted native resource whose finalizer may
  * be posted later. The resource is not graph-admitted: its credit remains an
  * external pool root until physical resource cleanup returns. */
