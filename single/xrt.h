@@ -326248,9 +326248,11 @@ static xqueueresult __xrtLogRingSlotReturn(
 /* 尝试进入生产者区；关闭位一旦发布，后续生产者立即失败。 */
 static bool __xrtLogRingWriterEnter(xlogringstate* pState, cstr sOperation)
 {
-	uint32 iGate = xrtAtomic32Load(&pState->Gate, XMEMORY_ACQUIRE);
+	uint32 iGate = __xrtAtomic32LoadValue(&pState->Gate.Value, XMEMORY_ACQUIRE);
 
 	for ( ;; ) {
+		uint32 iActual;
+
 		if ( (iGate & XLOG_RING_GATE_CLOSED) != 0u ) {
 			__xrtLogErrorSet(XERR_CLOSED, XLOG_ERROR_RING_CLOSED,
 				sOperation, "ring log sink is closed");
@@ -326261,17 +326263,12 @@ static bool __xrtLogRingWriterEnter(xlogringstate* pState, cstr sOperation)
 				sOperation, "ring producer count overflow");
 			return false;
 		}
-		if (
-			xrtAtomic32CompareExchange(
-				&pState->Gate,
-				&iGate,
-				iGate + 1u,
-				XMEMORY_ACQUIRE,
-				XMEMORY_RELAXED
-			)
-		) {
-			return true;
-		}
+		iActual = __xrtAtomic32CompareValue(
+			&pState->Gate.Value, iGate, iGate + 1u,
+			XMEMORY_ACQUIRE, XMEMORY_RELAXED
+		);
+		if ( iActual == iGate ) return true;
+		iGate = iActual;
 	}
 }
 
@@ -326280,7 +326277,7 @@ static bool __xrtLogRingWriterEnter(xlogringstate* pState, cstr sOperation)
 /* 离开生产者区，使关闭线程能够观察所有已进入写入都已完成。 */
 static void __xrtLogRingWriterLeave(xlogringstate* pState)
 {
-	(void)xrtAtomic32FetchSub(&pState->Gate, 1u, XMEMORY_RELEASE);
+	(void)__xrtAtomic32FetchAddValue(&pState->Gate.Value, UINT32_MAX, XMEMORY_RELEASE);
 }
 
 
@@ -326308,23 +326305,18 @@ static void __xrtLogRingClose(xlogringstate* pState)
 
 
 
-/* 原子更新单调峰值，失败时复用比较交换写回的最新值。 */
+/* 原子更新单调峰值，失败时复用比较交换返回的最新值。 */
 static void __xrtLogRingPeak(xatomic64* pPeak, uint64 iValue)
 {
-	uint64 iPeak = xrtAtomic64Load(pPeak, XMEMORY_RELAXED);
+	uint64 iPeak = __xrtAtomic64LoadValue(&pPeak->Value, XMEMORY_RELAXED);
 
 	while ( iValue > iPeak ) {
-		if (
-			xrtAtomic64CompareExchange(
-				pPeak,
-				&iPeak,
-				iValue,
-				XMEMORY_RELAXED,
-				XMEMORY_RELAXED
-			)
-		) {
-			return;
-		}
+		uint64 iActual = __xrtAtomic64CompareValue(
+			&pPeak->Value, iPeak, iValue, XMEMORY_RELAXED, XMEMORY_RELAXED
+		);
+
+		if ( iActual == iPeak ) return;
+		iPeak = iActual;
 	}
 }
 
@@ -326556,11 +326548,11 @@ static xlogresult __xrtLogRingWrite(
 	size_t iSize;
 	uint64 iQueued;
 	uint64 iBytes;
-	uint64 iWorker = xrtAtomic64Load(&pState->WorkerId, XMEMORY_ACQUIRE);
+	uint64 iWorker = __xrtAtomic64LoadValue(&pState->WorkerId.Value, XMEMORY_ACQUIRE);
 
 	if ( (iWorker != 0u) && (iWorker == xrtThreadCurrentId()) ) {
-		(void)xrtAtomic64FetchAdd(
-			&pState->ReentrantDrops,
+		(void)__xrtAtomic64FetchAddValue(
+			&pState->ReentrantDrops.Value,
 			1u,
 			XMEMORY_RELAXED
 		);
@@ -326571,12 +326563,12 @@ static xlogresult __xrtLogRingWrite(
 	}
 	if ( !__xrtLogOwnedSize(pRecord, &iSize) ) {
 		xrtClearError();
-		(void)xrtAtomic64FetchAdd(&pState->Oversized, 1u, XMEMORY_RELAXED);
+		(void)__xrtAtomic64FetchAddValue(&pState->Oversized.Value, 1u, XMEMORY_RELAXED);
 		__xrtLogRingWriterLeave(pState);
 		return XLOG_RESULT_DROPPED;
 	}
 	if ( iSize > pState->Config.RecordLimit ) {
-		(void)xrtAtomic64FetchAdd(&pState->Oversized, 1u, XMEMORY_RELAXED);
+		(void)__xrtAtomic64FetchAddValue(&pState->Oversized.Value, 1u, XMEMORY_RELAXED);
 		__xrtLogRingWriterLeave(pState);
 		return XLOG_RESULT_DROPPED;
 	}
@@ -326587,7 +326579,7 @@ static xlogresult __xrtLogRingWrite(
 			__xrtLogRingWriterLeave(pState);
 			return XLOG_RESULT_ERROR;
 		}
-		(void)xrtAtomic64FetchAdd(&pState->Dropped, 1u, XMEMORY_RELAXED);
+		(void)__xrtAtomic64FetchAddValue(&pState->Dropped.Value, 1u, XMEMORY_RELAXED);
 		__xrtLogRingWriterLeave(pState);
 		return XLOG_RESULT_DROPPED;
 	}
@@ -326598,10 +326590,10 @@ static xlogresult __xrtLogRingWrite(
 	}
 	pSlot->Owned = true;
 	pSlot->Size = iSize;
-	(void)xrtAtomic64FetchAdd(&pState->Enqueued, 1u, XMEMORY_RELAXED);
-	iQueued = xrtAtomic64FetchAdd(&pState->Queued, 1u, XMEMORY_RELAXED) + 1u;
-	iBytes = xrtAtomic64FetchAdd(
-		&pState->QueueBytes,
+	(void)__xrtAtomic64FetchAddValue(&pState->Enqueued.Value, 1u, XMEMORY_RELAXED);
+	iQueued = __xrtAtomic64FetchAddValue(&pState->Queued.Value, 1u, XMEMORY_RELAXED) + 1u;
+	iBytes = __xrtAtomic64FetchAddValue(
+		&pState->QueueBytes.Value,
 		(uint64)iSize,
 		XMEMORY_RELAXED
 	) + (uint64)iSize;
@@ -326622,7 +326614,7 @@ static xlogresult __xrtLogRingWrite(
 			__xrtLogRingWriterLeave(pState);
 			return XLOG_RESULT_ERROR;
 		}
-		(void)xrtAtomic64FetchAdd(&pState->Dropped, 1u, XMEMORY_RELAXED);
+		(void)__xrtAtomic64FetchAddValue(&pState->Dropped.Value, 1u, XMEMORY_RELAXED);
 		__xrtLogRingWriterLeave(pState);
 		return XLOG_RESULT_DROPPED;
 	}
