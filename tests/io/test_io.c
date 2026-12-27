@@ -27,6 +27,7 @@ static bool testShortRead(
 	size_t iRemain = pIo->InputSize - pIo->InputPosition;
 	size_t iDone = iRemain < 2u ? iRemain : 2u;
 
+	testRequire(*pRead == 0 && !xrtGetError(), "short IO callback inherited state");
 	if ( iDone > iRequest ) {
 		iDone = iRequest;
 	}
@@ -56,6 +57,7 @@ static bool testShortWrite(
 	size_t iRemain = sizeof(pIo->Output) - pIo->OutputSize;
 	size_t iDone = iRemain < 2u ? iRemain : 2u;
 
+	testRequire(*pWritten == 0 && !xrtGetError(), "short IO callback inherited state");
 	if ( iDone > iRequest ) {
 		iDone = iRequest;
 	}
@@ -106,8 +108,11 @@ static bool testInvalidRead(
 static bool testAgainRead(ptr pContext, ptr pBuffer, size_t iRequest, size_t* pRead)
 {
 	(void)pContext;
-	(void)pBuffer;
-	(void)iRequest;
+	if ( iRequest > 1 ) {
+		*((bytes)pBuffer) = 'x';
+		*pRead = 1;
+		return true;
+	}
 	*pRead = 0;
 	xrtSetErrorKind(XERR_AGAIN);
 	return false;
@@ -174,8 +179,12 @@ static void testIoCallbacks(void)
 		!xrtReaderCanSeek(pReader) && !xrtReaderCanSize(pReader),
 		"custom Reader reported unavailable capabilities"
 	);
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(xrtReaderReadFull(pReader, NULL, 0, &iDone) && iDone == 0 &&
+		!xrtReaderEOF(pReader), "empty ReadFull changed reader state");
 	testRequire(
 		xrtReaderReadFull(pReader, arrRead, sizeof(arrRead), &iDone) &&
+		xrtErrorKind(xrtGetError()) == XERR_AGAIN &&
 		(iDone == sizeof(arrRead)) &&
 		(memcmp(arrRead, arrInput, sizeof(arrRead)) == 0),
 		"ReadFull did not join short reads"
@@ -198,13 +207,25 @@ static void testIoCallbacks(void)
 	WriterOps.Close = testShortClose;
 	pWriter = xrtWriterCreate(&WriterOps, &Io);
 	testRequire(pWriter != NULL, "custom Writer creation failed");
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(xrtWriterWriteFull(pWriter, NULL, 0, &iDone) && iDone == 0,
+		"empty WriteFull reported progress");
 	testRequire(
 		xrtWriterWriteFull(pWriter, arrInput, sizeof(arrRead), &iDone) &&
+		xrtErrorKind(xrtGetError()) == XERR_AGAIN &&
 		(iDone == sizeof(arrRead)) &&
 		(Io.OutputSize == sizeof(arrRead)) &&
 		(memcmp(Io.Output, arrInput, sizeof(arrRead)) == 0),
 		"WriteFull did not join short writes"
 	);
+
+	/* 两次短写后容量耗尽，失败时只计入已完成的前缀。 */
+	Io.OutputSize = sizeof(Io.Output) - 3u;
+	testRequire(!xrtWriterWriteFull(pWriter, arrInput, sizeof(arrRead), &iDone) &&
+		iDone == 3u && !memcmp(Io.Output + sizeof(Io.Output) - 3u, "abc", 3u) &&
+		xrtErrorCode(xrtGetError()) == XIO_ERROR_NO_PROGRESS,
+		"WriteFull lost partial progress or callback error");
+	xrtClearError();
 	testRequire(
 		xrtWriterFlush(pWriter) && (Io.FlushCount == 1u),
 		"explicit Writer Flush failed"
@@ -476,6 +497,9 @@ static void testIoContracts(void)
 	ReaderOps.Read = testAgainRead;
 	pReader = xrtReaderCreate(&ReaderOps, NULL);
 	testRequire(pReader != NULL, "retry reader setup failed");
+	testRequire(!xrtReaderReadFull(pReader, Alias.Data, 2u, &iDone) && iDone == 1u &&
+		Alias.Data[0] == 'x' && !xrtReaderEOF(pReader) && xrtErrorKind(xrtGetError()) == XERR_AGAIN,
+		"ReadFull lost partial progress or callback error");
 	for ( int i = 0; i < 3; ++i ) {
 		testRequire(!xrtReaderRead(pReader, Alias.Data, 1u, &iDone) &&
 			xrtErrorKind(xrtGetError()) == XERR_AGAIN, "retry lost callback error");
