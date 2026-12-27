@@ -43,6 +43,52 @@ static void test_abort_peer_notification(void)
     testRequire(xrtChannelUnit(&shared) && xrtChannelUnit(&other),"abort peer nodes not unlinked");
 }
 
+/* 空环只交付给一个接收者；满环按队尾顺序接纳发送者，关闭后不再补位。 */
+static void test_buffered_peers(void)
+{
+    xchannel channel;
+    xrt_channel_select_waiter nodes[3]={0};
+    xrt_channel_select_state states[3]={0};
+    ptr values[3]={0},out=NULL;
+    unsigned before;
+    testRequire(xrtChannelInit(&channel,2u),"buffered FIFO init failed");
+    for(size_t i=0;i<3u;i++) {
+        xrtAtomic32Init(&states[i].Winner,XRT_CHANNEL_SELECT_NONE);
+        states[i].Wake=wake;
+        nodes[i]=(xrt_channel_select_waiter){.Select=&states[i],.Channel=&channel,
+            .Output=&values[i],.Operation=XCHANNEL_OP_RECV};
+        testRequire(__xrtChannelSelectRegister(&nodes[i]),"buffered receive registration failed");
+    }
+    before=wakes;
+    testRequire(xrtChannelTrySend(&channel,&channel)==XCHANNEL_OK && wakes==before+1u &&
+        values[0]==&channel && !values[1] && !values[2] && xrtChannelCount(&channel)==0u,
+        "empty ring failed to deliver to just the first receiver");
+    __xrtChannelSelectUnregisterAll(nodes,3u);
+
+    for(size_t i=1;i<=2u;i++)
+        testRequire(xrtChannelTrySend(&channel,(ptr)(uintptr_t)i)==XCHANNEL_OK,"ring prefill failed");
+    for(size_t i=0;i<3u;i++) {
+        xrtAtomic32Init(&states[i].Winner,XRT_CHANNEL_SELECT_NONE);
+        nodes[i].Operation=XCHANNEL_OP_SEND;
+        nodes[i].Value=(ptr)(uintptr_t)(i+3u);
+        testRequire(__xrtChannelSelectRegister(&nodes[i]),"buffered send registration failed");
+    }
+    before=wakes;
+    for(size_t i=1;i<=2u;i++) {
+        testRequire(xrtChannelTryRecv(&channel,&out)==XCHANNEL_OK && (uintptr_t)out==i &&
+            wakes==before+i && xrtChannelCount(&channel)==2u,"ring refill order or wake mismatch");
+    }
+    xrtChannelClose(&channel);
+    for(size_t i=3;i<=4u;i++)
+        testRequire(xrtChannelTryRecv(&channel,&out)==XCHANNEL_OK && (uintptr_t)out==i,
+            "closed ring lost FIFO order");
+    testRequire(xrtChannelTryRecv(&channel,&out)==XCHANNEL_CLOSED && !out &&
+        xrtAtomic32Load(&states[2].Winner,XMEMORY_ACQUIRE)==XRT_CHANNEL_SELECT_NONE,
+        "closed ring accepted a waiting sender");
+    __xrtChannelSelectUnregisterAll(nodes,3u);
+    testRequire(xrtChannelUnit(&channel),"buffered FIFO teardown failed");
+}
+
 static void check(xchannel* channel,xrt_channel_select_waiter* nodes,size_t count)
 {
     xrt_channel_impl* impl=__xrtChannelLock(channel);
@@ -111,6 +157,7 @@ int main(void)
     testRequire(wakes==before,"unlink caused a same-direction wake storm");
     testRequire(xrtChannelUnit(&channel),"FIFO channel unit failed");
     test_abort_peer_notification();
+    test_buffered_peers();
     puts("[PASS] segmented intrusive FIFO, exact peer order and arbitrary constant-time unlink");
     return 0;
 }

@@ -136124,8 +136124,10 @@ void __xrtChannelUnlock(xrt_channel_impl* pImpl)
 {
 	#if defined(XRT_FEATURE_CHANNEL_SUBSCRIBE)
 		xrt_channel_deferred* pWork=pImpl->DeferredHead;
-		pImpl->DeferredHead=NULL;
-		pImpl->DeferredTail=NULL;
+		if ( pWork ) {
+			pImpl->DeferredHead = NULL;
+			pImpl->DeferredTail = NULL;
+		}
 	#endif
 	(void)xrtMutexUnlock(&pImpl->Mutex);
 	#if defined(XRT_FEATURE_CHANNEL_SUBSCRIBE)
@@ -136284,51 +136286,24 @@ static void __xrtChannelWithdraw(xrt_channel_impl* pImpl)
 
 #if defined(XRT_INTERNAL_CHANNEL_WAIT)
 
-/* 把无缓冲发送直接提交给一个尚未选择其他 case 的接收者。 */
-static bool __xrtChannelMatchSelectRecvLocked(
-	xrt_channel_impl* pImpl,
-	ptr pItem
+/* 在同向 FIFO 段内找到第一个可提交的对端。直接交付只唤醒配对者。 */
+static bool __xrtChannelMatchSelectLocked(
+	xrt_channel_select_waiter* pFirst,
+	ptr pValue,
+	ptr* pOutput
 )
 {
-	xrt_channel_select_waiter* pWaiter = pImpl->SelectWaiters;
+	xrt_channel_select_waiter* pWaiter = pFirst;
 
-	if ( pWaiter == NULL || pWaiter->Operation != XCHANNEL_OP_RECV ) return false;
 	do {
-		if (
-			(pWaiter->Operation == XCHANNEL_OP_RECV) &&
-			__xrtChannelSelectClaim(pWaiter)
-		) {
-			*pWaiter->Output = pItem;
+		if ( __xrtChannelSelectClaim(pWaiter) ) {
+			if ( pOutput ) *pOutput = pWaiter->Value;
+			else *pWaiter->Output = pValue;
 			__xrtChannelSelectCommit(pWaiter, XCHANNEL_OK);
 			return true;
 		}
 		pWaiter = pWaiter->Next;
-	} while ( pWaiter != pImpl->SelectWaiters && pWaiter->Operation == XCHANNEL_OP_RECV );
-	return false;
-}
-
-
-
-/* 把一个等待发送的 Select case 直接交给无缓冲接收者。 */
-static bool __xrtChannelMatchSelectSendLocked(
-	xrt_channel_impl* pImpl,
-	ptr* pItem
-)
-{
-	xrt_channel_select_waiter* pWaiter = pImpl->SelectSendWaiters;
-
-	if ( pWaiter == NULL ) return false;
-	do {
-		if (
-			(pWaiter->Operation == XCHANNEL_OP_SEND) &&
-			__xrtChannelSelectClaim(pWaiter)
-		) {
-			*pItem = pWaiter->Value;
-			__xrtChannelSelectCommit(pWaiter, XCHANNEL_OK);
-			return true;
-		}
-		pWaiter = pWaiter->Next;
-	} while ( pWaiter != pImpl->SelectSendWaiters && pWaiter->Operation == XCHANNEL_OP_SEND );
+	} while ( pWaiter != pFirst && pWaiter->Operation == pFirst->Operation );
 	return false;
 }
 
@@ -136342,27 +136317,28 @@ xchannelresult __xrtChannelTrySendLocked(
 	ptr pItem
 )
 {
-	if ( (pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED) != 0 ) {
-		return XCHANNEL_CLOSED;
+	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
+		xrt_channel_select_waiter* pReceiver = pImpl->SelectWaiters;
+
+		if ( pReceiver && pReceiver->Operation != XCHANNEL_OP_RECV ) pReceiver = NULL;
+	#endif
+
+	/* PENDING 只存在于无缓冲通道；关闭始终优先拒绝新发送。 */
+	if ( pImpl->Flags & (XRT_CHANNEL_FLAG_CLOSED | XRT_CHANNEL_FLAG_PENDING) ) {
+		return (pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED) ? XCHANNEL_CLOSED : XCHANNEL_FULL;
+	}
+	if ( pImpl->ReadWaiters && !pImpl->Capacity ) {
+		return __xrtChannelOffer(pImpl, pItem, true) ? XCHANNEL_OK : XCHANNEL_ERROR;
 	}
 
-	/* 无缓冲发送只有在接收者已经等待时才能立即提交。 */
-	if ( pImpl->Capacity == 0 ) {
-		if ( (pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) != 0 ) {
-			return XCHANNEL_FULL;
-		}
-		if ( pImpl->ReadWaiters != 0 ) {
-			if ( !__xrtChannelOffer(pImpl, pItem, true) ) {
-				return XCHANNEL_ERROR;
-			}
+	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
+		/* 空环或无缓冲时可以直接交付，不越过已等待的普通接收者。 */
+		if ( pReceiver &&
+			!pImpl->Count && !pImpl->ReadWaiters &&
+			__xrtChannelMatchSelectLocked(pReceiver, pItem, NULL) ) {
 			return XCHANNEL_OK;
 		}
-		#if defined(XRT_INTERNAL_CHANNEL_WAIT)
-			/* 直接配对只唤醒已提交的对端，不改变其余等待者的就绪条件。 */
-			if ( __xrtChannelMatchSelectRecvLocked(pImpl, pItem) ) return XCHANNEL_OK;
-		#endif
-		return XCHANNEL_FULL;
-	}
+	#endif
 
 	/* 有缓冲发送保持创建时指定的精确容量。 */
 	if ( pImpl->Count == pImpl->Capacity ) {
@@ -136373,7 +136349,7 @@ xchannelresult __xrtChannelTrySendLocked(
 	pImpl->Count++;
 	if ( pImpl->ReadWaiters ) (void)xrtCondSignal(&pImpl->Readable);
 	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
-		__xrtChannelNotifySelectLocked(pImpl);
+		if ( pReceiver ) __xrtChannelNotifySelectLocked(pImpl);
 	#endif
 	return XCHANNEL_OK;
 }
@@ -136386,33 +136362,42 @@ xchannelresult __xrtChannelTryRecvLocked(
 	ptr* pItem
 )
 {
-	if (
-		(pImpl->Capacity == 0) &&
-		((pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) != 0)
-	) {
+	if ( pImpl->Count != 0 ) {
+		ptr* pHead = &pImpl->Items[pImpl->Head];
+
+		*pItem = *pHead;
+		pImpl->Head = __xrtChannelNext(pImpl->Head, pImpl->Capacity);
+		#if defined(XRT_INTERNAL_CHANNEL_WAIT)
+			/* 满环的原队首正是释放出的队尾槽，只让已注册的发送者补位。 */
+			if ( pImpl->SelectSendWaiters && pImpl->Count == pImpl->Capacity &&
+				!pImpl->WriteWaiters && !(pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED) &&
+				__xrtChannelMatchSelectLocked(pImpl->SelectSendWaiters, NULL, pHead) ) {
+				pImpl->Tail = pImpl->Head;
+				return XCHANNEL_OK;
+			}
+		#endif
+		*pHead = NULL;
+		pImpl->Count--;
+		if ( pImpl->WriteWaiters ) (void)xrtCondSignal(&pImpl->Writable);
+		#if defined(XRT_INTERNAL_CHANNEL_WAIT)
+			if ( pImpl->SelectSendWaiters ) __xrtChannelNotifySelectLocked(pImpl);
+		#endif
+		return XCHANNEL_OK;
+	}
+
+	if ( pImpl->Flags & XRT_CHANNEL_FLAG_PENDING ) {
 		__xrtChannelTakePending(pImpl, pItem);
 		return XCHANNEL_OK;
 	}
 	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
 		if (
-			(pImpl->Capacity == 0) &&
+			!pImpl->Capacity && pImpl->SelectSendWaiters &&
 			((pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED) == 0) &&
-			__xrtChannelMatchSelectSendLocked(pImpl, pItem)
+			__xrtChannelMatchSelectLocked(pImpl->SelectSendWaiters, NULL, pItem)
 		) {
 			return XCHANNEL_OK;
 		}
 	#endif
-	if ( (pImpl->Capacity != 0) && (pImpl->Count != 0) ) {
-		*pItem = pImpl->Items[pImpl->Head];
-		pImpl->Items[pImpl->Head] = NULL;
-		pImpl->Head = __xrtChannelNext(pImpl->Head, pImpl->Capacity);
-		pImpl->Count--;
-		if ( pImpl->WriteWaiters ) (void)xrtCondSignal(&pImpl->Writable);
-		#if defined(XRT_INTERNAL_CHANNEL_WAIT)
-			__xrtChannelNotifySelectLocked(pImpl);
-		#endif
-		return XCHANNEL_OK;
-	}
 
 	*pItem = NULL;
 	return (pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED) != 0 ?
@@ -136582,7 +136567,8 @@ static xwaitresult __xrtChannelRecvWait(
 			bWaiting = true;
 			pImpl->ReadWaiters++;
 			#if defined(XRT_INTERNAL_CHANNEL_WAIT)
-				if ( !pImpl->Capacity ) __xrtChannelNotifySelectLocked(pImpl);
+				if ( !pImpl->Capacity && pImpl->SelectSendWaiters )
+					__xrtChannelNotifySelectLocked(pImpl);
 			#endif
 		}
 		iResult = __xrtChannelWaitCondition(
@@ -137272,9 +137258,6 @@ XRT_API bool xrtChannelReset(xchannel* pChannel)
 			pImpl->Capacity * sizeof(ptr)
 		);
 	}
-	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
-		__xrtChannelNotifySelectLocked(pImpl);
-	#endif
 	__xrtChannelUnlock(pImpl);
 	return true;
 }
