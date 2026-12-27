@@ -46,6 +46,9 @@ typedef enum __xrt_copy_mode {
 
 
 /* 设置带稳定域、代码和操作名的 IO 错误。 */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+__attribute__((cold))
+#endif
 void __xrtIoError(
 	xerrkind Kind,
 	xioerror Code,
@@ -53,24 +56,15 @@ void __xrtIoError(
 	cstr sMessage
 )
 {
-	xerrordesc Desc;
-	xerror* pError;
-
-	memset(&Desc, 0, sizeof(Desc));
-	Desc.Kind = Kind;
-	Desc.Code = (int32)Code;
-	Desc.Domain = "xrt.io";
-	Desc.Operation = sOperation;
-	Desc.Message = sMessage;
-	pError = xrtErrorBuild(&Desc);
-	if ( pError != NULL ) {
-		__xrtErrorSetOwned(pError);
-	}
+	__xrtErrorSetDetail(Kind, "xrt.io", (int32)Code, sOperation, sMessage, NULL);
 }
 
 
 
 /* 回调没有提供错误时补充 IO 层上下文。 */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+__attribute__((cold))
+#endif
 static void __xrtIoFallback(
 	xerror* pPrevious,
 	xioerror Code,
@@ -122,36 +116,31 @@ bool __xrtIoMove(
 
 
 
-/* 验证可选 size_t 输出槽不会覆盖对象或数据范围。 */
-static bool __xrtIoSizeOutput(
-	const void* pObject,
-	size_t iObjectSize,
-	const void* pData,
-	size_t iDataSize,
-	size_t* pValue
-)
-{
-	return pValue == NULL ||
-		(__xrtRangeValid(pValue, sizeof(*pValue)) &&
-		 !__xrtRangesOverlap(pValue, sizeof(*pValue), pObject, iObjectSize) &&
-		 !__xrtRangesOverlap(pValue, sizeof(*pValue), pData, iDataSize));
-}
-
-
-
-/* 验证可选 uint64 输出槽不会覆盖一个或两个对象。 */
-static bool __xrtIoUint64Output(
+/* 一次校验 IO 对象、数据或第二个对象，以及可选计数槽。
+   短读写只会缩小请求范围，循环内无需重复校验。 */
+static bool __xrtIoRangesValid(
 	const void* pFirst,
 	size_t iFirstSize,
 	const void* pSecond,
 	size_t iSecondSize,
-	uint64* pValue
+	const void* pOutput,
+	size_t iOutputSize
 )
 {
-	return pValue == NULL ||
-		(__xrtRangeValid(pValue, sizeof(*pValue)) &&
-		 !__xrtRangesOverlap(pValue, sizeof(*pValue), pFirst, iFirstSize) &&
-		 !__xrtRangesOverlap(pValue, sizeof(*pValue), pSecond, iSecondSize));
+	uintptr_t iFirst = (uintptr_t)pFirst;
+	uintptr_t iSecond = (uintptr_t)pSecond;
+	uintptr_t iStart;
+	uintptr_t iEnd;
+
+	/* 先验证三个半开区间的末地址，再排除输出槽重叠。 */
+	if ( !pFirst || iFirstSize > UINTPTR_MAX - iFirst ||
+		 iSecondSize > UINTPTR_MAX - iSecond || (!pSecond && iSecondSize) ) return false;
+	if ( !pOutput ) return true;
+	iStart = (uintptr_t)pOutput;
+	if ( iOutputSize > UINTPTR_MAX - iStart ) return false;
+	iEnd = iStart + iOutputSize;
+	return (iEnd <= iFirst || iStart >= iFirst + iFirstSize) &&
+		(!iSecondSize || iEnd <= iSecond || iStart >= iSecond + iSecondSize);
 }
 
 
@@ -518,8 +507,8 @@ XRT_API xwriter* xrtWriterDiscard(void)
 
 
 
-/* 执行一次经过契约验证的同步读取。 */
-XRT_API bool xrtReaderRead(
+/* 对已校验的非空请求执行一次读取，调用方已将计数清零。 */
+static bool __xrtReaderRead(
 	xreader* pReader,
 	ptr pBuffer,
 	size_t iRequest,
@@ -529,25 +518,6 @@ XRT_API bool xrtReaderRead(
 	size_t iDone = 0;
 	xerror* pPrevious;
 
-	if ( (pReader == NULL) ||
-		 !__xrtRangeValid(pReader, sizeof(*pReader)) ||
-		 !__xrtRangeValid(pBuffer, iRequest) ||
-		 !__xrtIoSizeOutput(
-			pReader,
-			sizeof(*pReader),
-			pBuffer,
-			iRequest,
-			pRead
-		) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( pRead != NULL ) {
-		*pRead = 0u;
-	}
-	if ( iRequest == 0u ) {
-		return true;
-	}
 	if ( pReader->AtEnd ) {
 		return true;
 	}
@@ -588,6 +558,27 @@ XRT_API bool xrtReaderRead(
 
 
 
+/* 执行一次经过契约验证的同步读取。 */
+XRT_API bool xrtReaderRead(
+	xreader* pReader,
+	ptr pBuffer,
+	size_t iRequest,
+	size_t* pRead
+)
+{
+	if ( !__xrtIoRangesValid(pReader, sizeof(*pReader), pBuffer, iRequest,
+		pRead, sizeof(*pRead)) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( pRead != NULL ) {
+		*pRead = 0u;
+	}
+	return iRequest == 0u || __xrtReaderRead(pReader, pBuffer, iRequest, pRead);
+}
+
+
+
 /* 持续读取直到填满输出或报告提前 EOF。 */
 XRT_API bool xrtReaderReadFull(
 	xreader* pReader,
@@ -598,31 +589,21 @@ XRT_API bool xrtReaderReadFull(
 {
 	size_t iTotal = 0;
 
-	if ( (pReader == NULL) ||
-		 !__xrtRangeValid(pBuffer, iRequest) ||
-		 !__xrtIoSizeOutput(
-			pReader,
-			sizeof(*pReader),
-			pBuffer,
-			iRequest,
-			pRead
-		) ) {
+	if ( !__xrtIoRangesValid(pReader, sizeof(*pReader), pBuffer, iRequest,
+		pRead, sizeof(*pRead)) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
 	while ( iTotal < iRequest ) {
 		size_t iDone = 0;
 
-		if ( !xrtReaderRead(
+		if ( !__xrtReaderRead(
 			pReader,
 			(bytes)pBuffer + iTotal,
 			iRequest - iTotal,
 			&iDone
 		) ) {
-			if ( pRead != NULL ) {
-				*pRead = iTotal;
-			}
-			return false;
+			break;
 		}
 		if ( iDone == 0u ) {
 			if ( pRead != NULL ) {
@@ -641,7 +622,7 @@ XRT_API bool xrtReaderReadFull(
 	if ( pRead != NULL ) {
 		*pRead = iTotal;
 	}
-	return true;
+	return iTotal == iRequest;
 }
 
 
@@ -659,16 +640,8 @@ static bool __xrtReaderCopyRun(
 	uint64 iTotal = 0;
 	bool bResult = false;
 
-	if ( (pReader == NULL) || (pWriter == NULL) ||
-		 !__xrtRangeValid(pReader, sizeof(*pReader)) ||
-		 !__xrtRangeValid(pWriter, sizeof(*pWriter)) ||
-		 !__xrtIoUint64Output(
-			pReader,
-			sizeof(*pReader),
-			pWriter,
-			sizeof(*pWriter),
-			pCopied
-		) ) {
+	if ( !__xrtIoRangesValid(pReader, sizeof(*pReader), pWriter, sizeof(*pWriter),
+		pCopied, sizeof(*pCopied)) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -842,16 +815,9 @@ XRT_API bool xrtReaderSeek(
 	xerror* pPrevious;
 
 	if ( (pReader == NULL) ||
-		 ((Origin != XSEEK_START) &&
-		  (Origin != XSEEK_CURRENT) &&
-		  (Origin != XSEEK_END)) ||
-		 !__xrtIoUint64Output(
-			pReader,
-			sizeof(*pReader),
-			NULL,
-			0u,
-			pPosition
-		) ) {
+		 ((Origin != XSEEK_START) && (Origin != XSEEK_CURRENT) && (Origin != XSEEK_END)) ||
+		 (pPosition && !__xrtIoRangesValid(pReader, sizeof(*pReader), NULL, 0,
+			pPosition, sizeof(*pPosition))) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -903,14 +869,8 @@ XRT_API bool xrtReaderTell(xreader* pReader, uint64* pPosition)
 	uint64 iResult;
 	xerror* pPrevious;
 
-	if ( (pReader == NULL) || (pPosition == NULL) ||
-		 !__xrtIoUint64Output(
-			pReader,
-			sizeof(*pReader),
-			NULL,
-			0u,
-			pPosition
-		) ) {
+	if ( (pPosition == NULL) ||
+		 !__xrtIoRangesValid(pReader, sizeof(*pReader), NULL, 0, pPosition, sizeof(*pPosition)) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -953,14 +913,8 @@ XRT_API bool xrtReaderSize(xreader* pReader, uint64* pSize)
 	uint64 iResult;
 	xerror* pPrevious;
 
-	if ( (pReader == NULL) || (pSize == NULL) ||
-		 !__xrtIoUint64Output(
-			pReader,
-			sizeof(*pReader),
-			NULL,
-			0u,
-			pSize
-		) ) {
+	if ( (pSize == NULL) ||
+		 !__xrtIoRangesValid(pReader, sizeof(*pReader), NULL, 0, pSize, sizeof(*pSize)) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -1042,8 +996,8 @@ XRT_API bool xrtReaderDestroy(xreader* pReader)
 
 
 
-/* 执行一次经过契约验证的同步写入。 */
-XRT_API bool xrtWriterWrite(
+/* 对已校验的非空请求执行一次写入，调用方已将计数清零。 */
+static bool __xrtWriterWrite(
 	xwriter* pWriter,
 	const void* pBuffer,
 	size_t iRequest,
@@ -1053,25 +1007,6 @@ XRT_API bool xrtWriterWrite(
 	size_t iDone = 0;
 	xerror* pPrevious;
 
-	if ( (pWriter == NULL) ||
-		 !__xrtRangeValid(pWriter, sizeof(*pWriter)) ||
-		 !__xrtRangeValid(pBuffer, iRequest) ||
-		 !__xrtIoSizeOutput(
-			pWriter,
-			sizeof(*pWriter),
-			pBuffer,
-			iRequest,
-			pWritten
-		) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( pWritten != NULL ) {
-		*pWritten = 0u;
-	}
-	if ( iRequest == 0u ) {
-		return true;
-	}
 	pPrevious = __xrtErrorCallbackBegin();
 	if ( !pWriter->Ops.Write(
 		pWriter->Context,
@@ -1114,6 +1049,27 @@ XRT_API bool xrtWriterWrite(
 
 
 
+/* 执行一次经过契约验证的同步写入。 */
+XRT_API bool xrtWriterWrite(
+	xwriter* pWriter,
+	const void* pBuffer,
+	size_t iRequest,
+	size_t* pWritten
+)
+{
+	if ( !__xrtIoRangesValid(pWriter, sizeof(*pWriter), pBuffer, iRequest,
+		pWritten, sizeof(*pWritten)) ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	if ( pWritten != NULL ) {
+		*pWritten = 0u;
+	}
+	return iRequest == 0u || __xrtWriterWrite(pWriter, pBuffer, iRequest, pWritten);
+}
+
+
+
 /* 持续写入直到消费全部输入。 */
 XRT_API bool xrtWriterWriteFull(
 	xwriter* pWriter,
@@ -1124,38 +1080,28 @@ XRT_API bool xrtWriterWriteFull(
 {
 	size_t iTotal = 0;
 
-	if ( (pWriter == NULL) ||
-		 !__xrtRangeValid(pBuffer, iRequest) ||
-		 !__xrtIoSizeOutput(
-			pWriter,
-			sizeof(*pWriter),
-			pBuffer,
-			iRequest,
-			pWritten
-		) ) {
+	if ( !__xrtIoRangesValid(pWriter, sizeof(*pWriter), pBuffer, iRequest,
+		pWritten, sizeof(*pWritten)) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
 	while ( iTotal < iRequest ) {
 		size_t iDone = 0;
 
-		if ( !xrtWriterWrite(
+		if ( !__xrtWriterWrite(
 			pWriter,
 			(cbytes)pBuffer + iTotal,
 			iRequest - iTotal,
 			&iDone
 		) ) {
-			if ( pWritten != NULL ) {
-				*pWritten = iTotal;
-			}
-			return false;
+			break;
 		}
 		iTotal += iDone;
 	}
 	if ( pWritten != NULL ) {
 		*pWritten = iTotal;
 	}
-	return true;
+	return iTotal == iRequest;
 }
 
 
@@ -1172,16 +1118,9 @@ XRT_API bool xrtWriterSeek(
 	xerror* pPrevious;
 
 	if ( (pWriter == NULL) ||
-		 ((Origin != XSEEK_START) &&
-		  (Origin != XSEEK_CURRENT) &&
-		  (Origin != XSEEK_END)) ||
-		 !__xrtIoUint64Output(
-			pWriter,
-			sizeof(*pWriter),
-			NULL,
-			0u,
-			pPosition
-		) ) {
+		 ((Origin != XSEEK_START) && (Origin != XSEEK_CURRENT) && (Origin != XSEEK_END)) ||
+		 (pPosition && !__xrtIoRangesValid(pWriter, sizeof(*pWriter), NULL, 0,
+			pPosition, sizeof(*pPosition))) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -1224,14 +1163,8 @@ XRT_API bool xrtWriterTell(xwriter* pWriter, uint64* pPosition)
 	uint64 iResult;
 	xerror* pPrevious;
 
-	if ( (pWriter == NULL) || (pPosition == NULL) ||
-		 !__xrtIoUint64Output(
-			pWriter,
-			sizeof(*pWriter),
-			NULL,
-			0u,
-			pPosition
-		) ) {
+	if ( (pPosition == NULL) ||
+		 !__xrtIoRangesValid(pWriter, sizeof(*pWriter), NULL, 0, pPosition, sizeof(*pPosition)) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -1267,14 +1200,8 @@ XRT_API bool xrtWriterSize(xwriter* pWriter, uint64* pSize)
 	uint64 iResult;
 	xerror* pPrevious;
 
-	if ( (pWriter == NULL) || (pSize == NULL) ||
-		 !__xrtIoUint64Output(
-			pWriter,
-			sizeof(*pWriter),
-			NULL,
-			0u,
-			pSize
-		) ) {
+	if ( (pSize == NULL) ||
+		 !__xrtIoRangesValid(pWriter, sizeof(*pWriter), NULL, 0, pSize, sizeof(*pSize)) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
