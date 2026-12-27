@@ -288,6 +288,13 @@ static void testChannelBufferAndDamage(void)
 		xrtErrorKind(xrtGetError()) == XERR_STATE,
 		"channel damaged cursor error mismatch"
 	);
+	pImpl->Tail = pImpl->Capacity;
+	xrtClearError();
+	testRequire(
+		xrtChannelCount(&tChannel) == 0 &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE,
+		"channel accepted out-of-range tail"
+	);
 	pImpl->Tail = iSavedTail;
 
 	testRequire(

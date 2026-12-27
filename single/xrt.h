@@ -136007,7 +136007,6 @@ static bool __xrtChannelStateValid(const xrt_channel_impl* pImpl)
 	size_t iBytes;
 
 	if (
-		(pImpl == NULL) ||
 		(pImpl->Magic != XRT_CHANNEL_MAGIC) ||
 		((pImpl->Flags & ~XRT_CHANNEL_FLAG_MASK) != 0) ||
 		(pImpl->CompletedGeneration > pImpl->NextGeneration)
@@ -136022,33 +136021,13 @@ static bool __xrtChannelStateValid(const xrt_channel_impl* pImpl)
 
 	/* 无缓冲模式只允许一个由代次标识的 rendezvous 值。 */
 	if ( pImpl->Capacity == 0 ) {
-		if (
-			(pImpl->Items != NULL) ||
-			(pImpl->Allocation != NULL) ||
-			(pImpl->Count != 0) ||
-			(pImpl->Head != 0) ||
-			(pImpl->Tail != 0) ||
-			(((pImpl->Flags & XRT_CHANNEL_FLAG_COMMITTED) != 0) &&
-			 ((pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) == 0))
-		) {
+		if ( pImpl->Items || pImpl->Allocation || pImpl->Count || pImpl->Head || pImpl->Tail ) {
 			return false;
 		}
-		if (
-			((pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) != 0) &&
-			(
-				(pImpl->NextGeneration == 0) ||
-				(pImpl->CompletedGeneration >= pImpl->NextGeneration)
-			)
-		) {
-			return false;
+		if ( pImpl->Flags & XRT_CHANNEL_FLAG_PENDING ) {
+			return pImpl->CompletedGeneration < pImpl->NextGeneration;
 		}
-		if (
-			((pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) == 0) &&
-			(pImpl->Pending != NULL)
-		) {
-			return false;
-		}
-		return true;
+		return !(pImpl->Flags & XRT_CHANNEL_FLAG_COMMITTED) && !pImpl->Pending;
 	}
 
 	/* 有缓冲模式不使用 rendezvous 字段。 */
@@ -136057,7 +136036,6 @@ static bool __xrtChannelStateValid(const xrt_channel_impl* pImpl)
 		(((uintptr_t)pImpl->Items & (sizeof(ptr) - 1u)) != 0) ||
 		(pImpl->Count > pImpl->Capacity) ||
 		(pImpl->Head >= pImpl->Capacity) ||
-		(pImpl->Tail >= pImpl->Capacity) ||
 		((pImpl->Flags &
 		  (XRT_CHANNEL_FLAG_PENDING | XRT_CHANNEL_FLAG_COMMITTED)) != 0) ||
 		(pImpl->Pending != NULL)
@@ -136083,6 +136061,7 @@ static bool __xrtChannelStateValid(const xrt_channel_impl* pImpl)
 	) {
 		return false;
 	}
+	/* Head 和 Count 已受容量约束，归一化后相等也就保证了 Tail 在环内。 */
 	iExpectedTail = pImpl->Head + pImpl->Count;
 	if ( iExpectedTail >= pImpl->Capacity ) {
 		iExpectedTail -= pImpl->Capacity;
