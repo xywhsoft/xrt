@@ -136267,7 +136267,7 @@ static bool __xrtChannelOffer(
 	} else {
 		pImpl->Flags &= ~XRT_CHANNEL_FLAG_COMMITTED;
 	}
-	(void)xrtCondSignal(&pImpl->Readable);
+	if ( pImpl->ReadWaiters ) (void)xrtCondSignal(&pImpl->Readable);
 	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
 		__xrtChannelNotifySelectLocked(pImpl);
 	#endif
@@ -136289,7 +136289,7 @@ static void __xrtChannelTakePending(
 		~(XRT_CHANNEL_FLAG_PENDING | XRT_CHANNEL_FLAG_COMMITTED);
 
 	/* 同时唤醒值的发送者和等待发布下一个值的发送者。 */
-	(void)xrtCondBroadcast(&pImpl->Writable);
+	if ( pImpl->WriteWaiters ) (void)xrtCondBroadcast(&pImpl->Writable);
 	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
 		__xrtChannelNotifySelectLocked(pImpl);
 	#endif
@@ -136402,7 +136402,7 @@ xchannelresult __xrtChannelTrySendLocked(
 	pImpl->Items[pImpl->Tail] = pItem;
 	pImpl->Tail = __xrtChannelNext(pImpl->Tail, pImpl->Capacity);
 	pImpl->Count++;
-	(void)xrtCondSignal(&pImpl->Readable);
+	if ( pImpl->ReadWaiters ) (void)xrtCondSignal(&pImpl->Readable);
 	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
 		__xrtChannelNotifySelectLocked(pImpl);
 	#endif
@@ -136438,7 +136438,7 @@ xchannelresult __xrtChannelTryRecvLocked(
 		pImpl->Items[pImpl->Head] = NULL;
 		pImpl->Head = __xrtChannelNext(pImpl->Head, pImpl->Capacity);
 		pImpl->Count--;
-		(void)xrtCondSignal(&pImpl->Writable);
+		if ( pImpl->WriteWaiters ) (void)xrtCondSignal(&pImpl->Writable);
 		#if defined(XRT_INTERNAL_CHANNEL_WAIT)
 			__xrtChannelNotifySelectLocked(pImpl);
 		#endif
@@ -136599,12 +136599,10 @@ static xwaitresult __xrtChannelRecvWait(
 	}
 	*pItem = NULL;
 	pImpl->ReadWaiters++;
-	if ( pImpl->Capacity == 0 ) {
-		(void)xrtCondBroadcast(&pImpl->Writable);
-		#if defined(XRT_INTERNAL_CHANNEL_WAIT)
-			__xrtChannelNotifySelectLocked(pImpl);
-		#endif
-	}
+	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
+		/* 等待中的线程发送者由取值或撤回唤醒，Select 发送者还需要知道接收者就绪。 */
+		if ( !pImpl->Capacity ) __xrtChannelNotifySelectLocked(pImpl);
+	#endif
 
 	/* 可接收值优先于关闭、取消和截止时间。 */
 	for ( ;; ) {

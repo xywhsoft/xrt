@@ -340,7 +340,7 @@ static int testChannelConsumer(ptr pData)
 
 
 /* 验证多个生产者和消费者下无丢失、无重复。 */
-static void testChannelStress(void)
+static void testChannelStress(size_t iCapacity)
 {
 	testchannelstress tState;
 	testchannelproducer arrProducer[TEST_CHANNEL_PRODUCERS];
@@ -349,7 +349,7 @@ static void testChannelStress(void)
 
 	memset(&tState, 0, sizeof(tState));
 	testRequire(xrtMutexInit(&tState.Lock), "channel stress lock init failed");
-	testRequire(xrtChannelInit(&tState.Channel, 64u), "channel stress init failed");
+	testRequire(xrtChannelInit(&tState.Channel, iCapacity), "channel stress init failed");
 	for ( size_t i = 0; i < TEST_CHANNEL_CONSUMERS; i++ ) {
 		arrConsumerThread[i].Proc = testChannelConsumer;
 		arrConsumerThread[i].Data = &tState;
@@ -422,7 +422,9 @@ int main(void)
 {
 	testChannelBufferedWait();
 	testChannelRendezvousWait();
-	testChannelStress();
+	testChannelStress(0u);
+	testChannelStress(1u);
+	testChannelStress(64u);
 	testChannelTimeout();
 	printf("[PASS] channel threads\n");
 	return 0;
