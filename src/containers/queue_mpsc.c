@@ -421,10 +421,17 @@ XRT_API size_t xrtMPSCQueueDrain(
 /* 在调用方独占且队列为空时重置全部序列槽并重新开放。 */
 XRT_API bool xrtMPSCQueueReset(xmpscqueue* pQueue)
 {
+	uint32 iCount;
+
 	if ( !__xrtMPSCQueueValid(pQueue) ) {
 		return false;
 	}
-	if ( __xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) != 0 ) {
+	iCount = (uint32)__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, UINT32_MAX);
+	if ( iCount > pQueue->Capacity ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	if ( iCount != 0 ) {
 		__xrtErrorSetAgain();
 		return false;
 	}

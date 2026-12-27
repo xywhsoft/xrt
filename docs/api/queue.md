@@ -806,11 +806,13 @@ bool xrtSPSCQueueReset(xspscqueue* pQueue)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `true` | 已重置并重新开放 | — |
-| `false` | 队列非空或状态不允许 | 不设错误 |
+| `false` | 队列非空、参数无效或状态损坏 | 见错误 |
 
 #### 错误
 
-- 队列非空或未满足独占前提返回 `false` 且不设置错误；句柄为空 `XERR_ARGUMENT`
+- `XERR_ARGUMENT` — 队列指针为空
+- `XERR_AGAIN` — 队列非空，排空后可以重试
+- `XERR_STATE` — 存储布局无效，或尾游标减去头游标的 32 位无符号差超过容量
 
 #### 范例
 
@@ -1390,11 +1392,13 @@ bool xrtMPSCQueueReset(xmpscqueue* pQueue)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `true` | 已重置并重新开放 | — |
-| `false` | 队列非空或状态不允许 | 不设错误 |
+| `false` | 队列非空、参数无效或状态损坏 | 见错误 |
 
 #### 错误
 
-- 队列非空或未满足独占前提返回 `false` 且不设置错误；句柄为空 `XERR_ARGUMENT`
+- `XERR_ARGUMENT` — 队列指针为空
+- `XERR_AGAIN` — 队列非空，排空后可以重试
+- `XERR_STATE` — 存储布局无效，或尾游标减去头游标的 32 位无符号差超过容量
 
 #### 范例
 
@@ -1975,11 +1979,13 @@ bool xrtMPMCQueueReset(xmpmcqueue* pQueue)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `true` | 已重置并重新开放 | — |
-| `false` | 队列非空或状态不允许 | 不设错误 |
+| `false` | 队列非空、参数无效或状态损坏 | 见错误 |
 
 #### 错误
 
-- 队列非空或未满足独占前提返回 `false` 且不设置错误；句柄为空 `XERR_ARGUMENT`
+- `XERR_ARGUMENT` — 队列指针为空
+- `XERR_AGAIN` — 队列非空，排空后可以重试
+- `XERR_STATE` — 存储布局无效，或尾游标减去头游标的 32 位无符号差超过容量
 
 #### 范例
 

@@ -256,11 +256,11 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 
 
 
-/* 返回头尾游标并发快照对应的有界近似数量。 */
+/* 按 32 位回绕计算游标差。并发查询以容量为限，独占重置保留完整差值。 */
 size_t __xrtQueueSequenceCount(
 	const xqueuecursor32* pHead,
 	const xqueuecursor32* pTail,
-	size_t iCapacity
+	size_t iLimit
 );
 
 #endif

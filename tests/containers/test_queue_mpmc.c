@@ -389,6 +389,21 @@ static void testMPMCWrap(void)
 		(Batch.Result == XQUEUE_OK) && (Batch.Count == 3u),
 		"wrap MPMC second push batch mismatch"
 	);
+
+	/* 回绕后的满队列可重试，尾游标再前进一步则是状态损坏。 */
+	xrtClearError();
+	testRequire(
+		!xrtMPMCQueueReset(&tQueue) && xrtErrorKind(xrtGetError()) == XERR_AGAIN,
+		"full wrapped MPMC reset error mismatch"
+	);
+	tQueue.Tail.Position.Value++;
+	xrtClearError();
+	testRequire(
+		!xrtMPMCQueueReset(&tQueue) && xrtErrorKind(xrtGetError()) == XERR_STATE,
+		"corrupt wrapped MPMC reset error mismatch"
+	);
+	tQueue.Tail.Position.Value--;
+	xrtClearError();
 	Batch = xrtMPMCQueuePopBatch(&tQueue, pOutput, 4u);
 	testRequire(
 		(Batch.Result == XQUEUE_OK) &&
