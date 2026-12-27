@@ -21,19 +21,30 @@ enum xrt_spincheck { XRT_SPIN_STORAGE, XRT_SPIN_READY, XRT_SPIN_TRY, XRT_SPIN_HE
 
 
 
+/* 校验失败时统一设置错误，让正常加锁路径保持紧凑。 */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+__attribute__((cold))
+#endif
+static bool __xrtSpinError(void (*SetError)(void))
+{
+	SetError();
+	return false;
+}
+
+
+
 /* 初始化只要求存储有效，其他操作还要检查标记和各自的状态前提。 */
 static inline bool __xrtSpinRequire(const xspinlock* pSpin, enum xrt_spincheck Check)
 {
-	if ( !xrtMemRangeValid(pSpin, sizeof(*pSpin)) ||
-		(((uintptr_t)pSpin & 3u) != 0u) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
+	/* 无符号地址减一后，空指针和末端回绕可用同一次比较排除。 */
+	if ( ((uintptr_t)pSpin & 3u) != 0u ||
+		(uintptr_t)pSpin - 1u >= UINTPTR_MAX - sizeof(*pSpin) ) {
+		return __xrtSpinError(__xrtErrorSetInvalidArgument);
 	}
 	if ( (Check != XRT_SPIN_STORAGE && pSpin->Magic != XRT_SPIN_MAGIC) ||
 		(Check == XRT_SPIN_HELD && __xrtAtomic32LoadValue(&pSpin->State.Value, XMEMORY_RELAXED) != 1u) ||
 		(Check == XRT_SPIN_FREE && __xrtAtomic32LoadValue(&pSpin->State.Value, XMEMORY_ACQUIRE) != 0u) ) {
-		__xrtErrorSetInvalidState();
-		return false;
+		return __xrtSpinError(__xrtErrorSetInvalidState);
 	}
 	return Check != XRT_SPIN_TRY || __xrtAtomic32LoadValue(&pSpin->State.Value, XMEMORY_RELAXED) != 1u;
 }
@@ -122,12 +133,15 @@ static inline bool __xrtSpinEnter(xspinlock* pSpin, bool bWait)
 			&pSpin->State.Value, 0u, 1u, XMEMORY_ACQUIRE, XMEMORY_RELAXED
 		);
 
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		if ( __builtin_expect(iState == 0u, 1) ) {
+#else
 		if ( iState == 0u ) {
+#endif
 			return true;
 		}
 		if ( iState != 1u ) {
-			__xrtErrorSetInvalidState();
-			return false;
+			return __xrtSpinError(__xrtErrorSetInvalidState);
 		}
 		if ( !bWait ) {
 			return false;
