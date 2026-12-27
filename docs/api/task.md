@@ -990,7 +990,9 @@ void xrtTaskGroupDestroy(xtaskgroup* pGroup)
 
 `xrtTaskPoolCreate` 接受可空配置。全零字段分别表示逻辑处理器数量、`XRT_TASK_POOL_QUEUE_LIMIT_DEFAULT` 指定的默认队列上限 `1024` 和平台默认线程栈。线程数最大值由 `XRT_TASK_POOL_THREAD_LIMIT` 指定，当前为 `256`。
 
-队列上限只统计尚未开始运行的任务。达到上限时提交会先回收已经请求取消的排队任务；仍无可用槽位时，调用方可以选择立即返回或等待背压解除：
+队列上限只统计尚未开始运行的任务。达到上限时，提交会先回收已经请求取消的排队任务，包括经父令牌取消的任务。队列持续满载时，运行库可以复用上次检查结果。任务出队或相关令牌取消后，下次满载提交会重新检查。
+
+仍无可用槽位时，调用方可以选择立即返回或等待背压解除：
 
 - `xrtTaskSubmit`：立即尝试，队列已满时返回空并设置 `XERR_AGAIN`。
 - `xrtTaskSubmitWait`：一直等待槽位。

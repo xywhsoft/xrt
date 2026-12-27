@@ -1,5 +1,6 @@
 #include <xrt/detail/wait.h>
 #include "../internal/xrt_task.h"
+#include "../internal/xrt_cancel.h"
 
 
 
@@ -31,6 +32,7 @@ struct xtaskpool {
 	size_t Running;
 	size_t FinalizerQueued;
 	size_t FinalizerRunning;
+	uint64 QueueStamp; /* 0 未检查或已出队，1 首次满载，>= 2 可复用的版本。 */
 	uint64 Submitted;
 	uint64 Completed;
 	uint64 Succeeded;
@@ -228,22 +230,21 @@ static void __xrtTaskPoolRunningRemoveLocked(
 static xrt_task_job* __xrtTaskPoolPruneCancelledLocked(xtaskpool* pPool)
 {
 	xrt_task_job* pCancelledHead = NULL;
-	xrt_task_job* pCancelledTail = NULL;
+	xrt_task_job** ppCancelled = &pCancelledHead;
 	xrt_task_job* pPrevious = NULL;
 	xrt_task_job** ppJob = &pPool->Head;
+	uint64 iStamp = pPool->QueueStamp ? __xrtCancelQueueStamp() : 0;
 
+	/* 首次满载只读检查。连续满载时先取版本，再标记令牌和祖先，
+	 * 这样扫描期间的取消也能使本次结果失效。 */
+	if ( iStamp && pPool->QueueStamp == iStamp ) return NULL;
 	while ( *ppJob != NULL ) {
 		xrt_task_job* pJob = *ppJob;
 
-		if ( xrtCancelRequested(pJob->Cancel) ) {
+		if ( iStamp ? __xrtCancelQueueCheck(pJob->Cancel) : xrtCancelRequested(pJob->Cancel) ) {
 			*ppJob = pJob->Next;
-			pJob->Next = NULL;
-			if ( pCancelledTail != NULL ) {
-				pCancelledTail->Next = pJob;
-			} else {
-				pCancelledHead = pJob;
-			}
-			pCancelledTail = pJob;
+			*ppCancelled = pJob;
+			ppCancelled = &pJob->Next;
 			pPool->QueueDepth--;
 		} else {
 			pPrevious = pJob;
@@ -252,7 +253,11 @@ static xrt_task_job* __xrtTaskPoolPruneCancelledLocked(xtaskpool* pPool)
 	}
 	pPool->Tail = pPrevious;
 	if ( pCancelledHead != NULL ) {
+		*ppCancelled = NULL;
+		pPool->QueueStamp = 0;
 		(void)xrtCondBroadcast(&pPool->Space);
+	} else if ( pPool->QueueLimit >= 64 ) {
+		pPool->QueueStamp = iStamp ? iStamp : 1;
 	}
 	return pCancelledHead;
 }
@@ -353,6 +358,7 @@ static int32 __xrtTaskPoolWorker(ptr pData)
 			pPool->RunningHead->RunningPrevious = pJob;
 		}
 		pPool->RunningHead = pJob;
+		pPool->QueueStamp = 0;
 		pPool->QueueDepth--;
 		pPool->Queued--;
 		pPool->Running++;

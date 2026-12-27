@@ -50072,6 +50072,10 @@ struct xnetresolver {
 #ifndef XRT_INTERNAL_CANCEL_H
 #define XRT_INTERNAL_CANCEL_H
 #if defined(XRT_FEATURE_CANCEL)
+#if defined(XRT_FEATURE_TASK_POOL)
+uint64 __xrtCancelQueueStamp(void);
+bool __xrtCancelQueueCheck(xcancel* pCancel);
+#endif
 /* Collector-only: the same exclusive freeze has admitted this observer-free
  * token. Publish last-producer cancellation without locks, allocation or user
  * notification. Never use this for an ordinary cancellation request. */
@@ -97868,7 +97872,7 @@ typedef struct xcancelnode {
 /* 取消令牌保留父令牌，并用互斥锁保护监听链表。 */
 struct xcancel {
 	volatile int32 RefCount;
-	volatile int32 Requested;
+	volatile int32 Requested; /* 仅 1 表示已取消，-1 表示满队列检查过但尚未取消。 */
 	xmutex Lock;
 	struct xcancel* Parent;
 	xcancelnode* WatchHead;
@@ -97876,6 +97880,56 @@ struct xcancel {
 	const void* OwnershipClaim;
 	bool OwnershipCleared;
 };
+
+
+
+#if defined(XRT_FEATURE_TASK_POOL)
+/* 只合并满队列检查过的令牌的取消，避免被拒任务销毁私有令牌时反复失效。
+ * 各池共用版本，锁只保护版本推进和读取。回绕为 0 后永久恢复逐项检查。 */
+static volatile int32 __xrtCancelQueueDirty;
+
+
+
+uint64 __xrtCancelQueueStamp(void)
+{
+	static xrt_spinlock Lock = XRT_INTERNAL_SPIN_INIT;
+	static uint64 Epoch = 2;
+	uint64 Result;
+
+	__xrtSpinLock(&Lock);
+	if ( __xrtCancelFlagLoad(&__xrtCancelQueueDirty) && Epoch ) {
+		(void)__xrtAtomicRefCompareExchange(&__xrtCancelQueueDirty, 0, 1);
+		Epoch++;
+	}
+	Result = Epoch;
+	__xrtSpinUnlock(&Lock);
+	return Result;
+}
+
+
+
+bool __xrtCancelQueueCheck(xcancel* pCancel)
+{
+	for ( ; pCancel != NULL; pCancel = pCancel->Parent ) {
+		if ( __xrtAtomicRefCompareExchange(&pCancel->Requested, -1, 0) == 1 ) return true;
+	}
+	return false;
+}
+
+
+
+/* 先清标记，再令旧版本失效，最后发布取消。若期间有扫描重新标记，
+ * 需要再次失效。独占回收路径也调用这里，不能加锁或分配内存。 */
+static void __xrtCancelPublish(xcancel* pCancel)
+{
+	while ( __xrtAtomicRefCompareExchange(&pCancel->Requested, 1, 0) == -1 ) {
+		(void)__xrtAtomicRefCompareExchange(&pCancel->Requested, 0, -1);
+		(void)__xrtAtomicRefCompareExchange(&__xrtCancelQueueDirty, 1, 0);
+	}
+}
+#else
+	#define __xrtCancelPublish(p) ((void)__xrtAtomicRefCompareExchange(&(p)->Requested, 1, 0))
+#endif
 
 
 
@@ -97928,7 +97982,7 @@ XRT_API const xrtownershipadapterv1* xrtCancelOwnershipAdapterV1(xrtownershipref
 void __xrtCancelOwnershipCloseUnobserved(xcancel* pCancel)
 {
 	if (pCancel == NULL || pCancel->WatchHead != NULL) abort();
-	(void)__xrtAtomicRefCompareExchange(&pCancel->Requested, 1, 0);
+	__xrtCancelPublish(pCancel);
 }
 
 /* 监听对象集中保存回调状态和全部父链节点，避免逐节点分配。 */
@@ -98250,14 +98304,14 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 		__xrtErrorSetInvalidState(); return false;
 	}
 	(void)xrtMutexLock(&pCancel->Lock);
-	if ( __xrtCancelFlagLoad(&pCancel->Requested) != 0 ) {
+	if ( __xrtCancelFlagLoad(&pCancel->Requested) > 0 ) {
 		(void)xrtMutexUnlock(&pCancel->Lock);
 		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 		return false;
 	}
 	if (xrtRefRetain(&pCancel->RefCount) < 0) abort();
 	++pCancel->ActiveRequests;
-	(void)__xrtAtomicRefCompareExchange(&pCancel->Requested, 1, 0);
+	__xrtCancelPublish(pCancel);
 	pList = pCancel->WatchHead;
 	pCancel->WatchHead = NULL;
 	for ( pNode = pList; pNode != NULL; pNode = pNode->Next ) {
@@ -98300,7 +98354,7 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 XRT_API bool xrtCancelRequested(const xcancel* pCancel)
 {
 	while ( pCancel != NULL ) {
-		if ( __xrtCancelFlagLoad(&pCancel->Requested) != 0 ) {
+		if ( __xrtCancelFlagLoad(&pCancel->Requested) > 0 ) {
 			return true;
 		}
 		pCancel = pCancel->Parent;
@@ -98380,7 +98434,7 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 		pNode->Watch = pWatch;
 		pNode->Cancel = pCurrent;
 		(void)xrtMutexLock(&pCurrent->Lock);
-		if ( __xrtCancelFlagLoad(&pCurrent->Requested) != 0 ) {
+		if ( __xrtCancelFlagLoad(&pCurrent->Requested) > 0 ) {
 			(void)__xrtAtomicRefCompareExchange(&pWatch->Triggered, 1, 0);
 		} else {
 			pNode->Next = pCurrent->WatchHead;
@@ -98760,6 +98814,7 @@ XRT_API const xrtownershipadapterv1* xrtCancelOwnershipAdapterV3(xrtownershipref
 	*ppCompletion = &Completion; return &Adapter;
 }
 
+#undef __xrtCancelPublish
 #undef __xrtCancelFlagLoad
 #endif
 #endif
@@ -120626,6 +120681,7 @@ struct xtaskpool {
 	size_t Running;
 	size_t FinalizerQueued;
 	size_t FinalizerRunning;
+	uint64 QueueStamp; /* 0 未检查或已出队，1 首次满载，>= 2 可复用的版本。 */
 	uint64 Submitted;
 	uint64 Completed;
 	uint64 Succeeded;
@@ -120823,22 +120879,21 @@ static void __xrtTaskPoolRunningRemoveLocked(
 static xrt_task_job* __xrtTaskPoolPruneCancelledLocked(xtaskpool* pPool)
 {
 	xrt_task_job* pCancelledHead = NULL;
-	xrt_task_job* pCancelledTail = NULL;
+	xrt_task_job** ppCancelled = &pCancelledHead;
 	xrt_task_job* pPrevious = NULL;
 	xrt_task_job** ppJob = &pPool->Head;
+	uint64 iStamp = pPool->QueueStamp ? __xrtCancelQueueStamp() : 0;
 
+	/* 首次满载只读检查。连续满载时先取版本，再标记令牌和祖先，
+	 * 这样扫描期间的取消也能使本次结果失效。 */
+	if ( iStamp && pPool->QueueStamp == iStamp ) return NULL;
 	while ( *ppJob != NULL ) {
 		xrt_task_job* pJob = *ppJob;
 
-		if ( xrtCancelRequested(pJob->Cancel) ) {
+		if ( iStamp ? __xrtCancelQueueCheck(pJob->Cancel) : xrtCancelRequested(pJob->Cancel) ) {
 			*ppJob = pJob->Next;
-			pJob->Next = NULL;
-			if ( pCancelledTail != NULL ) {
-				pCancelledTail->Next = pJob;
-			} else {
-				pCancelledHead = pJob;
-			}
-			pCancelledTail = pJob;
+			*ppCancelled = pJob;
+			ppCancelled = &pJob->Next;
 			pPool->QueueDepth--;
 		} else {
 			pPrevious = pJob;
@@ -120847,7 +120902,11 @@ static xrt_task_job* __xrtTaskPoolPruneCancelledLocked(xtaskpool* pPool)
 	}
 	pPool->Tail = pPrevious;
 	if ( pCancelledHead != NULL ) {
+		*ppCancelled = NULL;
+		pPool->QueueStamp = 0;
 		(void)xrtCondBroadcast(&pPool->Space);
+	} else if ( pPool->QueueLimit >= 64 ) {
+		pPool->QueueStamp = iStamp ? iStamp : 1;
 	}
 	return pCancelledHead;
 }
@@ -120948,6 +121007,7 @@ static int32 __xrtTaskPoolWorker(ptr pData)
 			pPool->RunningHead->RunningPrevious = pJob;
 		}
 		pPool->RunningHead = pJob;
+		pPool->QueueStamp = 0;
 		pPool->QueueDepth--;
 		pPool->Queued--;
 		pPool->Running++;
