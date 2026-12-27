@@ -1100,20 +1100,9 @@ static xwaitresult __xrtTaskPoolWaitUntilCancelBody(
 		__xrtErrorSetInvalidState();
 		return XWAIT_ERROR;
 	}
-	if ( pCancel != NULL ) {
-		pWatch = xrtCancelWatch(
-			pCancel,
-			__xrtTaskPoolWakeWaiters,
-			pPool
-		);
-		if ( pWatch == NULL ) {
-			return XWAIT_ERROR;
-		}
-	}
 	(void)xrtMutexLock(&pPool->Lock);
 	if ( !pPool->Closed ) {
 		(void)xrtMutexUnlock(&pPool->Lock);
-		xrtCancelUnwatch(pWatch);
 		__xrtErrorSetInvalidState();
 		return XWAIT_ERROR;
 	}
@@ -1125,6 +1114,14 @@ static xwaitresult __xrtTaskPoolWaitUntilCancelBody(
 		if ( __xrtWaitExpired(iDeadline) ) {
 			Result = XWAIT_TIMEOUT;
 			break;
+		}
+		/* 只有确实要睡眠时才分配监听。注册可同步回调，重新加锁后复查排空。 */
+		if ( pCancel && !pWatch ) {
+			(void)xrtMutexUnlock(&pPool->Lock);
+			pWatch = xrtCancelWatch(pCancel, __xrtTaskPoolWakeWaiters, pPool);
+			if ( !pWatch ) return XWAIT_ERROR;
+			(void)xrtMutexLock(&pPool->Lock);
+			continue;
 		}
 		Result = __xrtCondWaitUntil(&pPool->Idle, &pPool->Lock, iDeadline);
 		if ( Result == XWAIT_ERROR ) {
@@ -1139,7 +1136,7 @@ static xwaitresult __xrtTaskPoolWaitUntilCancelBody(
 		}
 	}
 	(void)xrtMutexUnlock(&pPool->Lock);
-	xrtCancelUnwatch(pWatch);
+	if ( pWatch ) xrtCancelUnwatch(pWatch);
 	if ( pWaitError != NULL ) {
 		__xrtErrorRestoreOwned(pWaitError);
 	} else if ( Result == XWAIT_ERROR ) {

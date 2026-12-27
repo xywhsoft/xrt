@@ -113,6 +113,14 @@ int main(void)
 		"task OOM consumed caller data or ran callback");
 
 	tContext.Fail = false;
+	xcancel* pCancel = xrtCancelCreate();
+	testRequire(pCancel && xrtTaskPoolClose(pPool) && xrtCancelRequest(pCancel),
+		"task OOM idle wait setup failed");
+	tContext.Fail = true;
+	testRequire(xrtTaskPoolWaitForCancel(pPool, 0, pCancel) == XWAIT_OK,
+		"drained pool allocated a cancellation watch under OOM");
+	tContext.Fail = false;
+	xrtCancelDestroy(pCancel);
 	testRequire(xrtTaskPoolDestroy(pPool), "task OOM pool destroy failed");
 	testRequire(tContext.Allocations != 0, "task OOM allocator observed no allocation");
 
