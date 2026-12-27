@@ -7,7 +7,7 @@
 typedef struct testtaskcancel {
 	xmutex Lock;
 	xcond Ready;
-	bool Started;
+	bool Hold;
 	bool Released;
 	int Hits;
 	int Destroyed;
@@ -40,8 +40,8 @@ static xtaskoutcome testTaskCancelRunning(
 	(void)pResult;
 	(void)xrtMutexLock(&pContext->Lock);
 	pContext->Hits++;
-	pContext->Started = true;
 	(void)xrtCondBroadcast(&pContext->Ready);
+	while ( pContext->Hold ) (void)xrtCondWait(&pContext->Ready, &pContext->Lock);
 	(void)xrtMutexUnlock(&pContext->Lock);
 	for ( ;; ) {
 		bool bReleased;
@@ -80,17 +80,17 @@ static xtaskoutcome testTaskCancelQueued(
 
 
 
-/* 等待首个任务已经占用唯一工作线程。 */
-static bool testTaskWaitStarted(testtaskcancel* pContext)
+/* 等待指定数量的任务都进入运行过程。 */
+static bool testTaskWaitStarted(testtaskcancel* pContext, int iCount)
 {
 	double iDeadline = __xrtWaitAfter(INT64_C(2000));
 	bool bStarted;
 
 	(void)xrtMutexLock(&pContext->Lock);
-	while ( !pContext->Started && !__xrtWaitExpired(iDeadline) ) {
+	while ( pContext->Hits < iCount && !__xrtWaitExpired(iDeadline) ) {
 		(void)__xrtCondWaitUntil(&pContext->Ready, &pContext->Lock, iDeadline);
 	}
-	bStarted = pContext->Started;
+	bStarted = pContext->Hits >= iCount;
 	(void)xrtMutexUnlock(&pContext->Lock);
 	return bStarted;
 }
@@ -124,12 +124,12 @@ static void testTaskRepeatedFull(testtaskcancel* pContext)
 	int i;
 
 	testRequire(pPool && pRoot && pChild, "repeated full setup failed");
-	pContext->Started = pContext->Released = false;
+	pContext->Released = false;
 	pContext->Hits = pContext->Destroyed = 0;
 	tArgs.Destroy = testTaskCancelDestroy;
 	tArgs.DestroyData = pContext;
 	pRunning = xrtTaskSubmit(pPool, testTaskCancelRunning, pContext, &tArgs);
-	testRequire(pRunning && testTaskWaitStarted(pContext), "repeated full worker failed");
+	testRequire(pRunning && testTaskWaitStarted(pContext, 1), "repeated full worker failed");
 	for ( i = 0; i < Limit; i++ ) {
 		tArgs.Cancel = (i == 0 || i == Limit / 2) ? pChild : NULL;
 		arrJobs[i] = xrtTaskSubmit(pPool, testTaskCancelQueued, pContext, &tArgs);
@@ -194,6 +194,56 @@ static void testTaskRepeatedFull(testtaskcancel* pContext)
 
 
 
+/* 取消回调中重入同一个池，其他运行任务仍应收到通知。 */
+static void testTaskCancelAgain(ptr pData)
+{
+	testRequire(xrtTaskPoolCancel(pData), "reentrant pool cancellation failed");
+}
+
+
+
+/* 所有工作线程在回调完成前保持运行，检验通知与实际排空的边界。 */
+static void testTaskCancelReentrant(testtaskcancel* pContext)
+{
+	enum { Count = 4 };
+	xtaskpoolconfig tConfig = { Count, Count, 0 };
+	xtaskpool* pPool = xrtTaskPoolCreate(&tConfig);
+	xtaskpoolstats tStats;
+	xfuture* arrJobs[Count];
+	xcancelwatch* arrWatch[Count];
+
+	testRequire(pPool != NULL, "reentrant pool create failed");
+	pContext->Hold = true;
+	pContext->Released = false;
+	pContext->Hits = 0;
+	for ( int i = 0; i < Count; i++ ) {
+		arrJobs[i] = xrtTaskSubmit(pPool, testTaskCancelRunning, pContext, NULL);
+		testRequire(arrJobs[i] != NULL, "reentrant task submit failed");
+		xcancel* pCancel = xrtFutureCancelToken(arrJobs[i]);
+		arrWatch[i] = xrtCancelWatch(pCancel, testTaskCancelAgain, pPool);
+		testRequire(arrWatch[i] != NULL, "reentrant watch failed");
+		xrtCancelDestroy(pCancel);
+	}
+	testRequire(testTaskWaitStarted(pContext, Count) && xrtTaskPoolCancel(pPool) &&
+		xrtTaskPoolGet(pPool, &tStats) && tStats.Running == Count && !tStats.Completed &&
+		xrtTaskPoolWaitFor(pPool, 0) == XWAIT_TIMEOUT, "cancelled workers drained too soon");
+	for ( int i = 0; i < Count; i++ ) {
+		testRequire(xrtCancelTriggered(arrWatch[i]), "running task missed cancellation");
+		xrtCancelUnwatch(arrWatch[i]);
+	}
+	(void)xrtMutexLock(&pContext->Lock);
+	pContext->Hold = false;
+	(void)xrtCondBroadcast(&pContext->Ready);
+	(void)xrtMutexUnlock(&pContext->Lock);
+	testRequire(xrtTaskPoolWaitFor(pPool, INT64_C(2000)) == XWAIT_OK &&
+		xrtTaskPoolGet(pPool, &tStats) && tStats.Cancelled == Count && !tStats.Running,
+		"reentrant pool did not drain");
+	for ( int i = 0; i < Count; i++ ) xrtFutureDestroy(arrJobs[i]);
+	testRequire(xrtTaskPoolDestroy(pPool), "reentrant pool destroy failed");
+}
+
+
+
 /* 验证硬队列上限、调用方所有权、排队取消和运行取消。 */
 int main(void)
 {
@@ -218,7 +268,7 @@ int main(void)
 	testRequire(pPool != NULL, "bounded task pool create failed");
 	pRunning = xrtTaskSubmit(pPool, testTaskCancelRunning, &tContext, &tArgs);
 	testRequire(pRunning != NULL, "running task submit failed");
-	testRequire(testTaskWaitStarted(&tContext), "running task did not start");
+	testRequire(testTaskWaitStarted(&tContext, 1), "running task did not start");
 	pQueued = xrtTaskSubmit(pPool, testTaskCancelQueued, &tContext, &tArgs);
 	testRequire(pQueued != NULL, "queued task submit failed");
 	pRejected = xrtTaskSubmit(pPool, testTaskCancelQueued, &tContext, &tArgs);
@@ -250,7 +300,6 @@ int main(void)
 
 	/* 队列满的慢路径应回收单独取消的作业，而不是长期占住槽位。 */
 	(void)xrtMutexLock(&tContext.Lock);
-	tContext.Started = false;
 	tContext.Released = false;
 	tContext.Hits = 0;
 	tContext.Destroyed = 0;
@@ -258,7 +307,7 @@ int main(void)
 	pPool = xrtTaskPoolCreate(&tConfig);
 	testRequire(pPool != NULL, "cancel reclaim task pool create failed");
 	pRunning = xrtTaskSubmit(pPool, testTaskCancelRunning, &tContext, &tArgs);
-	testRequire((pRunning != NULL) && testTaskWaitStarted(&tContext),
+	testRequire((pRunning != NULL) && testTaskWaitStarted(&tContext, 1),
 		"cancel reclaim running task failed");
 	pQueued = xrtTaskSubmit(pPool, testTaskCancelQueued, &tContext, &tArgs);
 	testRequire(pQueued != NULL, "cancel reclaim queued task failed");
@@ -304,6 +353,7 @@ int main(void)
 	testRequire(xrtTaskPoolDestroy(pPool), "pre-cancelled pool destroy failed");
 
 	testTaskRepeatedFull(&tContext);
+	testTaskCancelReentrant(&tContext);
 	testRequire(xrtCondUnit(&tContext.Ready), "task cancel cond unit failed");
 	testRequire(xrtMutexUnit(&tContext.Lock), "task cancel lock unit failed");
 
