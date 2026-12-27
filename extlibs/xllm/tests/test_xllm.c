@@ -279,7 +279,7 @@ static bool test_server_route(test_server_ctx* pCtx, xnetstream* pStream,
     }
     if ( test_view_contains(pRequest->Target, "/progress/") ||
          test_view_contains(pRequest->Target, "/stalled/") ) {
-        const char *head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+        const char *head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Request-Id: req.12:ab\r\nConnection: close\r\n\r\n";
         const char *progress = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\n";
         const char *idle = ": keepalive\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\" \"}}]}\n\n";
         const char *end = "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
@@ -2211,6 +2211,13 @@ static void test_stream_progress(void)
             else
                 CHECK(result == XLLM_RESULT_TIMEOUT && error.eCode == XLLM_ERROR_TIMEOUT,
                       "heartbeats cannot renew and caller deadlines remain absolute");
+            if (i == 2)
+                CHECK(!strcmp(error.sRequestId, "req.12:ab") && !error.iHttpStatus &&
+                      error.tDiagnostics.uResponseStatus == 200 &&
+                      error.tDiagnostics.uLastProgressKind == XLLM_PROGRESS_TEXT &&
+                      error.tDiagnostics.uLastProgressMs >= 90 &&
+                      error.tDiagnostics.uTotalDurationMs >= error.tDiagnostics.uLastProgressMs + 400,
+                      "a stalled stream retains the last nonblank delta and receipt");
             xllmResponseDestroy(response);
             xllmCallDestroy(call);
             xllmRequestUnit(&request);
@@ -2405,6 +2412,38 @@ static void test_malformed_parser(void)
     CHECK(!pCall->bSawEvent && !pCall->bDone && pCall->pResponse == NULL,
         "malformed SSE delivers no partial model response");
     xllmCallDestroy(pCall);
+}
+
+static void test_invalid_argument_batch(void)
+{
+    const char *body =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":["
+        "{\"index\":0,\"id\":\"ok\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},"
+        "{\"index\":1,\"id\":\"bad\",\"function\":{\"name\":\"write\",\"arguments\":\"{\"}}]},"
+        "\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    xllm_client *client = test_make_client("http://127.0.0.1:1/v1", XLLM_PROVIDER_OPENAI_COMPAT);
+    test_hook_state state = {0};
+    xllm_hooks hooks = {0};
+    xllm_request request;
+    xllm_error error;
+    xllm_response *response = NULL;
+    CHECK(client != NULL, "invalid arguments test client");
+    if (!client) return;
+    state.sRawPre = body;
+    hooks.pOnResponseBody = test_hook_on_raw;
+    hooks.pOnToolCall = test_hook_on_tool;
+    hooks.pUserData = &state;
+    xllmClientSetHooks(client, &hooks);
+    xllmRequestInit(&request);
+    (void)xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "batch");
+    CHECK(xllmClientComplete(client, &request, NULL, &response, &error) == XLLM_RESULT_ERROR &&
+          !response && error.eCode == XLLM_ERROR_TOOL_ARGUMENTS &&
+          !strcmp(xllmErrorCodeName(error.eCode), "invalid_tool_arguments") &&
+          !xllmErrorRetryable(&error) && !state.iToolFires[0] && !state.iToolFires[1],
+          "malformed second call prevents every tool hook and transport retry");
+    xllmResponseDestroy(response);
+    xllmRequestUnit(&request);
+    xllmClientDestroy(client);
 }
 
 static void test_stream_terminal_contract(void)
@@ -3106,6 +3145,7 @@ int main(void)
     test_tls_private_ca();
     test_fragmented_parser();
     test_malformed_parser();
+    test_invalid_argument_batch();
     test_stream_terminal_contract();
     test_responses_incomplete_json();
     test_output_limit_contract();

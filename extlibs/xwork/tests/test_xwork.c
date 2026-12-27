@@ -970,6 +970,7 @@ typedef struct restart_fixture {
     bool reject;
     unsigned ready, released, retry, storage, waits, cooling, delay;
     unsigned reconnect, probes;
+    unsigned stream_limit, stream_retries;
 } restart_fixture;
 
 static bool restart_include(void *data, const char *name)
@@ -1033,6 +1034,10 @@ static void restart_failure(void *data, const xllm_error *error, bool exchanged,
     if (fixture->veto) failure->eMode = XWORK_MODEL_RETRY_DENY;
     if (fixture->renew) failure->eMode = XWORK_MODEL_RETRY_REACQUIRE;
     if (fixture->reconnect) failure->eMode = XWORK_MODEL_RETRY_RECONNECT;
+    if (fixture->stream_limit) {
+        failure->eMode = XWORK_MODEL_RETRY_STREAM;
+        failure->uStreamRetryLimit = fixture->stream_limit;
+    }
 }
 
 static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
@@ -1041,6 +1046,7 @@ static bool restart_acquire(void *data, const xwork_model_attempt *attempt,
     (void)error;
     CHECK(attempt->uAgentId != 0, "attempt scoped by agent");
     if (attempt->eKind == XWORK_MODEL_RETRY) ++((restart_fixture *)data)->retry;
+    if (attempt->eKind == XWORK_MODEL_STREAM_RETRY) ++((restart_fixture *)data)->stream_retries;
     route->sModel = "stream-route";
     route->uOutputLimit = 128u;
     route->bHasTemperature = true;
@@ -1104,7 +1110,7 @@ static bool restart_exchange(void *data, const xllm_exchange_request *request,
 }
 
 typedef struct finish_fixture {
-    unsigned mode, attempts, prepares, finishes, retries, restarts;
+    unsigned mode, attempts, prepares, finishes, retries, restarts, argumentRepairs;
     xwork_result outcome;
 } finish_fixture;
 
@@ -1137,6 +1143,21 @@ static bool finish_exchange(void *data, const xllm_exchange_request *request,
     const char *body;
     (void)error;
     ++f->attempts;
+    if (f->mode >= 15) {
+        CHECK(!strstr(request->sBody, "broken-fragment") &&
+              (strstr(request->sBody, "invalid JSON arguments") != NULL) == (f->attempts == 2),
+              "invalid batch never enters the repair input");
+        body = f->attempts == 2 && f->mode == 15 ?
+            "data: {\"choices\":[{\"delta\":{\"content\":\"complete\"},\"finish_reason\":\"stop\"}]}\n\n" :
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":["
+            "{\"index\":0,\"id\":\"ok\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},"
+            "{\"index\":1,\"id\":\"bad\",\"function\":{\"name\":\"write\",\"arguments\":\"{broken-fragment\"}}]},"
+            "\"finish_reason\":\"tool_calls\"}]}\n\n";
+        reply->uHttpStatus = 200;
+        reply->sBody = test_strdup(body);
+        reply->iBodySize = strlen(body);
+        return reply->sBody != NULL;
+    }
     if (f->mode >= 11) {
         CHECK(!strstr(request->sBody, "invisible-draft") &&
               (strstr(request->sBody, "no visible answer") != NULL) == (f->attempts == 2),
@@ -1199,11 +1220,21 @@ static bool finish_exchange(void *data, const xllm_exchange_request *request,
     return reply->sBody != NULL;
 }
 
+static void finish_failure(void *data, const xllm_error *error, bool exchanged, xwork_model_failure *failure)
+{
+    finish_fixture *f = data;
+    if (exchanged && error->eCode == XLLM_ERROR_TOOL_ARGUMENTS)
+        failure->eMode = f->mode == 17 ? XWORK_MODEL_RETRY_DENY : XWORK_MODEL_RETRY_ARGUMENTS;
+}
+
 static bool finish_acquire(void *data, const xwork_model_attempt *attempt,
                            xwork_model_route *route, xllm_error *error)
 {
     (void)route; (void)error;
     if (attempt->eKind == XWORK_MODEL_CORRECTION) ++((finish_fixture *)data)->retries;
+    if (attempt->eKind == XWORK_MODEL_ARGUMENT_CORRECTION) ++((finish_fixture *)data)->argumentRepairs;
+    route->pLease = data;
+    route->OnFailure = finish_failure;
     return true;
 }
 
@@ -1216,7 +1247,7 @@ static bool finish_notice(void *data, const xwork_event *event)
 
 static void test_finish_policy(void)
 {
-    for (unsigned i=0; i<15; ++i) {
+    for (unsigned i=0; i<18; ++i) {
         xllm_session_config sc;
         xllm_client_config client;
         xwork_agent_config config;
@@ -1227,7 +1258,7 @@ static void test_finish_policy(void)
         xworkAgentConfigInit(&config);
         config.pSession = xllmSessionCreate(&sc, NULL);
         config.sWorkspaceRoot = ".";
-        config.uModelRetries = (i == 4 || i == 14) ? 0 : 3;
+        config.uModelRetries = (i == 4 || i == 14 || i == 15) ? 0 : 3;
         config.pOwnerUserData = config.pExtensionUserData = &f;
         config.OnOwnerRetain = recovery_owner_retain;
         config.OnOwnerRelease = recovery_owner_release;
@@ -1246,11 +1277,18 @@ static void test_finish_policy(void)
         config.pClient = xllmClientCreate(&client, NULL);
         xwork_agent *agent = xworkAgentCreate(&config, &error);
         xwork_result r = xworkAgentRun(agent, "Run once", &result, &error);
-        CHECK(f.retries == result.uModelRetries && f.restarts == f.retries,
+        CHECK(f.retries == result.uModelRetries && f.restarts == f.retries + f.argumentRepairs,
               "correction admissions and stream replacements match the retry budget");
         CHECK(f.prepares == 1 && f.finishes == 1 && r == f.outcome && error.eCode != XWORK_ERROR_TOOL,
               "run lifecycle is paired and observation cannot replace the result");
-        if (i >= 11) {
+        if (i >= 15) {
+            CHECK(!result.uToolCalls && !result.uModelRetries && !result.uStreamRetries &&
+                  f.argumentRepairs == (i == 17 ? 0u : 1u) && f.attempts == 1u + f.argumentRepairs &&
+                  !xllmSessionPendingToolCallCount(config.pSession) &&
+                  (i == 15 ? r == XWORK_RESULT_OK && result.sFinalText && !strcmp(result.sFinalText, "complete") :
+                   r == XWORK_RESULT_ERROR && error.tModelError.eCode == XLLM_ERROR_TOOL_ARGUMENTS),
+                  "agent corrects a rejected argument batch once with opt-in and no tool replay");
+        } else if (i >= 11) {
             CHECK(!result.uToolCalls && result.uModelRetries == (i==14 ? 0u : 1u) &&
                   f.attempts == 1u+result.uModelRetries, "empty response correction is bounded");
             if (i==12 || i==14)
@@ -1463,6 +1501,26 @@ static void test_stream_restart(void)
     xworkAgentDestroy(agent);
     xllmSessionDestroy(session);
     config.uModelRetries = 0;
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        restart_fixture saved = fixture;
+        memset(&fixture, 0, sizeof(fixture));
+        fixture.stream_limit = 1;
+        fixture.always_interrupt = mode == 1;
+        if (mode == 2) fixture.refused = 503;
+        config.pSession = xllmSessionCreate(&sc, &model_error);
+        agent = xworkAgentCreate(&config, &error);
+        CHECK(agent && xworkAgentRun(agent, "Reply once", &result, &error) ==
+              (!mode ? XWORK_RESULT_OK : XWORK_RESULT_ERROR) &&
+              !result.uModelRetries && !result.uToolCalls &&
+              result.uStreamRetries == (mode == 2 ? 0u : 1u) &&
+              fixture.stream_retries == result.uStreamRetries &&
+              fixture.attempts == 1 + result.uStreamRetries,
+              "only interrupted drafts can spend the independent stream budget");
+        xworkRunResultUnit(&result);
+        xworkAgentDestroy(agent);
+        xllmSessionDestroy(config.pSession);
+        fixture = saved;
+    }
     for (unsigned mode = 1; mode <= 5; ++mode) {
         restart_fixture saved = fixture;
         memset(&fixture, 0, sizeof(fixture));

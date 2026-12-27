@@ -169,7 +169,10 @@ typedef enum xllm_error_code {
     XLLM_ERROR_LIMIT,   /* a single message exceeds the configured byte cap */
     XLLM_ERROR_HOOK,    /* a host-supplied session hook failed or re-entered */
     XLLM_ERROR_INCOMPLETE_RESPONSE, /* valid stream ended before model termination */
-    XLLM_ERROR_OUTPUT_LIMIT /* output cap interrupted a tool-call generation */
+    XLLM_ERROR_OUTPUT_LIMIT, /* output cap interrupted a tool-call generation */
+    /* Finished generation with invalid tool argument JSON. The entire batch
+     * was rejected before any per-tool hook or dispatch. Never replay as HTTP. */
+    XLLM_ERROR_TOOL_ARGUMENTS
 } xllm_error_code;
 
 typedef enum xllm_error_domain {
@@ -218,6 +221,13 @@ typedef struct xllm_error_cause {
     char sMessage[192];
 } xllm_error_cause;
 
+typedef enum xllm_progress_kind {
+    XLLM_PROGRESS_NONE = 0,
+    XLLM_PROGRESS_TEXT,
+    XLLM_PROGRESS_REASONING,
+    XLLM_PROGRESS_TOOL
+} xllm_progress_kind;
+
 typedef struct xllm_diagnostics {
     uint32_t uAttemptCount;
     uint32_t uMaxAttempts;
@@ -253,6 +263,9 @@ typedef struct xllm_diagnostics {
     /* An exact, case-insensitive Idempotency-Key extra header was present.
      * This records caller intent; the selected provider must honor the key. */
     bool bIdempotencyKeyPresent;
+    uint8_t uLastProgressKind; /* xllm_progress_kind, nonblank live SSE only */
+    uint16_t uResponseStatus; /* observed headers, independent of the failure code */
+    uint32_t uLastProgressMs; /* since transport start, saturates at UINT32_MAX */
 } xllm_diagnostics;
 
 typedef struct xllm_error {

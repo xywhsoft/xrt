@@ -1402,7 +1402,8 @@ retry_summary_request:
         xllmErrorInit(&tModelError);
         pendingEvent=true;
         uint64_t uRejectedRequestTokens=xwork__request_input_tokens(&tRequest);
-        eModelResult = xwork__model_complete(pAgent, pRun, &remaining, batch, XWORK_MODEL_SUMMARY, false, &tRequest, NULL, &pResponse, &tModelError);
+        eModelResult = xwork__model_complete(pAgent, pRun, &remaining, batch, XWORK_MODEL_SUMMARY,
+                                            XWORK_MODEL_INITIAL, NULL, &tRequest, NULL, &pResponse, &tModelError);
         xllmRequestUnit(&tRequest);
         if (batch && batch->started && !batch->ok) goto cleanup;
         if (eModelResult == XLLM_RESULT_TIMEOUT ||
@@ -2018,7 +2019,8 @@ static xwork_result xwork__agent_execute(xwork_agent *pAgent, const char *sPromp
     xwork_progress progress = {0};
     uint32_t uConsecutiveToolFailures = 0u;
     bool bModelClaimed = false;
-    bool bRepairedOutput = false, bCorrection = false;
+    bool bRepairedOutput = false, bRepairedArguments = false;
+    xwork_model_attempt_kind nextAttempt = XWORK_MODEL_INITIAL;
     uint32_t uVerificationPrompts = 0u;
     bool bNeedNewTurn = false;
     bool bRecoverPendingTools = false;
@@ -2411,9 +2413,10 @@ retry_request_build:
         memset(&tCallbacks, 0, sizeof(tCallbacks));
         tCallbacks.pUserData = &tBridge;
         tCallbacks.OnEvent = xwork__stream_event;
-        eModelResult =
-            xwork__model_complete(pAgent, &tRun, NULL, NULL, XWORK_MODEL_AGENT, bCorrection, &tRequest, &tCallbacks, &pResponse, &tModelError);
-        bCorrection = false;
+        bool repairArguments = false;
+        eModelResult = xwork__model_complete(pAgent, &tRun, NULL, NULL, XWORK_MODEL_AGENT, nextAttempt,
+                                            &repairArguments, &tRequest, &tCallbacks, &pResponse, &tModelError);
+        nextAttempt = XWORK_MODEL_INITIAL;
         xllmRequestUnit(&tRequest);
         ++tRun.uAgentTurns;
         if (eModelResult == XLLM_RESULT_TIMEOUT ||
@@ -2473,11 +2476,12 @@ retry_request_build:
             }
             bool repeated = tModelError.eCode == XLLM_ERROR_HOOK &&
                 !strcmp(tModelError.sProviderCode, "repeated_output");
-            if (!pResponse && (empty || tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT || repeated) && !bRepairedOutput &&
-                tRun.uModelRetries < pAgent->uModelRetries &&
+            bool repairOutput = (empty || tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT || repeated) &&
+                !bRepairedOutput && tRun.uModelRetries < pAgent->uModelRetries;
+            if (!pResponse && (repairOutput || (repairArguments && !bRepairedArguments)) &&
                 (!pAgent->uMaxAgentTurns || tRun.uAgentTurns < pAgent->uMaxAgentTurns))
             {
-                /* xllm suppressed every call in the truncated batch. Only
+                /* xllm suppressed every call in the rejected batch. Only
                  * the correction becomes part of the durable transcript. */
                 if (!xllmSessionAbortModelCall(pAgent->pSession, NULL))
                 {
@@ -2485,10 +2489,19 @@ retry_request_build:
                     goto cleanup;
                 }
                 bModelClaimed = false;
-                bRepairedOutput = bCorrection = true;
-                ++tRun.uModelRetries;
+                if (repairArguments) {
+                    bRepairedArguments = true;
+                    nextAttempt = XWORK_MODEL_ARGUMENT_CORRECTION;
+                } else {
+                    bRepairedOutput = true;
+                    nextAttempt = XWORK_MODEL_CORRECTION;
+                    ++tRun.uModelRetries;
+                }
                 xworkErrorInit(pError);
                 if (!xllmSessionAddText(pAgent->pSession, uTurn, XLLM_ROLE_USER,
+                        repairArguments ? "The previous tool call contained invalid JSON arguments. "
+                        "No tools in that batch ran. Generate one complete tool call with a valid JSON object. "
+                        "Keep earlier tool results and do not repeat completed work." :
                         empty ? "The previous generation had no visible answer or tool call. "
                         "Continue with a visible answer or one complete tool call." :
                         repeated ? "The previous draft repeated the same output continuously. "

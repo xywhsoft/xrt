@@ -328,7 +328,8 @@ void xllm__copy_view(char *sDst, size_t iCap, xstrview tValue)
 bool xllmErrorIsContextLimit(const xllm_error *error)
 {
     if (!error || error->eCode == XLLM_ERROR_CANCELLED || error->eCode == XLLM_ERROR_TIMEOUT ||
-        error->eCode == XLLM_ERROR_OUTPUT_LIMIT || error->tDiagnostics.bModelDataDelivered)
+        error->eCode == XLLM_ERROR_OUTPUT_LIMIT || error->eCode == XLLM_ERROR_TOOL_ARGUMENTS ||
+        error->tDiagnostics.bModelDataDelivered)
         return false;
     return (error->eCode == XLLM_ERROR_LIMIT && !strcmp(error->sProviderCode, "request_too_large")) ||
            error->iHttpStatus == 413 || !strcmp(error->sProviderCode, "context_length_exceeded") ||
@@ -367,6 +368,7 @@ static xllm_error_domain xllm__error_default_domain(xllm_error_code eCode)
     case XLLM_ERROR_OUTPUT_LIMIT:
     case XLLM_ERROR_PROTOCOL:
     case XLLM_ERROR_PARSE:
+    case XLLM_ERROR_TOOL_ARGUMENTS:
         return XLLM_ERROR_DOMAIN_PARSER;
     case XLLM_ERROR_HOOK:
         return XLLM_ERROR_DOMAIN_HOOK;
@@ -400,6 +402,7 @@ static xllm_error_stage xllm__error_default_stage(xllm_error_code eCode)
     case XLLM_ERROR_OUTPUT_LIMIT:
     case XLLM_ERROR_PROTOCOL:
     case XLLM_ERROR_PARSE:
+    case XLLM_ERROR_TOOL_ARGUMENTS:
         return XLLM_ERROR_STAGE_PARSE;
     case XLLM_ERROR_HOOK:
         return XLLM_ERROR_STAGE_HOOK;
@@ -433,6 +436,7 @@ static const char *xllm__error_default_operation(xllm_error_code eCode)
     case XLLM_ERROR_OUTPUT_LIMIT:
     case XLLM_ERROR_PROTOCOL:
     case XLLM_ERROR_PARSE:
+    case XLLM_ERROR_TOOL_ARGUMENTS:
         return "parse-response";
     case XLLM_ERROR_HOOK:
         return "host-hook";
@@ -531,6 +535,8 @@ const char *xllmErrorCodeName(xllm_error_code eCode)
         return "incomplete_response";
     case XLLM_ERROR_OUTPUT_LIMIT:
         return "output_limit";
+    case XLLM_ERROR_TOOL_ARGUMENTS:
+        return "invalid_tool_arguments";
     case XLLM_ERROR_PARSE:
         return "parse";
     case XLLM_ERROR_LIMIT:
@@ -633,7 +639,8 @@ bool xllmErrorRetryable(const xllm_error *pError)
 {
     int32_t iHttpStatus;
     bool bSafeToRepeat;
-    if (!pError || pError->eCode == XLLM_ERROR_NONE || pError->tDiagnostics.bModelDataDelivered)
+    if (!pError || pError->eCode == XLLM_ERROR_NONE || pError->eCode == XLLM_ERROR_TOOL_ARGUMENTS ||
+        pError->tDiagnostics.bModelDataDelivered)
     {
         return false;
     }

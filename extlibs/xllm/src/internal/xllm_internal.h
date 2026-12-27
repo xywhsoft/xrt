@@ -236,6 +236,8 @@ struct xllm_call
     uint64_t uDeadline;
     uint64_t uScopeDeadline;
     xatomic64 ProgressDeadline; /* transport writes, waiter and watchdog observe */
+    uint64_t uLastProgressMs;
+    xllm_progress_kind eLastProgress;
     bool bScopeAttached;
     bool bStreamWanted;
     bool bCompactionTrigger;

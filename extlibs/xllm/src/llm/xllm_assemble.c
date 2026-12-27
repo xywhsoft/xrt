@@ -67,12 +67,17 @@ bool xllm__emit(xllm_call *pCall, const xllm_event *pEvent)
     if (!pCall || !pEvent) return true;
     /* Renew independently of observers. SSE framing, pings, empty deltas and
      * usage cannot keep a stalled stream alive or resurrect a timed-out call. */
-    if (pCall->bSse && !pCall->bDeferParse && pCall->pClient && pCall->pClient->uTimeoutMs &&
+    if (pCall->bSse && !pCall->bDeferParse && pCall->pClient &&
         xllm__stream_progress(pEvent))
     {
         uint64_t now = xllmClockUs();
         uint64_t old = xrtAtomic64Load(&pCall->ProgressDeadline, XMEMORY_ACQUIRE);
-        if (now < old && old < pCall->uScopeDeadline)
+        if (now < old) {
+            pCall->uLastProgressMs = now / UINT64_C(1000);
+            pCall->eLastProgress = pEvent->eKind == XLLM_EVENT_TEXT_DELTA ? XLLM_PROGRESS_TEXT :
+                pEvent->eKind == XLLM_EVENT_REASONING_DELTA ? XLLM_PROGRESS_REASONING : XLLM_PROGRESS_TOOL;
+        }
+        if (pCall->pClient->uTimeoutMs && now < old && old < pCall->uScopeDeadline)
         {
             uint64_t window = (uint64_t)pCall->pClient->uTimeoutMs * UINT64_C(1000);
             uint64_t next = window < pCall->uScopeDeadline - now ? now + window : pCall->uScopeDeadline;
@@ -945,16 +950,18 @@ bool xllm__assemble_finalize(xllm_call *pCall)
             if (!xllm__replace(&pTool->sArgumentsJson, "{}"))
                 goto oom;
         }
-        if (pCall->pDialect == xllm__dialect_responses() &&
-            !xrtJsonValid(xrtStrView(pTool->sArgumentsJson)))
+    }
+    /* Check structural completeness first, then all argument strings. Only
+     * this pre-hook failure is safe for a new, corrected model generation. */
+    for (i = 0u; i < pResponse->iToolCallCount; ++i)
+    {
+        if (!xrtJsonValid(xrtStrView(pResponse->pToolCalls[i].sArgumentsJson)))
         {
-            xllm__error_set(&pCall->tError, XLLM_ERROR_PROTOCOL, "invalid final tool arguments");
-            xllm__copy_text(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
-                            "unfinished_tool_call");
+            xllm__error_set(&pCall->tError, XLLM_ERROR_TOOL_ARGUMENTS,
+                            "provider returned invalid tool-call arguments JSON");
             return false;
         }
     }
-    /* Validate the whole batch before any per-tool hook observes it. */
     for (i = 0u; i < pResponse->iToolCallCount; ++i)
     {
         xllm_block *pToolBlock;
@@ -973,12 +980,12 @@ bool xllm__assemble_finalize(xllm_call *pCall)
                 memset(pTool, 0, sizeof(*pTool));
                 continue; /* dropped: no block, compacted below */
             }
-        }
-        if (!xrtJsonValid((xstrview){pTool->sArgumentsJson, strlen(pTool->sArgumentsJson)}))
-        {
-            xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE,
-                            "provider returned invalid tool-call arguments JSON");
-            return false;
+            if (!pTool->sArgumentsJson || !xrtJsonValid(xrtStrView(pTool->sArgumentsJson)))
+            {
+                xllm__error_set(&pCall->tError, XLLM_ERROR_HOOK,
+                                "tool hook produced invalid arguments JSON");
+                return false;
+            }
         }
         for (j = 0u; j < pResponse->iBlockCount; ++j)
         {
