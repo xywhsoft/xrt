@@ -12,11 +12,10 @@
  *                  CanSeek / CanSize / Seek / Tell / Size / Flush
  *   【Writer 构建】 xrtWriterCreate（自定义回调表）/ Discard（丢弃计数）/
  *                  FromFile / TakeFile / OpenAppend
- * 模块宏：XRT_MODULE_IO + XRT_MODULE_IO_FILE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/io/stream_tour/main.c -lws2_32 -liphlpapi
- * 预期输出：
+ * 只选 XRT_MODULE_IO 可运行内存与自定义回调部分。
+ * XRT_MODULE_IO_BUFFER 启用缓冲演示，同时启用 XRT_MODULE_IO_FILE
+ * 与 XRT_MODULE_IO_LINE 可演示文件追加和逐行读取。
+ * 完整组合预期输出
  *   io: read=4 seek-tell=6 eof=0 readall=10
  *   io: copy-n=5 copy-limit=4
  *   io: custom reader/writer bytes=9 buffer take/discard/writebuffer ok file append lines=2
@@ -81,14 +80,13 @@ static bool exampleSizeMem(ptr pContext, uint64* pSize)
 
 static bool exampleCloseMem(ptr pContext)
 {
-	((examplemem*)pContext)->Closes = 1;
+	((examplemem*)pContext)->Closes++;
 	return true;
 }
 
 /* 自定义 Writer 上下文：累计字节数。 */
 typedef struct examplesink {
 	uint64 Written;
-	uint64 Pos;
 	int Flushes;
 	int Closes;
 } examplesink;
@@ -100,22 +98,119 @@ static bool exampleWrite(ptr pContext, const void* pData,
 
 	(void)pData;
 	pSink->Written = pSink->Written + iSize;
-	pSink->Pos = pSink->Pos + iSize;
 	*pWritten = iSize;
 	return true;
 }
 
 static bool exampleFlushSink(ptr pContext)
 {
-	((examplesink*)pContext)->Flushes = 1;
+	((examplesink*)pContext)->Flushes++;
 	return true;
 }
 
 static bool exampleCloseSink(ptr pContext)
 {
-	((examplesink*)pContext)->Closes = 1;
+	((examplesink*)pContext)->Closes++;
 	return true;
 }
+
+#if defined(XRT_FEATURE_IO_BUFFER)
+/* 分别验证接管和借用，先释放 Reader 再释放所借用的缓冲。 */
+static bool exampleBuffer(xwriter* pWriter, char* pOut)
+{
+	xbuffer* pBuffer = xrtBufferFrom(XRT_BYTES_LITERAL("buffer!"));
+	xreader* pReader = NULL;
+	xwriter* pDiscard = NULL;
+	uint64 iCount;
+	size_t iRead;
+	bool bOk = false;
+
+	if ( !pBuffer ) return false;
+	pReader = xrtReaderTakeBuffer(&pBuffer);
+	pDiscard = xrtWriterDiscard();
+	if ( !pReader || pBuffer || !pDiscard ||
+		 !xrtReaderCopy(pReader, pDiscard, &iCount) || iCount != 7u ||
+		 !xrtWriterSize(pDiscard, &iCount) || iCount != 7u ) goto Cleanup;
+	xrtReaderDestroy(pReader);
+	pReader = NULL;
+
+	pBuffer = xrtBufferFrom(XRT_BYTES_LITERAL("AB"));
+	if ( !pBuffer ) goto Cleanup;
+	pReader = xrtReaderFromBuffer(pBuffer);
+	bOk = pReader && xrtReaderRead(pReader, pOut, 2u, &iRead) &&
+		iRead == 2 && !memcmp(pOut, "AB", 2) &&
+		xrtWriterSeek(pWriter, 0, XSEEK_START, NULL) &&
+		xrtWriterWriteBuffer(pWriter, pBuffer) &&
+		xrtWriterTell(pWriter, &iCount) && iCount == 2;
+
+Cleanup:
+	xrtReaderDestroy(pReader);
+	xrtWriterDestroy(pDiscard);
+	xrtBufferDestroy(pBuffer);
+	return bOk;
+}
+#endif
+
+
+
+#if defined(XRT_FEATURE_IO_FILE) && defined(XRT_FEATURE_IO_LINE)
+/* 只清理本次排他创建的文件，逐行核对原文及追加内容。 */
+static bool exampleFile(void)
+{
+	static const char sPath[] = "xrt-io-tour.tmp";
+	xfile File = xrtOpen(sPath, XFILE_READ | XFILE_WRITE | XFILE_CREATE | XFILE_EXCLUSIVE);
+	xreader* pReader = NULL;
+	xwriter* pWriter = NULL;
+	xlinereader* pLines = NULL;
+	xlineview Line;
+	uint64 iSize;
+	size_t iWritten;
+	bool bOk = false;
+
+	if ( !File ) return false;
+	pWriter = xrtWriterFromFile(File);
+	pReader = xrtReaderFromFile(File);
+	if ( !pReader || !xrtReaderCanSize(pReader) || !pWriter ||
+		 !xrtWriterCanSize(pWriter) || !xrtWriterFlush(pWriter) ) goto Cleanup;
+	xrtReaderDestroy(pReader);
+	xrtWriterDestroy(pWriter);
+
+	pReader = NULL;
+	pWriter = xrtWriterTakeFile(&File);
+	if ( !pWriter || File || !xrtWriterWriteFull(pWriter, "ab\n", 3, NULL) ||
+		 !xrtWriterFlush(pWriter) ) goto Cleanup;
+	xrtWriterDestroy(pWriter);
+
+	pWriter = xrtWriterOpenAppend(sPath);
+	if ( !pWriter || !xrtWriterWrite(pWriter, "cd\n", 3, &iWritten) ||
+		 iWritten != 3 || !xrtWriterCanSeek(pWriter) ||
+		 !xrtWriterSize(pWriter, &iSize) || iSize != 6 ||
+		 !xrtWriterFlush(pWriter) ) goto Cleanup;
+	xrtWriterDestroy(pWriter);
+	pWriter = NULL;
+
+	File = xrtOpen(sPath, XFILE_READ);
+	if ( !File ) goto Cleanup;
+	pReader = xrtReaderTakeFile(&File);
+	if ( !pReader || File ) goto Cleanup;
+	pLines = xrtLineReaderCreate(pReader, 64u);
+	if ( !pLines ) goto Cleanup;
+	for ( int i = 0; i < 2; ++i ) {
+		if ( xrtLineReaderNext(pLines, &Line) != XLINE_NEXT_LINE ||
+			 Line.Text.Size != 2 || memcmp(Line.Text.Data, i ? "cd" : "ab", 2) ) goto Cleanup;
+	}
+	bOk = xrtLineReaderNext(pLines, &Line) == XLINE_NEXT_END;
+
+Cleanup:
+	xrtLineReaderDestroy(pLines);
+	xrtReaderDestroy(pReader);
+	xrtWriterDestroy(pWriter);
+	if ( File ) xrtClose(File);
+	return xrtFileDelete(sPath) && bOk;
+}
+#endif
+
+
 
 int main(void)
 {
@@ -124,11 +219,6 @@ int main(void)
 	xreader* pCustom = NULL;
 	xwriter* pWriter = NULL;
 	xwriter* pSink = NULL;
-	xwriter* pAppend = NULL;
-	xlinereader* pLines = NULL;
-	xbuffer* pBuffer = NULL;
-	xbuffer* pReadAll = NULL;
-	xfile File = NULL;
 	examplemem Mem;
 	examplesink Sink;
 	xreaderops ReaderOps;
@@ -138,8 +228,6 @@ int main(void)
 	uint64 uSize = 0;
 	uint64 uCopied = 0;
 	size_t iRead = 0;
-	xlineview Line;
-	int iLines = 0;
 	int iResult = 1;
 
 	/* ---- 内存 Reader：读/定位/EOF/ReadAll ---- */
@@ -165,22 +253,29 @@ int main(void)
 		goto Cleanup;
 	}
 	printf("io: read=4 seek-tell=%llu eof=0", (unsigned long long)uPos);
+#if defined(XRT_FEATURE_IO_BUFFER)
 	/* ReadAll：从头读全部到新 Buffer。 */
+	xbuffer* pReadAll;
 	if ( !xrtReaderSeek(pReader, 0, XSEEK_START, &uPos) ) {
 		goto Cleanup;
 	}
 	pReadAll = xrtReaderReadAll(pReader, 64u);
-	if ( (pReadAll == NULL) ||
-		(xrtBufferView(pReadAll).Size != 10u) ) {
-		goto Cleanup;
-	}
-	printf(" readall=%zu\n", xrtBufferView(pReadAll).Size);
+	if ( !pReadAll ) goto Cleanup;
+	bool bMatch = pReadAll->Size == 10u && !memcmp(pReadAll->Data, sText, 10u);
+	printf(" readall=%zu\n", pReadAll->Size);
+	xrtBufferDestroy(pReadAll);
+	if ( !bMatch ) goto Cleanup;
 	/* 成功 Seek 会清除 EOF，直接复用同一个 Reader。 */
 	if ( !xrtReaderEOF(pReader) ||
 		!xrtReaderSeek(pReader, 0, XSEEK_START, &uPos) ||
 		xrtReaderEOF(pReader) ) {
 		goto Cleanup;
 	}
+
+#else
+	puts("");
+	if ( !xrtReaderSeek(pReader, 0, XSEEK_START, NULL) ) goto Cleanup;
+#endif
 
 	/* ---- 复制族：精确 N 与硬上限；成功也核对计数出参。 ---- */
 	pWriter = xrtWriterFromMemory(Out, sizeof(Out));
@@ -201,6 +296,7 @@ int main(void)
 		(uCopied != 4u) ) {
 		goto Cleanup;
 	}
+	xrtClearError();
 	printf("io: copy-n=5 copy-limit=%llu\n",
 		(unsigned long long)uCopied);
 
@@ -224,176 +320,37 @@ int main(void)
 	pSink = xrtWriterCreate(&WriterOps, &Sink);
 	if ( (pCustom == NULL) || (pSink == NULL) ||
 		!xrtReaderCopy(pCustom, pSink, &uCopied) ||
-		(uCopied != 9u) ||
+		(uCopied != 9u) || (Sink.Written != 9u) ||
 		!xrtWriterFlush(pSink) || (Sink.Flushes != 1) ) {
 		goto Cleanup;
 	}
 	printf("io: custom reader/writer bytes=%llu",
 		(unsigned long long)uCopied);
 
-	/* ---- 缓冲构造：TakeBuffer / FromBuffer / WriteBuffer / Discard ---- */
-	pBuffer = xrtBufferCreate();
-	if ( (pBuffer == NULL) ||
-		!xrtBufferAppend(pBuffer, (xbytesview) {
-			(cbytes)"buffer!", 7u
-		}) ) {
-		goto Cleanup;
-	}
-	{
-		/* TakeBuffer 接管后原槽清空；内容经 Discard Writer 计数。 */
-		xreader* pBufReader = xrtReaderTakeBuffer(&pBuffer);
-
-		if ( (pBufReader == NULL) || (pBuffer != NULL) ) {
-			goto Cleanup;
-		}
-		{
-			xwriter* pDiscard = xrtWriterDiscard();
-			uint64 uDrained = 0;
-
-			if ( (pDiscard == NULL) ||
-				!xrtReaderCopy(pBufReader, pDiscard,
-					&uDrained) ||
-				(uDrained != 7u) ) {
-				goto Cleanup;
-			}
-			(void)xrtWriterDestroy(pDiscard);
-		}
-		xrtReaderDestroy(pBufReader);
-		/* FromBuffer 借用 + WriteBuffer 写回内存 Writer 核对。 */
-		pBuffer = xrtBufferCreate();
-		if ( (pBuffer == NULL) ||
-			!xrtBufferAppend(pBuffer, (xbytesview) {
-				(cbytes)"AB", 2u
-			}) ) {
-			goto Cleanup;
-		}
-		{
-			xreader* pBorrowed = xrtReaderFromBuffer(pBuffer);
-
-			if ( (pBorrowed == NULL) ||
-				!xrtReaderRead(pBorrowed, Out, 2u, &iRead) ||
-				(iRead != 2u) || (Out[0] != 'A') ) {
-				goto Cleanup;
-			}
-			(void)xrtWriterSeek(pWriter, 0, XSEEK_START,
-				&uPos);
-			if ( !xrtWriterWriteBuffer(pWriter, pBuffer) ||
-				!xrtWriterTell(pWriter, &uPos) ||
-				(uPos != 2u) ) {
-				goto Cleanup;
-			}
-			xrtReaderDestroy(pBorrowed);
-		}
-	}
+#if defined(XRT_FEATURE_IO_BUFFER)
+	if ( !exampleBuffer(pWriter, Out) ) goto Cleanup;
 	printf(" buffer take/discard/writebuffer ok");
-
-	/* ---- 文件族：TakeFile + OpenAppend + LineReaderCreate ---- */
-	File = xrtOpen("xrt-io-tour.tmp",
-		XFILE_WRITE | XFILE_CREATE | XFILE_TRUNCATE);
-	if ( (File == NULL) ||
-		!xrtWriteFull(File, "ab\n", 3u, NULL) ) {
-		goto Cleanup;
-	}
-	{
-		/* 借用形态（读取与写入方向）+ CanSize 探测。 */
-		xfile FileB = xrtOpen("xrt-io-tour.tmp", XFILE_READ);
-		xreader* pFileReader = FileB != NULL ?
-			xrtReaderFromFile(FileB) : NULL;
-		xfile FileW = xrtOpen("xrt-io-tour.tmp", XFILE_WRITE);
-		xwriter* pFileWriter = FileW != NULL ?
-			xrtWriterFromFile(FileW) : NULL;
-
-		if ( (pFileReader == NULL) ||
-			!xrtReaderCanSize(pFileReader) ||
-			(pFileWriter == NULL) ||
-			!xrtWriterCanSize(pFileWriter) ||
-			!xrtWriterFlush(pFileWriter) ) {
-			goto Cleanup;
-		}
-		(void)xrtReaderDestroy(pFileReader);
-		(void)xrtWriterDestroy(pFileWriter);
-		(void)xrtClose(FileB);
-		(void)xrtClose(FileW);
-		FileB = xrtOpen("xrt-io-tour.tmp", XFILE_READ);
-		{
-			xreader* pTaken = xrtReaderTakeFile(&FileB);
-			bool bTaken = (pTaken != NULL) && (FileB == NULL);
-
-			xrtReaderDestroy(pTaken);
-			(void)xrtClose(FileB);  /* 失败时来源仍归调用方。 */
-			if ( !bTaken ) goto Cleanup;
-		}
-	}
-	/* OpenAppend：追加模式写一行。 */
-	pAppend = xrtWriterOpenAppend("xrt-io-tour.tmp");
-	if ( (pAppend == NULL) ||
-		!xrtWriterWrite(pAppend, "cd\n", 3u, &iRead) ||
-		(iRead != 3u) ||
-		!xrtWriterCanSeek(pAppend) ||
-		!xrtWriterSize(pAppend, &uSize) ||
-		(uSize != 6u) ||
-		!xrtWriterFlush(pAppend) ) {
-		goto Cleanup;
-	}
-	(void)xrtWriterTell(pAppend, &uPos);
-	/* TakeFile（Writer 方向）。 */
-	{
-		xfile FileC = xrtOpen("xrt-io-tour.tmp",
-			XFILE_WRITE | XFILE_CREATE | XFILE_TRUNCATE);
-		xwriter* pTakeWriter;
-
-		if ( FileC == NULL ) {
-			goto Cleanup;
-		}
-		pTakeWriter = xrtWriterTakeFile(&FileC);
-		if ( (pTakeWriter == NULL) || (FileC != NULL) ) {
-			goto Cleanup;
-		}
-		(void)xrtWriterWrite(pTakeWriter, "a\nb\n", 4u, &iRead);
-		(void)xrtWriterFlush(pTakeWriter);
-		(void)xrtWriterDestroy(pTakeWriter);
-	}
-	/* 行读取：非接管 LineReaderCreate。 */
-	{
-		xreader* pFileReader = xrtReaderOpen("xrt-io-tour.tmp");
-
-		if ( pFileReader == NULL ) {
-			goto Cleanup;
-		}
-		pLines = xrtLineReaderCreate(pFileReader, 64u);
-		if ( pLines == NULL ) {
-			goto Cleanup;
-		}
-		while ( xrtLineReaderNext(pLines, &Line) ==
-			XLINE_NEXT_LINE ) {
-			++iLines;
-		}
-		(void)xrtLineReaderDestroy(pLines);
-		pLines = NULL;
-		xrtReaderDestroy(pFileReader);
-	}
-	printf(" file append lines=%d\n", iLines);
+#endif
+#if defined(XRT_FEATURE_IO_FILE) && defined(XRT_FEATURE_IO_LINE)
+	if ( !exampleFile() ) goto Cleanup;
+	printf(" file append lines=2");
+#endif
+	puts("");
 	/* 自定义 Reader 的 Close 回调在销毁时触发一次。 */
 	(void)xrtReaderDestroy(pCustom);
 	pCustom = NULL;
 	(void)xrtWriterDestroy(pSink);
 	pSink = NULL;
-	if ( (iLines != 2) || (Mem.Closes != 1) || (Sink.Closes != 1) ) {
+	if ( (Mem.Closes != 1) || (Sink.Closes != 1) ) {
 		goto Cleanup;
 	}
 	printf("io: custom close=%d\n", Mem.Closes);
 	iResult = 0;
 
 Cleanup:
-	xrtLineReaderDestroy(pLines);
-	xrtBufferDestroy(pBuffer);
-	xrtBufferDestroy(pReadAll);
 	xrtReaderDestroy(pCustom);
 	xrtReaderDestroy(pReader);
 	xrtWriterDestroy(pSink);
 	xrtWriterDestroy(pWriter);
-	xrtWriterDestroy(pAppend);
-	(void)xrtClose(File);
-	(void)xrtFileDelete("xrt-io-tour.tmp");
 	return iResult;
 }
