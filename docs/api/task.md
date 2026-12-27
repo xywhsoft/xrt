@@ -302,7 +302,7 @@ xfuture* pFuture = xrtTaskGroupStart(pGroup, startRequest, pRequest);
 - `xrtTaskGroupClose` 停止接纳新项，让当前项自然结束；重复关闭返回 `false`。
 - `xrtTaskGroupCancel` 同时关闭组，并向当前项发出协作取消请求；源生产端仍决定各自最终状态。
 - `xrtTaskGroupFuture` 返回稳定的 Done Future。只有组已关闭且活动项归零时，它才成功完成；子项失败不会被冒充为 Done Future 自身失败。
-- `xrtTaskGroupWait`、`xrtTaskGroupWaitFor`、`xrtTaskGroupWaitFor` 和 `xrtTaskGroupWaitForCancel` 会先关闭组，再复用 Future 的统一等待语义。
+- `xrtTaskGroupWait`、`xrtTaskGroupWaitFor` 和 `xrtTaskGroupWaitForCancel` 会先关闭组，再复用 Future 的统一等待语义。
 - `xrtTaskGroupCancelToken` 返回组取消令牌的新增引用，调用方负责释放。
 - `xrtTaskGroupDestroy` 会关闭并取消仍活动的项，但不伪造完成；活动监听持有内部引用，允许源稍后安全确认终态并完成延迟回收。
 
@@ -1010,7 +1010,7 @@ void xrtTaskGroupDestroy(xtaskgroup* pGroup)
 - `xrtTaskPoolCancel`：停止接收普通任务，取消排队任务，并向运行任务发出协作取消请求；资源回收过程不会被取消。
 - `xrtTaskPoolDestroy`：等待普通任务和资源回收过程全部结束，再终止工作线程并释放任务池。
 
-`xrtTaskPoolWait`、`xrtTaskPoolWaitFor`、`xrtTaskPoolWaitFor` 和 `xrtTaskPoolWaitForCancel` 只接受已经关闭的池。`xrtTaskPoolWaitForCancel` 的令牌只中止调用方等待，不改变池或池内任务状态；池已经排空时完成优先于同时到达的超时或取消。任务池自己的工作线程不能等待或销毁所属池，否则返回 `XERR_STATE`。`xrtTaskPoolDestroy` 默认关闭并自然排空；需要快速停止时先调用 `xrtTaskPoolCancel`。
+`xrtTaskPoolWait`、`xrtTaskPoolWaitFor` 和 `xrtTaskPoolWaitForCancel` 只接受已经关闭的池。`xrtTaskPoolWaitForCancel` 的令牌只中止调用方等待，不改变池或池内任务状态；池已经排空时完成优先于同时到达的超时或取消。任务池自己的工作线程不能等待或销毁所属池，否则返回 `XERR_STATE`。`xrtTaskPoolDestroy` 默认关闭并自然排空；需要快速停止时先调用 `xrtTaskPoolCancel`。
 
 内部资源回收通道只接收已经由运行库受理的资源，节点嵌入资源对象，不发生投递分配，也不占用 `QueueLimit`。它不是第二条用户任务队列，公共代码不能用它绕过背压。
 
