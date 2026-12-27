@@ -18,8 +18,8 @@ typedef struct testtaskcontext {
 
 /* 终态屏障上下文让数据析构停在可观察窗口。 */
 typedef struct testtaskbarrier {
-	xatomic32 Destroying;
-	xatomic32 Release;
+	xcancel* Destroying;
+	xcancel* Release;
 } testtaskbarrier;
 
 
@@ -211,8 +211,8 @@ static void testTaskBarrierDestroy(ptr pValue, ptr pData)
 	testtaskbarrier* pBarrier = (testtaskbarrier*)pValue;
 
 	(void)pData;
-	xrtAtomic32Store(&pBarrier->Destroying, 1, XMEMORY_RELEASE);
-	while ( xrtAtomic32Load(&pBarrier->Release, XMEMORY_ACQUIRE) == 0 ) {
+	testRequire(xrtCancelRequest(pBarrier->Destroying), "task barrier signal failed");
+	while ( !xrtCancelRequested(pBarrier->Release) ) {
 		xrtThreadYield();
 	}
 }
@@ -224,10 +224,7 @@ static void testTaskBarrierWait(testtaskbarrier* pBarrier)
 {
 	double iDeadline = __xrtWaitAfter(3000);
 
-	while ( xrtAtomic32Load(
-		&pBarrier->Destroying,
-		XMEMORY_ACQUIRE
-	) == 0 ) {
+	while ( !xrtCancelRequested(pBarrier->Destroying) ) {
 		testRequire(!__xrtWaitExpired(iDeadline),
 			"task data destroy barrier did not start");
 		xrtThreadYield();
@@ -262,7 +259,6 @@ int main(void)
 
 	memset(&tContext, 0, sizeof(tContext));
 	memset(&tPreCancelled, 0, sizeof(tPreCancelled));
-	memset(&tBarrier, 0, sizeof(tBarrier));
 	memset(&tArgs, 0, sizeof(tArgs));
 	memset(&tStats, 0, sizeof(tStats));
 	tContext.Value = 42;
@@ -340,6 +336,9 @@ int main(void)
 	pPool = xrtTaskPoolCreate(&tConfig);
 	testRequire(pPool != NULL, "task barrier pool create failed");
 	memset(&tArgs, 0, sizeof(tArgs));
+	tBarrier.Destroying = xrtCancelCreate();
+	tBarrier.Release = xrtCancelCreate();
+	testRequire(tBarrier.Destroying && tBarrier.Release, "task barrier creation failed");
 	tArgs.Destroy = testTaskBarrierDestroy;
 	pWorkerFuture = xrtTaskSubmit(
 		pPool,
@@ -362,11 +361,13 @@ int main(void)
 	testRequire(xrtOwnershipScopeEnd(&Freeze), "task pool busy freeze end failed");
 	testRequire(xrtFutureState(pWorkerFuture) == XFUTURE_PENDING,
 		"task Future published before data destruction completed");
-	xrtAtomic32Store(&tBarrier.Release, 1, XMEMORY_RELEASE);
+	testRequire(xrtCancelRequest(tBarrier.Release), "task barrier release failed");
 	testRequire(xrtFutureWaitFor(pWorkerFuture, 3000) == XWAIT_OK,
 		"task barrier Future did not complete");
 	testRequire(xrtFutureState(pWorkerFuture) == XFUTURE_RESOLVED,
 		"task barrier Future did not resolve");
+	xrtCancelDestroy(tBarrier.Release);
+	xrtCancelDestroy(tBarrier.Destroying);
 	testRequire(xrtTaskPoolClose(pPool) && xrtTaskPoolWaitFor(pPool, 3000) == XWAIT_OK,
 		"task pool finalizer tail did not settle");
 	testTaskOwnershipFreeze(&Freeze);
