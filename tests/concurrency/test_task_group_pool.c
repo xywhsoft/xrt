@@ -22,6 +22,7 @@ typedef struct testtaskgrouppool {
 	xtaskpool* Pool;
 	xtaskgroup* Group;
 	xcancel* CallerCancel;
+	xcancel* TaskCancel;
 	xmutex Lock;
 	xcond Changed;
 	uint32 Signals;
@@ -165,6 +166,7 @@ static int testTaskGroupPoolSubmitThread(ptr pData)
 	memset(&tArgs, 0, sizeof(tArgs));
 	tArgs.Destroy = testTaskGroupPoolDestroy;
 	tArgs.DestroyData = pContext;
+	tArgs.Cancel = pContext->TaskCancel;
 	(void)xrtMutexLock(&pContext->Lock);
 	pContext->Signals |= TEST_GROUP_POOL_ENTERED;
 	(void)xrtCondBroadcast(&pContext->Changed);
@@ -345,10 +347,25 @@ static void testTaskGroupPoolBackpressure(void)
 	xrtSetErrorHandler(NULL, NULL);
 	testRequire(iNotices == 1, "timeout rollback notified more than once");
 
+	/* 三个来源同时有效时，任务取消要受理，等待取消要退回调用方。 */
+	tContext.TaskCancel = xrtCancelCreate();
 	tContext.CallerCancel = xrtCancelCreate();
 	tContext.UseCallerCancel = true;
-	testRequire(tContext.CallerCancel != NULL,
-		"group caller cancel create failed");
+	testRequire(tContext.TaskCancel && tContext.CallerCancel, "group submit tokens failed");
+	testTaskGroupPoolStartBlocked(&tContext, &tThread);
+	testRequire(xrtCancelRequest(tContext.TaskCancel) &&
+		testTaskGroupPoolWaitState(&tContext, TEST_GROUP_POOL_DONE, false, INT64_C(2000)),
+		"task cancellation did not wake grouped submitter");
+	testThreadsJoin(&tThread, 1);
+	testRequire(tContext.Submitted && xrtFutureState(tContext.Submitted) == XFUTURE_CANCELLED &&
+		tContext.Destroyed == 1 && !xrtCancelRequested(tContext.CallerCancel),
+		"grouped task cancellation did not consume exactly one task");
+	xrtFutureDestroy(tContext.Submitted);
+	xrtCancelDestroy(tContext.TaskCancel);
+	testTaskGroupPoolResetSubmit(&tContext);
+	tContext.TaskCancel = xrtCancelCreate();
+	tContext.UseCallerCancel = true;
+	testRequire(tContext.TaskCancel != NULL, "group task cancel create failed");
 	testTaskGroupPoolStartBlocked(&tContext, &tThread);
 	testRequire(xrtCancelRequest(tContext.CallerCancel),
 		"group caller cancel request failed");
@@ -364,6 +381,8 @@ static void testTaskGroupPoolBackpressure(void)
 		"group caller cancel result mismatch");
 	xrtCancelDestroy(tContext.CallerCancel);
 	tContext.CallerCancel = NULL;
+	xrtCancelDestroy(tContext.TaskCancel);
+	tContext.TaskCancel = NULL;
 
 	testTaskGroupPoolResetSubmit(&tContext);
 	testTaskGroupPoolStartBlocked(&tContext, &tThread);
@@ -382,9 +401,9 @@ static void testTaskGroupPoolBackpressure(void)
 	testRequire(xrtTaskGroupWait(tContext.Group) == XWAIT_OK,
 		"cancelled group retained capacity reservation");
 	testRequire(xrtTaskGroupGet(tContext.Group, &tStats) &&
-		(tStats.Active == 0) && (tStats.Added == 0) &&
+		(tStats.Active == 0) && (tStats.Added == 1) && (tStats.Cancelled == 1) &&
 		(tStats.Rejected == 4), "group rollback stats mismatch");
-	testRequire(tContext.Destroyed == 0,
+	testRequire(tContext.Destroyed == 1,
 		"rejected grouped task data ownership was consumed");
 
 	(void)xrtMutexLock(&tContext.Lock);

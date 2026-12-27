@@ -127,8 +127,8 @@ static void testTaskGroupPoolOomRelease(testtaskgrouppooloom* pContext)
 
 
 
-/* 扫描组合取消、监听、组预留及池提交的全部同步分配点。 */
-int main(void)
+/* 有空槽时扫描组预留和作业创建，满队列时继续覆盖监听装配和部分回滚。 */
+static void testTaskGroupPoolOomSweep(bool bFull)
 {
 	bool bComplete = false;
 	size_t iFailures = 0;
@@ -141,6 +141,8 @@ int main(void)
 		xtaskpool* pPool;
 		xtaskgroup* pGroup;
 		xfuture* pBlock;
+		xfuture* pQueued = NULL;
+		xcancel* pCaller = NULL;
 		xfuture* pCandidate;
 		xerrkind Error;
 		bool bTriggered;
@@ -161,6 +163,12 @@ int main(void)
 			"task group pool OOM blocker did not start");
 
 		memset(&tArgs, 0, sizeof(tArgs));
+		if ( bFull ) {
+			pQueued = xrtTaskSubmit(pPool, testTaskGroupPoolOomBlock, &tContext, NULL);
+			pCaller = xrtCancelCreate();
+			tArgs.Cancel = xrtCancelCreate();
+			testRequire(pQueued && pCaller && tArgs.Cancel, "task group pool OOM queue fill failed");
+		}
 		tArgs.Destroy = testTaskGroupPoolOomDestroy;
 		tArgs.DestroyData = &tContext;
 		testRequire(xrtMemDebugFailAfter((uint64)i),
@@ -172,28 +180,34 @@ int main(void)
 			testTaskGroupPoolOomCandidate,
 			&tContext,
 			&tArgs,
-			INFINITY,
-			NULL
+			bFull ? __xrtWaitAfter(INT64_C(100)) : INFINITY,
+			pCaller
 		);
 		bTriggered = xrtMemDebugFailTriggered();
 		Error = xrtErrorKind(xrtGetError());
 		xrtMemDebugFailClear();
 
 		if ( pCandidate == NULL ) {
-			testRequire(bTriggered && (Error == XERR_MEMORY),
-				"task group pool failed without injected OOM");
+			bComplete = bFull && !bTriggered && Error == XERR_TIMEOUT;
+			testRequire(bComplete || (bTriggered && Error == XERR_MEMORY),
+				"unexpected group submission failure");
 			testRequire(xrtTaskGroupGet(pGroup, &tStats) &&
 				(tStats.Active == 0) &&
 				(tContext.CandidateRuns == 0) &&
 				(tContext.Destroyed == 0),
 				"task group pool OOM consumed ownership or left a reservation");
-			iFailures++;
+			if ( bTriggered ) iFailures++;
 		} else {
-			testRequire(!bTriggered,
+			testRequire(!bFull && !bTriggered,
 				"task group pool submission ignored injected OOM");
 			bComplete = true;
 		}
 
+		if ( bFull ) {
+			xrtFutureDestroy(pQueued);
+			xrtCancelDestroy(tArgs.Cancel);
+			xrtCancelDestroy(pCaller);
+		}
 		testTaskGroupPoolOomRelease(&tContext);
 		testRequire(xrtFutureWait(pBlock) == XWAIT_OK,
 			"task group pool OOM blocker wait failed");
@@ -223,7 +237,15 @@ int main(void)
 	}
 	testRequire(bComplete && (iFailures != 0),
 		"task group pool OOM sweep did not converge");
+}
 
+
+
+/* 验证立即受理和容量等待两条路径的同步分配失败。 */
+int main(void)
+{
+	testTaskGroupPoolOomSweep(false);
+	testTaskGroupPoolOomSweep(true);
 	puts("[PASS] task group pool OOM");
 	return 0;
 }
