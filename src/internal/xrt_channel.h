@@ -143,7 +143,12 @@ void __xrtChannelUnlock(xrt_channel_impl* pImpl);
 
 
 
-/* 检查接收输出没有覆盖 Channel 对象或内部指针环。 */
+/* 接收前锁定 Channel 并验证输出，失败时不持锁。 */
+xrt_channel_impl* __xrtChannelLockRecv(xchannel* pChannel, const ptr* pItem);
+
+
+
+/* 锁内只做检查，参数错误必须在解锁后通知用户。 */
 bool __xrtChannelOutputValid(
 	const xrt_channel_impl* pImpl,
 	const ptr* pItem

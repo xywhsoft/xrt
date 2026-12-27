@@ -247,6 +247,7 @@ bool __xrtChannelSelectCasesValid(
 				)
 			) {
 				__xrtChannelUnlock(pImpl);
+				__xrtErrorSetInvalidArgument();
 				return false;
 			}
 		}

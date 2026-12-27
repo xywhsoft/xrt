@@ -51954,7 +51954,12 @@ void __xrtChannelUnlock(xrt_channel_impl* pImpl);
 
 
 
-/* 检查接收输出没有覆盖 Channel 对象或内部指针环。 */
+/* 接收前锁定 Channel 并验证输出，失败时不持锁。 */
+xrt_channel_impl* __xrtChannelLockRecv(xchannel* pChannel, const ptr* pItem);
+
+
+
+/* 锁内只做检查，参数错误必须在解锁后通知用户。 */
 bool __xrtChannelOutputValid(
 	const xrt_channel_impl* pImpl,
 	const ptr* pItem
@@ -136146,46 +136151,34 @@ void __xrtChannelUnlock(xrt_channel_impl* pImpl)
 
 
 
-/* 检查接收输出没有覆盖 Channel 对象或内部指针环。 */
+/* 锁内只做检查，参数错误必须在解锁后通知用户。 */
 bool __xrtChannelOutputValid(
 	const xrt_channel_impl* pImpl,
 	const ptr* pItem
 )
 {
-	size_t iBytes;
+	return pItem != NULL &&
+		((uintptr_t)pItem & (sizeof(ptr) - 1u)) == 0 &&
+		(uintptr_t)pItem <= UINTPTR_MAX - sizeof(ptr) &&
+		!__xrtRangesOverlap(pImpl, sizeof(xchannel), pItem, sizeof(ptr)) &&
+		(!pImpl->Capacity || !__xrtRangesOverlap(
+			pImpl->Items, pImpl->Capacity * sizeof(ptr), pItem, sizeof(ptr)
+		));
+}
 
-	if (
-		(pItem == NULL) ||
-		(((uintptr_t)pItem & (sizeof(ptr) - 1u)) != 0) ||
-		((uintptr_t)pItem > (UINTPTR_MAX - sizeof(ptr))) ||
-		__xrtRangesOverlap(
-			pImpl,
-			sizeof(xchannel),
-			pItem,
-			sizeof(ptr)
-		)
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( pImpl->Capacity == 0 ) {
-		return true;
-	}
 
-	/* 有缓冲模式还要拒绝写回内部环。 */
-	iBytes = pImpl->Capacity * sizeof(ptr);
-	if (
-		__xrtRangesOverlap(
-			pImpl->Items,
-			iBytes,
-			pItem,
-			sizeof(ptr)
-		)
-	) {
+
+/* 接收前锁定 Channel 并验证输出，失败时不持锁。 */
+xrt_channel_impl* __xrtChannelLockRecv(xchannel* pChannel, const ptr* pItem)
+{
+	xrt_channel_impl* pImpl = __xrtChannelLock(pChannel);
+
+	if ( pImpl != NULL && !__xrtChannelOutputValid(pImpl, pItem) ) {
+		__xrtChannelUnlock(pImpl);
 		__xrtErrorSetInvalidArgument();
-		return false;
+		return NULL;
 	}
-	return true;
+	return pImpl;
 }
 
 
@@ -136586,14 +136579,10 @@ static xwaitresult __xrtChannelRecvWait(
 	ptr pCancel
 )
 {
-	xrt_channel_impl* pImpl = __xrtChannelLock(pChannel);
+	xrt_channel_impl* pImpl = __xrtChannelLockRecv(pChannel, pItem);
 	xwaitresult iResult = XWAIT_ERROR;
 
 	if ( pImpl == NULL ) {
-		return XWAIT_ERROR;
-	}
-	if ( !__xrtChannelOutputValid(pImpl, pItem) ) {
-		__xrtChannelUnlock(pImpl);
 		return XWAIT_ERROR;
 	}
 	*pItem = NULL;
@@ -136863,14 +136852,10 @@ XRT_API xchannelresult xrtChannelTryRecv(
 	ptr* pItem
 )
 {
-	xrt_channel_impl* pImpl = __xrtChannelLock(pChannel);
+	xrt_channel_impl* pImpl = __xrtChannelLockRecv(pChannel, pItem);
 	xchannelresult iResult;
 
 	if ( pImpl == NULL ) {
-		return XCHANNEL_ERROR;
-	}
-	if ( !__xrtChannelOutputValid(pImpl, pItem) ) {
-		__xrtChannelUnlock(pImpl);
 		return XCHANNEL_ERROR;
 	}
 	iResult = __xrtChannelTryRecvLocked(pImpl, pItem);
@@ -137075,12 +137060,8 @@ XRT_API xwaitresult __xrtChannelRecvUntilCancel(
 	}
 
 	/* 已经可接收的值优先于监听分配、取消和截止时间。 */
-	pImpl = __xrtChannelLock(pChannel);
+	pImpl = __xrtChannelLockRecv(pChannel, pItem);
 	if ( pImpl == NULL ) {
-		return XWAIT_ERROR;
-	}
-	if ( !__xrtChannelOutputValid(pImpl, pItem) ) {
-		__xrtChannelUnlock(pImpl);
 		return XWAIT_ERROR;
 	}
 	iTry = __xrtChannelTryRecvLocked(pImpl, pItem);
@@ -137892,6 +137873,7 @@ bool __xrtChannelSelectCasesValid(
 				)
 			) {
 				__xrtChannelUnlock(pImpl);
+				__xrtErrorSetInvalidArgument();
 				return false;
 			}
 		}
@@ -138896,13 +138878,13 @@ static xchannelsubscription* __xrtChannelSubscribeCreate(
 	}
 	/* 全部接收 case 共用一个私有输出槽，对每条通道只需校验一次。 */
 	for(size_t i=0;i<iCount;i++) {
-		xrt_channel_impl* pImpl=__xrtChannelLock(pSubscription->Waiters[i].Channel);
-		bool bValid=pImpl && __xrtChannelOutputValid(pImpl,&pSubscription->Received);
-		if(pImpl) __xrtChannelUnlock(pImpl);
-		if(!bValid) {
+		xrt_channel_impl* pImpl=__xrtChannelLockRecv(
+			pSubscription->Waiters[i].Channel,&pSubscription->Received);
+		if(!pImpl) {
 			xrtFree(pSubscription);
 			return NULL;
 		}
+		__xrtChannelUnlock(pImpl);
 	}
 	xrtAtomic32Init(&pSubscription->References,1u);
 	xrtAtomic32Init(&pSubscription->External,1u);

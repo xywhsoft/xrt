@@ -122,6 +122,17 @@ static void testChannelSelectTry(void)
 
 
 
+/* 参数错误处理器可以重入查询被拒绝的 Channel。 */
+static size_t iObservedCapacity;
+
+static void testChannelObserveError(const xerror* pError, ptr pData)
+{
+	testRequire(xrtErrorKind(pError) == XERR_ARGUMENT, "unexpected receive error");
+	iObservedCapacity = xrtChannelCapacity((xchannel*)pData);
+}
+
+
+
 /* 验证 Select 的数组、操作、对齐和跨 Channel 别名检查。 */
 static void testChannelSelectErrors(void)
 {
@@ -168,7 +179,16 @@ static void testChannelSelectErrors(void)
 		(ptr)(uintptr_t)1u
 	);
 	xrtClearError();
+	xrtSetErrorHandler(testChannelObserveError, &tSecond);
+	testRequire(
+		xrtChannelTryRecv(&tSecond, arrCase[0].Output) == XCHANNEL_ERROR &&
+		iObservedCapacity == 1u, "receive error handler could not query channel"
+	);
+	iObservedCapacity = 0;
+	xrtClearError();
 	tResult = xrtChannelSelectTry(arrCase, 2u);
+	xrtSetErrorHandler(NULL, NULL);
+	testRequire(iObservedCapacity == 1u, "select error handler could not query channel");
 	testRequire(
 		(tResult.Wait == XWAIT_ERROR) &&
 		(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT),

@@ -228,13 +228,13 @@ static xchannelsubscription* __xrtChannelSubscribeCreate(
 	}
 	/* 全部接收 case 共用一个私有输出槽，对每条通道只需校验一次。 */
 	for(size_t i=0;i<iCount;i++) {
-		xrt_channel_impl* pImpl=__xrtChannelLock(pSubscription->Waiters[i].Channel);
-		bool bValid=pImpl && __xrtChannelOutputValid(pImpl,&pSubscription->Received);
-		if(pImpl) __xrtChannelUnlock(pImpl);
-		if(!bValid) {
+		xrt_channel_impl* pImpl=__xrtChannelLockRecv(
+			pSubscription->Waiters[i].Channel,&pSubscription->Received);
+		if(!pImpl) {
 			xrtFree(pSubscription);
 			return NULL;
 		}
+		__xrtChannelUnlock(pImpl);
 	}
 	xrtAtomic32Init(&pSubscription->References,1u);
 	xrtAtomic32Init(&pSubscription->External,1u);
