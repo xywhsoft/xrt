@@ -13,6 +13,37 @@ static void testCancelCount(ptr pData)
 
 
 
+/* 同一监听同时挂入子令牌与父令牌，交错摘除头、中、尾节点。 */
+static void testCancelUnlink(void)
+{
+	xcancel* pParent = xrtCancelCreate();
+	xcancel* pChild = xrtCancelChild(pParent);
+	xcancelwatch* arrWatch[6];
+	int arrCount[6] = { 0 };
+
+	testRequire(pParent && pChild, "cancel unlink setup failed");
+	for ( int i = 0; i < 6; i++ ) {
+		arrWatch[i] = xrtCancelWatch(pChild, testCancelCount, &arrCount[i]);
+		testRequire(arrWatch[i] != NULL, "cancel unlink watch failed");
+	}
+	xrtCancelUnwatch(arrWatch[3]);
+	xrtCancelUnwatch(arrWatch[2]);
+	xrtCancelUnwatch(arrWatch[5]);
+	xrtCancelUnwatch(arrWatch[0]);
+	testRequire(xrtCancelRequest(pParent), "cancel unlink parent request failed");
+	testRequire(arrCount[1] == 1 && arrCount[4] == 1, "remaining watches missed parent");
+	xrtCancelUnwatch(arrWatch[4]);
+	testRequire(xrtCancelRequest(pChild), "cancel unlink child request failed");
+	xrtCancelUnwatch(arrWatch[1]);
+	for ( int i = 0; i < 6; i++ ) {
+		testRequire(arrCount[i] == (i == 1 || i == 4), "cancel unlink callback mismatch");
+	}
+	xrtCancelDestroy(pChild);
+	xrtCancelDestroy(pParent);
+}
+
+
+
 /* 回调内注销用例保存已经返回给调用方的监听。 */
 typedef struct testcancelself {
 	xcancelwatch* Watch;
@@ -334,6 +365,7 @@ int main(void)
 	testRequire(xrtCancelRequest(pChecked) && iCheckedCount == 0, "checked unregister consumed owner right");
 	xrtCancelDestroy(pChecked);
 	testCancelSemantics();
+	testCancelUnlink();
 	testCancelAncestorRace();
 	testCancelUnwatchBeforeRequest();
 	testCancelConcurrentUnwatch();

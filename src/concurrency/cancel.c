@@ -9,7 +9,8 @@ typedef struct xcancelnode {
 	struct xcancelnode* Next;
 	struct xcancelwatch* Watch;
 	struct xcancel* Cancel;
-	bool Linked;
+	/* 指向持有本节点的链表槽，摘下后置空。 */
+	struct xcancelnode** Link;
 } xcancelnode;
 
 
@@ -410,7 +411,7 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 	pList = pCancel->WatchHead;
 	pCancel->WatchHead = NULL;
 	for ( pNode = pList; pNode != NULL; pNode = pNode->Next ) {
-		pNode->Linked = false;
+		pNode->Link = NULL;
 		(void)xrtRefRetain(&pNode->Watch->RefCount);
 		(void)xrtMutexLock(&pNode->Watch->Lock);
 		++pNode->Watch->Dispatching;
@@ -533,8 +534,9 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 			(void)__xrtAtomicRefCompareExchange(&pWatch->Triggered, 1, 0);
 		} else {
 			pNode->Next = pCurrent->WatchHead;
+			if ( pNode->Next ) pNode->Next->Link = &pNode->Next;
+			pNode->Link = &pCurrent->WatchHead;
 			pCurrent->WatchHead = pNode;
-			pNode->Linked = true;
 		}
 		(void)xrtMutexUnlock(&pCurrent->Lock);
 	}
@@ -596,20 +598,14 @@ XRT_API bool xrtCancelTriggered(const xcancelwatch* pWatch)
 /* 从一个令牌链表中移除仍然挂接的监听节点。 */
 static void __xrtCancelUnlinkNode(xcancelnode* pNode)
 {
-	xcancelnode** ppNode;
 	xcancel* pCancel = pNode->Cancel;
 
 	(void)xrtMutexLock(&pCancel->Lock);
-	if ( pNode->Linked ) {
-		ppNode = &pCancel->WatchHead;
-		while ( (*ppNode != NULL) && (*ppNode != pNode) ) {
-			ppNode = &(*ppNode)->Next;
-		}
-		if ( *ppNode == pNode ) {
-			*ppNode = pNode->Next;
-		}
+	if ( pNode->Link ) {
+		*pNode->Link = pNode->Next;
+		if ( pNode->Next ) pNode->Next->Link = pNode->Link;
 		pNode->Next = NULL;
-		pNode->Linked = false;
+		pNode->Link = NULL;
 	}
 	(void)xrtMutexUnlock(&pCancel->Lock);
 }
@@ -643,8 +639,11 @@ static bool __xrtCancelUnwatchChecked(xcancelwatch* pWatch)
 	(void)xrtMutexLock(&pWatch->Lock);
 	if (bFirst) pWatch->UnwatchDone = true;
 	bSelf = pWatch->CallbackActive && __xrtCancelWatchIsCallbackThread(pWatch);
-	if ( bSelf && bFirst ) {
-		pWatch->DeferredRelease = true;
+	/* Destroying 已禁止启动新回调。首次注销持有注册引用和临时引用，
+	 * 无活动回调时可在当前作用域归还一个引用，无需再次加锁等待。 */
+	if ( bFirst && (!pWatch->CallbackActive || bSelf) ) {
+		if ( bSelf ) pWatch->DeferredRelease = true;
+		else if ( xrtRefRelease(&pWatch->RefCount) < 1 ) abort();
 		(void)xrtMutexUnlock(&pWatch->Lock);
 		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 		__xrtCancelWatchRelease(pWatch);
@@ -818,7 +817,7 @@ XRT_API const xrtownershipadapterv1* xrtCancelOwnershipAdapterV2(xrtownershipref
 	pCancel = Reference.Data;
 	if (pCancel->OwnershipCleared || pCancel->ActiveRequests || __xrtAtomicRefLoad(&pCancel->RefCount) <= 0) return NULL;
 	for (const xcancelnode* pNode = pCancel->WatchHead; pNode; pNode = pNode->Next) {
-		if (!pNode->Linked || pNode->Cancel != pCancel || !__xrtCancelWatchStable(pNode->Watch) ||
+		if (!pNode->Link || pNode->Cancel != pCancel || !__xrtCancelWatchStable(pNode->Watch) ||
 			pNode->Watch->Destroying || !__xrtCancelWatchPolicyKnown(pNode->Watch, pPolicies, iPolicyCount)) return NULL;
 	}
 	*ppPreparation = &Preparation; return &Adapter;
@@ -905,7 +904,7 @@ XRT_API const xrtownershipadapterv1* xrtCancelOwnershipAdapterV3(xrtownershipref
 	pCancel = Reference.Data;
 	if (pCancel->OwnershipCleared || pCancel->ActiveRequests || __xrtAtomicRefLoad(&pCancel->RefCount) <= 0) return NULL;
 	for (const xcancelnode* pNode = pCancel->WatchHead; pNode; pNode = pNode->Next) {
-		if (!pNode->Linked || pNode->Cancel != pCancel || !__xrtCancelWatchStable(pNode->Watch) ||
+		if (!pNode->Link || pNode->Cancel != pCancel || !__xrtCancelWatchStable(pNode->Watch) ||
 			pNode->Watch->Destroying || !__xrtCancelWatchPolicyKnown(pNode->Watch, pPolicies, iPolicyCount)) return NULL;
 	}
 	*ppCompletion = &Completion; return &Adapter;
