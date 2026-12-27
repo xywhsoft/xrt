@@ -301938,7 +301938,6 @@ XRT_API bool xrtWriterDestroy(xwriter* pWriter)
 typedef struct __xrt_buffer_reader {
 	const xbuffer* Buffer;
 	size_t Position;
-	bool Own;
 } __xrt_buffer_reader;
 
 
@@ -302062,52 +302061,31 @@ static bool __xrtBufferReaderSize(ptr pContext, uint64* pSize)
 
 
 
-/* 释放接管的 Buffer，借用模式没有资源动作。 */
+/* 关闭时释放接管的 Buffer。 */
 static bool __xrtBufferReaderClose(ptr pContext)
 {
 	__xrt_buffer_reader* pReader = (__xrt_buffer_reader*)pContext;
 
-	if ( pReader->Own ) {
-		xrtBufferDestroy((xbuffer*)pReader->Buffer);
-		pReader->Buffer = NULL;
-	}
+	xrtBufferDestroy((xbuffer*)pReader->Buffer);
 	return true;
 }
 
 
 
-/* 创建借用或接管 Buffer 的共享 Reader 实现。 */
-static xreader* __xrtReaderBufferCreate(
-	const xbuffer* pBuffer,
-	bool bOwn
-)
+/* 仅接管模式设置关闭回调，缓冲本身已由调用方校验。 */
+static xreader* __xrtReaderBufferCreate(const xbuffer* pBuffer, xcloseproc Close)
 {
-	xreaderops Ops;
-	xreader* pResult;
-	__xrt_buffer_reader* pReader;
-	ptr pContext;
+	const xreaderops Ops = {
+		__xrtBufferRead, __xrtBufferReaderSeek, __xrtBufferReaderTell,
+		__xrtBufferReaderSize, Close
+	};
+	xreader* pReader;
 
-	if ( !__xrtIoBufferValid(pBuffer) ) {
-		return NULL;
+	pReader = __xrtReaderCreateInline(&Ops, sizeof(__xrt_buffer_reader), NULL);
+	if ( pReader ) {
+		((__xrt_buffer_reader*)pReader->Context)->Buffer = pBuffer;
 	}
-	memset(&Ops, 0, sizeof(Ops));
-	Ops.Read = __xrtBufferRead;
-	Ops.Seek = __xrtBufferReaderSeek;
-	Ops.Tell = __xrtBufferReaderTell;
-	Ops.Size = __xrtBufferReaderSize;
-	Ops.Close = __xrtBufferReaderClose;
-	pResult = __xrtReaderCreateInline(
-		&Ops,
-		sizeof(__xrt_buffer_reader),
-		&pContext
-	);
-	if ( pResult == NULL ) {
-		return NULL;
-	}
-	pReader = (__xrt_buffer_reader*)pContext;
-	pReader->Buffer = pBuffer;
-	pReader->Own = bOwn;
-	return pResult;
+	return pReader;
 }
 
 
@@ -302115,7 +302093,8 @@ static xreader* __xrtReaderBufferCreate(
 /* 创建借用 Buffer 的 Reader。 */
 XRT_API xreader* xrtReaderFromBuffer(const xbuffer* pBuffer)
 {
-	return __xrtReaderBufferCreate(pBuffer, false);
+	if ( !__xrtIoBufferValid(pBuffer) ) return NULL;
+	return __xrtReaderBufferCreate(pBuffer, NULL);
 }
 
 
@@ -302126,29 +302105,18 @@ XRT_API xreader* xrtReaderTakeBuffer(xbuffer** ppBuffer)
 	xbuffer* pBuffer;
 	xreader* pReader;
 
-	if ( (ppBuffer == NULL) ||
-		 !__xrtRangeValid(ppBuffer, sizeof(*ppBuffer)) ) {
+	if ( !__xrtRangeValid(ppBuffer, sizeof(*ppBuffer)) ) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
 	pBuffer = *ppBuffer;
-	if ( !__xrtIoBufferValid(pBuffer) ||
-		 __xrtRangesOverlap(
-			ppBuffer,
-			sizeof(*ppBuffer),
-			pBuffer,
-			sizeof(*pBuffer)
-		) ||
-		 __xrtRangesOverlap(
-			ppBuffer,
-			sizeof(*ppBuffer),
-			pBuffer->Data,
-			pBuffer->Capacity
-		) ) {
+	if ( !__xrtIoBufferValid(pBuffer) ) return NULL;
+	if ( __xrtRangesOverlap(ppBuffer, sizeof(*ppBuffer), pBuffer, sizeof(*pBuffer)) ||
+		 __xrtRangesOverlap(ppBuffer, sizeof(*ppBuffer), pBuffer->Data, pBuffer->Capacity) ) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pReader = __xrtReaderBufferCreate(pBuffer, true);
+	pReader = __xrtReaderBufferCreate(pBuffer, __xrtBufferReaderClose);
 	if ( pReader != NULL ) {
 		*ppBuffer = NULL;
 	}

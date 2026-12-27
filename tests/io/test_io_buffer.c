@@ -2,6 +2,14 @@
 
 
 
+/* 接管失败仅报告一次，来源仍归调用方。 */
+static void testBufferTakeError(const xerror* pError, ptr pContext)
+{
+	if ( xrtErrorKind(pError) == XERR_ARGUMENT ) ++*(size_t*)pContext;
+}
+
+
+
 /* 验证 Buffer Reader、接管语义和 ReadAll 硬上限。 */
 static void testIoBufferReader(void)
 {
@@ -12,8 +20,20 @@ static void testIoBufferReader(void)
 	unsigned char arrRead[4];
 	size_t iDone = 0;
 	uint64 iPosition = 0;
+	size_t iErrors = 0;
 
 	testRequire(pBuffer != NULL, "Buffer Reader setup failed");
+	xrtSetErrorHandler(testBufferTakeError, &iErrors);
+	pTaken = NULL;
+	testRequire(!xrtReaderTakeBuffer(&pTaken) && !pTaken && iErrors == 1,
+		"empty Buffer slot should report once");
+	pTaken = pBuffer;
+	pBuffer->Size = pBuffer->Capacity + 1u;
+	testRequire(!xrtReaderTakeBuffer(&pTaken) && pTaken == pBuffer && iErrors == 2,
+		"invalid Buffer take changed ownership or error count");
+	pBuffer->Size = 6u;
+	xrtSetErrorHandler(NULL, NULL);
+	xrtClearError();
 	pReader = xrtReaderFromBuffer(pBuffer);
 	testRequire(pReader != NULL, "borrowed Buffer Reader creation failed");
 	testRequire(
