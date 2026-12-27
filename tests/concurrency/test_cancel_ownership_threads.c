@@ -27,7 +27,13 @@ typedef struct work {
     bool block_notify, block_drop;
 } work;
 static void wait_for(xatomic32* value)
-{ while (!xrtAtomic32Load(value, XMEMORY_ACQUIRE)) testThreadYield(); }
+{
+    double deadline = xrtTimer() + 10.0;
+    while (!xrtAtomic32Load(value, XMEMORY_ACQUIRE)) {
+        testRequire(xrtTimer() < deadline, "cancellation phase timed out");
+        xrtSleep(1);
+    }
+}
 static bool count_work(const void* data, size_t* count)
 { const work* value = data; if (!value || !count || value->refs <= 0) return false; *count = (size_t)value->refs; return true; }
 static bool trace_work(const void* data, xrtownershipvisitor visit, ptr context)
@@ -110,17 +116,19 @@ static void blocked(bool owned)
     if (owned) {
         /* Parent dispatch already removed its list. Child still had a list:
          * V1 admission proves Unwatch really unlinked it before blocking. */
-        for (unsigned spin = 0; spin < 1000000 && !detached; ++spin) {
+        double deadline = xrtTimer() + 5.0;
+        while (!detached && xrtTimer() < deadline) {
             if (xrtOwnershipFreezeTryBegin(&freeze)) {
                 detached = xrtCancelOwnershipAdapterV1(xrtCancelOwnership(value.child)) != NULL;
                 testRequire(!xrtAtomic32Load(&value.removed, XMEMORY_ACQUIRE), "Unwatch waits for the actual callback");
                 testRequire(xrtOwnershipScopeEnd(&freeze), "Unwatch observation end");
             }
-            if (!detached) testThreadYield();
+            if (!detached) xrtSleep(1);
         }
         testRequire(detached, "blocking Unwatch owns no mutation scope");
     } else {
-        for (unsigned spin = 0; spin < 1000; ++spin) testThreadYield();
+        xrtSleep(1);
+        testRequire(!xrtAtomic32Load(&value.removed, XMEMORY_ACQUIRE), "legacy Unwatch waits for callback");
         testRequire(!xrtOwnershipFreezeTryBegin(&freeze), "legacy executing callback still excludes freeze");
     }
     xrtAtomic32Store(&value.proceed, 1, XMEMORY_RELEASE); testThreadsJoin(threads, 2);
