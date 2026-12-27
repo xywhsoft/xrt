@@ -97,6 +97,19 @@ static bool testTaskWaitStarted(testtaskcancel* pContext)
 
 
 
+/* 已受理但立即取消的任务在数据析构返回前仍未排空。 */
+static void testTaskCancelDrain(ptr pValue, ptr pData)
+{
+	xtaskpool* pPool = (xtaskpool*)pData;
+
+	testRequire(xrtTaskPoolClose(pPool), "pre-cancelled pool close failed");
+	testRequire(xrtTaskPoolWaitFor(pPool, 0) == XWAIT_TIMEOUT,
+		"pool drained during pre-cancelled task cleanup");
+	testTaskCancelDestroy(pValue, pValue);
+}
+
+
+
 /* 验证硬队列上限、调用方所有权、排队取消和运行取消。 */
 int main(void)
 {
@@ -186,6 +199,26 @@ int main(void)
 	xrtFutureDestroy(pQueued);
 	xrtFutureDestroy(pRunning);
 	testRequire(xrtTaskPoolDestroy(pPool), "cancel reclaim task pool destroy failed");
+
+	pPool = xrtTaskPoolCreate(&tConfig);
+	tContext.Hits = tContext.Destroyed = 0;
+	tArgs.Cancel = xrtCancelCreate();
+	tArgs.Destroy = testTaskCancelDrain;
+	tArgs.DestroyData = pPool;
+	testRequire(pPool && tArgs.Cancel && xrtCancelRequest(tArgs.Cancel),
+		"pre-cancelled task setup failed");
+	pQueued = xrtTaskSubmit(pPool, testTaskCancelQueued, &tContext, &tArgs);
+	testRequire(pQueued && xrtFutureState(pQueued) == XFUTURE_CANCELLED &&
+		!tContext.Hits && tContext.Destroyed == 1,
+		"pre-cancelled task execution or ownership mismatch");
+	testRequire(xrtTaskPoolWaitFor(pPool, 0) == XWAIT_OK &&
+		xrtTaskPoolGet(pPool, &tStats) && tStats.Submitted == 1 &&
+		tStats.Completed == 1 && tStats.Cancelled == 1 && !tStats.Queued,
+		"pre-cancelled task did not drain after cleanup");
+	xrtFutureDestroy(pQueued);
+	xrtCancelDestroy(tArgs.Cancel);
+	testRequire(xrtTaskPoolDestroy(pPool), "pre-cancelled pool destroy failed");
+
 	testRequire(xrtCondUnit(&tContext.Ready), "task cancel cond unit failed");
 	testRequire(xrtMutexUnit(&tContext.Lock), "task cancel lock unit failed");
 

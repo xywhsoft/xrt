@@ -121260,18 +121260,19 @@ static xfuture* __xrtTaskPoolSubmitBody(
 	if ( Stop == XRT_TASK_SUBMIT_NONE ) {
 		__xrtTaskAccept(pJob);
 		pPool->Submitted++;
-	}
-	if ( (Stop == XRT_TASK_SUBMIT_NONE) && !bCancelled ) {
-		if ( pPool->Tail != NULL ) {
-			pPool->Tail->Next = pJob;
-		} else {
-			pPool->Head = pJob;
-		}
-		pPool->Tail = pJob;
-		pPool->QueueDepth++;
+		/* 已取消的任务不占槽位，但析构和 Future 完成前仍计入排空等待。 */
 		pPool->Queued++;
-		(void)xrtCondSignal(&pPool->Work);
-	} else if ( Stop != XRT_TASK_SUBMIT_NONE ) {
+		if ( !bCancelled ) {
+			if ( pPool->Tail != NULL ) {
+				pPool->Tail->Next = pJob;
+			} else {
+				pPool->Head = pJob;
+			}
+			pPool->Tail = pJob;
+			pPool->QueueDepth++;
+			(void)xrtCondSignal(&pPool->Work);
+		}
+	} else {
 		pPool->Rejected++;
 	}
 	(void)xrtMutexUnlock(&pPool->Lock);
@@ -121297,19 +121298,9 @@ static xfuture* __xrtTaskPoolSubmitBody(
 		}
 		return NULL;
 	}
-	if ( !bCancelled ) {
-		return pFuture;
+	if ( bCancelled ) {
+		__xrtTaskPoolFinishCancelled(pPool, pJob);
 	}
-
-	/* 已经取消的父上下文仍返回一个有效且立即完成的任务 Future。 */
-	__xrtTaskCancel(pJob);
-	__xrtTaskDestroy(pJob, true);
-	(void)xrtMutexLock(&pPool->Lock);
-	__xrtTaskPoolRecordLocked(pPool, XFUTURE_CANCELLED);
-	if ( __xrtTaskPoolIdleLocked(pPool) ) {
-		(void)xrtCondBroadcast(&pPool->Idle);
-	}
-	(void)xrtMutexUnlock(&pPool->Lock);
 	return pFuture;
 }
 

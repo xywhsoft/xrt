@@ -2118,6 +2118,8 @@ Completed = Succeeded + Failed + Cancelled
 Submitted = Completed
 ```
 
+父令牌在受理时已经取消的任务仍会完成数据析构并返回取消态 Future。它不占队列槽位，清理结束前计入 `Queued`，关闭后的排空等待也会等到清理完成。
+
 拒绝任务不计入 `Submitted`，只计入 `Rejected`。
 
 ## 示例
