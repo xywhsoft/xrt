@@ -90,6 +90,7 @@ static void testBufferCopyOperations(void)
 	xbuffer tBuffer;
 	xbytesview Alias;
 	bytes pInactive;
+	size_t iCapacity;
 
 	testRequire(xrtBufferInit(&tBuffer), "copy buffer init failed");
 	testRequire(
@@ -147,6 +148,15 @@ static void testBufferCopyOperations(void)
 		"inactive buffer source error mismatch"
 	);
 	testBufferContent(&tBuffer, "add", 3, "invalid source changed buffer");
+
+	/* 扩容不能先改写作为复制来源的公开字段。 */
+	testRequire(xrtBufferTrim(&tBuffer), "buffer field source trim failed");
+	iCapacity = tBuffer.Capacity;
+	testRequire(xrtBufferAppend(&tBuffer, testBufferBytes(&tBuffer.Capacity, sizeof(iCapacity))) &&
+		tBuffer.Size == 3 + sizeof(iCapacity) &&
+		!memcmp(tBuffer.Data + 3, &iCapacity, sizeof(iCapacity)), "field source changed before copy");
+	testRequire(xrtBufferAssign(&tBuffer, testBufferBytes(NULL, 0)) && !tBuffer.Size &&
+		tBuffer.Capacity >= 3 + sizeof(iCapacity), "empty assign did not retain storage");
 	xrtBufferUnit(&tBuffer);
 }
 
@@ -430,18 +440,24 @@ static void testBufferInvalidInputs(void)
 		"current allocation take changed ownership"
 	);
 
-	/* 公开结构损坏时必须在进入地址运算前拒绝。 */
-	tBuffer.Size = tBuffer.Capacity + 1u;
 	xrtClearError();
-	testRequire(
-		!xrtBufferReserve(&tBuffer, tBuffer.Capacity),
-		"invalid buffer state should fail"
-	);
-	testRequire(
-		xrtErrorKind(xrtGetError()) == XERR_STATE,
-		"invalid buffer state error mismatch"
-	);
-	tBuffer.Size = iSize;
+	testRequire(!xrtBufferAdd(&tBuffer, SIZE_MAX) && xrtErrorKind(xrtGetError()) == XERR_RANGE &&
+		tBuffer.Data == pData && tBuffer.Size == iSize && tBuffer.Capacity == iCapacity,
+		"overflowing add changed state");
+
+	/* 公开结构损坏时必须在进入地址运算前拒绝。 */
+	xbuffer pInvalid[] = {
+		{ pData, iCapacity + 1u, iCapacity },
+		{ pData, 0, 0 },
+		{ NULL, 0, iCapacity },
+		{ pData + 1, 0, 1 },
+		{ pData, 0, SIZE_MAX }
+	};
+	for ( size_t i = 0; i < sizeof(pInvalid) / sizeof(*pInvalid); ++i ) {
+		xrtClearError();
+		testRequire(!xrtBufferReserve(&pInvalid[i], 0) && xrtErrorKind(xrtGetError()) == XERR_STATE,
+			"invalid buffer layout accepted");
+	}
 	xrtBufferUnit(&tBuffer);
 }
 
