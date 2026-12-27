@@ -420,10 +420,8 @@ xchannelresult __xrtChannelTrySendLocked(
 			return XCHANNEL_OK;
 		}
 		#if defined(XRT_INTERNAL_CHANNEL_WAIT)
-			if ( __xrtChannelMatchSelectRecvLocked(pImpl, pItem) ) {
-				__xrtChannelNotifySelectLocked(pImpl);
-				return XCHANNEL_OK;
-			}
+			/* 直接配对只唤醒已提交的对端，不改变其余等待者的就绪条件。 */
+			if ( __xrtChannelMatchSelectRecvLocked(pImpl, pItem) ) return XCHANNEL_OK;
 		#endif
 		return XCHANNEL_FULL;
 	}
@@ -463,7 +461,6 @@ xchannelresult __xrtChannelTryRecvLocked(
 			((pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED) == 0) &&
 			__xrtChannelMatchSelectSendLocked(pImpl, pItem)
 		) {
-			__xrtChannelNotifySelectLocked(pImpl);
 			return XCHANNEL_OK;
 		}
 	#endif
@@ -622,17 +619,12 @@ static xwaitresult __xrtChannelRecvWait(
 )
 {
 	xrt_channel_impl* pImpl = __xrtChannelLockRecv(pChannel, pItem);
-	xwaitresult iResult = XWAIT_ERROR;
+	xwaitresult iResult;
+	bool bWaiting = false;
 
 	if ( pImpl == NULL ) {
 		return XWAIT_ERROR;
 	}
-	*pItem = NULL;
-	pImpl->ReadWaiters++;
-	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
-		/* 等待中的线程发送者由取值或撤回唤醒，Select 发送者还需要知道接收者就绪。 */
-		if ( !pImpl->Capacity ) __xrtChannelNotifySelectLocked(pImpl);
-	#endif
 
 	/* 可接收值优先于关闭、取消和截止时间。 */
 	for ( ;; ) {
@@ -646,6 +638,15 @@ static xwaitresult __xrtChannelRecvWait(
 		if ( iResult != XWAIT_OK ) {
 			break;
 		}
+
+		/* 仅真正进入等待的接收者才会向 Select 发送者提供新机会。 */
+		if ( !bWaiting ) {
+			bWaiting = true;
+			pImpl->ReadWaiters++;
+			#if defined(XRT_INTERNAL_CHANNEL_WAIT)
+				if ( !pImpl->Capacity ) __xrtChannelNotifySelectLocked(pImpl);
+			#endif
+		}
 		iResult = __xrtChannelWaitCondition(
 			pImpl,
 			&pImpl->Readable,
@@ -656,7 +657,7 @@ static xwaitresult __xrtChannelRecvWait(
 		}
 	}
 
-	pImpl->ReadWaiters--;
+	if ( bWaiting ) pImpl->ReadWaiters--;
 	__xrtChannelUnlock(pImpl);
 	return iResult;
 }

@@ -84,6 +84,7 @@ int main(void)
         testRequire(__xrtChannelSelectRegister(&nodes[i]),"FIFO append failed");
         check(&channel,nodes,8u);
     }
+    unsigned paired=wakes;
     const size_t receiveOrder[4]={1u,4u,6u,7u},sendOrder[4]={0u,2u,3u,5u};
     for(size_t i=0;i<4u;i++) {
         ptr value=(ptr)(uintptr_t)91u;
@@ -94,9 +95,13 @@ int main(void)
     testRequire(xrtChannelSendFor(&channel,NULL,0)==XWAIT_TIMEOUT,"completed select accepted a second send");
     for(size_t i=0;i<4u;i++) {
         ptr output=NULL;
-        testRequire(xrtChannelTryRecv(&channel,&output)==XCHANNEL_OK &&
-            (uintptr_t)output==20u+sendOrder[i],"send FIFO order changed");
+        if(i&1u) testRequire(xrtChannelRecvFor(&channel,&output,0)==XWAIT_OK,"ready select send timed out");
+        else testRequire(xrtChannelTryRecv(&channel,&output)==XCHANNEL_OK,"FIFO send peer failed");
+        testRequire((uintptr_t)output==20u+sendOrder[i],"send FIFO order changed");
     }
+    testRequire(wakes==paired+8u,"a direct match woke unrelated selections");
+    testRequire(xrtChannelRecvFor(&channel,&outputs[0],0)==XWAIT_TIMEOUT && wakes==paired+8u,
+        "zero-timeout receive announced a waiting reader");
     const size_t removal[8]={3u,0u,7u,4u,2u,6u,1u,5u};
     unsigned before=wakes;
     for(size_t i=0;i<8u;i++) {
