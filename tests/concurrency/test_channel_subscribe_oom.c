@@ -41,24 +41,25 @@ int main(void)
 	size_t iBaseline;
 	testRequire(xrtSetAllocator(&tAllocator),"OOM allocator installation failed");
 	testRequire(xrtChannelInit(&tChannel,0u),"OOM channel init failed");
-	/* 32 位下 64 个 xchannelcase 正好占 1024 字节，必须超过缓存上限。 */
+	/* 大型订阅越过小块缓存，整个 Create 只需分配一次。 */
 	for(size_t i=0;i<CaseCount;i++)
 		tCases[i]=(xchannelsubscribecase){&tChannel,XCHANNEL_OP_RECV,NULL};
 	xrtClearError();
 	iBaseline=testLive;
-	for(size_t i=1;i<=2;i++) {
+	{
 		xchannelsubscription* pSubscription;
-		testCalls=0; testFail=i;
+		testCalls=0; testFail=1;
 		pSubscription=xrtChannelSubscribeCreateV1(tCases,CaseCount,NULL,&testPolicy);
-		testRequire(!pSubscription && testCalls==i,"backing allocation failure missed Create");
+		testRequire(!pSubscription && testCalls==1,"backing allocation failure missed Create");
 		testRequire(!testNotified && !testDropped,"OOM consumed Data or notified");
 		testFail=0;
 		xrtClearError();
 		testRequire(testLive==iBaseline,"Create failure retained storage");
 	}
 	{
+		testCalls=0; testFail=2;
 		xchannelsubscription* pSubscription=xrtChannelSubscribeCreateV1(tCases,CaseCount,NULL,&testPolicy);
-		testRequire(pSubscription!=NULL,"successful setup failed");
+		testRequire(pSubscription && testCalls==1,"Create allocated temporary case storage");
 		testCalls=0; testFail=1;
 		testRequire(xrtChannelSubscribeStart(pSubscription),"Start allocated after successful Create");
 		testRequire(xrtChannelTrySend(&tChannel,NULL)==XCHANNEL_OK,"wake allocated after successful Create");
@@ -75,13 +76,12 @@ int main(void)
 		testRequire(xrtMemDebugEnable(true),"logical OOM debug enable failed");
 		testRequire(xrtChannelInit(&tChannel,0u),"logical OOM channel init failed");
 		tCases[0]=(xchannelsubscribecase){&tChannel,XCHANNEL_OP_RECV,NULL};
-		/* Also cover both logical allocations for the common one-case shape;
-		 * backing failure alone cannot see already-cached small blocks. */
+		/* 小订阅即使命中缓存，也要覆盖唯一一次逻辑分配的失败与成功。 */
 		xmemdebugsnapshot tBefore,tAfter;
 		xrtMemDebugSnapshot(&tBefore);
-		for(uint64 i=0;i<2u;i++) {
+		{
 			xchannelsubscription* pSubscription;
-			testRequire(xrtMemDebugFailAfter(i),"logical OOM injection failed");
+			testRequire(xrtMemDebugFailAfter(0u),"logical OOM injection failed");
 			pSubscription=xrtChannelSubscribeCreateV1(tCases,1u,NULL,&testPolicy);
 			testRequire(!pSubscription && xrtMemDebugFailTriggered(),"logical OOM site not reached");
 			xrtMemDebugFailClear();
@@ -91,15 +91,16 @@ int main(void)
 				!testNotified && !testDropped,"logical OOM rollback lost ownership");
 		}
 		{
+			testRequire(xrtMemDebugFailAfter(1u),"logical allocation limit failed");
 			xchannelsubscription* pSubscription=xrtChannelSubscribeCreateV1(tCases,1u,NULL,&testPolicy);
 			xmemdebugsnapshot tCreated,tFinished;
 			testRequire(pSubscription!=NULL,"logical OOM success setup failed");
 			xrtMemDebugSnapshot(&tCreated);
-			testRequire(xrtMemDebugFailAfter(0u),"logical OOM wake injection failed");
 			testRequire(xrtChannelSubscribeStart(pSubscription) &&
 				xrtChannelTrySend(&tChannel,NULL)==XCHANNEL_OK,"logical OOM wake failed");
 			xrtChannelSubscribeDestroy(pSubscription);
-			testRequire(!xrtMemDebugFailTriggered(),"wait/wake/retirement attempted a logical allocation");
+			testRequire(!xrtMemDebugFailTriggered() && tCreated.AllocCount==tBefore.AllocCount+1u,
+				"subscription lifecycle exceeded one logical allocation");
 			xrtMemDebugFailClear();
 			xrtMemDebugSnapshot(&tFinished);
 			testRequire(tCreated.AllocCount==tFinished.AllocCount &&

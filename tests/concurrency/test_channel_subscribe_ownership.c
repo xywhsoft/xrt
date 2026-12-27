@@ -230,10 +230,11 @@ static void test_owned_failure_prefix(void)
     ownedcontext context={.refs=1};
     xchannelsubscribecase item={&channel,XCHANNEL_OP_RECV,NULL};
     xmemdebugsnapshot before,after;
+    testRequire(xrtMemDebugEnable(true),"owned OOM debug enable failed");
     testRequire(xrtChannelInit(&channel,0u),"owned OOM channel init failed");
     xrtMemDebugSnapshot(&before);
-    for(uint64 i=0;i<2u;i++) {
-        testRequire(xrtMemDebugFailAfter(i),"owned OOM injection failed");
+    {
+        testRequire(xrtMemDebugFailAfter(0u),"owned OOM injection failed");
         xchannelsubscription* result=xrtChannelSubscribeCreateOwnedV1(&item,1u,&context,&policy);
         testRequire(!result && xrtMemDebugFailTriggered() && context.refs==1 &&
             !context.releases && !context.notifications,"failed owned constructor consumed Data");
@@ -241,8 +242,22 @@ static void test_owned_failure_prefix(void)
         xrtMemDebugSnapshot(&after);
         testRequire(before.LiveCount==after.LiveCount && before.LiveBytes==after.LiveBytes,"owned constructor failed to roll back");
     }
+    /* 验证最后一项时失败，也必须归还订阅存储且不消费 Data。 */
+    xchannel invalid={0};
+    xchannelsubscribecase cases[]={{&channel,XCHANNEL_OP_RECV,NULL},{&invalid,XCHANNEL_OP_SEND,NULL}};
+    testRequire(!xrtChannelSubscribeCreateOwnedV1(cases,2u,&context,&policy) &&
+        xrtErrorKind(xrtGetError())==XERR_STATE,"invalid trailing channel accepted");
+    cases[1].Channel=&channel;
+    cases[1].Operation=(xchannelop)99;
+    testRequire(!xrtChannelSubscribeCreateOwnedV1(cases,2u,&context,&policy) &&
+        xrtErrorKind(xrtGetError())==XERR_ARGUMENT,"invalid trailing operation accepted");
+    xrtClearError();
+    xrtMemDebugSnapshot(&after);
+    testRequire(context.refs==1 && !context.releases && !context.notifications &&
+        before.LiveCount==after.LiveCount && before.LiveBytes==after.LiveBytes,"invalid case leaked ownership");
     context_drop(&context);
     testRequire(xrtChannelUnit(&channel),"owned OOM residual node");
+    testMemoryDebugDrain("owned OOM quarantine drain failed");
     #endif
 }
 

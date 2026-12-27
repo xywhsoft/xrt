@@ -191,7 +191,6 @@ static xchannelsubscription* __xrtChannelSubscribeCreate(
 	const xchannelsubscribeownershipv1* pOwnedPolicy)
 {
 	xchannelsubscription* pSubscription;
-	xchannelcase* pValidation;
 	size_t iBytes;
 	if((pOwnedPolicy ? !pData || pOwnedPolicy->size!=sizeof(*pOwnedPolicy) ||
 		!pOwnedPolicy->Notify || !pOwnedPolicy->Drop || !pOwnedPolicy->Ops ||
@@ -201,7 +200,7 @@ static xchannelsubscription* __xrtChannelSubscribeCreate(
 		((uintptr_t)pCases&(sizeof(ptr)-1u)) ||
 		iCount>((size_t)XRT_CHANNEL_SELECT_MAX_INDEX+1u) ||
 		iCount>(SIZE_MAX-sizeof(*pSubscription))/sizeof(xrt_channel_select_waiter) ||
-		iCount>SIZE_MAX/sizeof(xchannelcase) ||
+		iCount>SIZE_MAX/sizeof(*pCases) ||
 		(uintptr_t)pCases>UINTPTR_MAX-iCount*sizeof(*pCases)) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
@@ -210,30 +209,33 @@ static xchannelsubscription* __xrtChannelSubscribeCreate(
 	pSubscription=(xchannelsubscription*)xrtMalloc(iBytes);
 	if(!pSubscription) return NULL;
 	memset(pSubscription,0,iBytes);
-	pValidation=(xchannelcase*)xrtMalloc(iCount*sizeof(xchannelcase));
-	if(!pValidation) { xrtFree(pSubscription); return NULL; }
 	for(size_t i=0;i<iCount;i++) {
-		pValidation[i].Channel=pCases[i].Channel;
-		pValidation[i].Operation=pCases[i].Operation;
-		pValidation[i].Value=pCases[i].Value;
-		pValidation[i].Output=&pSubscription->Received;
-	}
-	if(!__xrtChannelSelectCasesValid(pValidation,iCount)) {
-		xrtFree(pValidation);
-		xrtFree(pSubscription);
-		return NULL;
-	}
-	for(size_t i=0;i<iCount;i++) {
+		const xchannelsubscribecase* pCase=&pCases[i];
 		xrt_channel_select_waiter* pWaiter=&pSubscription->Waiters[i];
+		if(!pCase->Channel || (pCase->Operation!=XCHANNEL_OP_RECV &&
+				pCase->Operation!=XCHANNEL_OP_SEND)) {
+			__xrtErrorSetInvalidArgument();
+			xrtFree(pSubscription);
+			return NULL;
+		}
 		pWaiter->Select=&pSubscription->Select;
-		pWaiter->Channel=pValidation[i].Channel;
-		pWaiter->Value=pValidation[i].Value;
+		pWaiter->Channel=pCase->Channel;
+		pWaiter->Value=pCase->Value;
 		pWaiter->Output=&pSubscription->Received;
 		pWaiter->Index=(uint32)i;
-		pWaiter->Operation=pValidation[i].Operation;
+		pWaiter->Operation=pCase->Operation;
 		pWaiter->Result=XCHANNEL_ERROR;
 	}
-	xrtFree(pValidation);
+	/* 全部接收 case 共用一个私有输出槽，对每条通道只需校验一次。 */
+	for(size_t i=0;i<iCount;i++) {
+		xrt_channel_impl* pImpl=__xrtChannelLock(pSubscription->Waiters[i].Channel);
+		bool bValid=pImpl && __xrtChannelOutputValid(pImpl,&pSubscription->Received);
+		if(pImpl) __xrtChannelUnlock(pImpl);
+		if(!bValid) {
+			xrtFree(pSubscription);
+			return NULL;
+		}
+	}
 	xrtAtomic32Init(&pSubscription->References,1u);
 	xrtAtomic32Init(&pSubscription->External,1u);
 	xrtAtomic32Init(&pSubscription->Started,0u);
