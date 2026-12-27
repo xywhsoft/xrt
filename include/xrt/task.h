@@ -229,12 +229,7 @@ XRT_API xwaitresult xrtTaskGroupWaitFor(xtaskgroup* pGroup, int64 iTimeout);
 
 
 
-/* 关闭任务组并等待到指定单调时钟截止时间。 */
-
-
-
-
-/* 关闭任务组，并等待组完成、截止时间或调用方取消中的首个事件。 */
+/* 关闭任务组，在指定毫秒数内等待组完成。调用方可取消等待。 */
 XRT_API xwaitresult xrtTaskGroupWaitForCancel(
 	xtaskgroup* pGroup,
 	int64 iTimeout,
@@ -510,12 +505,7 @@ XRT_API xfuture* xrtTaskSubmitFor(
 
 
 
-/* 等待到指定单调时钟截止时间；槽位已经可用时成功优先于超时。 */
-
-
-
-
-/* 等待槽位、截止时间或调用方取消；等待取消不取消已经受理的任务。 */
+/* 在指定毫秒数内等待可用槽位。取消等待不影响已受理的任务。 */
 XRT_API xfuture* xrtTaskSubmitForCancel(
 	xtaskpool* pPool,
 	xtaskproc pProc,
@@ -547,12 +537,7 @@ XRT_API xwaitresult xrtTaskPoolWaitFor(xtaskpool* pPool, int64 iTimeout);
 
 
 
-/* 等待已关闭任务池排空到指定单调时钟截止时间。 */
-
-
-
-
-/* 等待池排空、截止时间或调用方取消中的首个事件。 */
+/* 在指定毫秒数内等待已关闭的任务池排空。调用方可取消等待。 */
 XRT_API xwaitresult xrtTaskPoolWaitForCancel(
 	xtaskpool* pPool,
 	int64 iTimeout,
@@ -617,12 +602,7 @@ XRT_API xfuture* xrtTaskGroupSubmitFor(
 
 
 
-/* 等待任务池槽位到指定单调时钟截止时间并原子纳入组。 */
-
-
-
-
-/* 同时受截止时间、调用方取消和任务组取消约束地等待提交。 */
+/* 在指定毫秒数内等待提交。调用方和任务组均可取消等待。 */
 XRT_API xfuture* xrtTaskGroupSubmitForCancel(
 	xtaskgroup* pGroup,
 	xtaskpool* pPool,

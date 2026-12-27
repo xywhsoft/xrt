@@ -107,7 +107,7 @@ XRT_API xfuture* xrtTaskNetAfter(
 
 
 
-/* 在指定单调时钟截止时间到期后向亲和 Worker 提交任务。 */
+/* 按相对毫秒数延迟向亲和 Worker 提交任务。 */
 XRT_API xfuture* xrtTaskNetFor(
 	xnetengine* pEngine,
 	uint64 iAffinity,
@@ -156,7 +156,7 @@ XRT_API xfuture* xrtTaskGroupNetAfter(
 
 
 
-/* 按单调截止时间提交网络任务，并原子纳入任务组。 */
+/* 按相对毫秒数延迟调度网络任务，并原子纳入任务组。 */
 XRT_API xfuture* xrtTaskGroupNetFor(
 	xtaskgroup* pGroup,
 	xnetengine* pEngine,

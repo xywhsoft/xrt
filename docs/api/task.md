@@ -749,7 +749,7 @@ xrtTaskGroupWaitFor(pGroup, 3000)
 ```
 ### `xrtTaskGroupWaitForCancel`
 
-关闭任务组，并等待组完成、截止时间或调用方取消中的首个事件。
+关闭任务组，在指定毫秒数内等待组完成。调用方可取消等待。
 
 ```c
 xwaitresult xrtTaskGroupWaitForCancel(xtaskgroup* pGroup, int64 iTimeout, xcancel* pCancel)
@@ -760,7 +760,7 @@ xwaitresult xrtTaskGroupWaitForCancel(xtaskgroup* pGroup, int64 iTimeout, xcance
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pGroup` | 输入 | 非空 | 目标任务组 |
-| `iTimeout` | 输入 | — | 单调时钟截止时间 |
+| `iTimeout` | 输入 | — | 相对毫秒数 |
 | `pCancel` | 输入 | 允许空 | 调用方取消令牌 |
 
 #### 返回值
@@ -997,8 +997,7 @@ void xrtTaskGroupDestroy(xtaskgroup* pGroup)
 - `xrtTaskSubmit`：立即尝试。若可在创建作业前确认队列已满且没有可回收的槽位，直接返回空并设置 `XERR_AGAIN`。传入的任务已请求取消时，仍受理并返回取消态 Future。
 - `xrtTaskSubmitWait`：一直等待槽位。
 - `xrtTaskSubmitFor`：在相对毫秒数内等待槽位。
-- `xrtTaskSubmitFor`：等待到指定单调时钟截止时间。
-- `xrtTaskSubmitForCancel`：同时等待槽位、截止时间或调用方取消。
+- `xrtTaskSubmitForCancel` 在指定毫秒数内等待槽位，调用方可取消等待。
 
 槽位已经可用时，受理成功优先于同时到达的超时或等待取消。等待调用尚未受理任务时，超时设置 `XERR_TIMEOUT`，调用方取消设置 `XERR_CANCELLED`，任务池关闭设置 `XERR_CLOSED`。关闭和整体取消都会唤醒全部容量等待者。
 
@@ -1218,7 +1217,7 @@ xfuture* xrtTaskSubmitFor(xtaskpool* pPool, xtaskproc pProc, ptr pData, const xt
 
 ### `xrtTaskSubmitForCancel`
 
-等待槽位、截止时间或调用方取消；等待取消不取消已经受理的任务。
+在指定毫秒数内等待槽位。调用方取消等待时，已受理的任务不受影响。
 
 ```c
 xfuture* xrtTaskSubmitForCancel(xtaskpool* pPool, xtaskproc pProc, ptr pData, const xtaskargs* pArgs, int64 iTimeout, xcancel* pCancel)
@@ -1232,7 +1231,7 @@ xfuture* xrtTaskSubmitForCancel(xtaskpool* pPool, xtaskproc pProc, ptr pData, co
 | `pProc` | 输入 | 非空 | 任务过程 |
 | `pData` | 输入 | 任意值 | 任务数据，受理后所有权转移 |
 | `pArgs` | 输入 | 允许空 | 任务参数 |
-| `iTimeout` | 输入 | — | 单调时钟截止时间 |
+| `iTimeout` | 输入 | — | 相对毫秒数 |
 | `pCancel` | 输入 | 允许空 | 调用方取消令牌 |
 
 #### 返回值
@@ -1416,7 +1415,7 @@ xwaitresult xrtTaskPoolWaitFor(xtaskpool* pPool, int64 iTimeout)
 
 ### `xrtTaskPoolWaitForCancel`
 
-等待池排空、截止时间或调用方取消中的首个事件。
+在指定毫秒数内等待已关闭的任务池排空。调用方可取消等待。
 
 ```c
 xwaitresult xrtTaskPoolWaitForCancel(xtaskpool* pPool, int64 iTimeout, xcancel* pCancel)
@@ -1427,7 +1426,7 @@ xwaitresult xrtTaskPoolWaitForCancel(xtaskpool* pPool, int64 iTimeout, xcancel* 
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pPool` | 输入 | 非空 | 目标任务池 |
-| `iTimeout` | 输入 | — | 单调时钟截止时间 |
+| `iTimeout` | 输入 | — | 相对毫秒数 |
 | `pCancel` | 输入 | 允许空 | 调用方取消令牌 |
 
 #### 返回值
@@ -1533,8 +1532,7 @@ bool xrtTaskPoolDestroy(xtaskpool* pPool)
 - `xrtTaskGroupSubmit`：立即尝试任务池提交。
 - `xrtTaskGroupSubmitWait`：永久等待任务池槽位。
 - `xrtTaskGroupSubmitFor`：在相对毫秒数内等待。
-- `xrtTaskGroupSubmitFor`：等待到单调时钟截止时间。
-- `xrtTaskGroupSubmitForCancel`：再叠加调用方取消。
+- `xrtTaskGroupSubmitForCancel` 在指定毫秒数内等待槽位，调用方和任务组均可取消等待。
 
 可等待版本会自动把组取消合并到容量等待。组在任务尚未受理时取消，提交返回 `XERR_CANCELLED`、组预留回滚且数据仍归调用方；任务已经受理时，Future 正常纳入组并收到协作取消请求。正常 `Close` 不取消容量等待，因为 Close 的含义是停止新增预留并自然等待已经预留的操作。
 
@@ -1677,7 +1675,7 @@ xrtTaskGroupSubmitFor(
 ```
 ### `xrtTaskGroupSubmitForCancel`
 
-同时受截止时间、调用方取消和任务组取消约束地等待提交。
+在指定毫秒数内等待提交。调用方和任务组均可取消等待。
 
 ```c
 xfuture* xrtTaskGroupSubmitForCancel(xtaskgroup* pGroup, xtaskpool* pPool, xtaskproc pProc, ptr pData, const xtaskargs* pArgs, int64 iTimeout, xcancel* pCancel)
@@ -1692,7 +1690,7 @@ xfuture* xrtTaskGroupSubmitForCancel(xtaskgroup* pGroup, xtaskpool* pPool, xtask
 | `pProc` | 输入 | 非空 | 任务过程 |
 | `pData` | 输入 | 任意值 | 任务数据，受理后所有权转移 |
 | `pArgs` | 输入 | 允许空 | 任务参数（名称、取消令牌等） |
-| `iTimeout` | 输入 | — | 单调时钟截止时间 |
+| `iTimeout` | 输入 | — | 相对毫秒数 |
 | `pCancel` | 输入 | 允许空 | 调用方取消令牌 |
 
 #### 返回值
@@ -1829,8 +1827,7 @@ TaskGroup 核心反向依赖网络。`xtasknetproc` 在普通任务参数之前�
 `xcancel`、`xtaskvalue`、结构化错误、临时 arena 和数据所有权合同。
 
 - `xrtTaskNet`：尽快在指定亲和 Worker 上执行。
-- `xrtTaskNetAfter`：在相对毫秒数到期后执行。
-- `xrtTaskNetFor`：在单调时钟截止时间到期后执行。
+- `xrtTaskNetAfter` 和 `xrtTaskNetFor` 均按相对毫秒数延迟执行。
 
 网络任务运行在事件循环线程，不得执行阻塞系统调用或长时间 CPU 工作；这些工作应
 提交到 `xtaskpool`。立即任务一旦受理，即使 Engine 随后停止也会在排空阶段执行。
@@ -1930,7 +1927,7 @@ xrtTaskNetAfter(pEngine, 0, buildValue, &iValue,
 ```
 ### `xrtTaskNetFor`
 
-在指定单调时钟截止时间到期后向亲和 Worker 提交任务。
+延迟指定毫秒数后向亲和 Worker 提交任务，与 `xrtTaskNetAfter` 使用相同的时间单位。
 
 ```c
 xfuture* xrtTaskNetFor(xnetengine* pEngine, uint64 iAffinity, xtasknetproc pProc, ptr pData, const xtaskargs* pArgs, int64 iTimeout)
@@ -1945,7 +1942,7 @@ xfuture* xrtTaskNetFor(xnetengine* pEngine, uint64 iAffinity, xtasknetproc pProc
 | `pProc` | 输入 | 非空 | 任务过程 |
 | `pData` | 输入 | 任意值 | 任务数据，受理后所有权转移 |
 | `pArgs` | 输入 | 允许空 | 任务参数 |
-| `iTimeout` | 输入 | — | 单调时钟截止时间 |
+| `iTimeout` | 输入 | — | 相对毫秒数 |
 
 #### 返回值
 
@@ -2067,7 +2064,7 @@ xrtTaskGroupNetAfter(
 ```
 ### `xrtTaskGroupNetFor`
 
-按单调截止时间提交网络任务，并原子纳入任务组。
+按相对毫秒数延迟调度网络任务，并原子纳入任务组。
 
 ```c
 xfuture* xrtTaskGroupNetFor(xtaskgroup* pGroup, xnetengine* pEngine, uint64 iAffinity, xtasknetproc pProc, ptr pData, const xtaskargs* pArgs, int64 iTimeout)
@@ -2083,7 +2080,7 @@ xfuture* xrtTaskGroupNetFor(xtaskgroup* pGroup, xnetengine* pEngine, uint64 iAff
 | `pProc` | 输入 | 非空 | 任务过程 |
 | `pData` | 输入 | 任意值 | 任务数据，受理后所有权转移 |
 | `pArgs` | 输入 | 允许空 | 任务参数 |
-| `iTimeout` | 输入 | — | 单调时钟截止时间 |
+| `iTimeout` | 输入 | — | 相对毫秒数 |
 
 #### 返回值
 
