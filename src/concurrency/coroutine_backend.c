@@ -75,50 +75,20 @@ static void __xrtCoSetSystemError(cstr sOperation, int iCode, cstr sMessage)
 
 #if defined(_WIN32) || defined(_WIN64)
 
-static DWORD __xrtCoTlsIndex = TLS_OUT_OF_INDEXES;
-static volatile LONG __xrtCoTlsState;
 static xrt_local_slot __xrtCoSlot;
-static DWORD __xrtCoTlsError = ERROR_NOT_ENOUGH_MEMORY;
 
 
 
 /* 创建原生线程共享的 TLS 槽，不能使用会随 Fiber 切换的 FLS。 */
 static bool __xrtCoTlsEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtCoTlsState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtCoTlsIndex = __xrtLocalSlotAlloc(&__xrtCoSlot,
-			NULL, XRT_LOCAL_BORROWED, false);
-		if ( __xrtCoTlsIndex == TLS_OUT_OF_INDEXES ) {
-			__xrtCoTlsError = GetLastError();
-		}
-		InterlockedExchange(
-			&__xrtCoTlsState,
-			__xrtCoTlsIndex != TLS_OUT_OF_INDEXES ? 2 : 3
-		);
-		if ( __xrtCoTlsIndex == TLS_OUT_OF_INDEXES ) {
-			__xrtCoSetSystemError(
-				"runtime",
-				(int)__xrtCoTlsError,
-				"coroutine runtime TLS allocation failed"
-			);
-			return false;
-		}
-		return true;
-	}
-	while ( (iState = InterlockedCompareExchange(&__xrtCoTlsState, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	if ( iState != 2 ) {
-		__xrtCoSetSystemError(
-			"runtime",
-			(int)__xrtCoTlsError,
-			"coroutine runtime TLS allocation failed"
-		);
-		return false;
-	}
-	return true;
+	if ( __xrtLocalSlotEnsure(&__xrtCoSlot, NULL, XRT_LOCAL_BORROWED, false) ) return true;
+	__xrtCoSetSystemError(
+		"runtime",
+		(int)__xrtCoSlot.Error,
+		"coroutine runtime TLS allocation failed"
+	);
+	return false;
 }
 
 
@@ -128,20 +98,17 @@ xrt_co_runtime* __xrtCoRuntimeGet(bool bCreate)
 {
 	xrt_co_runtime* pRuntime;
 
-	if ( (__xrtCoTlsState != 2) && !bCreate ) {
+	if ( bCreate ? !__xrtCoTlsEnsure() : __xrtMemoryLoad(&__xrtCoSlot.InitState) != 2 ) {
 		return NULL;
 	}
-	if ( !__xrtCoTlsEnsure() ) {
-		return NULL;
-	}
-	pRuntime = (xrt_co_runtime*)TlsGetValue(__xrtCoTlsIndex);
+	pRuntime = (xrt_co_runtime*)TlsGetValue(__xrtCoSlot.Index);
 	if ( (pRuntime == NULL) && bCreate ) {
 		pRuntime = (xrt_co_runtime*)xrtCalloc(1, sizeof(xrt_co_runtime));
 		if ( pRuntime == NULL ) {
 			return NULL;
 		}
 		pRuntime->OwnerThreadId = xrtThreadCurrentId();
-		if ( !TlsSetValue(__xrtCoTlsIndex, pRuntime) ) {
+		if ( !TlsSetValue(__xrtCoSlot.Index, pRuntime) ) {
 			int iCode = (int)GetLastError();
 
 			xrtFree(pRuntime);
@@ -211,7 +178,7 @@ bool __xrtCoRuntimeDetach(void)
 		pRuntime->MainFiber = NULL;
 		pRuntime->CallerFiber = NULL;
 	}
-	if ( !TlsSetValue(__xrtCoTlsIndex, NULL) ) {
+	if ( !TlsSetValue(__xrtCoSlot.Index, NULL) ) {
 		__xrtCoSetSystemError(
 			"detach",
 			(int)GetLastError(),

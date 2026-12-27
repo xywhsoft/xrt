@@ -4,9 +4,41 @@
 	#define _DARWIN_C_SOURCE 1
 #endif
 
-#include "../internal/xrt_internal.h"
+#include "../internal/xrt_memory.h"
 
 #include <errno.h>
+
+/* 逐步拉开重试间隔，轮询仅作提示，仍须成功取得锁才能进入临界区。 */
+#if !defined(XRT_INTERNAL_SPIN_PTHREAD)
+void __xrtSpinWait(xrt_spinlock* pLock)
+{
+	unsigned delay = 1, rounds = 0;
+	do {
+		for ( unsigned i = 0; i < delay; ++i ) {
+			#if defined(_MSC_VER)
+				YieldProcessor();
+			#elif defined(__i386__) || defined(__x86_64__)
+				__asm__ volatile ("pause");
+			#elif defined(__aarch64__)
+				__asm__ volatile ("yield");
+			#else
+				__atomic_signal_fence(__ATOMIC_SEQ_CST);
+			#endif
+		}
+		if ( delay < 16 ) delay *= 2;
+		if ( ++rounds == 32 ) {
+			#if defined(_WIN32) || defined(_WIN64)
+				(void)SwitchToThread();
+			#else
+				(void)sched_yield();
+			#endif
+			rounds = 0;
+		}
+	} while ( __xrtMemoryLoad(&pLock->Value) || !__xrtSpinTryLock(pLock) );
+}
+#endif
+
+
 
 #if defined(_WIN32) || defined(_WIN64)
 static SRWLOCK __xrtLocalSlotLock = SRWLOCK_INIT;
@@ -20,6 +52,7 @@ DWORD __xrtLocalSlotAlloc(xrt_local_slot* pSlot,
 	DWORD iIndex;
 	AcquireSRWLockExclusive(&__xrtLocalSlotLock);
 	if ( __xrtLocalSlotPhase != 0 ) {
+		pSlot->Error = ERROR_INVALID_PARAMETER;
 		ReleaseSRWLockExclusive(&__xrtLocalSlotLock);
 		SetLastError(ERROR_INVALID_PARAMETER);
 		return TLS_OUT_OF_INDEXES;
@@ -27,13 +60,31 @@ DWORD __xrtLocalSlotAlloc(xrt_local_slot* pSlot,
 	iIndex = bFiber ? FlsAlloc(pDestroy) : TlsAlloc();
 	if ( iIndex != TLS_OUT_OF_INDEXES ) {
 		pSlot->Index = iIndex;
-		pSlot->Order = iOrder;
+		pSlot->Order = (uint8)iOrder;
 		pSlot->Fiber = bFiber;
 		pSlot->Next = __xrtLocalSlots;
 		__xrtLocalSlots = pSlot;
+	} else {
+		pSlot->Error = GetLastError();
 	}
 	ReleaseSRWLockExclusive(&__xrtLocalSlotLock);
 	return iIndex;
+}
+
+/* 单槽惰性初始化。完成后只读状态，失败时所有调用者得到同一系统错误。 */
+bool __xrtLocalSlotEnsure(xrt_local_slot* pSlot,
+	VOID (WINAPI *pDestroy)(PVOID), unsigned iOrder, bool bFiber)
+{
+	int32 iState = __xrtMemoryInitBegin(&pSlot->InitState);
+
+	if ( iState == 0 ) {
+		DWORD iIndex = __xrtLocalSlotAlloc(pSlot, pDestroy, iOrder, bFiber);
+		iState = iIndex == TLS_OUT_OF_INDEXES ? 3 : 2;
+		__xrtMemoryPublish(&pSlot->InitState, iState);
+	}
+	if ( iState == 2 ) return true;
+	SetLastError(pSlot->Error);
+	return false;
 }
 
 /* Called by a failed lazy initializer, before any value is published. */

@@ -6,20 +6,6 @@
 
 
 #if !defined(__TINYC__) || defined(_WIN32) || defined(_WIN64)
-/* 私有对齐状态字。热路径只读，发布前的写入对观察者可见。 */
-static inline int32 __xrtMemoryLoad(const volatile int32* pState)
-{
-	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
-		return __atomic_load_n(pState, __ATOMIC_ACQUIRE);
-	#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
-		int32 iState = *pState;
-		_ReadWriteBarrier();
-		return iState;
-	#else
-		return __xrtAtomicRefLoad(pState);
-	#endif
-}
-
 static inline void __xrtMemoryPublish(volatile int32* pState, int32 iState)
 {
 	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)

@@ -58,38 +58,15 @@ static void __xrtThreadSetSystemError(cstr sOperation, int iCode, cstr sMessage)
 
 #if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
 
-static DWORD __xrtThreadTlsIndex = TLS_OUT_OF_INDEXES;
-static volatile LONG __xrtThreadTlsState;
 static xrt_local_slot __xrtThreadSlot;
-
-
-
-/* 为 TinyCC Windows 构建准备当前线程对象的系统 TLS 槽。 */
-static bool __xrtThreadTlsEnsure(void)
-{
-	LONG iState = InterlockedCompareExchange(&__xrtThreadTlsState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtThreadTlsIndex = __xrtLocalSlotAlloc(&__xrtThreadSlot,
-			NULL, XRT_LOCAL_BORROWED, false);
-		InterlockedExchange(
-			&__xrtThreadTlsState,
-			__xrtThreadTlsIndex != TLS_OUT_OF_INDEXES ? 2 : 3
-		);
-		return __xrtThreadTlsIndex != TLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(&__xrtThreadTlsState, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
-}
 
 
 
 /* 读取 TinyCC Windows 当前线程对象。 */
 static xthread* __xrtThreadCurrentGet(void)
 {
-	return __xrtThreadTlsEnsure() ? (xthread*)TlsGetValue(__xrtThreadTlsIndex) : NULL;
+	return __xrtMemoryLoad(&__xrtThreadSlot.InitState) == 2 ?
+		(xthread*)TlsGetValue(__xrtThreadSlot.Index) : NULL;
 }
 
 
@@ -97,8 +74,8 @@ static xthread* __xrtThreadCurrentGet(void)
 /* 绑定 TinyCC Windows 当前线程对象。 */
 static void __xrtThreadCurrentSet(xthread* pThread)
 {
-	if ( __xrtThreadTlsEnsure() ) {
-		(void)TlsSetValue(__xrtThreadTlsIndex, pThread);
+	if ( __xrtLocalSlotEnsure(&__xrtThreadSlot, NULL, XRT_LOCAL_BORROWED, false) ) {
+		(void)TlsSetValue(__xrtThreadSlot.Index, pThread);
 	}
 }
 

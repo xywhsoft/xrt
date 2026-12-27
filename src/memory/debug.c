@@ -84,8 +84,6 @@ typedef struct xrt_memdebug_fail_state {
 
 #if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
 
-static DWORD __xrtMemDebugFailFls = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtMemDebugFailFlsState;
 static xrt_local_slot __xrtMemDebugFailSlot;
 
 
@@ -101,31 +99,8 @@ static void NTAPI __xrtMemDebugFailLocalFree(PVOID pData)
 /* 线程安全地创建 TinyCC Windows 故障状态槽。 */
 static bool __xrtMemDebugFailFlsEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(
-		&__xrtMemDebugFailFlsState,
-		1,
-		0
-	);
-
-	if ( iState == 0 ) {
-		__xrtMemDebugFailFls = __xrtLocalSlotAlloc(
-			&__xrtMemDebugFailSlot, __xrtMemDebugFailLocalFree,
-			XRT_LOCAL_PAYLOAD, true
-		);
-		(void)InterlockedExchange(
-			&__xrtMemDebugFailFlsState,
-			__xrtMemDebugFailFls == FLS_OUT_OF_INDEXES ? 3 : 2
-		);
-		return __xrtMemDebugFailFls != FLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(
-		&__xrtMemDebugFailFlsState,
-		0,
-		0
-	)) == 1 ) {
-		(void)SwitchToThread();
-	}
-	return iState == 2;
+	return __xrtLocalSlotEnsure(&__xrtMemDebugFailSlot,
+		__xrtMemDebugFailLocalFree, XRT_LOCAL_PAYLOAD, true);
 }
 
 
@@ -143,9 +118,7 @@ static xrt_memdebug_fail_state* __xrtMemDebugFailStateGet(
 		}
 		return NULL;
 	}
-	pState = (xrt_memdebug_fail_state*)FlsGetValue(
-		__xrtMemDebugFailFls
-	);
+	pState = (xrt_memdebug_fail_state*)FlsGetValue(__xrtMemDebugFailSlot.Index);
 	if ( (pState != NULL) || !bCreate ) {
 		return pState;
 	}
@@ -157,7 +130,7 @@ static xrt_memdebug_fail_state* __xrtMemDebugFailStateGet(
 		__xrtErrorSetOutOfMemory();
 		return NULL;
 	}
-	if ( !FlsSetValue(__xrtMemDebugFailFls, pState) ) {
+	if ( !FlsSetValue(__xrtMemDebugFailSlot.Index, pState) ) {
 		free(pState);
 		__xrtErrorSetInvalidState();
 		return NULL;

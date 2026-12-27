@@ -176,29 +176,32 @@ static int32 __xrtExecutorWorker(ptr pData)
 		xrtownershipscope Mutation = {0};
 		__xrtExecutorMutationBegin(&Mutation);
 		xrt_executor_job* pJob = NULL;
-		(void)xrtMutexLock(&pExecutor->SleepLock);
-		/* 先登记 Sleepers 再查排队数，提交方先增加排队数再查 Sleepers。
-		 * 四步使用同一全序，避免入睡和发布双方都读到零而丢失通知。 */
-		(void)xrtAtomic32FetchAdd(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
-		while ( !__xrtExecutorStopping(pExecutor) ) {
-			if ( __xrtExecutorHasWork(pExecutor) ) {
-				pJob = __xrtExecutorTake(pWorker);
-				if ( pJob != NULL ) break;
-			}
-			pWorker->Parked = true;
-			/* 先释放休眠锁再重新进入 mutation，避免与独占冻结形成锁反转。 */
-			__xrtExecutorMutationEnd(&Mutation);
-			(void)xrtCondWait(&pExecutor->Work, &pExecutor->SleepLock);
-			(void)xrtMutexUnlock(&pExecutor->SleepLock);
-			__xrtExecutorMutationBegin(&Mutation);
+		/* 唤醒后先在队列锁下取工作，取空才需要再次竞争休眠锁。 */
+		if ( pWorker->Parked && __xrtExecutorHasWork(pExecutor) ) pJob = __xrtExecutorTake(pWorker);
+		pWorker->Parked = false;
+		if ( !pJob ) {
 			(void)xrtMutexLock(&pExecutor->SleepLock);
-			pWorker->Parked = false;
+			if ( __xrtExecutorStopping(pExecutor) ) {
+				(void)xrtMutexUnlock(&pExecutor->SleepLock);
+				__xrtExecutorMutationEnd(&Mutation);
+				break;
+			}
+			/* 先登记再查排队数，提交方先发布再查 Sleepers。
+			 * 四步使用同一全序，避免双方都读到零而丢失通知。 */
+			(void)xrtAtomic32FetchAdd(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
+			if ( __xrtExecutorHasWork(pExecutor) ) pJob = __xrtExecutorTake(pWorker);
+			if ( !pJob ) {
+				pWorker->Parked = true;
+				/* 释放休眠锁后才重新进入 mutation，避免与独占冻结形成锁反转。 */
+				__xrtExecutorMutationEnd(&Mutation);
+				(void)xrtCondWait(&pExecutor->Work, &pExecutor->SleepLock);
+			}
+			(void)xrtAtomic32FetchSub(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
+			(void)xrtMutexUnlock(&pExecutor->SleepLock);
+			if ( !pJob ) continue;
 		}
-		(void)xrtAtomic32FetchSub(&pExecutor->Sleepers, 1, XMEMORY_SEQ_CST);
-		(void)xrtMutexUnlock(&pExecutor->SleepLock);
-		if ( pJob != NULL ) __xrtExecutorStartJobs(pExecutor, 1);
+		__xrtExecutorStartJobs(pExecutor, 1);
 		__xrtExecutorMutationEnd(&Mutation);
-		if ( pJob == NULL ) break;
 		do { pJob = __xrtExecutorRun(pWorker, pJob); } while ( pJob != NULL );
 	}
 	xrtownershipscope ExitMutation = {0};
@@ -419,9 +422,6 @@ static bool __xrtExecutorSubmitTo(
 	size_t iCount
 )
 {
-	xrt_executor_job* pFirst = NULL;
-	xrt_executor_job* pLast = NULL;
-
 	__xrtSpinLock(&pWorker->Lock);
 	if ( (pWorker->Queued >
 		(pExecutor->QueueLimit - iCount)) ||
@@ -429,10 +429,13 @@ static bool __xrtExecutorSubmitTo(
 		__xrtSpinUnlock(&pWorker->Lock);
 		return false;
 	}
+	/* 空闲链前 iCount 项已按提交顺序相连，复用 Next，只补反向链接。 */
+	xrt_executor_job* pJob = pWorker->Free;
+	xrt_executor_job* pLast = pWorker->Tail;
+	if ( pLast ) pLast->Next = pJob;
+	else pWorker->Head = pJob;
 	for ( size_t i = 0; i < iCount; i++ ) {
-		xrt_executor_job* pJob = pWorker->Free;
 		if (!pJob || __xrtAtomicRefLoad(&pJob->RefCount) != 0) abort();
-		pWorker->Free = pJob->Next;
 		pJob->RefCount = 1;
 		pJob->DataPolicy = pOwned ? pOwned[i].Policy : NULL;
 		pJob->Proc = pOwned ? pOwned[i].Policy->Proc : pItems[i].Proc;
@@ -440,20 +443,11 @@ static bool __xrtExecutorSubmitTo(
 		pJob->Destroy = pOwned ? pOwned[i].Policy->Drop : pItems[i].Destroy;
 		pJob->DestroyContext = pOwned ? NULL : pItems[i].DestroyContext;
 		pJob->Previous = pLast;
-		if ( pLast == NULL ) {
-			pFirst = pJob;
-		} else {
-			pLast->Next = pJob;
-		}
 		pLast = pJob;
+		pJob = pJob->Next;
 	}
+	pWorker->Free = pJob;
 	pLast->Next = NULL;
-	if ( pWorker->Tail == NULL ) {
-		pWorker->Head = pFirst;
-	} else {
-		pFirst->Previous = pWorker->Tail;
-		pWorker->Tail->Next = pFirst;
-	}
 	pWorker->Tail = pLast;
 	pWorker->FreeCount -= iCount;
 	pWorker->Queued += (uint32)iCount;
@@ -495,8 +489,9 @@ static xerrkind __xrtExecutorSubmitItemsBody(
 	for ( uint32 i = 0; i < pExecutor->ThreadCount; i++ ) {
 		xrt_executor_worker* pWorker = &pExecutor->Workers[iIndex];
 		if ( __xrtExecutorSubmitTo(pExecutor, pWorker, pItems, pOwned, iCount) ) {
-			/* 只在发布工作时检查休眠数，关闭和销毁仍无条件广播。 */
-			if ( xrtAtomic32Load(&pExecutor->Sleepers, XMEMORY_SEQ_CST) ) {
+			/* 单项在锁内复查。批量若已被取完，跳过广播，关闭和销毁仍无条件唤醒。 */
+			if ( xrtAtomic32Load(&pExecutor->Sleepers, XMEMORY_SEQ_CST) &&
+				(iCount == 1 || __xrtExecutorHasWork(pExecutor)) ) {
 				__xrtExecutorWake(pExecutor, iCount > 1);
 			}
 			return XERR_NONE;

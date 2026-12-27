@@ -4858,6 +4858,12 @@ static void test_v3_runtime_lifetimes(void)
               tError.eCode == XWORK_ERROR_TIMEOUT,
           "run wait deadline leaves the active run untouched");
     xworkRunResultUnit(&tResult);
+    /* Timing out in Wait does not imply that the worker reached the
+     * model. Exercise in-flight cancellation, not cancellation at start. */
+    uint64_t uEnteredDeadline = xllmDeadlineAfterUs(UINT64_C(5000000));
+    while (pRun && !xwork__atomic_load(&tCancelModel.iEntered) && !xllmDeadlineExpired(uEnteredDeadline))
+        mdo_test_sleep_ms(1u);
+    CHECK(xwork__atomic_load(&tCancelModel.iEntered) == 1, "cancellation model is in flight");
     CHECK(pRun && xworkRunCancel(pRun) && xworkRunCancel(pRun),
           "run cancellation is safe and idempotent");
     memset(&tResult, 0, sizeof(tResult));

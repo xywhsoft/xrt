@@ -18,7 +18,7 @@ static void destroyValue(ptr pValue)
  * 演示 API：
  *   线程局部键创建 / 读写 / 销毁
  *   析构回调（线程退出时释放拥有值）
- * 模块宏：XRT_MODULE_THREAD
+ * 模块宏：XRT_MODULE_THREAD_KEY
  * 编译（单头形态，Windows）：
  *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c $BS}
  *       examples/concurrency/thread_key/main.c -lws2_32 -liphlpapi

@@ -192,7 +192,7 @@ static void queued(void)
     for(size_t i=0;i<2;++i){assert(adapters[i]->Finish(jobs.items[i].Data,&test));adapters[i]->Drop(jobs.items[i].Data);}
     test.adapter->Drop(ref.Data);balance(&before);++queued_cases;
 }
-static void reuse(void)
+static void reuse(bool drop_before_run)
 {
     xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);ExecutorCase test;create(&test,1,1);
     ExecutorData* items[3]={new_data(&test),new_data(&test),new_data(&test)};
@@ -217,9 +217,15 @@ static void reuse(void)
     assert(adapter&&adapter->Hold(edges.items[0].Data));
     adapter->Drop(edges.items[0].Data);
     assert(ref.Ops->Count(ref.Data,&refs)&&refs==3);
+    /* Recycling a different, finished slot from a non-worker must leave this job queued. */
+    if(drop_before_run){
+        adapters[1]->Drop(jobs[1].Data);
+        assert(ref.Ops->Count(ref.Data,&refs)&&refs==2);
+    }
     assert(xrtOwnershipScopeEnd(&freeze));assert(xrtExecutorDestroy(test.pool));
     assert(xrtAtomic32Load(&test.runs,XMEMORY_ACQUIRE)==3&&xrtAtomic32Load(&test.drops,XMEMORY_ACQUIRE)==3);
-    adapters[1]->Drop(jobs[1].Data);balance(&before);++reuse_cases;
+    if(!drop_before_run)adapters[1]->Drop(jobs[1].Data);
+    balance(&before);++reuse_cases;
 }
 static void opaque(void)
 {
@@ -233,7 +239,34 @@ static void opaque(void)
     assert(xrtOwnershipScopeEnd(&freeze));assert(xrtExecutorDestroy(test.pool));balance(&before);++opaque_cases;
 }
 static void block(ptr data)
-{ExecutorCase* test=data;xrtAtomic32Store(&test->started,1,XMEMORY_RELEASE);signal_wait(&test->gate);}
+{ExecutorCase* test=data;(void)xrtAtomic32FetchAdd(&test->started,1,XMEMORY_RELEASE);signal_wait(&test->gate);}
+/* Hold the workers outside mutation until the entire burst has been published.
+ * Each job blocks so all four workers must wake without help from Close. */
+static void wake_burst(unsigned batch)
+{
+    xmemdebugsnapshot before;xrtMemDebugSnapshot(&before);ExecutorCase test;
+    xexecutor* pool=create(&test,4,8);
+    double end=__xrtWaitAfter(5000);
+    while(xrtAtomic32Load(&pool->Sleepers,XMEMORY_ACQUIRE)!=4){
+        assert(!__xrtWaitExpired(end));xrtThreadYield();
+    }
+    xrtownershipscope freeze={0};freeze_begin(&freeze);
+    xexecutoritem items[4]={0};
+    for(unsigned i=0;i<4;++i){items[i].Proc=block;items[i].Data=&test;}
+    for(unsigned i=0;i<8;i+=batch){
+        assert(xrtExecutorSubmitBatch(pool,items,batch));
+    }
+    assert(!xrtAtomic32Load(&test.started,XMEMORY_ACQUIRE));
+    assert(xrtOwnershipScopeEnd(&freeze));
+    end=__xrtWaitAfter(5000);
+    while(xrtAtomic32Load(&test.started,XMEMORY_ACQUIRE)<4){
+        assert(!__xrtWaitExpired(end));xrtThreadYield();
+    }
+    xrtAtomic32Store(&test.gate,1,XMEMORY_RELEASE);
+    assert(xrtExecutorClose(pool)&&xrtExecutorWaitFor(pool,5000)==XWAIT_OK);
+    assert(xrtAtomic32Load(&test.started,XMEMORY_ACQUIRE)==8);
+    assert(xrtExecutorDestroy(pool));balance(&before);
+}
 static int32 cancel_thread(ptr data)
 {ExecutorCase* test=data;assert(xrtExecutorCancel(test->pool));return 0;}
 static void check_progress(const xexecutorstats* stats)
@@ -281,8 +314,16 @@ static void live_stats(uint64 prior)
     xrtAtomic64Store(&test.pool->Submitted,prior,XMEMORY_RELEASE);
     xrtAtomic64Store(&test.pool->Load,prior<<32,XMEMORY_RELEASE);
     xexecutoritem items[32]={0};
-    for(size_t i=0;i<32;++i)items[i].Proc=noop;
+    for(size_t i=0;i<32;++i){items[i].Proc=noop;items[i].Data=&items[i];}
     for(size_t i=0;i<4096;i+=32)assert(xrtExecutorSubmitBatch(test.pool,items,32));
+    /* Count checks reverse links and tails. Check forward order before workers can drain the queues. */
+    xrtownershipref ref=xrtExecutorOwnership(test.pool);size_t refs;
+    assert(ref.Ops->Count(ref.Data,&refs)&&refs==4097);
+    for(size_t i=0;i<4;++i){
+        const xrt_executor_job* job=test.pool->Workers[i].Head;
+        for(size_t j=0;j<1024;++j,job=job->Next)assert(job&&job->Data==&items[j%32]);
+        assert(!job);
+    }
     assert(xrtExecutorClose(test.pool)&&xrtOwnershipScopeEnd(&freeze));
     double end=__xrtWaitAfter(10000);xexecutorstats stats;uint64 previous=prior;
     do{
@@ -379,8 +420,9 @@ int main(void)
 {
     /* Warm the calling thread's lazy contexts before exact allocation ledgers. */
     assert(xrtMemDebugEnable(true));xrtClearError();assert(xrtTemp(8));assert(xrtTempClear());
-    for(unsigned i=0;i<16;++i){idle(1,(i&1)!=0);idle(3,(i&1)==0);queued();reuse();opaque();queue_ends();cleanup_tail();rejected();parallel();}
+    for(unsigned i=0;i<16;++i){idle(1,(i&1)!=0);idle(3,(i&1)==0);queued();reuse((i&1)!=0);opaque();queue_ends();cleanup_tail();rejected();parallel();}
     idle(8,false);live_stats(0);live_stats(UINT32_MAX-2047u);create_prefixes();
+    wake_burst(1);wake_burst(4);
     close_during_submit(false);
     close_during_submit(true);
     for(unsigned i=0;i<16;++i)owned_exit_round(i%2+1,(i&2)!=0);

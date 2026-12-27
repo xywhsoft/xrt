@@ -122,11 +122,7 @@ static xerror __xrtInternalError = XRT_STATIC_ERROR(XERR_INTERNAL, 1, "xrt.core"
 /* 进程级错误处理器不拥有错误对象。 */
 static xerrorhandler __xrtErrorHandler = NULL;
 static ptr __xrtErrorHandlerData = NULL;
-#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-static xrt_spinlock __xrtErrorHandlerLock = { PTHREAD_MUTEX_INITIALIZER };
-#else
-static xrt_spinlock __xrtErrorHandlerLock = { 0 };
-#endif
+static xrt_spinlock __xrtErrorHandlerLock = XRT_INTERNAL_SPIN_INIT;
 
 
 

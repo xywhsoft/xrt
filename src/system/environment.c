@@ -267,11 +267,7 @@ static bool __xrtEnvWritePlatform(cstr sName, cstr sValue, bool bRemove)
 #else
 
 /* TinyCC POSIX 的内部短锁需要静态 pthread 初始化器。 */
-#if defined(__TINYC__)
-static xrt_spinlock __xrtEnvLock = { PTHREAD_MUTEX_INITIALIZER };
-#else
-static xrt_spinlock __xrtEnvLock = { 0 };
-#endif
+static xrt_spinlock __xrtEnvLock = XRT_INTERNAL_SPIN_INIT;
 
 
 

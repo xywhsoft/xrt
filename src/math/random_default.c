@@ -42,8 +42,6 @@ static void __xrtRandAutoSeed(xrng* pRng)
 
 #if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
 
-static DWORD __xrtRandFls = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtRandFlsState = 0;
 static xrt_local_slot __xrtRandSlot;
 
 
@@ -59,19 +57,7 @@ static void NTAPI __xrtRandLocalFree(PVOID pData)
 /* 线程安全地创建 TinyCC 使用的 FLS 槽。 */
 static bool __xrtRandFlsEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtRandFlsState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtRandFls = __xrtLocalSlotAlloc(&__xrtRandSlot,
-			__xrtRandLocalFree, XRT_LOCAL_PAYLOAD, true);
-		InterlockedExchange(&__xrtRandFlsState,
-			__xrtRandFls == FLS_OUT_OF_INDEXES ? 3 : 2);
-		return __xrtRandFls != FLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(&__xrtRandFlsState, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
+	return __xrtLocalSlotEnsure(&__xrtRandSlot, __xrtRandLocalFree, XRT_LOCAL_PAYLOAD, true);
 }
 
 
@@ -85,7 +71,7 @@ xrng* __xrtRandCurrent(void)
 		__xrtErrorSetInvalidState();
 		return NULL;
 	}
-	pRng = (xrng*)FlsGetValue(__xrtRandFls);
+	pRng = (xrng*)FlsGetValue(__xrtRandSlot.Index);
 	if ( pRng != NULL ) {
 		return pRng;
 	}
@@ -95,7 +81,7 @@ xrng* __xrtRandCurrent(void)
 		return NULL;
 	}
 	__xrtRandAutoSeed(pRng);
-	if ( !FlsSetValue(__xrtRandFls, pRng) ) {
+	if ( !FlsSetValue(__xrtRandSlot.Index, pRng) ) {
 		xrtFree(pRng);
 		__xrtErrorSetInvalidState();
 		return NULL;

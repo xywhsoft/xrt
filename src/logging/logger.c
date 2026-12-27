@@ -122,7 +122,7 @@ struct xlogger {
 
 
 /* 进程默认 Logger 用短临界区保护，旧对象在临界区外释放。 */
-static xrt_spinlock __xrtLogDefaultLock;
+static xrt_spinlock __xrtLogDefaultLock = XRT_INTERNAL_SPIN_INIT;
 static xlogger* __xrtLogDefaultLogger;
 
 

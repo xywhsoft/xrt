@@ -518,8 +518,6 @@ typedef struct xrt_future_notify_context {
 
 #if defined(_WIN32) || defined(_WIN64)
 
-static DWORD __xrtFutureNotifyKey = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtFutureNotifyKeyState;
 static xrt_local_slot __xrtFutureNotifySlot;
 
 
@@ -527,23 +525,7 @@ static xrt_local_slot __xrtFutureNotifySlot;
 /* 进程内只创建一次 Fiber 本地通知槽，使 Windows 协程切换不会混用派发队列。 */
 static bool __xrtFutureNotifyKeyEnsure(void)
 {
-	LONG iState = InterlockedCompareExchange(&__xrtFutureNotifyKeyState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtFutureNotifyKey = __xrtLocalSlotAlloc(&__xrtFutureNotifySlot,
-			NULL, XRT_LOCAL_BORROWED, true);
-		InterlockedExchange(
-			&__xrtFutureNotifyKeyState,
-			__xrtFutureNotifyKey != FLS_OUT_OF_INDEXES ? 2 : 3
-		);
-		return __xrtFutureNotifyKey != FLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(
-		&__xrtFutureNotifyKeyState, 0, 0
-	)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
+	return __xrtLocalSlotEnsure(&__xrtFutureNotifySlot, NULL, XRT_LOCAL_BORROWED, true);
 }
 
 
@@ -551,8 +533,8 @@ static bool __xrtFutureNotifyKeyEnsure(void)
 /* 返回当前 Fiber 正在使用的通知队列。 */
 static xrt_future_notify_context* __xrtFutureNotifyContextGet(void)
 {
-	return __xrtFutureNotifyKeyEnsure() ?
-		(xrt_future_notify_context*)FlsGetValue(__xrtFutureNotifyKey) : NULL;
+	return __xrtMemoryLoad(&__xrtFutureNotifySlot.InitState) == 2 ?
+		(xrt_future_notify_context*)FlsGetValue(__xrtFutureNotifySlot.Index) : NULL;
 }
 
 
@@ -561,7 +543,7 @@ static xrt_future_notify_context* __xrtFutureNotifyContextGet(void)
 static bool __xrtFutureNotifyContextSet(xrt_future_notify_context* pContext)
 {
 	return __xrtFutureNotifyKeyEnsure() &&
-		(FlsSetValue(__xrtFutureNotifyKey, pContext) != 0);
+		(FlsSetValue(__xrtFutureNotifySlot.Index, pContext) != 0);
 }
 
 #elif defined(__TINYC__)

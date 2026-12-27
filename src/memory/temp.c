@@ -588,8 +588,6 @@ XRT_API void xrtTempGet(const xtemparena* pArena, xtempinfo* pInfo)
 
 #if defined(_WIN32) || defined(_WIN64)
 
-static DWORD __xrtTempTlsIndex = FLS_OUT_OF_INDEXES;
-static volatile LONG __xrtTempTlsState;
 static xrt_local_slot __xrtTempSlot;
 
 
@@ -607,30 +605,11 @@ static VOID CALLBACK __xrtTempTlsDestroy(PVOID pValue)
 
 
 
-/* 初始化 Windows FLS 槽。 */
-static bool __xrtTempTlsEnsure(void)
-{
-	LONG iState = InterlockedCompareExchange(&__xrtTempTlsState, 1, 0);
-
-	if ( iState == 0 ) {
-		__xrtTempTlsIndex = __xrtLocalSlotAlloc(&__xrtTempSlot,
-			__xrtTempTlsDestroy, XRT_LOCAL_PAYLOAD, true);
-		InterlockedExchange(&__xrtTempTlsState,
-			__xrtTempTlsIndex != FLS_OUT_OF_INDEXES ? 2 : 3);
-		return __xrtTempTlsIndex != FLS_OUT_OF_INDEXES;
-	}
-	while ( (iState = InterlockedCompareExchange(&__xrtTempTlsState, 0, 0)) == 1 ) {
-		Sleep(0);
-	}
-	return iState == 2;
-}
-
-
-
 /* 读取当前 Windows 线程状态。 */
 static xrt_temp_thread_state* __xrtTempTlsGet(void)
 {
-	return __xrtTempTlsEnsure() ? (xrt_temp_thread_state*)FlsGetValue(__xrtTempTlsIndex) : NULL;
+	return __xrtMemoryLoad(&__xrtTempSlot.InitState) == 2 ?
+		(xrt_temp_thread_state*)FlsGetValue(__xrtTempSlot.Index) : NULL;
 }
 
 
@@ -638,7 +617,8 @@ static xrt_temp_thread_state* __xrtTempTlsGet(void)
 /* 写入当前 Windows 线程状态。 */
 static bool __xrtTempTlsSet(xrt_temp_thread_state* pState)
 {
-	return __xrtTempTlsEnsure() && (FlsSetValue(__xrtTempTlsIndex, pState) != 0);
+	return __xrtLocalSlotEnsure(&__xrtTempSlot, __xrtTempTlsDestroy, XRT_LOCAL_PAYLOAD, true) &&
+		(FlsSetValue(__xrtTempSlot.Index, pState) != 0);
 }
 
 #else

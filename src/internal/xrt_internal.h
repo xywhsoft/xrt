@@ -160,7 +160,9 @@ ptr __xrtThreadCurrentDataFor(xthreadproc Proc);
 typedef struct xrt_local_slot {
 	struct xrt_local_slot* Next;
 	DWORD Index;
-	unsigned Order;
+	DWORD Error;
+	volatile int32 InitState;
+	uint8 Order;
 	bool Fiber;
 } xrt_local_slot;
 enum {
@@ -170,6 +172,8 @@ enum {
 	XRT_LOCAL_BORROWED = 3
 };
 DWORD __xrtLocalSlotAlloc(xrt_local_slot* pSlot,
+	VOID (WINAPI *pDestroy)(PVOID), unsigned iOrder, bool bFiber);
+bool __xrtLocalSlotEnsure(xrt_local_slot* pSlot,
 	VOID (WINAPI *pDestroy)(PVOID), unsigned iOrder, bool bFiber);
 bool __xrtLocalSlotFree(xrt_local_slot* pSlot);
 #endif
@@ -426,10 +430,13 @@ typedef struct xrt_error_context {
 
 /* 内部短临界区锁在 TinyCC POSIX 上使用 pthread mutex。 */
 #if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#define XRT_INTERNAL_SPIN_PTHREAD 1
+	#define XRT_INTERNAL_SPIN_INIT { PTHREAD_MUTEX_INITIALIZER }
 typedef struct xrt_spinlock {
 	pthread_mutex_t Mutex;
 } xrt_spinlock;
 #else
+	#define XRT_INTERNAL_SPIN_INIT { 0 }
 typedef struct xrt_spinlock {
 	volatile int32 Value;
 } xrt_spinlock;
@@ -440,7 +447,7 @@ typedef struct xrt_spinlock {
 /* 初始化内部短临界区锁。 */
 static inline void __xrtSpinInit(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_init(&pLock->Mutex, NULL);
 	#else
 		pLock->Value = 0;
@@ -452,7 +459,7 @@ static inline void __xrtSpinInit(xrt_spinlock* pLock)
 /* 释放内部短临界区锁占用的平台资源。 */
 static inline void __xrtSpinUnit(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_destroy(&pLock->Mutex);
 	#else
 		(void)pLock;
@@ -461,39 +468,10 @@ static inline void __xrtSpinUnit(xrt_spinlock* pLock)
 
 
 
-/* 进入内部短临界区。 */
-static inline void __xrtSpinLock(xrt_spinlock* pLock)
-{
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
-		(void)pthread_mutex_lock(&pLock->Mutex);
-	#else
-		uint32 iSpin = 0;
-
-		#if defined(_MSC_VER)
-			while ( _InterlockedCompareExchange((volatile long*)&pLock->Value, 1, 0) != 0 ) {
-		#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-			while ( InterlockedCompareExchange((volatile LONG*)&pLock->Value, 1, 0) != 0 ) {
-		#else
-			while ( __sync_val_compare_and_swap(&pLock->Value, 0, 1) != 0 ) {
-		#endif
-			iSpin++;
-			if ( (iSpin & 0x3FFu) == 0 ) {
-				#if defined(_WIN32) || defined(_WIN64)
-					(void)SwitchToThread();
-				#else
-					(void)sched_yield();
-				#endif
-			}
-		}
-	#endif
-}
-
-
-
 /* 离开内部短临界区。 */
 static inline void __xrtSpinUnlock(xrt_spinlock* pLock)
 {
-	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
 		(void)pthread_mutex_unlock(&pLock->Mutex);
 	#elif defined(_MSC_VER)
 		(void)_InterlockedExchange((volatile long*)&pLock->Value, 0);
@@ -552,6 +530,57 @@ static inline int32 __xrtAtomicRefCompareExchange(volatile int32* pValue, int32 
 		return iActual;
 	#else
 		return (int32)__sync_val_compare_and_swap(pValue, iExpected, iValue);
+	#endif
+}
+
+
+
+#if !defined(__TINYC__) || defined(_WIN32) || defined(_WIN64)
+/* 私有对齐状态字。热路径只读，发布前的写入对观察者可见。 */
+static inline int32 __xrtMemoryLoad(const volatile int32* pState)
+{
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		return __atomic_load_n(pState, __ATOMIC_ACQUIRE);
+	#elif defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
+		/* x86 自然对齐的 32 位读取具有 acquire 顺序。 */
+		int32 iState;
+		__asm__ volatile ("movl (%1), %0" : "=r"(iState) : "r"(pState) : "memory");
+		return iState;
+	#elif defined(_MSC_VER) && (defined(_M_IX86) || defined(_M_X64)) && !defined(_M_ARM64EC)
+		int32 iState = *pState;
+		_ReadWriteBarrier();
+		return iState;
+	#else
+		return __xrtAtomicRefLoad(pState);
+	#endif
+}
+#endif
+
+
+
+/* 冻结尝试不排队，普通加锁也只在首次尝试失败时退避。 */
+static inline bool __xrtSpinTryLock(xrt_spinlock* pLock)
+{
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+		return pthread_mutex_trylock(&pLock->Mutex) == 0;
+	#else
+		return __xrtAtomicRefCompareExchange(&pLock->Value, 1, 0) == 0;
+	#endif
+}
+
+
+
+/* 竞争路径只保留一份，避免在每个调用点展开退避循环。 */
+#if !defined(XRT_INTERNAL_SPIN_PTHREAD)
+void __xrtSpinWait(xrt_spinlock* pLock);
+#endif
+
+static inline void __xrtSpinLock(xrt_spinlock* pLock)
+{
+	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+		(void)pthread_mutex_lock(&pLock->Mutex);
+	#else
+		if ( !__xrtSpinTryLock(pLock) ) __xrtSpinWait(pLock);
 	#endif
 }
 
