@@ -36,27 +36,28 @@ int main(void)
 	#if !defined(XRT_FEATURE_MEMORY_DEBUG)
 	xallocator tAllocator={NULL,testAlloc,testRealloc,testFree};
 	xchannel tChannel;
-	xchannelsubscribecase tCases[64];
+	enum { CaseCount = 65 };
+	xchannelsubscribecase tCases[CaseCount];
 	size_t iBaseline;
 	testRequire(xrtSetAllocator(&tAllocator),"OOM allocator installation failed");
 	testRequire(xrtChannelInit(&tChannel,0u),"OOM channel init failed");
-	/* Both setup blocks exceed the small-block cache cutoff, so this backing
-	 * prefix really reaches both allocation sites, independent of warmed pools. */
-	for(size_t i=0;i<64u;i++)
+	/* 32 位下 64 个 xchannelcase 正好占 1024 字节，必须超过缓存上限。 */
+	for(size_t i=0;i<CaseCount;i++)
 		tCases[i]=(xchannelsubscribecase){&tChannel,XCHANNEL_OP_RECV,NULL};
 	xrtClearError();
 	iBaseline=testLive;
 	for(size_t i=1;i<=2;i++) {
 		xchannelsubscription* pSubscription;
 		testCalls=0; testFail=i;
-		pSubscription=xrtChannelSubscribeCreateV1(tCases,64u,NULL,&testPolicy);
-		testRequire(!pSubscription && !testNotified && !testDropped,"OOM consumed Data or notified");
+		pSubscription=xrtChannelSubscribeCreateV1(tCases,CaseCount,NULL,&testPolicy);
+		testRequire(!pSubscription && testCalls==i,"backing allocation failure missed Create");
+		testRequire(!testNotified && !testDropped,"OOM consumed Data or notified");
 		testFail=0;
 		xrtClearError();
 		testRequire(testLive==iBaseline,"Create failure retained storage");
 	}
 	{
-		xchannelsubscription* pSubscription=xrtChannelSubscribeCreateV1(tCases,64u,NULL,&testPolicy);
+		xchannelsubscription* pSubscription=xrtChannelSubscribeCreateV1(tCases,CaseCount,NULL,&testPolicy);
 		testRequire(pSubscription!=NULL,"successful setup failed");
 		testCalls=0; testFail=1;
 		testRequire(xrtChannelSubscribeStart(pSubscription),"Start allocated after successful Create");
