@@ -194435,17 +194435,14 @@ XRT_API bytes xrtBufferAdd(xbuffer* pBuffer, size_t iSize)
 	bytes pData;
 
 	if ( !__xrtBufferValid(pBuffer) ) return NULL;
-	if ( !iSize ) {
-		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-	if ( iSize > pBuffer->Capacity - pBuffer->Size ) {
-		if ( iSize > SIZE_MAX - pBuffer->Size ) {
-			__xrtErrorSetSizeOverflow();
-			return NULL;
-		}
-		if ( !__xrtBufferGrow(pBuffer, pBuffer->Size + iSize,
-			&pBuffer->Data, &pBuffer->Capacity) ) return NULL;
+	if ( iSize == 0 || iSize > pBuffer->Capacity - pBuffer->Size ) {
+		xarray tArray;
+
+		if ( !__xrtBufferAsArray(pBuffer, &tArray) ) return NULL;
+		pData = (bytes)__xrtArrayAddValid(&tArray, iSize);
+		if ( !pData ) return NULL;
+		__xrtBufferSync(pBuffer, &tArray);
+		return pData;
 	}
 	pData = pBuffer->Data + pBuffer->Size;
 	pBuffer->Size += iSize;
