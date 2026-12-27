@@ -320333,13 +320333,13 @@ static void __xrtLogStatsAdd(
 )
 {
 	if ( Result == XLOG_RESULT_WRITTEN ) {
-		(void)xrtAtomic64FetchAdd(pWritten, 1u, XMEMORY_RELAXED);
+		(void)__xrtAtomic64FetchAddValue(&pWritten->Value, 1u, XMEMORY_RELAXED);
 	} else if ( Result == XLOG_RESULT_SKIPPED ) {
-		(void)xrtAtomic64FetchAdd(pSkipped, 1u, XMEMORY_RELAXED);
+		(void)__xrtAtomic64FetchAddValue(&pSkipped->Value, 1u, XMEMORY_RELAXED);
 	} else if ( Result == XLOG_RESULT_DROPPED ) {
-		(void)xrtAtomic64FetchAdd(pDropped, 1u, XMEMORY_RELAXED);
+		(void)__xrtAtomic64FetchAddValue(&pDropped->Value, 1u, XMEMORY_RELAXED);
 	} else {
-		(void)xrtAtomic64FetchAdd(pFailed, 1u, XMEMORY_RELAXED);
+		(void)__xrtAtomic64FetchAddValue(&pFailed->Value, 1u, XMEMORY_RELAXED);
 	}
 }
 
@@ -320795,26 +320795,15 @@ static xlogresult __xrtLogSinkSubmit(
 {
 	xerror* pPrevious;
 	xlogresult Result;
-	xloglevel Threshold;
 
 	if ( (pSink == NULL) || !xrtLogRecordValidate(pRecord) ) {
 		return XLOG_RESULT_ERROR;
 	}
-	(void)xrtAtomic64FetchAdd(&pSink->Submitted, 1u, XMEMORY_RELAXED);
-	Threshold = xrtLogSinkLevel(pSink);
-	if (
-		(pRecord->Level < Threshold) ||
-		(Threshold == XLOG_OFF)
-	) {
+	(void)__xrtAtomic64FetchAddValue(&pSink->Submitted.Value, 1u, XMEMORY_RELAXED);
+	/* 合法记录最高为 FATAL，低于关闭阈值 OFF。 */
+	if ( pRecord->Level < xrtLogSinkLevel(pSink) ) {
 		Result = XLOG_RESULT_SKIPPED;
-		__xrtLogStatsAdd(
-			&pSink->Written,
-			&pSink->Skipped,
-			&pSink->Dropped,
-			&pSink->Failed,
-			Result
-		);
-		return Result;
+		goto Finish;
 	}
 	pPrevious = xrtTakeError();
 	Result = pSink->Write(pRecord, pSink->UserData);
@@ -320833,6 +320822,7 @@ static xlogresult __xrtLogSinkSubmit(
 	} else {
 		__xrtErrorRestoreOwned(pPrevious);
 	}
+Finish:
 	__xrtLogStatsAdd(
 		&pSink->Written,
 		&pSink->Skipped,
@@ -321159,40 +321149,14 @@ static xlogresult __xrtLogSubmit(
 	if ( (pLogger == NULL) || !xrtLogRecordValidate(pRecord) ) {
 		return XLOG_RESULT_ERROR;
 	}
-	(void)xrtAtomic64FetchAdd(&pLogger->Submitted, 1u, XMEMORY_RELAXED);
-	if (
-		(pRecord->Level < xrtLogLevel(pLogger)) ||
-		(xrtLogLevel(pLogger) == XLOG_OFF)
-	) {
-		__xrtLogStatsAdd(
-			&pLogger->Written,
-			&pLogger->Skipped,
-			&pLogger->Dropped,
-			&pLogger->Failed,
-			XLOG_RESULT_SKIPPED
-		);
-		return XLOG_RESULT_SKIPPED;
-	}
+	(void)__xrtAtomic64FetchAddValue(&pLogger->Submitted.Value, 1u, XMEMORY_RELAXED);
+	if ( pRecord->Level < xrtLogLevel(pLogger) ) goto Finish;
 	if ( !__xrtLogSinksAcquire(pLogger, &pSnapshot) ) {
-		__xrtLogStatsAdd(
-			&pLogger->Written,
-			&pLogger->Skipped,
-			&pLogger->Dropped,
-			&pLogger->Failed,
-			XLOG_RESULT_ERROR
-		);
-		return XLOG_RESULT_ERROR;
+		Result = XLOG_RESULT_ERROR;
+		goto Finish;
 	}
-	if ( pSnapshot == NULL ) {
-		__xrtLogStatsAdd(
-			&pLogger->Written,
-			&pLogger->Skipped,
-			&pLogger->Dropped,
-			&pLogger->Failed,
-			XLOG_RESULT_SKIPPED
-		);
-		return XLOG_RESULT_SKIPPED;
-	}
+	if ( pSnapshot == NULL ) goto Finish;
+
 	Record = *pRecord;
 	Record.Logger = pLogger->Name;
 	pPrevious = xrtTakeError();
@@ -321215,6 +321179,7 @@ static xlogresult __xrtLogSubmit(
 	} else {
 		__xrtErrorRestoreOwned(pPrevious);
 	}
+Finish:
 	__xrtLogStatsAdd(
 		&pLogger->Written,
 		&pLogger->Skipped,

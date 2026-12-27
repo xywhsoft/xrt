@@ -209,15 +209,26 @@ static void testLogBasic(void)
 		xrtLogFlush(pLogger) && (State.Flushes == 1u),
 		"Logger flush did not reach Sink"
 	);
+	/* OFF 应过滤最高合法级别，只有到达 Sink 的记录才计入 Sink 统计。 */
+	Record.Level = XLOG_FATAL;
+	testRequire(
+		xrtLogSinkSetLevel(pSink, XLOG_OFF) &&
+		xrtLogSubmit(pLogger, &Record) == XLOG_RESULT_SKIPPED &&
+		xrtLogSinkSetLevel(pSink, XLOG_TRACE) &&
+		xrtLogSetLevel(pLogger, XLOG_OFF) &&
+		xrtLogSubmit(pLogger, &Record) == XLOG_RESULT_SKIPPED &&
+		(State.Calls == 2u),
+		"disabled Logger or Sink accepted FATAL"
+	);
 	testRequire(
 		xrtLogStats(pLogger, &LoggerStats) &&
 		xrtLogSinkStats(pSink, &SinkStats) &&
-		(LoggerStats.Submitted == 3u) &&
+		(LoggerStats.Submitted == 5u) &&
 		(LoggerStats.Written == 2u) &&
-		(LoggerStats.Skipped == 1u) &&
-		(SinkStats.Submitted == 3u) &&
+		(LoggerStats.Skipped == 3u) &&
+		(SinkStats.Submitted == 4u) &&
 		(SinkStats.Written == 2u) &&
-		(SinkStats.Skipped == 1u),
+		(SinkStats.Skipped == 2u),
 		"Logger or Sink statistics mismatch"
 	);
 	testRequire(
