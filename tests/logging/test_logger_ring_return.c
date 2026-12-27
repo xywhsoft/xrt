@@ -4,20 +4,22 @@
 /* Keep the real Ring implementation and its private slot-return path in this
  * translation unit, with distinct public names from the linked module. */
 static xatomic32 ReturnWaiting;
+static xatomic32* FlushGate;
+static xqueueresult FlushPushResult = XQUEUE_ERROR;
 static void testRingReturnYield(void)
 {
+	testRequire(!FlushGate, "Ring flush kept waiting after worker failure");
 	xrtAtomic32Store(&ReturnWaiting, 1u, XMEMORY_RELEASE);
 	xrtThreadYield();
 }
 
-/* 在刷新栅栏入队处检查关闭方能看见它，再模拟入队失败。 */
-static xatomic32* FlushGate;
+/* 在刷新栅栏入队处检查关闭方能看见它，并模拟不同的排队结果。 */
 static xqueueresult testRingPush(xmpscqueue* pQueue, ptr pItem)
 {
 	if ( FlushGate == NULL ) return xrtMPSCQueueTryPush(pQueue, pItem);
 	testRequire(xrtAtomic32Load(FlushGate, XMEMORY_ACQUIRE) == 1u,
 		"Ring flush published without writer admission");
-	return XQUEUE_ERROR;
+	return FlushPushResult;
 }
 
 #define xrtMPSCQueueTryPush testRingPush
@@ -116,12 +118,19 @@ int main(void)
 	__xrtLogRingAtomicsInit(&State);
 	testRequire(xrtMutexInit(&State.ManageLock), "Ring flush lock init failed");
 	FlushGate = &State.Gate;
-	testRequire(!__xrtLogRingFlush(&State) && xrtErrorKind(xrtGetError()) == XERR_STATE,
-		"Ring flush queue failure not reported");
+	/* 依次模拟入队失败、队满时消费者退出和栅栏入队后消费者退出。 */
+	xqueueresult Results[] = { XQUEUE_ERROR, XQUEUE_FULL, XQUEUE_OK };
+	for ( size_t i = 0; i < sizeof(Results) / sizeof(Results[0]); i++ ) {
+		FlushPushResult = Results[i];
+		xrtAtomic32Store(&State.Flush.Aborted, i != 0u, XMEMORY_RELEASE);
+		xrtAtomic32Store(&State.Flush.Done, 1u, XMEMORY_RELEASE);
+		testRequire(!__xrtLogRingFlush(&State) && xrtErrorKind(xrtGetError()) == XERR_STATE,
+			"Ring flush queue failure not reported");
+		xrtClearError();
+		testRequire(xrtAtomic32Load(&State.Gate, XMEMORY_ACQUIRE) == 0u,
+			"Ring failed flush blocked shutdown");
+	}
 	FlushGate = NULL;
-	xrtClearError();
-	testRequire(xrtAtomic32Load(&State.Gate, XMEMORY_ACQUIRE) == 0u,
-		"Ring failed flush blocked shutdown");
 	testRequire(xrtMutexUnit(&State.ManageLock), "Ring flush lock unit failed");
 	puts("[PASS] Logger ring delayed slot return and flush admission");
 	return 0;

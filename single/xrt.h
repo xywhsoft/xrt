@@ -326119,8 +326119,8 @@ typedef struct xlogringslot {
 /* Flush 栅栏由管理锁串行复用，不为每次刷新建立动态节点。 */
 typedef struct xlogringflush {
 	xlogringitemkind Kind;
-	xatomic64 Ticket;
-	xatomic64 Done;
+	xatomic32 Done;
+	xatomic32 Aborted;
 	bool Result;
 	xerror* Error;
 } xlogringflush;
@@ -326404,7 +326404,6 @@ static void __xrtLogRingProcessRecord(
 static void __xrtLogRingProcessFlush(xlogringstate* pState)
 {
 	xerror* pError = NULL;
-	uint64 iTicket = xrtAtomic64Load(&pState->Flush.Ticket, XMEMORY_ACQUIRE);
 
 	xrtClearError();
 	pState->Flush.Result = xrtLogSinkFlush(pState->Target);
@@ -326422,7 +326421,7 @@ static void __xrtLogRingProcessFlush(xlogringstate* pState)
 		(void)xrtAtomic64FetchAdd(&pState->Failed, 1u, XMEMORY_RELAXED);
 	}
 	(void)xrtAtomic64FetchAdd(&pState->Flushes, 1u, XMEMORY_RELAXED);
-	xrtAtomic64Store(&pState->Flush.Done, iTicket, XMEMORY_RELEASE);
+	xrtAtomic32Store(&pState->Flush.Done, 1u, XMEMORY_RELEASE);
 }
 
 
@@ -326475,6 +326474,9 @@ static int32 __xrtLogRingWorker(ptr pData)
 			__xrtLogRingStoreError(pState, pError);
 			xrtErrorFree(pError);
 			(void)xrtAtomic64FetchAdd(&pState->Failed, 1u, XMEMORY_RELAXED);
+			/* 先通知正在等空位的刷新，再等待生产者离开。 */
+			xrtAtomic32Store(&pState->Flush.Aborted, 1u, XMEMORY_RELEASE);
+			__xrtLogRingClose(pState);
 			break;
 		}
 		if ( pState->Config.IdleWait == 0u ) {
@@ -326656,7 +326658,6 @@ static bool __xrtLogRingFlush(ptr pUserData)
 	xlogringstate* pState = (xlogringstate*)pUserData;
 	xerror* pError;
 	xqueueresult Queue;
-	uint64 iTicket;
 	uint64 iWorker = xrtAtomic64Load(&pState->WorkerId, XMEMORY_ACQUIRE);
 
 	if ( (iWorker != 0u) && (iWorker == xrtThreadCurrentId()) ) {
@@ -326678,31 +326679,39 @@ static bool __xrtLogRingFlush(ptr pUserData)
 	xrtErrorFree(pState->Flush.Error);
 	pState->Flush.Error = NULL;
 	pState->Flush.Result = false;
-	iTicket = xrtAtomic64Load(&pState->Flush.Ticket, XMEMORY_RELAXED) + 1u;
-	xrtAtomic64Store(&pState->Flush.Ticket, iTicket, XMEMORY_RELEASE);
-	do {
+	/* ManageLock 串行复用栅栏，入队前复位，消费后发布结果。 */
+	xrtAtomic32Store(&pState->Flush.Done, 0u, XMEMORY_RELAXED);
+	for ( ;; ) {
 		Queue = xrtMPSCQueueTryPush(&pState->Ready, &pState->Flush);
-		if ( Queue == XQUEUE_FULL ) xrtThreadYield();
-	} while ( Queue == XQUEUE_FULL );
+		if ( Queue != XQUEUE_FULL ) break;
+		if ( xrtAtomic32Load(&pState->Flush.Aborted, XMEMORY_ACQUIRE) ) break;
+		xrtThreadYield();
+	}
 	__xrtLogRingWriterLeave(pState);
+	while ( Queue == XQUEUE_OK ) {
+		uint32 iAborted = __xrtAtomic32LoadValue(&pState->Flush.Aborted.Value, XMEMORY_ACQUIRE);
+
+		/* 即使后续批次出错，已完成的刷新仍以自身结果为准。 */
+		if ( __xrtAtomic32LoadValue(&pState->Flush.Done.Value, XMEMORY_ACQUIRE) ) break;
+		if ( iAborted ) {
+			Queue = XQUEUE_ERROR;
+			break;
+		}
+		if ( pState->Config.IdleWait == 0u ) {
+			xrtThreadYield();
+		} else {
+			xrtSleep(pState->Config.IdleWait);
+		}
+	}
 	if ( Queue != XQUEUE_OK ) {
 		(void)xrtMutexUnlock(&pState->ManageLock);
 		__xrtLogErrorSet(
 			Queue == XQUEUE_CLOSED ? XERR_CLOSED : XERR_STATE,
 			Queue == XQUEUE_CLOSED ? XLOG_ERROR_RING_CLOSED : XLOG_ERROR_RING_QUEUE,
 			"ring-flush",
-			"failed to enqueue ring log flush barrier"
+			"ring log flush barrier was not processed"
 		);
 		return false;
-	}
-	while (
-		xrtAtomic64Load(&pState->Flush.Done, XMEMORY_ACQUIRE) != iTicket
-	) {
-		if ( pState->Config.IdleWait == 0u ) {
-			xrtThreadYield();
-		} else {
-			xrtSleep(pState->Config.IdleWait);
-		}
 	}
 
 	if ( pState->Flush.Result ) {
@@ -326782,8 +326791,8 @@ static void __xrtLogRingAtomicsInit(xlogringstate* pState)
 	xrtAtomic64Init(&pState->PeakQueued, 0u);
 	xrtAtomic64Init(&pState->PeakBytes, 0u);
 	pState->Flush.Kind = XLOG_RING_ITEM_FLUSH;
-	xrtAtomic64Init(&pState->Flush.Ticket, 0u);
-	xrtAtomic64Init(&pState->Flush.Done, 0u);
+	xrtAtomic32Init(&pState->Flush.Done, 0u);
+	xrtAtomic32Init(&pState->Flush.Aborted, 0u);
 }
 
 
