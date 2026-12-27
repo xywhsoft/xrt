@@ -4,10 +4,11 @@
 
 #if defined(XRT_FEATURE_CANCEL)
 
-/* Requested 和 Triggered 是自然对齐的单向状态字。Windows TinyCC
- * 复用带编译器屏障的读取，轮询不需要为读取零值执行 CAS 写回。 */
-#if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
-	#define __xrtCancelFlagLoad __xrtMemoryLoad
+/* Windows TinyCC 不内联读取函数。x86 对齐的 32 位易变读取配合
+ * 编译器屏障提供 acquire 顺序，避免每层令牌都调用一次函数。 */
+#if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64)) && \
+	(defined(__x86_64__) || defined(__i386__))
+	#define __xrtCancelFlagLoad(p) ({ int32 iFlag = *(p); __asm__ volatile ("" ::: "memory"); iFlag; })
 #else
 	#define __xrtCancelFlagLoad __xrtAtomicRefLoad
 #endif
