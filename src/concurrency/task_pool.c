@@ -45,7 +45,7 @@ struct xtaskpool {
 	volatile int32 FullHint; /* 锁外只作提示，提交结果由池锁内的状态决定。 */
 	xrt_task_job* Head;
 	xrt_task_job* Tail;
-	xrt_task_job* RunningHead;
+	xrt_task_job* RunningHead; /* 仍需发出取消请求的运行任务。 */
 	xrt_task_finalizer* FinalizerHead;
 	xrt_task_finalizer* FinalizerTail;
 	size_t References;
@@ -207,21 +207,13 @@ static void __xrtTaskPoolRecordLocked(xtaskpool* pPool, xfuturestate State)
 
 
 
-/* 从双向运行链中以固定成本移除指定作业。 */
-static void __xrtTaskPoolRunningRemoveLocked(
-	xtaskpool* pPool,
-	xrt_task_job* pJob
-)
+/* 完成和取消都可摘出任务。已通知取消的任务仍计入 Running，直到清理结束。 */
+static void __xrtTaskPoolRunningRemoveLocked(xrt_task_job* pJob)
 {
-	if ( pJob->RunningPrevious != NULL ) {
-		pJob->RunningPrevious->RunningNext = pJob->RunningNext;
-	} else if ( pPool->RunningHead == pJob ) {
-		pPool->RunningHead = pJob->RunningNext;
-	}
-	if ( pJob->RunningNext != NULL ) {
-		pJob->RunningNext->RunningPrevious = pJob->RunningPrevious;
-	}
-	pJob->RunningPrevious = NULL;
+	if ( pJob->RunningLink == NULL ) return;
+	*pJob->RunningLink = pJob->RunningNext;
+	if ( pJob->RunningNext != NULL ) pJob->RunningNext->RunningLink = pJob->RunningLink;
+	pJob->RunningLink = NULL;
 	pJob->RunningNext = NULL;
 }
 
@@ -354,11 +346,9 @@ static int32 __xrtTaskPoolWorker(ptr pData)
 			pPool->Tail = NULL;
 		}
 		pJob->Next = NULL;
-		pJob->RunningPrevious = NULL;
+		pJob->RunningLink = &pPool->RunningHead;
 		pJob->RunningNext = pPool->RunningHead;
-		if ( pPool->RunningHead != NULL ) {
-			pPool->RunningHead->RunningPrevious = pJob;
-		}
+		if ( pJob->RunningNext != NULL ) pJob->RunningNext->RunningLink = &pJob->RunningNext;
 		pPool->RunningHead = pJob;
 		pPool->QueueStamp = 0;
 		if ( pPool->QueueDepth == pPool->QueueLimit ) {
@@ -375,7 +365,7 @@ static int32 __xrtTaskPoolWorker(ptr pData)
 		State = __xrtTaskState(pJob);
 
 		__xrtTaskPoolWorkerBegin(pPool, &Mutation);
-		__xrtTaskPoolRunningRemoveLocked(pPool, pJob);
+		__xrtTaskPoolRunningRemoveLocked(pJob);
 		__xrtTaskPoolWorkerEnd(pPool, &Mutation);
 		/* The worker's physical Job reference and cleanup tail remain active
 		 * until Destroy returns. Wait/retirement must not observe false idle. */
@@ -1012,13 +1002,10 @@ static xcancel* __xrtTaskPoolNextRunningCancel(xtaskpool* pPool)
 	xcancel* pCancel = NULL;
 
 	(void)xrtMutexLock(&pPool->Lock);
-	for ( xrt_task_job* pJob = pPool->RunningHead;
-		pJob != NULL; pJob = pJob->RunningNext ) {
-		if ( !pJob->CancelPosted ) {
-			pJob->CancelPosted = true;
-			pCancel = xrtCancelRef(pJob->Cancel);
-			break;
-		}
+	xrt_task_job* pJob = pPool->RunningHead;
+	if ( pJob != NULL ) {
+		pCancel = xrtCancelRef(pJob->Cancel);
+		if ( pCancel != NULL ) __xrtTaskPoolRunningRemoveLocked(pJob);
 	}
 	(void)xrtMutexUnlock(&pPool->Lock);
 	return pCancel;
@@ -1395,7 +1382,7 @@ static bool __xrtTaskPoolOwnershipCount(const void* pData, size_t* pCount)
 	size_t iJobs = 0; const xrt_task_job* pTail = NULL;
 	for (const xrt_task_job* pJob = pPool->Head; pJob; pJob = pJob->Next) {
 		if (iJobs++ == pPool->Queued || !pJob->Accepted || pJob->Active || pJob->Destroyed ||
-			pJob->RunningPrevious || pJob->RunningNext) return false;
+			pJob->RunningLink || pJob->RunningNext) return false;
 		pTail = pJob;
 	}
 	if (iJobs != pPool->Queued || pTail != pPool->Tail) return false;

@@ -10,8 +10,9 @@
 /* 任务作业集中保存执行、结果端点、取消令牌和受理后的数据所有权。 */
 typedef struct xrt_task_job {
 	struct xrt_task_job* Next;
-	struct xrt_task_job* RunningPrevious;
+	xcancel* Cancel;
 	struct xrt_task_job* RunningNext;
+	struct xrt_task_job** RunningLink; /* 待通知链中指向自身的槽位。 */
 	xtaskproc Proc;
 	ptr Data;
 	xfuturefreeproc Destroy;
@@ -28,8 +29,6 @@ typedef struct xrt_task_job {
 	bool OwnershipCleared;
 	xfuture* Future;
 	xpromise* Promise;
-	xcancel* Cancel;
-	bool CancelPosted;
 } xrt_task_job;
 
 
