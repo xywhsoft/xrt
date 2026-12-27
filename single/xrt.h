@@ -84369,9 +84369,12 @@ bool __xrtQueuePrepareBuffer(
 /* 初始化序列槽，使指定空环的每个逻辑位置都可由生产者预留。 */
 void __xrtQueueSlotsSetup(xqueueslot* pSlots, size_t iCapacity)
 {
-	for ( size_t i = 0; i < iCapacity; i++ ) {
-		pSlots[i].Sequence.Value = (uint32)i;
-		pSlots[i].Item = NULL;
+	/* 序列槽容量至少为二且为 2 的幂。 */
+	for ( uint32 i = 0; i < iCapacity; i += 2u, pSlots += 2 ) {
+		pSlots[0].Sequence.Value = i;
+		pSlots[0].Item = NULL;
+		pSlots[1].Sequence.Value = i + 1u;
+		pSlots[1].Item = NULL;
 	}
 }
 
