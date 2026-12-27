@@ -733,7 +733,7 @@ bool xrtBufferSetTake(
 
 #### 错误
 
-- `XERR_ARGUMENT` — 指针为空、`iSize > iCapacity`、零容量配非空地址，或槽不是 XRT 默认对齐的 `xrtMalloc` 内存
+- `XERR_ARGUMENT` — 缓冲或来源槽为空、长度超过容量、容量与空地址不匹配、接管内存未按 XRT 默认要求对齐或地址范围回绕。接管区不得与缓冲结构、原存储或来源槽重叠，来源槽也不得位于原存储中。
 
 #### 范例
 

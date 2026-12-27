@@ -294,6 +294,37 @@ static void testBufferOwnership(void)
 
 
 
+/* 接管区不能包含缓冲自身，且末地址不能回绕。 */
+static void testBufferTakeRange(void)
+{
+	xbuffer* pBuffer = xrtBufferCreate();
+	bytes pOwned = (bytes)pBuffer;
+	bytes pFirst = (bytes)xrtMalloc(32);
+	bytes pSecond = (bytes)xrtMalloc(32);
+	bytes* pSlot;
+
+	testRequire(pBuffer && pFirst && pSecond, "take range setup failed");
+	xrtClearError();
+	testRequire(!xrtBufferSetTake(pBuffer, &pOwned, 0, sizeof(*pBuffer)) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && pOwned == (bytes)pBuffer &&
+		!pBuffer->Data && !pBuffer->Capacity, "buffer took its own structure");
+
+	/* 将来源槽放在存储前方，避免槽重叠检查掩盖区间回绕。 */
+	pSlot = (bytes*)((uintptr_t)pFirst < (uintptr_t)pSecond ? pFirst : pSecond);
+	pOwned = (bytes)pSlot == pFirst ? pSecond : pFirst;
+	*pSlot = pOwned;
+	xrtClearError();
+	testRequire(!xrtBufferSetTake(pBuffer, pSlot, 1, SIZE_MAX) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && *pSlot == pOwned &&
+		!pBuffer->Data && !pBuffer->Size && !pBuffer->Capacity, "buffer took wrapping range");
+
+	xrtFree(pFirst);
+	xrtFree(pSecond);
+	xrtBufferDestroy(pBuffer);
+}
+
+
+
 /* 验证范围、状态、视图和所有权槽错误都保持原状态。 */
 static void testBufferInvalidInputs(void)
 {
@@ -423,6 +454,7 @@ int main(void)
 	testBufferCopyOperations();
 	testBufferWrite();
 	testBufferOwnership();
+	testBufferTakeRange();
 	testBufferInvalidInputs();
 	printf("[PASS] buffer\n");
 	return 0;

@@ -194338,24 +194338,11 @@ static bool __xrtBufferTakeSlotValid(
 )
 {
 	if (
-		__xrtRangesOverlap(
-			pData,
-			sizeof(*pData),
-			pBuffer->Data,
-			pBuffer->Capacity
-		) ||
-		__xrtRangesOverlap(
-			pData,
-			sizeof(*pData),
-			pOwned,
-			iCapacity
-		) ||
-		__xrtRangesOverlap(
-			pBuffer->Data,
-			pBuffer->Capacity,
-			pOwned,
-			iCapacity
-		)
+		!__xrtRangeValid(pOwned, iCapacity) ||
+		__xrtRangesOverlap(pBuffer, sizeof(*pBuffer), pOwned, iCapacity) ||
+		__xrtRangesOverlap(pData, sizeof(*pData), pBuffer->Data, pBuffer->Capacity) ||
+		__xrtRangesOverlap(pData, sizeof(*pData), pOwned, iCapacity) ||
+		__xrtRangesOverlap(pBuffer->Data, pBuffer->Capacity, pOwned, iCapacity)
 	) {
 		__xrtErrorSetInvalidArgument();
 		return false;
@@ -194681,7 +194668,6 @@ XRT_API bool xrtBufferSetTake(
 	if (
 		(iSize > iCapacity) ||
 		((iCapacity == 0) && (pOwned != NULL)) ||
-		((iCapacity != 0) && (pOwned == NULL)) ||
 		((pOwned != NULL) &&
 		 (((uintptr_t)pOwned & (XRT_ARRAY_ALIGNMENT_DEFAULT - 1u)) != 0))
 	) {
