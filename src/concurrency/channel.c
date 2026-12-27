@@ -203,29 +203,18 @@ void __xrtChannelUnlock(xrt_channel_impl* pImpl)
 
 
 
-/* 锁内只做检查，参数错误必须在解锁后通知用户。 */
-bool __xrtChannelOutputValid(
-	const xrt_channel_impl* pImpl,
-	const ptr* pItem
-)
-{
-	return pItem != NULL &&
-		((uintptr_t)pItem & (sizeof(ptr) - 1u)) == 0 &&
-		(uintptr_t)pItem <= UINTPTR_MAX - sizeof(ptr) &&
-		!__xrtRangesOverlap(pImpl, sizeof(xchannel), pItem, sizeof(ptr)) &&
-		(!pImpl->Capacity || !__xrtRangesOverlap(
-			pImpl->Items, pImpl->Capacity * sizeof(ptr), pItem, sizeof(ptr)
-		));
-}
-
-
-
 /* 接收前锁定 Channel 并验证输出，失败时不持锁。 */
 xrt_channel_impl* __xrtChannelLockRecv(xchannel* pChannel, const ptr* pItem)
 {
 	xrt_channel_impl* pImpl = __xrtChannelLock(pChannel);
 
-	if ( pImpl != NULL && !__xrtChannelOutputValid(pImpl, pItem) ) {
+	if ( !pImpl ) return NULL;
+	if ( !pItem || ((uintptr_t)pItem & (sizeof(ptr) - 1u)) != 0 ||
+		(uintptr_t)pItem > UINTPTR_MAX - sizeof(ptr) ||
+		__xrtRangesOverlap(pImpl, sizeof(xchannel), pItem, sizeof(ptr)) ||
+		(pImpl->Capacity && __xrtRangesOverlap(
+			pImpl->Items, pImpl->Capacity * sizeof(ptr), pItem, sizeof(ptr)
+		)) ) {
 		__xrtChannelUnlock(pImpl);
 		__xrtErrorSetInvalidArgument();
 		return NULL;

@@ -211,11 +211,60 @@ static void testChannelSelectErrors(void)
 
 
 
+/* 输出分布在 Channel 和外部环两侧，只有实际覆盖才应失败。 */
+static void testChannelSelectOutputRanges(void)
+{
+	struct {
+		ptr Before;
+		xchannel Channel;
+		ptr Ring[2];
+		ptr After;
+	} t;
+	xchannel tIdle;
+	xchannelcase arrCase[3];
+	xchannelselectresult tResult;
+
+	t.Before = t.After = &tIdle;
+	testRequire(xrtChannelInitBuffer(&t.Channel, t.Ring, 2u) &&
+		xrtChannelInit(&tIdle, 0), "select range init failed");
+	testRequire(xrtChannelTrySend(&t.Channel, &t) == XCHANNEL_OK, "range setup failed");
+	arrCase[0] = xrtChannelCaseRecv(&t.Channel, &t.Before);
+	arrCase[1] = xrtChannelCaseRecv(&tIdle, &t.Ring[1]);
+	arrCase[2] = xrtChannelCaseRecv(&tIdle, &t.After);
+	xrtClearError();
+	tResult = xrtChannelSelectTry(arrCase, 3u);
+	testRequire(tResult.Wait == XWAIT_ERROR && tResult.Index == XCHANNEL_SELECT_NONE &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
+		xrtChannelCount(&t.Channel) == 1u && t.Before == &tIdle && t.After == &tIdle,
+		"cross-channel ring alias consumed a ready case");
+
+	/* 重复通道允许共享输出。未选槽保持不变。 */
+	arrCase[1].Output = &t.After;
+	xrtClearError();
+	tResult = xrtChannelSelectFor(arrCase, 3u, 0);
+	testRequire(tResult.Wait == XWAIT_OK && tResult.Index == 0 &&
+		tResult.Result == XCHANNEL_OK && t.Before == &t && t.After == &tIdle,
+		"disjoint outputs straddling channel storage were rejected");
+	testRequire(xrtChannelUnit(&t.Channel) && xrtChannelUnit(&tIdle), "range unit failed");
+
+	/* 单个发送 case 也不能将描述符本身用作消息环。 */
+	arrCase[0] = xrtChannelCaseSend(&tIdle, NULL);
+	testRequire(xrtChannelInitBuffer(&tIdle, &arrCase[0].Value, 1u), "case ring init failed");
+	xrtClearError();
+	testRequire(xrtChannelSelectTry(arrCase, 1u).Wait == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && xrtChannelCount(&tIdle) == 0,
+		"single send allowed its descriptor to overlap the ring");
+	testRequire(xrtChannelUnit(&tIdle), "case ring unit failed");
+}
+
+
+
 /* 执行 Channel Select 基础合同测试。 */
 int main(void)
 {
 	testChannelSelectTry();
 	testChannelSelectErrors();
+	testChannelSelectOutputRanges();
 	printf("[PASS] channel select\n");
 	return 0;
 }

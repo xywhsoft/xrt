@@ -143,13 +143,15 @@ static xwaitresult __xrtChannelSelectStopReason(
 
 
 
-/* 检查 case 数组、操作、对象、输出和跨 Channel 别名。 */
-bool __xrtChannelSelectCasesValid(
+/* 检查全部 case 和跨 Channel 别名。单 case 成功时保留锁供立即尝试。 */
+static bool __xrtChannelSelectValidate(
 	const xchannelcase* pCases,
-	size_t iCount
+	size_t iCount,
+	xrt_channel_impl** ppSingle
 )
 {
 	size_t iCaseBytes;
+	uintptr_t iFirst = UINTPTR_MAX, iLimit = 0;
 
 	if (
 		(pCases == NULL) ||
@@ -167,108 +169,90 @@ bool __xrtChannelSelectCasesValid(
 		return false;
 	}
 
-	/* 先拒绝无效操作和会被接收写回破坏的 case 数组。 */
+	/* 先校验描述符，并汇总全部接收输出的半开地址区间。 */
 	for ( size_t i = 0; i < iCount; i++ ) {
-		if (
-			(pCases[i].Channel == NULL) ||
-			(
-				(pCases[i].Operation != XCHANNEL_OP_RECV) &&
-				(pCases[i].Operation != XCHANNEL_OP_SEND)
-			) ||
-			__xrtRangesOverlap(
-				pCases[i].Channel,
-				sizeof(xchannel),
-				pCases,
-				iCaseBytes
-			)
-		) {
+		const xchannelcase* pCase = &pCases[i];
+		uintptr_t iOutput;
+
+		if ( !pCase->Channel ||
+			(pCase->Operation != XCHANNEL_OP_RECV && pCase->Operation != XCHANNEL_OP_SEND) ||
+			__xrtRangesOverlap(pCase->Channel, sizeof(xchannel), pCases, iCaseBytes) ) {
 			__xrtErrorSetInvalidArgument();
 			return false;
 		}
-		if (
-			(pCases[i].Operation == XCHANNEL_OP_RECV) &&
-			(
-				(pCases[i].Output == NULL) ||
-				(((uintptr_t)pCases[i].Output &
-				  (sizeof(ptr) - 1u)) != 0) ||
-				((uintptr_t)pCases[i].Output >
-				 (UINTPTR_MAX - sizeof(ptr))) ||
-				__xrtRangesOverlap(
-					pCases[i].Output,
-					sizeof(ptr),
-					pCases,
-					iCaseBytes
-				)
-			)
-		) {
+		if ( pCase->Operation == XCHANNEL_OP_SEND ) continue;
+		iOutput = (uintptr_t)pCase->Output;
+		if ( !iOutput ||
+			(iOutput & (sizeof(ptr) - 1u)) != 0 ||
+			iOutput > UINTPTR_MAX - sizeof(ptr) ||
+			__xrtRangesOverlap(pCase->Output, sizeof(ptr), pCases, iCaseBytes) ) {
 			__xrtErrorSetInvalidArgument();
 			return false;
 		}
+		if ( iOutput < iFirst ) iFirst = iOutput;
+		if ( iOutput + sizeof(ptr) > iLimit ) iLimit = iOutput + sizeof(ptr);
 	}
 
-	/* 每个接收输出都必须与全部参与 Channel 及其消息环分离。 */
+	/* 连续重复的 Channel 只检查一次。锁内取得环范围，锁外复核分散的输出。 */
 	for ( size_t i = 0; i < iCount; i++ ) {
-		xrt_channel_impl* pImpl = __xrtChannelLock(
-			pCases[i].Channel
-		);
+		xchannel* pChannel = pCases[i].Channel;
+		xrt_channel_impl* pImpl;
+		uintptr_t iChannel = (uintptr_t)pChannel;
+		uintptr_t iItems;
 		size_t iItemBytes;
 
-		if ( pImpl == NULL ) {
-			return false;
-		}
+		if ( i && pChannel == pCases[i - 1u].Channel ) continue;
+		pImpl = __xrtChannelLock(pChannel);
+		if ( !pImpl ) return false;
+		iItems = (uintptr_t)pImpl->Items;
 		iItemBytes = pImpl->Capacity * sizeof(ptr);
-		if (
-			__xrtRangesOverlap(
-				pImpl,
-				sizeof(xchannel),
-				pCases,
-				iCaseBytes
-			) ||
-			(
-				(pImpl->Capacity != 0) &&
-				__xrtRangesOverlap(
-					pImpl->Items,
-					iItemBytes,
-					pCases,
-					iCaseBytes
-				)
-			)
-		) {
+		if ( iItemBytes &&
+			__xrtRangesOverlap(pImpl->Items, iItemBytes, pCases, iCaseBytes) ) {
 			__xrtChannelUnlock(pImpl);
 			__xrtErrorSetInvalidArgument();
 			return false;
 		}
+
+		/* 对象、消息环和输出都已排除地址回绕。纯发送时 iLimit 为零。 */
+		if ( (iChannel >= iLimit || iChannel + sizeof(xchannel) <= iFirst) &&
+			(iItems >= iLimit || iItems + iItemBytes <= iFirst) ) {
+			if ( iCount == 1u ) {
+				*ppSingle = pImpl;
+				return true;
+			}
+			__xrtChannelUnlock(pImpl);
+			continue;
+		}
+		__xrtChannelUnlock(pImpl);
 		for ( size_t j = 0; j < iCount; j++ ) {
-			if (
-				(pCases[j].Operation == XCHANNEL_OP_RECV) &&
-				!__xrtChannelOutputValid(
-					pImpl,
-					pCases[j].Output
-				)
-			) {
-				__xrtChannelUnlock(pImpl);
+			uintptr_t iOutput;
+
+			if ( pCases[j].Operation != XCHANNEL_OP_RECV ) continue;
+			iOutput = (uintptr_t)pCases[j].Output;
+			if ( (iOutput < iChannel + sizeof(xchannel) && iOutput + sizeof(ptr) > iChannel) ||
+				(iOutput < iItems + iItemBytes && iOutput + sizeof(ptr) > iItems) ) {
 				__xrtErrorSetInvalidArgument();
 				return false;
 			}
 		}
-		__xrtChannelUnlock(pImpl);
 	}
 	return true;
 }
 
 
 
-/* 尝试一个未注册 case，并保证未选接收输出保持不变。 */
+/* 尝试一个未注册 case，单 case 复用校验时的锁。只写回选中的接收输出。 */
 static xchannelresult __xrtChannelSelectTryCase(
-	const xchannelcase* pCase
+	const xchannelcase* pCase,
+	xrt_channel_impl* pImpl
 )
 {
-	xrt_channel_impl* pImpl = __xrtChannelLock(pCase->Channel);
 	xchannelresult iResult;
 	ptr pItem = NULL;
 
-	if ( pImpl == NULL ) {
-		return XCHANNEL_ERROR;
+	if ( !pImpl ) {
+		pImpl = __xrtChannelLock(pCase->Channel);
+		if ( !pImpl ) return XCHANNEL_ERROR;
 	}
 	if ( pCase->Operation == XCHANNEL_OP_SEND ) {
 		iResult = __xrtChannelTrySendLocked(
@@ -291,20 +275,26 @@ static xchannelresult __xrtChannelSelectTryCase(
 
 
 /* 按轮转起点尝试全部未注册 case。 */
-xchannelselectresult __xrtChannelSelectTryCases(
+static xchannelselectresult __xrtChannelSelectTryCases(
 	const xchannelcase* pCases,
 	size_t iCount,
-	size_t iStart
+	size_t* pStart
 )
 {
+	xrt_channel_impl* pSingle = NULL;
+
+	if ( !__xrtChannelSelectValidate(pCases, iCount, &pSingle) ) {
+		return __xrtChannelSelectEmpty(XWAIT_ERROR);
+	}
+	*pStart = __xrtChannelSelectStartIndex(iCount);
 	for ( size_t i = 0; i < iCount; i++ ) {
-		size_t iIndex = iStart + i;
+		size_t iIndex = *pStart + i;
 		xchannelresult iResult;
 
 		if ( iIndex >= iCount ) {
 			iIndex -= iCount;
 		}
-		iResult = __xrtChannelSelectTryCase(&pCases[iIndex]);
+		iResult = __xrtChannelSelectTryCase(&pCases[iIndex], pSingle);
 		if (
 			(iResult != XCHANNEL_EMPTY) &&
 			(iResult != XCHANNEL_FULL)
@@ -531,15 +521,7 @@ xchannelselectresult __xrtChannelSelectWait(
 		__xrtErrorSetInvalidArgument();
 		return __xrtChannelSelectEmpty(XWAIT_ERROR);
 	}
-	if ( !__xrtChannelSelectCasesValid(pCases, iCount) ) {
-		return __xrtChannelSelectEmpty(XWAIT_ERROR);
-	}
-	iStart=__xrtChannelSelectStartIndex(iCount);
-	tTry = __xrtChannelSelectTryCases(
-		pCases,
-		iCount,
-		iStart
-	);
+	tTry = __xrtChannelSelectTryCases(pCases, iCount, &iStart);
 	if ( tTry.Wait != XWAIT_TIMEOUT ) {
 		return tTry;
 	}
@@ -806,27 +788,6 @@ XRT_API xchannelcase xrtChannelCaseRecv(
 
 #if defined(XRT_FEATURE_CHANNEL_SELECT)
 
-/* 公平地尝试全部同步 Select case。 */
-static xchannelselectresult __xrtChannelSelectTry(
-	const xchannelcase* pCases,
-	size_t iCount
-)
-{
-	size_t iStart;
-
-	if ( !__xrtChannelSelectCasesValid(pCases, iCount) ) {
-		return __xrtChannelSelectEmpty(XWAIT_ERROR);
-	}
-	iStart=__xrtChannelSelectStartIndex(iCount);
-	return __xrtChannelSelectTryCases(
-		pCases,
-		iCount,
-		iStart
-	);
-}
-
-
-
 /* 原生事件驱动只在真正需要阻塞时初始化事件。 */
 typedef struct xrt_channel_select_event {
 	xevent Event;
@@ -916,7 +877,9 @@ XRT_API xchannelselectresult xrtChannelSelectTry(
 	size_t iCount
 )
 {
-	return __xrtChannelSelectTry(pCases, iCount);
+	size_t iStart;
+
+	return __xrtChannelSelectTryCases(pCases, iCount, &iStart);
 }
 
 

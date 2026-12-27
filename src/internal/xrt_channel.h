@@ -148,14 +148,6 @@ xrt_channel_impl* __xrtChannelLockRecv(xchannel* pChannel, const ptr* pItem);
 
 
 
-/* 锁内只做检查，参数错误必须在解锁后通知用户。 */
-bool __xrtChannelOutputValid(
-	const xrt_channel_impl* pImpl,
-	const ptr* pItem
-);
-
-
-
 /* 在锁内执行一次非阻塞发送。 */
 xchannelresult __xrtChannelTrySendLocked(
 	xrt_channel_impl* pImpl,
@@ -176,9 +168,7 @@ xchannelresult __xrtChannelTryRecvLocked(
 
 /* Shared split-phase engine: subscriptions own their nodes and private output
  * until physical unlink; synchronous drivers alone use stack waiters. */
-bool __xrtChannelSelectCasesValid(const xchannelcase*,size_t);
 size_t __xrtChannelSelectStartIndex(size_t);
-xchannelselectresult __xrtChannelSelectTryCases(const xchannelcase*,size_t,size_t);
 bool __xrtChannelSelectRegister(xrt_channel_select_waiter*);
 void __xrtChannelSelectUnregisterAll(xrt_channel_select_waiter*,size_t);
 void __xrtChannelSelectTryWaiters(xrt_channel_select_waiter*,size_t,size_t);
