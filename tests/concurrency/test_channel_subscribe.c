@@ -5,6 +5,7 @@ typedef struct testsubscription {
 	int Dropped;
 	bool InNotify;
 	bool ReleaseInNotify;
+	bool ReceiveOnClose;
 	xchannel* Channel;
 	xchannelselectresult Result;
 	ptr Value;
@@ -20,6 +21,12 @@ static void testSubscriptionNotify(xchannelsubscription* pSubscription,ptr pData
 	/* SRW/pthread Channel mutexes are nonrecursive; this proves lock-free callback delivery. */
 	(void)xrtChannelCount(pState->Channel);
 	testRequire(!xrtChannelSubscribeStart(pSubscription),"subscription restarted");
+	if(pState->ReceiveOnClose) {
+		ptr pItem=pState;
+		testRequire(xrtChannelIsDrained(pState->Channel) &&
+			xrtChannelTryRecv(pState->Channel,&pItem)==XCHANNEL_CLOSED && !pItem,
+			"closed channel matched an uncommitted sender during Notify");
+	}
 	if(pState->ReleaseInNotify) {
 		xrtChannelSubscribeDestroy(pSubscription);
 		testRequire(!pState->Dropped,"Drop ran inside a still-active callback");
@@ -134,6 +141,32 @@ static void testRendezvous(void)
 	}
 }
 
+/* 第一个关闭回调重入接收时，另一个发送节点可能尚未注销。 */
+static void testClosePendingSenders(void)
+{
+	xchannel tChannel;
+	testsubscription arrState[2]={0};
+	xchannelsubscription* arrSub[2];
+	xchannelsubscribecase tCase={&tChannel,XCHANNEL_OP_SEND,&tChannel};
+
+	testRequire(xrtChannelInit(&tChannel,0u),"close pending init failed");
+	for(size_t i=0;i<2u;i++) {
+		arrState[i].Channel=&tChannel;
+		arrState[i].ReceiveOnClose=true;
+		arrSub[i]=testCreate(&arrState[i],&tCase,1u);
+		testRequire(xrtChannelSubscribeStart(arrSub[i]) && !arrState[i].Notified,
+			"unpaired sender did not wait");
+	}
+	xrtChannelClose(&tChannel);
+	for(size_t i=0;i<2u;i++) {
+		testRequire(arrState[i].Notified==1 && arrState[i].Result.Wait==XWAIT_OK &&
+			arrState[i].Result.Result==XCHANNEL_CLOSED,"close did not reject pending send");
+		xrtChannelSubscribeDestroy(arrSub[i]);
+		testRequire(arrState[i].Dropped==1,"closed sender leaked");
+	}
+	testRequire(xrtChannelUnit(&tChannel),"close pending unit failed");
+}
+
 static void testManyAndRelease(void)
 {
 	xchannel tFirst,tSecond;
@@ -191,6 +224,7 @@ int main(void)
 	testBuffered();
 	testStopAndReady();
 	testRendezvous();
+	testClosePendingSenders();
 	testManyAndRelease();
 	testSubscriptionsPair();
 	printf("[PASS] channel subscription ownership, reentry, select, stop and rendezvous\n");

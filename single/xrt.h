@@ -136398,6 +136398,7 @@ xchannelresult __xrtChannelTryRecvLocked(
 	#if defined(XRT_INTERNAL_CHANNEL_WAIT)
 		if (
 			(pImpl->Capacity == 0) &&
+			((pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED) == 0) &&
 			__xrtChannelMatchSelectSendLocked(pImpl, pItem)
 		) {
 			__xrtChannelNotifySelectLocked(pImpl);
