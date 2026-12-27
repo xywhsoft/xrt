@@ -17,7 +17,7 @@ typedef struct xspinlock {
 
 | 字段 | 类型 | 语义 |
 |---|---|---|
-| `State` | `xatomic32` | 状态 |
+| `State` | `xatomic32` | 0 表示空闲，1 表示持有，其他值表示状态损坏 |
 | `Magic` | `uint32` | 魔数 |
 
 
@@ -51,7 +51,7 @@ if ( !xrtSpinLock(&Lock) ) {
 
 ## 进入与退出
 
-`xrtSpinLock()` 等待直到获得锁。`xrtSpinTryLock()` 只尝试一次，锁繁忙时返回 `false` 且不设置错误。`xrtSpinUnlock()` 使用 Release 顺序发布临界区内的写入。
+`xrtSpinLock()` 在锁被持有时等待，直到获得锁。`xrtSpinTryLock()` 只尝试一次，锁繁忙时返回 `false` 且不设置错误。`xrtSpinUnlock()` 使用 Release 顺序发布临界区内的写入。
 
 锁不记录线程所有者，调用方必须保证只有持有者执行解锁；同一执行流重复进入会永久等待。协程、任务或网络 Worker 不应在持锁期间执行阻塞、等待或用户回调。
 
@@ -220,7 +220,7 @@ bool xrtSpinLock(xspinlock* pSpin)
 #### 错误
 
 - `XERR_ARGUMENT` — 指针为空或参数非法
-- `XERR_STATE` — 锁仍被持有、未初始化或状态非法
+- `XERR_STATE` — 锁未初始化或状态损坏
 
 #### 范例
 
@@ -250,11 +250,13 @@ bool xrtSpinTryLock(xspinlock* pSpin)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `true` | 已进入临界区 | — |
-| `false` | 锁繁忙或参数非法 | 忙碌不设错 |
+| `false` | 锁繁忙、参数无效或状态损坏 | 仅锁繁忙时不设错误 |
 
 #### 错误
 
-- 锁繁忙返回 `false` 且不设置错误；参数或状态非法 `XERR_ARGUMENT` / `XERR_STATE`
+- 锁繁忙时不设置错误。
+- `XERR_ARGUMENT` — 指针为空或参数非法
+- `XERR_STATE` — 锁未初始化或状态损坏
 
 #### 范例
 
@@ -289,7 +291,7 @@ bool xrtSpinUnlock(xspinlock* pSpin)
 #### 错误
 
 - `XERR_ARGUMENT` — 指针为空或参数非法
-- `XERR_STATE` — 锁仍被持有、未初始化或状态非法
+- `XERR_STATE` — 锁未初始化、未被持有或状态损坏
 
 #### 范例
 

@@ -134715,19 +134715,25 @@ XRT_API void xrtSetErrorFormat(
 
 
 
-/* 验证自旋锁地址、对齐和初始化标记。 */
-static bool __xrtSpinRequire(const xspinlock* pSpin)
+enum xrt_spincheck { XRT_SPIN_STORAGE, XRT_SPIN_READY, XRT_SPIN_TRY, XRT_SPIN_HELD, XRT_SPIN_FREE };
+
+
+
+/* 初始化只要求存储有效，其他操作还要检查标记和各自的状态前提。 */
+static inline bool __xrtSpinRequire(const xspinlock* pSpin, enum xrt_spincheck Check)
 {
 	if ( !xrtMemRangeValid(pSpin, sizeof(*pSpin)) ||
 		(((uintptr_t)pSpin & 3u) != 0u) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( pSpin->Magic != XRT_SPIN_MAGIC ) {
+	if ( (Check != XRT_SPIN_STORAGE && pSpin->Magic != XRT_SPIN_MAGIC) ||
+		(Check == XRT_SPIN_HELD && __xrtAtomic32LoadValue(&pSpin->State.Value, XMEMORY_RELAXED) != 1u) ||
+		(Check == XRT_SPIN_FREE && __xrtAtomic32LoadValue(&pSpin->State.Value, XMEMORY_ACQUIRE) != 0u) ) {
 		__xrtErrorSetInvalidState();
 		return false;
 	}
-	return true;
+	return Check != XRT_SPIN_TRY || __xrtAtomic32LoadValue(&pSpin->State.Value, XMEMORY_RELAXED) != 1u;
 }
 
 
@@ -134747,12 +134753,10 @@ static void __xrtSpinYield(void)
 /* 初始化调用方提供的自旋锁存储。 */
 XRT_API bool xrtSpinInit(xspinlock* pSpin)
 {
-	if ( !xrtMemRangeValid(pSpin, sizeof(*pSpin)) ||
-		(((uintptr_t)pSpin & 3u) != 0u) ) {
-		__xrtErrorSetInvalidArgument();
+	if ( !__xrtSpinRequire(pSpin, XRT_SPIN_STORAGE) ) {
 		return false;
 	}
-	xrtAtomic32Init(&pSpin->State, 0u);
+	pSpin->State.Value = 0u;
 	pSpin->Magic = XRT_SPIN_MAGIC;
 	return true;
 }
@@ -134762,11 +134766,7 @@ XRT_API bool xrtSpinInit(xspinlock* pSpin)
 /* 释放未被持有的自旋锁状态。 */
 XRT_API bool xrtSpinUnit(xspinlock* pSpin)
 {
-	if ( !__xrtSpinRequire(pSpin) ) {
-		return false;
-	}
-	if ( xrtAtomic32Load(&pSpin->State, XMEMORY_ACQUIRE) != 0u ) {
-		__xrtErrorSetInvalidState();
+	if ( !__xrtSpinRequire(pSpin, XRT_SPIN_FREE) ) {
 		return false;
 	}
 	pSpin->Magic = 0u;
@@ -134807,53 +134807,34 @@ XRT_API bool xrtSpinDestroy(xspinlock* pSpin)
 
 
 
-/* 尝试进入短临界区。 */
-XRT_API bool xrtSpinTryLock(xspinlock* pSpin)
-{
-	uint32 iExpected = 0u;
-
-	if ( !__xrtSpinRequire(pSpin) ) {
-		return false;
-	}
-	return xrtAtomic32CompareExchange(
-		&pSpin->State,
-		&iExpected,
-		1u,
-		XMEMORY_ACQUIRE,
-		XMEMORY_RELAXED
-	);
-}
-
-
-
-/* 先短暂自旋，再在长期竞争时让出处理器。 */
-XRT_API bool xrtSpinLock(xspinlock* pSpin)
+/* 只有状态 1 表示锁被持有，非法状态不能作为竞争继续等待。 */
+static inline bool __xrtSpinEnter(xspinlock* pSpin, bool bWait)
 {
 	uint32 iRounds = 0u;
 
-	if ( !__xrtSpinRequire(pSpin) ) {
+	if ( !__xrtSpinRequire(pSpin, bWait ? XRT_SPIN_READY : XRT_SPIN_TRY) ) {
 		return false;
 	}
 	for ( ;; ) {
-		uint32 iExpected = 0u;
+		uint32 iState = __xrtAtomic32CompareValue(
+			&pSpin->State.Value, 0u, 1u, XMEMORY_ACQUIRE, XMEMORY_RELAXED
+		);
 
-		if ( xrtAtomic32CompareExchange(
-			&pSpin->State,
-			&iExpected,
-			1u,
-			XMEMORY_ACQUIRE,
-			XMEMORY_RELAXED
-		) ) {
+		if ( iState == 0u ) {
 			return true;
 		}
+		if ( iState != 1u ) {
+			__xrtErrorSetInvalidState();
+			return false;
+		}
+		if ( !bWait ) {
+			return false;
+		}
 		for ( uint32 i = 0u; i < XRT_SPIN_PAUSE_ROUNDS; i++ ) {
-			if ( xrtAtomic32Load(
-				&pSpin->State,
-				XMEMORY_RELAXED
-			) == 0u ) {
+			if ( __xrtAtomic32LoadValue(&pSpin->State.Value, XMEMORY_RELAXED) == 0u ) {
 				break;
 			}
-			xrtAtomicPause();
+			__xrtAtomicPause();
 		}
 		iRounds++;
 		if ( iRounds >= XRT_SPIN_YIELD_ROUNDS ) {
@@ -134865,17 +134846,29 @@ XRT_API bool xrtSpinLock(xspinlock* pSpin)
 
 
 
+/* 尝试进入短临界区。 */
+XRT_API bool xrtSpinTryLock(xspinlock* pSpin)
+{
+	return __xrtSpinEnter(pSpin, false);
+}
+
+
+
+/* 先短暂自旋，再在长期竞争时让出处理器。 */
+XRT_API bool xrtSpinLock(xspinlock* pSpin)
+{
+	return __xrtSpinEnter(pSpin, true);
+}
+
+
+
 /* 以 Release 顺序离开短临界区。 */
 XRT_API bool xrtSpinUnlock(xspinlock* pSpin)
 {
-	if ( !__xrtSpinRequire(pSpin) ) {
+	if ( !__xrtSpinRequire(pSpin, XRT_SPIN_HELD) ) {
 		return false;
 	}
-	if ( xrtAtomic32Load(&pSpin->State, XMEMORY_RELAXED) != 1u ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	xrtAtomic32Store(&pSpin->State, 0u, XMEMORY_RELEASE);
+	__xrtAtomic32StoreValue(&pSpin->State.Value, 0u, XMEMORY_RELEASE);
 	return true;
 }
 
