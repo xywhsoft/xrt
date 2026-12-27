@@ -5,22 +5,12 @@
 
 
 /*
- * 范例：concurrency/spin —— 自旋锁：纳秒级超短临界区
- * ----------------------------------------------------------------
- * 演示 API：
- *   xrtSpinInit / Lock / Unlock / Unit   自旋锁四件套
- * 模块宏：XRT_MODULE_SPIN
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/concurrency/spin/main.c -lws2_32 -liphlpapi
+ * 自旋锁适合保护计数器更新等短操作。等待时会消耗 CPU，持锁期间应避免阻塞。
+ * 在仓库根目录使用单头文件编译（Windows）：
+ *   gcc -O2 -DXRT_IMPLEMENTATION -DXRT_MODULE_SPIN -I single examples/concurrency/spin/main.c -o spin.exe
  * 预期输出：
  *   counter=1
  *   heap try=0/1 destroy ok
- *
- * 自旋 vs 互斥：等待时不睡眠而是忙等——临界区只有
- *   几条指令时比"睡眠-唤醒"的上下文切换便宜一个
- *   数量级；临界区稍长就烧 CPU。适用：计数器、
- *   指针发布的瞬时保护。
  */
 
 
@@ -42,18 +32,21 @@ int main(void)
 	}
 	printf("counter=%llu\n", (unsigned long long)iCounter);
 
-	/* 堆形态补集：Create / TryLock 持有与空闲正反 / Destroy。 */
+	/* 清除旧错误后，区分锁忙和参数或状态异常。 */
 	{
 		xspinlock* pHeap = xrtSpinCreate();
 
-		if ( (pHeap == NULL) ||
-			!xrtSpinLock(pHeap) ||
-			xrtSpinTryLock(pHeap) ||  /* 已持有：Try 必失败 */
+		if ( pHeap == NULL ) {
+			return 4;
+		}
+		xrtClearError();
+		if ( !xrtSpinLock(pHeap) ||
+			xrtSpinTryLock(pHeap) || xrtGetError() != NULL ||
 			!xrtSpinUnlock(pHeap) ||
-			!xrtSpinTryLock(pHeap) ||  /* 空闲：Try 必成功 */
+			!xrtSpinTryLock(pHeap) ||
 			!xrtSpinUnlock(pHeap) ||
 			!xrtSpinDestroy(pHeap) ) {
-			return 4;
+			return 5;
 		}
 	}
 	printf("heap try=0/1 destroy ok\n");

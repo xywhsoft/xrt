@@ -263,7 +263,9 @@ bool xrtSpinTryLock(xspinlock* pSpin)
 [spin](../../examples/concurrency/spin/main.c) · 尝试加锁
 
 ```c
-			xrtSpinTryLock(pHeap) ||  /* 已持有：Try 必失败 */
+		xrtClearError();
+		if ( !xrtSpinLock(pHeap) ||
+			xrtSpinTryLock(pHeap) || xrtGetError() != NULL ||
 ```
 
 
