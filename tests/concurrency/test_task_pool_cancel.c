@@ -110,6 +110,64 @@ static void testTaskCancelDrain(ptr pValue, ptr pData)
 
 
 
+/* 连续满载后，直接取消和共享祖先取消都必须在下次提交时腾出槽位。 */
+static void testTaskRepeatedFull(testtaskcancel* pContext)
+{
+	enum { Limit = 64 };
+	xtaskpoolconfig tConfig = { 1, Limit, 0 };
+	xtaskargs tArgs = { 0 };
+	xtaskpool* pPool = xrtTaskPoolCreate(&tConfig);
+	xcancel* pRoot = xrtCancelCreate();
+	xcancel* pChild = xrtCancelChild(pRoot);
+	xfuture* arrJobs[Limit + 3];
+	xfuture* pRunning;
+	int i;
+
+	testRequire(pPool && pRoot && pChild, "repeated full setup failed");
+	pContext->Started = pContext->Released = false;
+	pContext->Hits = pContext->Destroyed = 0;
+	tArgs.Destroy = testTaskCancelDestroy;
+	tArgs.DestroyData = pContext;
+	pRunning = xrtTaskSubmit(pPool, testTaskCancelRunning, pContext, &tArgs);
+	testRequire(pRunning && testTaskWaitStarted(pContext), "repeated full worker failed");
+	for ( i = 0; i < Limit; i++ ) {
+		tArgs.Cancel = (i == 0 || i == Limit / 2) ? pChild : NULL;
+		arrJobs[i] = xrtTaskSubmit(pPool, testTaskCancelQueued, pContext, &tArgs);
+		testRequire(arrJobs[i] != NULL, "repeated full enqueue failed");
+	}
+	for ( i = 0; i < 2; i++ ) {
+		int j;
+
+		for ( j = 0; j < 4; j++ ) {
+			testRequire(!xrtTaskSubmit(pPool, testTaskCancelQueued, pContext, &tArgs) &&
+				xrtErrorKind(xrtGetError()) == XERR_AGAIN, "repeated full rejection failed");
+			xrtClearError();
+		}
+		testRequire(!xrtCancelRequested(pChild) && pContext->Destroyed == i,
+			"repeated full changed cancellation or ownership");
+		testRequire(i ? xrtCancelRequest(pRoot) : xrtFutureCancel(arrJobs[Limit - 1]),
+			"repeated full cancellation failed");
+		arrJobs[Limit + i] = xrtTaskSubmitFor(pPool, testTaskCancelQueued, pContext, &tArgs, 0);
+		testRequire(arrJobs[Limit + i] != NULL, "full queue did not reclaim immediately");
+	}
+	testRequire(xrtFutureState(arrJobs[Limit - 1]) == XFUTURE_CANCELLED &&
+		xrtFutureState(arrJobs[0]) == XFUTURE_CANCELLED &&
+		xrtFutureState(arrJobs[Limit / 2]) == XFUTURE_CANCELLED && pContext->Destroyed == 3,
+		"full queue missed cancelled jobs");
+	arrJobs[Limit + 2] = xrtTaskSubmit(pPool, testTaskCancelQueued, pContext, &tArgs);
+	testRequire(arrJobs[Limit + 2] && xrtTaskPoolCancel(pPool) &&
+		xrtTaskPoolWaitFor(pPool, INT64_C(2000)) == XWAIT_OK &&
+		pContext->Hits == 1 && pContext->Destroyed == Limit + 4,
+		"repeated full drain mismatch");
+	for ( i = 0; i < Limit + 3; i++ ) xrtFutureDestroy(arrJobs[i]);
+	xrtFutureDestroy(pRunning);
+	xrtCancelDestroy(pChild);
+	xrtCancelDestroy(pRoot);
+	testRequire(xrtTaskPoolDestroy(pPool), "repeated full pool destroy failed");
+}
+
+
+
 /* 验证硬队列上限、调用方所有权、排队取消和运行取消。 */
 int main(void)
 {
@@ -219,6 +277,7 @@ int main(void)
 	xrtCancelDestroy(tArgs.Cancel);
 	testRequire(xrtTaskPoolDestroy(pPool), "pre-cancelled pool destroy failed");
 
+	testTaskRepeatedFull(&tContext);
 	testRequire(xrtCondUnit(&tContext.Ready), "task cancel cond unit failed");
 	testRequire(xrtMutexUnit(&tContext.Lock), "task cancel lock unit failed");
 
