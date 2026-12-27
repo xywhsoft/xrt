@@ -782,8 +782,7 @@ size_t xrtSPSCQueueDrain(
 
 ```c
 		if ( (xrtSPSCQueueDrain(&Queue, exampleDrainAdd, &Sum) !=
-			1u) || (Sum.Count != 1u) ||
-			(xrtAtomic64Load(&Sum.Total, XMEMORY_RELAXED) != 7) ) {
+			1u) || (Sum != 7u) ) {
 ```
 
 
@@ -1369,7 +1368,8 @@ size_t xrtMPSCQueueDrain(
 [tour](../../examples/concurrency/queue_tour/main.c) · 排空
 
 ```c
-		(void)xrtMPSCQueueDrain(&Queue, exampleDrainAdd, &Sum);
+		if ( (xrtMPSCQueueDrain(&Queue, exampleDrainAdd, &Sum) !=
+			1u) || (Sum != 11u) || !xrtMPSCQueueReset(&Queue) ) {
 ```
 
 
@@ -1405,7 +1405,8 @@ bool xrtMPSCQueueReset(xmpscqueue* pQueue)
 [tour](../../examples/concurrency/queue_tour/main.c) · 重置
 
 ```c
-		if ( (Sum.Count != 1u) || !xrtMPSCQueueReset(&Queue) ) {
+		if ( (xrtMPSCQueueDrain(&Queue, exampleDrainAdd, &Sum) !=
+			1u) || (Sum != 11u) || !xrtMPSCQueueReset(&Queue) ) {
 ```
 
 
@@ -1954,8 +1955,7 @@ size_t xrtMPMCQueueDrain(
 
 ```c
 		if ( (xrtMPMCQueueDrain(&Queue, exampleDrainAdd, &Sum) !=
-			2u) || (Sum.Count != 2u) ||
-			(xrtAtomic64Load(&Sum.Total, XMEMORY_RELAXED) != 43) ||
+			2u) || (Sum != 43u) ||
 			!xrtMPMCQueueReset(&Queue) ) {
 ```
 

@@ -18,7 +18,7 @@
  *   gcc -O1 -DXRT_IMPLEMENTATION -DXRT_MODULE_QUEUE_SPSC -DXRT_MODULE_QUEUE_MPSC -DXRT_MODULE_QUEUE_MPMC -DXRT_MODULE_THREAD -I single examples/concurrency/queue_tour/main.c
  * 预期输出：
  *   queue: capacity(3)=4 capacity(16)=16
- *   spsc: push/pop=ok batch=6+3 count=0 closed+drained reset=ok
+ *   spsc: push/pop=ok batch=3+4 count=0 closed+drained reset=ok
  *   mpsc: 2 producers x 500 -> 1000 received (drained)
  *   mpmc: 2x2 threads 1000 -> 1000 received (drained)
  *
@@ -29,7 +29,6 @@
 
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <stdint.h>
 #include <xrt.h>
 
@@ -43,19 +42,12 @@ static void exampleJoin(xthread* pThread)
 	xrtThreadDestroy(pThread);
 }
 
-/* 求和上下文：Drain 回调累计值。 */
-typedef struct examplesum {
-	xatomic64 Total;
-	size_t Count;
-} examplesum;
-
+/* Drain 在调用线程中同步回调，直接累加示例中的整数值。 */
 static void exampleDrainAdd(ptr pItem, ptr pContext)
 {
-	examplesum* pSum = (examplesum*)pContext;
+	uintptr_t* pSum = (uintptr_t*)pContext;
 
-	pSum->Count = pSum->Count + 1u;
-	(void)xrtAtomic64FetchAdd(&pSum->Total, (int64)pItem,
-		XMEMORY_RELAXED);
+	*pSum += (uintptr_t)pItem;
 }
 
 /* MPSC 生产者：压入从 iOffset 开始的 iCount 个数值。 */
@@ -134,7 +126,7 @@ static int32 exampleMpmcConsumer(ptr pArg)
 
 int main(void)
 {
-	examplesum Sum;
+	uintptr_t Sum;
 	int i;
 
 	/* 容量换算：向上取整到 2 次幂。 */
@@ -144,7 +136,7 @@ int main(void)
 	/* ---- SPSC：内嵌存储 + 批量 + 关闭/排空/重置全流程 ---- */
 	{
 		xspscqueue Queue;
-		ptr Items[7];
+		ptr Items[3] = {(ptr)3, (ptr)4, (ptr)5};
 		ptr Out[4];
 		xqueuebatchresult Batch;
 
@@ -164,10 +156,7 @@ int main(void)
 				return 3;
 			}
 		}
-		/* 批量：一次压 3 个（剩余空间恰好）、一次弹 3 个。 */
-		Items[0] = (ptr)3;
-		Items[1] = (ptr)4;
-		Items[2] = (ptr)5;
+		/* 批量：一次压 3 个（剩余空间恰好）、一次弹 4 个。 */
 		Batch = xrtSPSCQueuePushBatch(&Queue, Items, 3u);
 		if ( (Batch.Result != XQUEUE_OK) || (Batch.Count != 3u) ) {
 			return 4;
@@ -186,7 +175,7 @@ int main(void)
 			(xrtSPSCQueueCount(&Queue) != 0u) ) {
 			return 6;
 		}
-		printf("spsc: push/pop=ok batch=6+3 count=0"
+		printf("spsc: push/pop=ok batch=3+4 count=0"
 			" closed+drained");
 		/* 重置：独占且为空时可重开。 */
 		if ( !xrtSPSCQueueReset(&Queue) ||
@@ -195,10 +184,9 @@ int main(void)
 			xrtSPSCQueueIsClosed(&Queue) ) {
 			return 7;
 		}
-		memset(&Sum, 0, sizeof(Sum));
+		Sum = 0;
 		if ( (xrtSPSCQueueDrain(&Queue, exampleDrainAdd, &Sum) !=
-			1u) || (Sum.Count != 1u) ||
-			(xrtAtomic64Load(&Sum.Total, XMEMORY_RELAXED) != 7) ) {
+			1u) || (Sum != 7u) ) {
 			return 8;
 		}
 		printf(" reset=ok\n");
@@ -227,9 +215,9 @@ int main(void)
 			return 9;
 		}
 		xrtMPSCQueueClose(&Queue);
-		memset(&Sum, 0, sizeof(Sum));
-		(void)xrtMPSCQueueDrain(&Queue, exampleDrainAdd, &Sum);
-		if ( (Sum.Count != 1u) || !xrtMPSCQueueReset(&Queue) ) {
+		Sum = 0;
+		if ( (xrtMPSCQueueDrain(&Queue, exampleDrainAdd, &Sum) !=
+			1u) || (Sum != 11u) || !xrtMPSCQueueReset(&Queue) ) {
 			return 9;
 		}
 		xrtMPSCQueueUnit(&Queue);
@@ -280,8 +268,6 @@ int main(void)
 			xrtMPSCQueueDestroy(pQueue);
 			return 10;
 		}
-		memset(&Sum, 0, sizeof(Sum));
-		(void)xrtMPSCQueueDrain(pQueue, exampleDrainAdd, &Sum);
 		if ( !xrtMPSCQueueIsClosed(pQueue) ||
 			!xrtMPSCQueueIsDrained(pQueue) ||
 			!xrtMPSCQueueReset(pQueue) ) {
@@ -371,10 +357,9 @@ int main(void)
 			return 15;
 		}
 		xrtMPMCQueueClose(&Queue);
-		memset(&Sum, 0, sizeof(Sum));
+		Sum = 0;
 		if ( (xrtMPMCQueueDrain(&Queue, exampleDrainAdd, &Sum) !=
-			2u) || (Sum.Count != 2u) ||
-			(xrtAtomic64Load(&Sum.Total, XMEMORY_RELAXED) != 43) ||
+			2u) || (Sum != 43u) ||
 			!xrtMPMCQueueReset(&Queue) ) {
 			return 15;
 		}
