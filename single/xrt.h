@@ -134711,7 +134711,13 @@ XRT_API void xrtSetErrorFormat(
 #if defined(XRT_FEATURE_SPIN)
 
 #define XRT_SPIN_PAUSE_ROUNDS 64u
-#define XRT_SPIN_YIELD_ROUNDS 16u
+
+/* Windows 上的 TinyCC x86 在持续竞争时更早让出时间片，减少空转。 */
+#if defined(__TINYC__) && defined(_WIN32) && defined(__i386__)
+	#define XRT_SPIN_YIELD_ROUNDS 8u
+#else
+	#define XRT_SPIN_YIELD_ROUNDS 16u
+#endif
 
 
 
