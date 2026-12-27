@@ -370,6 +370,13 @@ static void testChannelErrors(void)
 		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT,
 		"channel unaligned object error mismatch"
 	);
+	/* 存储末端回绕时不能访问对象，也不能在失败路径清零。 */
+	xchannel* pEnd = (xchannel*)(UINTPTR_MAX - 7u);
+	xrtClearError();
+	testRequire(!xrtChannelInit(pEnd, 0) &&
+		!xrtChannelInitBuffer(pEnd, &pItem, 1u) &&
+		xrtChannelTrySend(pEnd, NULL) == XCHANNEL_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "wrapping channel storage accepted");
 }
 
 

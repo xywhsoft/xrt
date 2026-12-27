@@ -135957,12 +135957,12 @@ static xrt_channel_impl* __xrtChannelImpl(xchannel* pChannel)
 
 
 
-/* 检查 Channel 地址满足私有状态的最低对齐要求。 */
+/* 按目标 ABI 校验对齐，地址减一后同时排除空指针和存储末端回绕。 */
 static bool __xrtChannelAddressValid(const xchannel* pChannel)
 {
 	return
-		(pChannel != NULL) &&
-		(((uintptr_t)pChannel & (sizeof(uint64) - 1u)) == 0);
+		((uintptr_t)pChannel & (XRT_INTERNAL_OBJECT_ALIGNOF(xchannel) - 1u)) == 0 &&
+		(uintptr_t)pChannel - 1u < UINTPTR_MAX - sizeof(*pChannel);
 }
 
 
@@ -135991,7 +135991,6 @@ static bool __xrtChannelBufferValid(
 	iBytes = iCapacity * sizeof(ptr);
 	if (
 		((uintptr_t)pItems > (UINTPTR_MAX - iBytes)) ||
-		((uintptr_t)pChannel > (UINTPTR_MAX - sizeof(xchannel))) ||
 		__xrtRangesOverlap(
 			pChannel,
 			sizeof(xchannel),
@@ -136079,7 +136078,6 @@ static bool __xrtChannelStateValid(const xrt_channel_impl* pImpl)
 	iBytes = pImpl->Capacity * sizeof(ptr);
 	if (
 		((uintptr_t)pImpl->Items > (UINTPTR_MAX - iBytes)) ||
-		((uintptr_t)pImpl > (UINTPTR_MAX - sizeof(xchannel))) ||
 		__xrtRangesOverlap(
 			pImpl,
 			sizeof(xchannel),
@@ -136714,7 +136712,7 @@ XRT_API bool xrtChannelInitBuffer(
 )
 {
 	if ( !__xrtChannelBufferValid(pChannel, pItems, iCapacity) ) {
-		if ( pChannel != NULL ) {
+		if ( __xrtChannelAddressValid(pChannel) ) {
 			memset(pChannel, 0, sizeof(xchannel));
 		}
 		return false;
