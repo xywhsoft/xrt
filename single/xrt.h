@@ -97845,6 +97845,14 @@ XRT_API const xrtownershipadapterv1* xrtNetResolveOpOwnershipAdapterV1(xrtowners
 
 #if defined(XRT_FEATURE_CANCEL)
 
+/* Requested 和 Triggered 是自然对齐的单向状态字。Windows TinyCC
+ * 复用带编译器屏障的读取，轮询不需要为读取零值执行 CAS 写回。 */
+#if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
+	#define __xrtCancelFlagLoad __xrtMemoryLoad
+#else
+	#define __xrtCancelFlagLoad __xrtAtomicRefLoad
+#endif
+
 /* 一个父链节点只挂入对应令牌的监听链表。 */
 typedef struct xcancelnode {
 	struct xcancelnode* Next;
@@ -98069,7 +98077,7 @@ static xcancelproc __xrtCancelWatchStart(xcancelwatch* pWatch, ptr* ppData)
 {
 	if (
 		pWatch->Destroying || pWatch->OwnershipCleared || !pWatch->Armed ||
-		(__xrtAtomicRefLoad(&pWatch->Triggered) == 0) ||
+		(__xrtCancelFlagLoad(&pWatch->Triggered) == 0) ||
 		pWatch->CallbackStarted
 	) {
 		return NULL;
@@ -98126,7 +98134,7 @@ static void __xrtCancelWatchNotify(xcancelwatch* pWatch)
 
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	(void)xrtMutexLock(&pWatch->Lock);
-	if ( !pWatch->Destroying && (__xrtAtomicRefLoad(&pWatch->Triggered) == 0) ) {
+	if ( !pWatch->Destroying && (__xrtCancelFlagLoad(&pWatch->Triggered) == 0) ) {
 		(void)__xrtAtomicRefCompareExchange(&pWatch->Triggered, 1, 0);
 		pProc = __xrtCancelWatchStart(pWatch, &pData);
 	}
@@ -98241,7 +98249,7 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 		__xrtErrorSetInvalidState(); return false;
 	}
 	(void)xrtMutexLock(&pCancel->Lock);
-	if ( __xrtAtomicRefLoad(&pCancel->Requested) != 0 ) {
+	if ( __xrtCancelFlagLoad(&pCancel->Requested) != 0 ) {
 		(void)xrtMutexUnlock(&pCancel->Lock);
 		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 		return false;
@@ -98291,7 +98299,7 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 XRT_API bool xrtCancelRequested(const xcancel* pCancel)
 {
 	while ( pCancel != NULL ) {
-		if ( __xrtAtomicRefLoad(&pCancel->Requested) != 0 ) {
+		if ( __xrtCancelFlagLoad(&pCancel->Requested) != 0 ) {
 			return true;
 		}
 		pCancel = pCancel->Parent;
@@ -98371,7 +98379,7 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 		pNode->Watch = pWatch;
 		pNode->Cancel = pCurrent;
 		(void)xrtMutexLock(&pCurrent->Lock);
-		if ( __xrtAtomicRefLoad(&pCurrent->Requested) != 0 ) {
+		if ( __xrtCancelFlagLoad(&pCurrent->Requested) != 0 ) {
 			(void)__xrtAtomicRefCompareExchange(&pWatch->Triggered, 1, 0);
 		} else {
 			pNode->Next = pCurrent->WatchHead;
@@ -98431,7 +98439,7 @@ XRT_API bool xrtCancelTriggered(const xcancelwatch* pWatch)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	return __xrtAtomicRefLoad(&pWatch->Triggered) != 0;
+	return __xrtCancelFlagLoad(&pWatch->Triggered) != 0;
 }
 
 
@@ -98751,6 +98759,7 @@ XRT_API const xrtownershipadapterv1* xrtCancelOwnershipAdapterV3(xrtownershipref
 	*ppCompletion = &Completion; return &Adapter;
 }
 
+#undef __xrtCancelFlagLoad
 #endif
 #endif
 
