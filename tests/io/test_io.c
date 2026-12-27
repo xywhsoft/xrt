@@ -449,6 +449,14 @@ static void testIoCopy(void)
 
 
 
+/* 参数校验由入口统一报告，每次失败只通知一次。 */
+static void testIoArgumentNotice(const xerror* pError, ptr pContext)
+{
+	if ( xrtErrorKind(pError) == XERR_ARGUMENT ) ++*(size_t*)pContext;
+}
+
+
+
 /* 验证恶意回调和输出别名不会破坏对象或产生死循环。 */
 static void testIoContracts(void)
 {
@@ -457,6 +465,7 @@ static void testIoContracts(void)
 	xreader* pReader;
 	xwriter* pWriter;
 	xerror* pStale;
+	size_t iNotices = 0;
 	union {
 		size_t Count;
 		unsigned char Data[16];
@@ -523,6 +532,7 @@ static void testIoContracts(void)
 
 	pReader = xrtReaderFromMemory(XRT_BYTES_LITERAL("abc"));
 	testRequire(pReader != NULL, "alias Reader setup failed");
+	xrtSetErrorHandler(testIoArgumentNotice, &iNotices);
 	testRequire(
 		!xrtReaderRead(
 			pReader,
@@ -533,6 +543,17 @@ static void testIoContracts(void)
 		(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT),
 		"Reader accepted count output overlapping data"
 	);
+	testRequire(iNotices == 1 &&
+		!xrtReaderReadFull(pReader, Alias.Data, 1, &Alias.Count) && iNotices == 2 &&
+		!xrtReaderTell(pReader, (uint64*)(void*)pReader) && iNotices == 3,
+		"Reader output alias should report once");
+	pWriter = xrtWriterDiscard();
+	testRequire(pWriter && !xrtWriterWrite(pWriter, Alias.Data, 1, &Alias.Count) && iNotices == 4 &&
+		!xrtWriterWriteFull(pWriter, Alias.Data, 1, &Alias.Count) && iNotices == 5 &&
+		!xrtWriterSize(pWriter, (uint64*)(void*)pWriter) && iNotices == 6,
+		"Writer output alias should report once");
+	xrtSetErrorHandler(NULL, NULL);
+	xrtWriterDestroy(pWriter);
 	xrtClearError();
 	xrtReaderDestroy(pReader);
 }

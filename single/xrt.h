@@ -300745,16 +300745,10 @@ static bool __xrtIoSizeOutput(
 	size_t* pValue
 )
 {
-	if ( pValue == NULL ) {
-		return true;
-	}
-	if ( !__xrtRangeValid(pValue, sizeof(*pValue)) ||
-		 __xrtRangesOverlap(pValue, sizeof(*pValue), pObject, iObjectSize) ||
-		 __xrtRangesOverlap(pValue, sizeof(*pValue), pData, iDataSize) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	return true;
+	return pValue == NULL ||
+		(__xrtRangeValid(pValue, sizeof(*pValue)) &&
+		 !__xrtRangesOverlap(pValue, sizeof(*pValue), pObject, iObjectSize) &&
+		 !__xrtRangesOverlap(pValue, sizeof(*pValue), pData, iDataSize));
 }
 
 
@@ -300768,16 +300762,10 @@ static bool __xrtIoUint64Output(
 	uint64* pValue
 )
 {
-	if ( pValue == NULL ) {
-		return true;
-	}
-	if ( !__xrtRangeValid(pValue, sizeof(*pValue)) ||
-		 __xrtRangesOverlap(pValue, sizeof(*pValue), pFirst, iFirstSize) ||
-		 __xrtRangesOverlap(pValue, sizeof(*pValue), pSecond, iSecondSize) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	return true;
+	return pValue == NULL ||
+		(__xrtRangeValid(pValue, sizeof(*pValue)) &&
+		 !__xrtRangesOverlap(pValue, sizeof(*pValue), pFirst, iFirstSize) &&
+		 !__xrtRangesOverlap(pValue, sizeof(*pValue), pSecond, iSecondSize));
 }
 
 
