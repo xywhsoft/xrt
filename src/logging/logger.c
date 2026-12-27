@@ -279,29 +279,15 @@ void __xrtLogOwnedClear(xlogrecord* pRecord)
 
 
 
-/* 在调用方连续存储中完成记录深拷贝和错误引用保留。 */
-bool __xrtLogOwnedCopy(
+/* 两种队列已用 __xrtLogOwnedSize 校验空间，直接填入记录、字段和文本。 */
+bool __xrtLogOwnedCopySized(
 	const xlogrecord* pSource,
-	xlogrecord* pTarget,
-	size_t iCapacity
+	xlogrecord* pTarget
 )
 {
 	xlogfield* pFields;
 	char* sWrite;
-	size_t iRequired = 0u;
 
-	if ( (pSource == NULL) || (pTarget == NULL) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( !__xrtLogOwnedSize(pSource, &iRequired) ) {
-		return false;
-	}
-	if ( iRequired > iCapacity ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	memset(pTarget, 0, iRequired);
 	*pTarget = *pSource;
 	pFields = (xlogfield*)(pTarget + 1);
 	pTarget->Fields = pFields;

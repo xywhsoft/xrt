@@ -66491,11 +66491,10 @@ bool __xrtLogOwnedSize(
 
 
 
-/* 把借用记录深拷贝到调用方连续存储，成功后由 Clear 释放错误字段引用。 */
-bool __xrtLogOwnedCopy(
+/* 目标须至少有 __xrtLogOwnedSize 算出的空间。复制后由 Clear 释放错误字段引用。 */
+bool __xrtLogOwnedCopySized(
 	const xlogrecord* pSource,
-	xlogrecord* pTarget,
-	size_t iCapacity
+	xlogrecord* pTarget
 );
 
 
@@ -320258,29 +320257,15 @@ void __xrtLogOwnedClear(xlogrecord* pRecord)
 
 
 
-/* 在调用方连续存储中完成记录深拷贝和错误引用保留。 */
-bool __xrtLogOwnedCopy(
+/* 两种队列已用 __xrtLogOwnedSize 校验空间，直接填入记录、字段和文本。 */
+bool __xrtLogOwnedCopySized(
 	const xlogrecord* pSource,
-	xlogrecord* pTarget,
-	size_t iCapacity
+	xlogrecord* pTarget
 )
 {
 	xlogfield* pFields;
 	char* sWrite;
-	size_t iRequired = 0u;
 
-	if ( (pSource == NULL) || (pTarget == NULL) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( !__xrtLogOwnedSize(pSource, &iRequired) ) {
-		return false;
-	}
-	if ( iRequired > iCapacity ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	memset(pTarget, 0, iRequired);
 	*pTarget = *pSource;
 	pFields = (xlogfield*)(pTarget + 1);
 	pTarget->Fields = pFields;
@@ -325016,11 +325001,7 @@ static xlogasyncrecord* __xrtLogAsyncRecordCopy(
 	memset(pItem, 0, offsetof(xlogasyncrecord, Record));
 	pItem->Item.Kind = XLOG_ASYNC_ITEM_RECORD;
 	pItem->Item.Bytes = iSize;
-	if ( !__xrtLogOwnedCopy(
-		pRecord,
-		&pItem->Record,
-		iSize - offsetof(xlogasyncrecord, Record)
-	) ) {
+	if ( !__xrtLogOwnedCopySized(pRecord, &pItem->Record) ) {
 		xrtFree(pItem);
 		return NULL;
 	}
@@ -326610,13 +326591,7 @@ static xlogresult __xrtLogRingWrite(
 		__xrtLogRingWriterLeave(pState);
 		return XLOG_RESULT_DROPPED;
 	}
-	if (
-		!__xrtLogOwnedCopy(
-			pRecord,
-			__xrtLogRingSlotRecord(pSlot),
-			pState->Config.RecordLimit
-		)
-	) {
+	if ( !__xrtLogOwnedCopySized(pRecord, __xrtLogRingSlotRecord(pSlot)) ) {
 		(void)__xrtLogRingSlotReturn(pState, pSlot);
 		__xrtLogRingWriterLeave(pState);
 		return XLOG_RESULT_ERROR;

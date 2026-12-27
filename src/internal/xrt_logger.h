@@ -44,11 +44,10 @@ bool __xrtLogOwnedSize(
 
 
 
-/* 把借用记录深拷贝到调用方连续存储，成功后由 Clear 释放错误字段引用。 */
-bool __xrtLogOwnedCopy(
+/* 目标须至少有 __xrtLogOwnedSize 算出的空间。复制后由 Clear 释放错误字段引用。 */
+bool __xrtLogOwnedCopySized(
 	const xlogrecord* pSource,
-	xlogrecord* pTarget,
-	size_t iCapacity
+	xlogrecord* pTarget
 );
 
 

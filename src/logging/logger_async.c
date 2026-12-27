@@ -189,11 +189,7 @@ static xlogasyncrecord* __xrtLogAsyncRecordCopy(
 	memset(pItem, 0, offsetof(xlogasyncrecord, Record));
 	pItem->Item.Kind = XLOG_ASYNC_ITEM_RECORD;
 	pItem->Item.Bytes = iSize;
-	if ( !__xrtLogOwnedCopy(
-		pRecord,
-		&pItem->Record,
-		iSize - offsetof(xlogasyncrecord, Record)
-	) ) {
+	if ( !__xrtLogOwnedCopySized(pRecord, &pItem->Record) ) {
 		xrtFree(pItem);
 		return NULL;
 	}

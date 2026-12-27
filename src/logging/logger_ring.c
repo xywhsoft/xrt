@@ -515,13 +515,7 @@ static xlogresult __xrtLogRingWrite(
 		__xrtLogRingWriterLeave(pState);
 		return XLOG_RESULT_DROPPED;
 	}
-	if (
-		!__xrtLogOwnedCopy(
-			pRecord,
-			__xrtLogRingSlotRecord(pSlot),
-			pState->Config.RecordLimit
-		)
-	) {
+	if ( !__xrtLogOwnedCopySized(pRecord, __xrtLogRingSlotRecord(pSlot)) ) {
 		(void)__xrtLogRingSlotReturn(pState, pSlot);
 		__xrtLogRingWriterLeave(pState);
 		return XLOG_RESULT_ERROR;
