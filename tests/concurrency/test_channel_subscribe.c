@@ -110,7 +110,7 @@ static void testStopAndReady(void)
 
 static void testRendezvous(void)
 {
-	for(int i=0;i<4;i++) {
+	for(int i=0;i<6;i++) {
 		xchannel tChannel;
 		testsubscription tState={0};
 		xchannelsubscribecase tCase;
@@ -123,8 +123,8 @@ static void testRendezvous(void)
 		testRequire(xrtChannelSubscribeStart(pSubscription),"rendezvous Start failed");
 		if(i==0) testRequire(xrtChannelTrySend(&tChannel,(ptr)(uintptr_t)42u)==XCHANNEL_OK,"rendezvous TrySend failed");
 		if(i==1) testRequire(xrtChannelTryRecv(&tChannel,&pValue)==XCHANNEL_OK,"rendezvous TryRecv failed");
-		if(i==2) testRequire(xrtChannelSendFor(&tChannel,(ptr)(uintptr_t)42u,1000)==XWAIT_OK,"sync sender failed");
-		if(i==3) testRequire(xrtChannelRecvFor(&tChannel,&pValue,1000)==XWAIT_OK,"sync receiver failed");
+		if(i==2 || i==4) testRequire(xrtChannelSendFor(&tChannel,(ptr)(uintptr_t)42u,i==2?1000:0)==XWAIT_OK,"sync sender failed");
+		if(i==3 || i==5) testRequire(xrtChannelRecvFor(&tChannel,&pValue,i==3?1000:0)==XWAIT_OK,"sync receiver failed");
 		testRequire(tState.Notified==1 && tState.Result.Wait==XWAIT_OK &&
 			tState.Result.Result==XCHANNEL_OK,"rendezvous did not complete");
 		testRequire((uintptr_t)(i&1?pValue:tState.Value)==42u,"rendezvous value mismatch");

@@ -86,9 +86,12 @@ int main(void)
     }
     const size_t receiveOrder[4]={1u,4u,6u,7u},sendOrder[4]={0u,2u,3u,5u};
     for(size_t i=0;i<4u;i++) {
-        testRequire(xrtChannelTrySend(&channel,(ptr)(uintptr_t)91u)==XCHANNEL_OK,"FIFO receive peer failed");
+        ptr value=(ptr)(uintptr_t)91u;
+        if(i&1u) testRequire(xrtChannelSendFor(&channel,value,0)==XWAIT_OK,"ready select timed out");
+        else testRequire(xrtChannelTrySend(&channel,value)==XCHANNEL_OK,"FIFO receive peer failed");
         testRequire(outputs[receiveOrder[i]]==(ptr)(uintptr_t)91u,"receive FIFO order changed");
     }
+    testRequire(xrtChannelSendFor(&channel,NULL,0)==XWAIT_TIMEOUT,"completed select accepted a second send");
     for(size_t i=0;i<4u;i++) {
         ptr output=NULL;
         testRequire(xrtChannelTryRecv(&channel,&output)==XCHANNEL_OK &&

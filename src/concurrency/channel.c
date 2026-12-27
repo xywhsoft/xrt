@@ -589,109 +589,47 @@ static xwaitresult __xrtChannelSendWait(
 	}
 	pImpl->WriteWaiters++;
 
-	/* 循环只在谓词不满足时休眠，虚假唤醒不会改变结果。 */
+	/* 先与已就绪的线程或 Select 接收者配对，再检查取消和截止时间。 */
 	for ( ;; ) {
-		if ( pImpl->Capacity != 0 ) {
+		if ( !iGeneration ) {
 			xchannelresult iTry = __xrtChannelTrySendLocked(pImpl, pItem);
 
 			if ( iTry != XCHANNEL_FULL ) {
 				iResult = __xrtChannelWaitResult(iTry);
 				break;
 			}
-		} else if ( iGeneration == 0 ) {
-			if ( (pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED) != 0 ) {
-				iResult = XWAIT_CLOSED;
+		}
+		iResult = __xrtChannelStop(iDeadline, pCancel);
+		if ( iResult != XWAIT_OK ) break;
+
+		/* 只有尚未配对的无缓冲发送需要保留代次并等待对端取值。 */
+		if ( !pImpl->Capacity && !(pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) ) {
+			if ( !__xrtChannelOffer(pImpl, pItem, false) ) {
+				iResult = XWAIT_ERROR;
 				break;
 			}
-			if ( (pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) == 0 ) {
-				bool bReady = pImpl->ReadWaiters != 0;
-
-				/* 已等待的接收者优先于同时到达的取消或超时。 */
-				iResult = bReady ?
-					XWAIT_OK :
-					__xrtChannelStop(iDeadline, pCancel);
-				if ( iResult != XWAIT_OK ) {
-					break;
-				}
-				if ( !__xrtChannelOffer(pImpl, pItem, bReady) ) {
-					iResult = XWAIT_ERROR;
-					break;
-				}
-				if ( bReady ) {
-					iResult = XWAIT_OK;
-					break;
-				}
-				iGeneration = pImpl->NextGeneration;
-				continue;
-			}
-		} else {
-			bool bOwnPending =
-				((pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) != 0) &&
-				(pImpl->NextGeneration == iGeneration);
-			bool bCommitted =
-				bOwnPending &&
-				((pImpl->Flags & XRT_CHANNEL_FLAG_COMMITTED) != 0);
-
+			iGeneration = pImpl->NextGeneration;
+		}
+		iResult = __xrtChannelWaitCondition(pImpl, &pImpl->Writable, iDeadline);
+		if ( iGeneration ) {
+			/* 值已被取走时，即使同时发生关闭、取消或超时也不能撤销。 */
 			if ( pImpl->CompletedGeneration >= iGeneration ) {
 				iResult = XWAIT_OK;
 				break;
 			}
-			if (
-				((pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED) != 0) &&
-				!bCommitted
-			) {
-				if ( bOwnPending ) {
-					__xrtChannelWithdraw(pImpl);
-				}
+			if ( pImpl->Flags & XRT_CHANNEL_FLAG_CLOSED ) {
 				iResult = XWAIT_CLOSED;
 				break;
 			}
-
-			/* 配对提交后忽略取消，避免失败返回与对端收值同时发生。 */
-			if ( !bCommitted ) {
-				iResult = __xrtChannelStop(iDeadline, pCancel);
-				if ( iResult != XWAIT_OK ) {
-					if ( bOwnPending ) {
-						__xrtChannelWithdraw(pImpl);
-					}
-					break;
-				}
-			}
 		}
-
-		/* 有缓冲满队列和 rendezvous 发送者共用可写通知。 */
-		if (
-			(pImpl->Capacity != 0) ||
-			(iGeneration == 0)
-		) {
-			iResult = __xrtChannelStop(iDeadline, pCancel);
-			if ( iResult != XWAIT_OK ) {
-				break;
-			}
-		}
-		iResult = __xrtChannelWaitCondition(
-			pImpl,
-			&pImpl->Writable,
-			iDeadline
-		);
-		if ( iResult == XWAIT_ERROR ) {
-			if (
-				(iGeneration != 0) &&
-				((pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) != 0) &&
-				(pImpl->NextGeneration == iGeneration) &&
-				((pImpl->Flags & XRT_CHANNEL_FLAG_COMMITTED) == 0)
-			) {
-				__xrtChannelWithdraw(pImpl);
-			} else if (
-				(iGeneration != 0) &&
-				((pImpl->Flags & XRT_CHANNEL_FLAG_COMMITTED) != 0)
-			) {
-				iResult = XWAIT_OK;
-			}
-			break;
-		}
+		if ( iResult == XWAIT_ERROR ) break;
 	}
 
+	/* 关闭会自行撤回未配对的值，失败时只撤回自己的那一代。 */
+	if ( iGeneration && (pImpl->NextGeneration == iGeneration) &&
+		 (pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) ) {
+		__xrtChannelWithdraw(pImpl);
+	}
 	pImpl->WriteWaiters--;
 	__xrtChannelUnlock(pImpl);
 	return iResult;
