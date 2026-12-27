@@ -2,41 +2,37 @@
 
 
 
-/* 失败分配器拒绝 Future/Promise 对的首次堆分配。 */
+/* 可切换分配失败，分别覆盖创建和等待。 */
 static ptr testFutureOomAlloc(ptr pContext, size_t iSize)
 {
-	(void)pContext;
-	(void)iSize;
-	return NULL;
+	return *(bool*)pContext ? NULL : malloc(iSize);
 }
 
 
 
-/* 失败分配器不支持重分配。 */
+/* 重分配遵循相同的故障开关。 */
 static ptr testFutureOomRealloc(ptr pContext, ptr pMemory, size_t iSize)
 {
-	(void)pContext;
-	(void)pMemory;
-	(void)iSize;
-	return NULL;
+	return *(bool*)pContext ? NULL : realloc(pMemory, iSize);
 }
 
 
 
-/* 首次分配失败时不会产生可释放内存。 */
+/* 分配失败时仍需正常释放已有对象。 */
 static void testFutureOomFree(ptr pContext, ptr pMemory)
 {
 	(void)pContext;
-	(void)pMemory;
+	free(pMemory);
 }
 
 
 
-/* 验证 Future 创建完整传播 OOM 且清空输出端点。 */
+/* 创建失败须清空端点，能立即返回的等待不依赖新分配。 */
 int main(void)
 {
+	bool bFail = true;
 	xallocator tAllocator = {
-		NULL,
+		&bFail,
 		testFutureOomAlloc,
 		testFutureOomRealloc,
 		testFutureOomFree
@@ -48,6 +44,27 @@ int main(void)
 		"future create succeeded under OOM");
 	testRequire(pFuture == NULL, "future OOM did not clear output endpoint");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_MEMORY, "future OOM error mismatch");
+
+	xrtClearError();
+	bFail = false;
+	xpromise* pPromise = xrtPromiseCreate(&pFuture, NULL);
+	xcancel* pCancel = xrtCancelCreate();
+	testRequire(pPromise && pCancel, "future wait OOM setup failed");
+	bFail = true;
+	testRequire(xrtFutureWaitForCancel(pFuture, 0, pCancel) == XWAIT_TIMEOUT,
+		"poll allocated a cancellation watch");
+	testRequire(xrtFutureWaitForCancel(pFuture, 2000, pCancel) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_MEMORY, "blocking wait lost watch OOM");
+	xrtClearError();
+	testRequire(xrtCancelRequest(pCancel) &&
+		xrtFutureWaitForCancel(pFuture, 0, pCancel) == XWAIT_CANCELLED &&
+		xrtFutureState(pFuture) == XFUTURE_PENDING, "wait cancellation changed Future");
+	testRequire(xrtPromiseResolve(pPromise, NULL) &&
+		xrtFutureWaitForCancel(pFuture, 0, pCancel) == XWAIT_OK,
+		"ready Future lost to cancellation or allocation failure");
+	xrtCancelDestroy(pCancel);
+	xrtPromiseDestroy(pPromise);
+	xrtFutureDestroy(pFuture);
 
 	printf("[PASS] future OOM\n");
 	return 0;

@@ -100500,8 +100500,6 @@ XRT_API xwaitresult xrtFutureWaitFor(xfuture* pFuture, int64 iTimeout)
 /* 等待 Future 到指定截止时间。 */
 XRT_API xwaitresult __xrtFutureWaitUntil(xfuture* pFuture, double iDeadline)
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
-
 	return __xrtFutureWaitUntilCancel(pFuture, iDeadline, NULL);
 }
 
@@ -100514,61 +100512,37 @@ XRT_API xwaitresult __xrtFutureWaitUntilCancel(
 	xcancel* pCancel
 )
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
-
+	xrt_future_cancel_wait CancelWait = { pFuture, false };
 	xcancelwatch* pWatch = NULL;
-	xrt_future_cancel_wait CancelWait;
-	xwaitresult Result = XWAIT_OK;
+	xwaitresult Result = XWAIT_ERROR;
 
-	pFuture = xrtFutureRef(pFuture);
-	if ( pFuture == NULL ) {
-		return XWAIT_ERROR;
-	}
-	memset(&CancelWait, 0, sizeof(CancelWait));
-	CancelWait.Future = pFuture;
-	if ( pCancel != NULL ) {
-		pWatch = xrtCancelWatch(
-			pCancel,
-			__xrtFutureWaitCancelled,
-			&CancelWait
-		);
-		if ( pWatch == NULL ) {
-			xrtFutureDestroy(pFuture);
-			return XWAIT_ERROR;
-		}
-	}
-	if ( !xrtMutexLock(&pFuture->Lock) ) {
-		Result = XWAIT_ERROR;
-	} else {
-		while ( (pFuture->State == XFUTURE_PENDING) &&
-				 !CancelWait.Cancelled ) {
-			if ( __xrtWaitExpired(iDeadline) ) {
-				Result = XWAIT_TIMEOUT;
-				break;
-			}
-			Result = __xrtCondWaitUntil(&pFuture->Ready, &pFuture->Lock, iDeadline);
-			if ( Result == XWAIT_ERROR ) {
-				break;
-			}
-			if ( Result == XWAIT_TIMEOUT ) {
-				if ( CancelWait.Cancelled ) {
-					Result = XWAIT_CANCELLED;
-				} else if ( pFuture->State != XFUTURE_PENDING ) {
-					Result = XWAIT_OK;
-				}
-				break;
-			}
-		}
-		if ( CancelWait.Cancelled ) {
+	if ( !__xrtWaitValid(iDeadline) || !xrtFutureRef(pFuture) ) return XWAIT_ERROR;
+	if ( !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
+	while ( pFuture->State == XFUTURE_PENDING && !CancelWait.Cancelled ) {
+		if ( pCancel && !pWatch && xrtCancelRequested(pCancel) ) {
 			Result = XWAIT_CANCELLED;
-		} else if ( pFuture->State != XFUTURE_PENDING ) {
-			Result = XWAIT_OK;
+			break;
 		}
-		(void)xrtMutexUnlock(&pFuture->Lock);
+		if ( __xrtWaitExpired(iDeadline) ) {
+			Result = XWAIT_TIMEOUT;
+			break;
+		}
+		if ( pCancel && !pWatch ) {
+			/* 注册可同步回调。锁外装配后，重新检查终态和本次等待的取消标记。 */
+			(void)xrtMutexUnlock(&pFuture->Lock);
+			pWatch = xrtCancelWatch(pCancel, __xrtFutureWaitCancelled, &CancelWait);
+			if ( !pWatch || !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
+			continue;
+		}
+		Result = __xrtCondWaitUntil(&pFuture->Ready, &pFuture->Lock, iDeadline);
+		if ( Result != XWAIT_OK ) break;
 	}
-	if ( pWatch != NULL ) {
-		xrtCancelUnwatch(pWatch);
-	}
+	/* 已登记的取消先取得锁时，随后发布的终态不能改写等待结果。 */
+	if ( CancelWait.Cancelled ) Result = XWAIT_CANCELLED;
+	else if ( pFuture->State != XFUTURE_PENDING ) Result = XWAIT_OK;
+	(void)xrtMutexUnlock(&pFuture->Lock);
+Cleanup:
+	if ( pWatch ) xrtCancelUnwatch(pWatch);
 	xrtFutureDestroy(pFuture);
 	return Result;
 }
