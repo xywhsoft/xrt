@@ -300670,7 +300670,15 @@ void __xrtIoError(
 	cstr sMessage
 )
 {
-	__xrtErrorSetDetail(Kind, "xrt.io", (int32)Code, sOperation, sMessage, NULL);
+	xerrordescview Desc = {
+		Kind, (int32)Code, 0, XRT_STR_LITERAL("xrt.io"),
+		{ sOperation, sOperation ? strlen(sOperation) : 0u },
+		{ sMessage, sMessage ? strlen(sMessage) : 0u },
+		{ NULL, 0u }, NULL
+	};
+	xerror* pError = xrtErrorBuildView(&Desc);
+
+	if ( pError ) __xrtErrorSetOwned(pError);
 }
 
 
