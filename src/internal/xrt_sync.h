@@ -25,7 +25,7 @@ typedef struct xrt_mutex_impl {
 	uint32 Magic;
 	#if defined(_WIN32) || defined(_WIN64)
 		SRWLOCK Lock;
-		volatile LONG Owner;
+		volatile int32 Owner;
 	#else
 		pthread_mutex_t Lock;
 		uint64 Owner;
@@ -50,11 +50,7 @@ static inline xrt_mutex_impl* __xrtMutexImpl(xmutex* pMutex)
 static inline uint64 __xrtMutexOwnerLoad(const xrt_mutex_impl* pImpl)
 {
 	#if defined(_WIN32) || defined(_WIN64)
-		return (uint64)(uint32)InterlockedCompareExchange(
-			(volatile LONG*)&pImpl->Owner,
-			0,
-			0
-		);
+		return (uint32)__xrtMemoryLoad(&pImpl->Owner);
 	#elif defined(__GNUC__) || defined(__clang__)
 		return __atomic_load_n(&pImpl->Owner, __ATOMIC_ACQUIRE);
 	#else
@@ -64,13 +60,16 @@ static inline uint64 __xrtMutexOwnerLoad(const xrt_mutex_impl* pImpl)
 
 
 
-/* 原子发布互斥锁当前所有者。 */
+/* 锁本身由系统同步。所有者只需配对的 acquire/release 读写。
+ * TinyCC x86/x64 对齐的 32 位存储配合编译器屏障即可发布。 */
 static inline void __xrtMutexOwnerStore(xrt_mutex_impl* pImpl, uint64 iOwner)
 {
-	#if defined(_WIN32) || defined(_WIN64)
-		(void)InterlockedExchange(&pImpl->Owner, (LONG)iOwner);
-	#elif defined(__GNUC__) || defined(__clang__)
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
 		__atomic_store_n(&pImpl->Owner, iOwner, __ATOMIC_RELEASE);
+	#elif defined(__TINYC__) && defined(_WIN32) && (defined(__i386__) || defined(__x86_64__))
+		__asm__ volatile ("movl %1, (%0)" : : "r"(&pImpl->Owner), "r"((int32)iOwner) : "memory");
+	#elif defined(_WIN32) || defined(_WIN64)
+		(void)InterlockedExchange((volatile LONG*)&pImpl->Owner, (LONG)iOwner);
 	#else
 		pImpl->Owner = iOwner;
 	#endif
