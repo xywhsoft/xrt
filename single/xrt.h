@@ -97910,8 +97910,19 @@ uint64 __xrtCancelQueueStamp(void)
 
 bool __xrtCancelQueueCheck(xcancel* pCancel)
 {
+	/* Windows TinyCC 不内联 CAS，长队列逐项调用的开销高。与通用路径相同，
+	 * 只有从 0 改为 -1 才能标记，返回原值以免覆盖并发取消。 */
 	for ( ; pCancel != NULL; pCancel = pCancel->Parent ) {
-		if ( __xrtAtomicRefCompareExchange(&pCancel->Requested, -1, 0) == 1 ) return true;
+		int32 iState;
+
+		#if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64)) && \
+			(defined(__x86_64__) || defined(__i386__))
+			__asm__ volatile ("lock; cmpxchgl %2, %1"
+				: "=a"(iState), "+m"(pCancel->Requested) : "r"(-1), "0"(0) : "cc", "memory");
+		#else
+			iState = __xrtAtomicRefCompareExchange(&pCancel->Requested, -1, 0);
+		#endif
+		if ( iState == 1 ) return true;
 	}
 	return false;
 }
