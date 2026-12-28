@@ -97980,7 +97980,6 @@ struct xcancelwatch {
 	bool Armed;
 	bool CallbackStarted;
 	bool CallbackActive;
-	bool CallbackThreadValid;
 	bool Destroying;
 	bool DeferredRelease;
 	size_t Dispatching;
@@ -98067,16 +98066,17 @@ XRT_API xrtownershipref xrtCancelWatchOwnership(const xcancelwatch* pWatch)
 
 
 
-/* 释放监听对象的一个内部引用。 */
-static void __xrtCancelWatchRelease(xcancelwatch* pWatch)
+static void __xrtOwnershipBody_CancelDestroy(xcancel* pCancel);
+
+
+
+/* 归还监听引用并结束本次变更。用户的 Drop 必须在作用域外执行。 */
+static void __xrtCancelWatchReleaseInScope(xcancelwatch* pWatch, xrtownershipscope* pMutation)
 {
 	xcancel* pCancel; ptr pData; const xcancelwatchownershipv1* pPolicy;
-	xrtownershipscope Mutation = {0};
 
-	if (pWatch == NULL) return;
-	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	if (xrtRefRelease(&pWatch->RefCount) != 0) {
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
+		if (!xrtOwnershipScopeEnd(pMutation)) abort();
 		return;
 	}
 	pCancel = pWatch->Cancel;
@@ -98084,12 +98084,26 @@ static void __xrtCancelWatchRelease(xcancelwatch* pWatch)
 	(void)xrtCondUnit(&pWatch->Idle);
 	(void)xrtMutexUnit(&pWatch->Lock);
 	xrtFree(pWatch);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (pPolicy != NULL && pData != NULL) {
+		if (!xrtOwnershipScopeEnd(pMutation)) abort();
 		xerror* pPrevious = xrtTakeError(); pPolicy->Drop(pData);
 		__xrtErrorRestoreOwned(pPrevious);
+		xrtCancelDestroy(pCancel);
+	} else {
+		__xrtOwnershipBody_CancelDestroy(pCancel);
+		if (!xrtOwnershipScopeEnd(pMutation)) abort();
 	}
-	xrtCancelDestroy(pCancel);
+}
+
+
+
+/* 归还不在变更作用域内的监听引用。 */
+static void __xrtCancelWatchRelease(xcancelwatch* pWatch)
+{
+	xrtownershipscope Mutation = {0};
+	if (pWatch == NULL) return;
+	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+	__xrtCancelWatchReleaseInScope(pWatch, &Mutation);
 }
 
 
@@ -98097,9 +98111,6 @@ static void __xrtCancelWatchRelease(xcancelwatch* pWatch)
 /* 判断当前线程是否正在执行指定监听的回调。 */
 static bool __xrtCancelWatchIsCallbackThread(const xcancelwatch* pWatch)
 {
-	if ( !pWatch->CallbackThreadValid ) {
-		return false;
-	}
 	#if defined(_WIN32) || defined(_WIN64)
 		return pWatch->CallbackThread == GetCurrentThreadId();
 	#else
@@ -98109,77 +98120,52 @@ static bool __xrtCancelWatchIsCallbackThread(const xcancelwatch* pWatch)
 
 
 
-/* 在持有监听锁时记录回调启动，并返回待执行过程。 */
-static xcancelproc __xrtCancelWatchStart(xcancelwatch* pWatch, ptr* ppData)
+/* 装配与派发都可能先到。后到者启动一次回调，本函数负责结束调用方的变更作用域。 */
+static void __xrtCancelWatchDeliver(xcancelwatch* pWatch, bool bArm, xrtownershipscope* pMutation)
 {
-	if (
-		pWatch->Destroying || pWatch->OwnershipCleared || !pWatch->Armed ||
-		(__xrtCancelFlagLoad(&pWatch->Triggered) == 0) ||
-		pWatch->CallbackStarted
-	) {
-		return NULL;
-	}
-	pWatch->CallbackStarted = true;
-	pWatch->CallbackActive = true;
-	pWatch->CallbackThreadValid = true;
-	#if defined(_WIN32) || defined(_WIN64)
-		pWatch->CallbackThread = GetCurrentThreadId();
-	#else
-		pWatch->CallbackThread = pthread_self();
-	#endif
-	*ppData = pWatch->Data;
-	return pWatch->Proc;
-}
+	bool bRelease = false;
 
-
-
-/* 执行回调并在返回后唤醒注销方或完成回调内延迟回收。 */
-static void __xrtCancelWatchRun(
-	xcancelwatch* pWatch,
-	xcancelproc pProc,
-	ptr pData
-)
-{
-	bool bRelease;
-	xrtownershipscope Mutation = {0}, Callback = {0};
-
-	if (pWatch->OwnershipPolicy == NULL && !xrtOwnershipMutationBegin(&Callback)) abort();
-	pProc(pData);
-	if (pWatch->OwnershipPolicy == NULL && !xrtOwnershipScopeEnd(&Callback)) abort();
-	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	(void)xrtMutexLock(&pWatch->Lock);
-	pWatch->CallbackActive = false;
-	pWatch->CallbackThreadValid = false;
-	bRelease = pWatch->DeferredRelease;
-	pWatch->DeferredRelease = false;
-	(void)xrtCondBroadcast(&pWatch->Idle);
-	(void)xrtMutexUnlock(&pWatch->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if ( bRelease ) {
-		__xrtCancelWatchRelease(pWatch);
-	}
-}
-
-
-
-/* 标记监听已触发，并在监听完成装配后同步执行一次回调。 */
-static void __xrtCancelWatchNotify(xcancelwatch* pWatch)
-{
-	xcancelproc pProc = NULL;
-	ptr pData = NULL;
-	xrtownershipscope Mutation = {0};
-
-	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
-	(void)xrtMutexLock(&pWatch->Lock);
-	if ( !pWatch->Destroying && (__xrtCancelFlagLoad(&pWatch->Triggered) == 0) ) {
+	if ( bArm ) {
+		pWatch->Armed = true;
+	} else if ( !pWatch->Destroying && !__xrtCancelFlagLoad(&pWatch->Triggered) ) {
 		(void)__xrtAtomicRefCompareExchange(&pWatch->Triggered, 1, 0);
-		pProc = __xrtCancelWatchStart(pWatch, &pData);
+	}
+
+	if ( pWatch->Armed && !pWatch->Destroying && !pWatch->OwnershipCleared &&
+		 !pWatch->CallbackStarted && __xrtCancelFlagLoad(&pWatch->Triggered) ) {
+		bool bOwned = pWatch->OwnershipPolicy != NULL;
+		pWatch->CallbackStarted = true;
+		pWatch->CallbackActive = true;
+		#if defined(_WIN32) || defined(_WIN64)
+			pWatch->CallbackThread = GetCurrentThreadId();
+		#else
+			pWatch->CallbackThread = pthread_self();
+		#endif
+		(void)xrtMutexUnlock(&pWatch->Lock);
+
+		/* 借用型回调保持冻结隔离，拥有型回调只靠真实引用保活。 */
+		if ( bOwned && !xrtOwnershipScopeEnd(pMutation) ) abort();
+		pWatch->Proc(pWatch->Data);
+		if ( bOwned && !xrtOwnershipMutationBegin(pMutation) ) abort();
+
+		(void)xrtMutexLock(&pWatch->Lock);
+		pWatch->CallbackActive = false;
+		bRelease = pWatch->DeferredRelease;
+		pWatch->DeferredRelease = false;
+		/* 只有已进入注销流程的线程才可能等待回调结束。 */
+		if ( pWatch->Destroying ) (void)xrtCondBroadcast(&pWatch->Idle);
+	}
+	if ( !bArm ) {
+		if ( !pWatch->Dispatching ) abort();
+		--pWatch->Dispatching;
 	}
 	(void)xrtMutexUnlock(&pWatch->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if ( pProc != NULL ) {
-		__xrtCancelWatchRun(pWatch, pProc, pData);
-	}
+
+	/* 自注销同时持有派发和注册引用时，先归还一个，最后一次释放处理析构。 */
+	if ( !bArm && bRelease && xrtRefRelease(&pWatch->RefCount) < 1 ) abort();
+	if ( !bArm || bRelease ) __xrtCancelWatchReleaseInScope(pWatch, pMutation);
+	else if ( !xrtOwnershipScopeEnd(pMutation) ) abort();
 }
 
 
@@ -98313,15 +98299,7 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 		pNode = pList;
 		pList = pNode->Next;
 		pNode->Next = NULL;
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		__xrtCancelWatchNotify(pNode->Watch);
-		if (!xrtOwnershipMutationBegin(&Mutation)) abort();
-		(void)xrtMutexLock(&pNode->Watch->Lock);
-		if (!pNode->Watch->Dispatching) abort();
-		--pNode->Watch->Dispatching;
-		(void)xrtMutexUnlock(&pNode->Watch->Lock);
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		__xrtCancelWatchRelease(pNode->Watch);
+		__xrtCancelWatchDeliver(pNode->Watch, false, &Mutation);
 	}
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	(void)xrtMutexLock(&pCancel->Lock);
@@ -98365,15 +98343,13 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pCancel = xrtCancelRef(pCancel);
+	pCancel = __xrtOwnershipBody_CancelRef(pCancel);
 	if ( pCancel == NULL ) {
 		return NULL;
 	}
 	for ( pCurrent = pCancel; pCurrent != NULL; pCurrent = pCurrent->Parent ) {
 		if ( iCount == UINT32_MAX ) {
-			xrtCancelDestroy(pCancel);
-			__xrtErrorSetSizeOverflow();
-			return NULL;
+			goto Overflow;
 		}
 		iCount++;
 	}
@@ -98382,17 +98358,12 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 			(size_t)iCount >
 			((SIZE_MAX - offsetof(xcancelwatch, Nodes)) / sizeof(xcancelnode))
 		) {
-			xrtCancelDestroy(pCancel);
-			__xrtErrorSetSizeOverflow();
-			return NULL;
+			goto Overflow;
 		}
 	#endif
 	iBytes = offsetof(xcancelwatch, Nodes) + ((size_t)iCount * sizeof(xcancelnode));
 	pWatch = (xcancelwatch*)xrtMalloc(iBytes);
-	if ( pWatch == NULL ) {
-		xrtCancelDestroy(pCancel);
-		return NULL;
-	}
+	if ( pWatch == NULL ) goto Fail;
 	memset(pWatch, 0, iBytes);
 	pWatch->RefCount = 1;
 	pWatch->Cancel = pCancel;
@@ -98400,16 +98371,10 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 	pWatch->Data = pData;
 	pWatch->OwnershipPolicy = pPolicy;
 	pWatch->NodeCount = iCount;
-	if ( !xrtMutexInit(&pWatch->Lock) ) {
-		xrtFree(pWatch);
-		xrtCancelDestroy(pCancel);
-		return NULL;
-	}
+	if ( !xrtMutexInit(&pWatch->Lock) ) goto FreeWatch;
 	if ( !xrtCondInit(&pWatch->Idle) ) {
 		(void)xrtMutexUnit(&pWatch->Lock);
-		xrtFree(pWatch);
-		xrtCancelDestroy(pCancel);
-		return NULL;
+		goto FreeWatch;
 	}
 
 	pCurrent = pCancel;
@@ -98431,22 +98396,26 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 	}
 
 	return pWatch;
+
+Overflow:
+	__xrtOwnershipBody_CancelDestroy(pCancel);
+	__xrtErrorSetSizeOverflow();
+	return NULL;
+FreeWatch:
+	xrtFree(pWatch);
+Fail:
+	__xrtOwnershipBody_CancelDestroy(pCancel);
+	return NULL;
 }
 
 static xcancelwatch* __xrtCancelWatchCreate(xcancel* pCancel, xcancelproc pProc,
 	ptr pData, const xcancelwatchownershipv1* pPolicy)
 {
 	xrtownershipscope Mutation = {0}; xcancelwatch* pWatch;
-	xcancelproc pStart = NULL; ptr pStartData = NULL;
 	if (!xrtOwnershipMutationBegin(&Mutation)) return NULL;
 	pWatch = __xrtOwnershipBody_CancelWatch(pCancel, pProc, pData, pPolicy);
-	if (pWatch != NULL) {
-		(void)xrtMutexLock(&pWatch->Lock);
-		pWatch->Armed = true; pStart = __xrtCancelWatchStart(pWatch, &pStartData);
-		(void)xrtMutexUnlock(&pWatch->Lock);
-	}
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if (pStart != NULL) __xrtCancelWatchRun(pWatch, pStart, pStartData);
+	if (pWatch) __xrtCancelWatchDeliver(pWatch, true, &Mutation);
+	else if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	return pWatch;
 }
 
@@ -98534,8 +98503,7 @@ static bool __xrtCancelUnwatchChecked(xcancelwatch* pWatch)
 		if ( bSelf ) pWatch->DeferredRelease = true;
 		else if ( xrtRefRelease(&pWatch->RefCount) < 1 ) abort();
 		(void)xrtMutexUnlock(&pWatch->Lock);
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		__xrtCancelWatchRelease(pWatch);
+		__xrtCancelWatchReleaseInScope(pWatch, &Mutation);
 		return true;
 	}
 	(void)xrtMutexUnlock(&pWatch->Lock);
