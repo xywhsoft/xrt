@@ -46160,19 +46160,10 @@ static inline uint64 __xrtNativeThreadId(pthread_t tThread)
 	memcpy(&iId, &tThread, iSize);
 	return iId != 0 ? iId : UINT64_C(1);
 }
+#define __xrtCurrentThreadId() __xrtNativeThreadId(pthread_self())
+#else
+#define __xrtCurrentThreadId() ((uint64)GetCurrentThreadId())
 #endif
-
-
-
-/* 返回当前平台线程在进程内稳定的非零标识。 */
-static inline uint64 __xrtCurrentThreadId(void)
-{
-	#if defined(_WIN32) || defined(_WIN64)
-		return (uint64)GetCurrentThreadId();
-	#else
-		return __xrtNativeThreadId(pthread_self());
-	#endif
-}
 
 
 
@@ -48517,6 +48508,13 @@ static inline xrt_mutex_impl* __xrtMutexImpl(xmutex* pMutex)
 
 
 
+/* Windows TinyCC 在调用处直接读写对齐的 32 位所有者，用编译器屏障保证顺序。 */
+#if defined(__TINYC__) && defined(_WIN32) && (defined(__i386__) || defined(__x86_64__))
+#define __xrtMutexOwnerLoad(p) \
+	({ uint32 owner = (uint32)(p)->Owner; __asm__ volatile ("" ::: "memory"); owner; })
+#define __xrtMutexOwnerStore(p, id) \
+	__asm__ volatile ("movl %1, (%0)" : : "r"(&(p)->Owner), "r"((int32)(id)) : "memory")
+#else
 /* 原子读取互斥锁当前所有者。 */
 static inline uint64 __xrtMutexOwnerLoad(const xrt_mutex_impl* pImpl)
 {
@@ -48531,20 +48529,18 @@ static inline uint64 __xrtMutexOwnerLoad(const xrt_mutex_impl* pImpl)
 
 
 
-/* 锁本身由系统同步。所有者只需配对的 acquire/release 读写。
- * TinyCC x86/x64 对齐的 32 位存储配合编译器屏障即可发布。 */
+/* 锁本身由系统同步。所有者只需配对的 acquire/release 读写。 */
 static inline void __xrtMutexOwnerStore(xrt_mutex_impl* pImpl, uint64 iOwner)
 {
 	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
 		__atomic_store_n(&pImpl->Owner, iOwner, __ATOMIC_RELEASE);
-	#elif defined(__TINYC__) && defined(_WIN32) && (defined(__i386__) || defined(__x86_64__))
-		__asm__ volatile ("movl %1, (%0)" : : "r"(&pImpl->Owner), "r"((int32)iOwner) : "memory");
 	#elif defined(_WIN32) || defined(_WIN64)
 		(void)InterlockedExchange((volatile LONG*)&pImpl->Owner, (LONG)iOwner);
 	#else
 		pImpl->Owner = iOwner;
 	#endif
 }
+#endif
 #endif
 
 

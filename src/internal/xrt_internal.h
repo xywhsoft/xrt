@@ -201,19 +201,10 @@ static inline uint64 __xrtNativeThreadId(pthread_t tThread)
 	memcpy(&iId, &tThread, iSize);
 	return iId != 0 ? iId : UINT64_C(1);
 }
+#define __xrtCurrentThreadId() __xrtNativeThreadId(pthread_self())
+#else
+#define __xrtCurrentThreadId() ((uint64)GetCurrentThreadId())
 #endif
-
-
-
-/* 返回当前平台线程在进程内稳定的非零标识。 */
-static inline uint64 __xrtCurrentThreadId(void)
-{
-	#if defined(_WIN32) || defined(_WIN64)
-		return (uint64)GetCurrentThreadId();
-	#else
-		return __xrtNativeThreadId(pthread_self());
-	#endif
-}
 
 
 
