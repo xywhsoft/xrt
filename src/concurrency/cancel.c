@@ -476,9 +476,11 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 		return false;
 	}
 	if (xrtRefRetain(&pCancel->RefCount) < 0) abort();
-	++pCancel->ActiveRequests;
 	__xrtCancelPublish(pCancel);
 	pList = pCancel->WatchHead;
+	/* 无监听时直接在当前作用域归还请求引用。 */
+	if ( pList == NULL ) goto Finish;
+	++pCancel->ActiveRequests;
 	pCancel->WatchHead = NULL;
 	for ( pNode = pList; pNode != NULL; pNode = pNode->Next ) {
 		pNode->Link = NULL;
@@ -508,9 +510,10 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	(void)xrtMutexLock(&pCancel->Lock);
 	--pCancel->ActiveRequests;
+Finish:
 	(void)xrtMutexUnlock(&pCancel->Lock);
+	__xrtOwnershipBody_CancelDestroy(pCancel);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	xrtCancelDestroy(pCancel);
 	return true;
 }
 
