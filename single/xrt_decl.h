@@ -10721,12 +10721,7 @@ XRT_API xwaitresult xrtFutureWaitFor(xfuture* pFuture, int64 iTimeout);
 
 
 
-/* 等待 Future 到指定单调时钟截止时间。 */
-
-
-
-
-/* 等待首个线性化事件；取消先取得等待锁后不会被迟到终态覆盖。 */
+/* 按相对毫秒数等待。外部取消先取得等待锁时，迟到的终态不会覆盖取消结果。 */
 XRT_API xwaitresult xrtFutureWaitForCancel(
 	xfuture* pFuture,
 	int64 iTimeout,
@@ -11080,11 +11075,6 @@ XRT_API xwaitresult xrtFutureAwait(xfuture* pFuture);
 
 /* 在相对毫秒数内挂起当前调度协程等待 Future。 */
 XRT_API xwaitresult xrtFutureAwaitFor(xfuture* pFuture, int64 iTimeout);
-
-
-
-/* 挂起当前调度协程等待 Future 到指定截止时间。 */
-
 
 
 

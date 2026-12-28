@@ -1447,7 +1447,6 @@ bool xrtPromiseCancel(xpromise* pPromise);
 ```c
 xwaitresult xrtFutureWait(xfuture* pFuture);
 xwaitresult xrtFutureWaitFor(xfuture* pFuture, int64 iTimeout);
-xwaitresult xrtFutureWaitFor(xfuture* pFuture, int64 iTimeout);
 xwaitresult xrtFutureWaitForCancel(
 	xfuture* pFuture,
 	int64 iTimeout,
@@ -1455,7 +1454,9 @@ xwaitresult xrtFutureWaitForCancel(
 );
 ```
 
-时间单位统一为毫秒，截止时间使用单调时钟。等待支持任意数量线程，并对虚假唤醒、完成与超时竞争、取消监听注销竞争进行循环检查。Future 终态与外部取消回调在同一把 Future 锁下线性化：终态先取得锁时返回 `XWAIT_OK`；取消先取得锁时，本次等待固定返回 `XWAIT_CANCELLED`，即使 Future 在等待线程恢复前已经完成也不会覆盖该结果。截止时间在相同循环边界检查，Future 尚未终结时到期返回 `XWAIT_TIMEOUT`。调用方取消只停止当前等待，不取消 Future；需要同时取消生产过程时另行调用 `xrtFutureCancel`。
+超时参数使用相对毫秒数。`0` 只检查当前状态，`XRT_WAIT_FOREVER` 表示无限等待，其他负数无效。正数超时按单调时钟计时，虚假唤醒不会重置时限。
+
+多个线程可以等待同一个 Future。首次检查时，已进入终态的 Future 返回 `XWAIT_OK`。如果仍在等待，先检查令牌是否已取消，再判断是否超时。只有需要阻塞且传入了取消令牌时，才分配取消监听。注册后的取消回调与终态发布使用同一把 Future 锁。取消回调先取得锁且 Future 仍待定时，本次等待返回 `XWAIT_CANCELLED`，即使等待线程恢复前 Future 已完成。外部取消只停止本次等待。若要请求生产方取消，请另行调用 `xrtFutureCancel`。
 
 ### `xrtPromiseClose`
 
@@ -1621,7 +1622,6 @@ xfuturewatchresult xrtFutureWatchAdd(
 ```c
 xwaitresult xrtFutureAwait(xfuture* pFuture);
 xwaitresult xrtFutureAwaitFor(xfuture* pFuture, int64 iTimeout);
-xwaitresult xrtFutureAwaitFor(xfuture* pFuture, int64 iTimeout);
 ```
 
 这些函数只能在 `xcosched` 管理的协程中调用。等待节点由当前协程栈保存，不产生每次 await 堆分配；Future 可由任意线程完成，完成通知通过内部代际令牌投递回所属调度器。通知早于真正 park 时不会丢失，等待退出后也不会污染下一次 park；独立的公共 `xrtCoWake` 不会被 Await 清理过程误消费。提前唤醒、超时和协程取消都会安全摘除等待节点。
@@ -1782,7 +1782,7 @@ xwaitresult xrtFutureWaitFor(xfuture* pFuture, int64 iTimeout);
 
 ### `xrtFutureWaitForCancel`
 
-等待首个线性化事件；取消先取得等待锁后不会被迟到终态覆盖。
+等待 Future 进入终态、超时或外部取消。可以立即返回时无需分配取消监听。
 
 ```c
 xwaitresult xrtFutureWaitForCancel(
@@ -1797,7 +1797,7 @@ xwaitresult xrtFutureWaitForCancel(
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pFuture` | 输入 | 非空 | 目标 Future |
-| `iTimeout` | 输入 | 单调时钟 | 绝对截止 |
+| `iTimeout` | 输入 | 毫秒 | 相对超时，`0` 只检查当前状态，`XRT_WAIT_FOREVER` 表示无限等待 |
 | `pCancel` | 输入 | 允许空 | 取消令牌 |
 
 #### 返回值
@@ -1806,11 +1806,12 @@ xwaitresult xrtFutureWaitForCancel(
 |---|---|---|
 | `XWAIT_OK` / `XWAIT_TIMEOUT` | 终态/到期 | — |
 | `XWAIT_CANCELLED` | 令牌触发（优先于迟到终态） | 不设错 |
-| `XWAIT_ERROR` | 参数非法 | `XERR_ARGUMENT` |
+| `XWAIT_ERROR` | 参数非法或取消监听分配失败 | `XERR_ARGUMENT` 或 `XERR_MEMORY` |
 
 #### 错误
 
-- `XERR_ARGUMENT` — 指针为空或参数非法
+- `XERR_ARGUMENT` — `pFuture` 为空或超时值非法
+- `XERR_MEMORY` — 需要阻塞时无法分配取消监听
 
 #### 范例
 
@@ -3026,7 +3027,7 @@ xtlsstream* xrtTlsListenerAcceptWait(
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pListener` | 输入 | 非空 | 监听器 |
-| `iTimeout` | 输入 | 单调时钟 | 截止时间 |
+| `iTimeout` | 输入 | 毫秒 | 相对超时 |
 | `pCancel` | 输入 | 允许空 | 取消令牌 |
 
 #### 返回值
