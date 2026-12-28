@@ -848,8 +848,10 @@ static xchannelselectresult __xrtChannelSelectEvent(
 	xchannelselectresult tResult;
 
 	/* 非法时限必须在轮转和提交任何就绪 case 之前拒绝。 */
-	if ( !__xrtWaitValid(iDeadline) ) return __xrtChannelSelectEmpty(XWAIT_ERROR);
-	memset(&tEvent, 0, sizeof(tEvent));
+	if ( !__xrtWaitValid(iDeadline) ) {
+		return __xrtChannelSelectEmpty(XWAIT_ERROR);
+	}
+	tEvent.Initialized = false;
 	tResult = __xrtChannelSelectWait(
 		pCases,
 		iCount,
@@ -904,11 +906,8 @@ XRT_API xchannelselectresult xrtChannelSelectFor(
 	int64 iTimeout
 )
 {
-	return __xrtChannelSelectUntil(
-		pCases,
-		iCount,
-		__xrtWaitAfter(iTimeout)
-	);
+	if ( iTimeout == 0 ) return xrtChannelSelectTry(pCases, iCount);
+	return __xrtChannelSelectEvent(pCases, iCount, __xrtWaitAfter(iTimeout), NULL);
 }
 
 
@@ -948,7 +947,14 @@ XRT_API xchannelselectresult xrtChannelSelectForCancel(
 	xcancel* pCancel
 )
 {
-	return __xrtChannelSelectUntilCancel(pCases, iCount, __xrtWaitAfter(iTimeout), pCancel);
+	if ( iTimeout == 0 ) {
+		xchannelselectresult tResult = xrtChannelSelectTry(pCases, iCount);
+		if ( tResult.Wait == XWAIT_TIMEOUT && pCancel && xrtCancelRequested(pCancel) ) {
+			tResult.Wait = XWAIT_CANCELLED;
+		}
+		return tResult;
+	}
+	return __xrtChannelSelectEvent(pCases, iCount, __xrtWaitAfter(iTimeout), pCancel);
 }
 
 #endif

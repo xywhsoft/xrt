@@ -826,11 +826,8 @@ XRT_API xwaitresult xrtChannelSendFor(
 	int64 iTimeout
 )
 {
-	return __xrtChannelSendUntil(
-		pChannel,
-		pItem,
-		__xrtWaitAfter(iTimeout)
-	);
+	if ( iTimeout == 0 ) return __xrtChannelWaitResult(xrtChannelTrySend(pChannel, pItem));
+	return __xrtChannelSendUntil(pChannel, pItem, __xrtWaitAfter(iTimeout));
 }
 
 
@@ -893,11 +890,8 @@ XRT_API xwaitresult xrtChannelRecvFor(
 	int64 iTimeout
 )
 {
-	return __xrtChannelRecvUntil(
-		pChannel,
-		pItem,
-		__xrtWaitAfter(iTimeout)
-	);
+	if ( iTimeout == 0 ) return __xrtChannelWaitResult(xrtChannelTryRecv(pChannel, pItem));
+	return __xrtChannelRecvUntil(pChannel, pItem, __xrtWaitAfter(iTimeout));
 }
 
 
@@ -922,6 +916,16 @@ XRT_API xwaitresult __xrtChannelRecvUntil(
 
 
 #if defined(XRT_FEATURE_CHANNEL_CANCEL)
+
+/* 零超时先尝试提交。仅当通道尚未就绪时，取消优先于超时。 */
+static xwaitresult __xrtChannelPollResult(xchannelresult iTry, xcancel* pCancel)
+{
+	xwaitresult iResult = __xrtChannelWaitResult(iTry);
+	if ( iResult == XWAIT_TIMEOUT && pCancel && xrtCancelRequested(pCancel) ) return XWAIT_CANCELLED;
+	return iResult;
+}
+
+
 
 /* 无限等待发送，并允许取消尚未提交的操作。 */
 XRT_API xwaitresult xrtChannelSendCancel(
@@ -948,12 +952,8 @@ XRT_API xwaitresult xrtChannelSendForCancel(
 	xcancel* pCancel
 )
 {
-	return __xrtChannelSendUntilCancel(
-		pChannel,
-		pItem,
-		__xrtWaitAfter(iTimeout),
-		pCancel
-	);
+	if ( iTimeout == 0 ) return __xrtChannelPollResult(xrtChannelTrySend(pChannel, pItem), pCancel);
+	return __xrtChannelSendUntilCancel(pChannel, pItem, __xrtWaitAfter(iTimeout), pCancel);
 }
 
 
@@ -966,24 +966,14 @@ XRT_API xwaitresult __xrtChannelSendUntilCancel(
 	xcancel* pCancel
 )
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
-
 	xcancelwatch* pWatch;
-	xrt_channel_impl* pImpl;
 	xchannelresult iTry;
 	xwaitresult iResult;
 
-	if ( pCancel == NULL ) {
-		return __xrtChannelSendUntil(pChannel, pItem, iDeadline);
-	}
+	if ( !__xrtWaitValid(iDeadline) ) return XWAIT_ERROR;
+	if ( !pCancel ) return __xrtChannelSendWait(pChannel, pItem, iDeadline, NULL);
 
-	/* 有缓冲的立即成功路径不为取消监听分配内存。 */
-	pImpl = __xrtChannelLock(pChannel);
-	if ( pImpl == NULL ) {
-		return XWAIT_ERROR;
-	}
-	iTry = __xrtChannelTrySendLocked(pImpl, pItem);
-	__xrtChannelUnlock(pImpl);
+	iTry = xrtChannelTrySend(pChannel, pItem);
 	if ( iTry != XCHANNEL_FULL ) {
 		return __xrtChannelWaitResult(iTry);
 	}
@@ -993,20 +983,11 @@ XRT_API xwaitresult __xrtChannelSendUntilCancel(
 	}
 
 	/* 监听在 Channel 锁外装配，迟到取消会同步触发广播。 */
-	pWatch = xrtCancelWatch(
-		pCancel,
-		__xrtChannelCancelWake,
-		pChannel
-	);
+	pWatch = xrtCancelWatch(pCancel, __xrtChannelCancelWake, pChannel);
 	if ( pWatch == NULL ) {
 		return XWAIT_ERROR;
 	}
-	iResult = __xrtChannelSendWait(
-		pChannel,
-		pItem,
-		iDeadline,
-		(ptr)pCancel
-	);
+	iResult = __xrtChannelSendWait(pChannel, pItem, iDeadline, pCancel);
 	xrtCancelUnwatch(pWatch);
 	return iResult;
 }
@@ -1038,12 +1019,8 @@ XRT_API xwaitresult xrtChannelRecvForCancel(
 	xcancel* pCancel
 )
 {
-	return __xrtChannelRecvUntilCancel(
-		pChannel,
-		pItem,
-		__xrtWaitAfter(iTimeout),
-		pCancel
-	);
+	if ( iTimeout == 0 ) return __xrtChannelPollResult(xrtChannelTryRecv(pChannel, pItem), pCancel);
+	return __xrtChannelRecvUntilCancel(pChannel, pItem, __xrtWaitAfter(iTimeout), pCancel);
 }
 
 
@@ -1056,24 +1033,14 @@ XRT_API xwaitresult __xrtChannelRecvUntilCancel(
 	xcancel* pCancel
 )
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
-
 	xcancelwatch* pWatch;
-	xrt_channel_impl* pImpl;
 	xchannelresult iTry;
 	xwaitresult iResult;
 
-	if ( pCancel == NULL ) {
-		return __xrtChannelRecvUntil(pChannel, pItem, iDeadline);
-	}
+	if ( !__xrtWaitValid(iDeadline) ) return XWAIT_ERROR;
+	if ( !pCancel ) return __xrtChannelRecvWait(pChannel, pItem, iDeadline, NULL);
 
-	/* 已经可接收的值优先于监听分配、取消和截止时间。 */
-	pImpl = __xrtChannelLockRecv(pChannel, pItem);
-	if ( pImpl == NULL ) {
-		return XWAIT_ERROR;
-	}
-	iTry = __xrtChannelTryRecvLocked(pImpl, pItem);
-	__xrtChannelUnlock(pImpl);
+	iTry = xrtChannelTryRecv(pChannel, pItem);
 	if ( iTry != XCHANNEL_EMPTY ) {
 		return __xrtChannelWaitResult(iTry);
 	}
@@ -1083,20 +1050,11 @@ XRT_API xwaitresult __xrtChannelRecvUntilCancel(
 	}
 
 	/* 监听回调和条件检查共用 Channel mutex，不会丢失取消通知。 */
-	pWatch = xrtCancelWatch(
-		pCancel,
-		__xrtChannelCancelWake,
-		pChannel
-	);
+	pWatch = xrtCancelWatch(pCancel, __xrtChannelCancelWake, pChannel);
 	if ( pWatch == NULL ) {
 		return XWAIT_ERROR;
 	}
-	iResult = __xrtChannelRecvWait(
-		pChannel,
-		pItem,
-		iDeadline,
-		(ptr)pCancel
-	);
+	iResult = __xrtChannelRecvWait(pChannel, pItem, iDeadline, pCancel);
 	xrtCancelUnwatch(pWatch);
 	return iResult;
 }

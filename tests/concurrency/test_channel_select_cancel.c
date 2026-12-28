@@ -108,6 +108,9 @@ int main(void)
 	pCancel = xrtCancelCreate();
 	testRequire(pCancel != NULL, "ready cancel token create failed");
 	testRequire(xrtCancelRequest(pCancel), "ready cancel request failed");
+	tOp.Result = xrtChannelSelectForCancel(&tOp.Case, 1u, 0, pCancel);
+	testRequire(tOp.Result.Wait == XWAIT_CANCELLED && tOp.Result.Index == XCHANNEL_SELECT_NONE &&
+		(uintptr_t)pItem == 1u, "zero-timeout Select lost cancellation or changed output");
 	testRequire(
 		xrtChannelTrySend(
 			&tChannel,
@@ -135,6 +138,11 @@ int main(void)
 		((uintptr_t)pItem == 88u),
 		"ready Select lost to cancellation"
 	);
+	tOp.Result = xrtChannelSelectForCancel(&tSend, 1u, 0, pCancel);
+	testRequire(tOp.Result.Wait == XWAIT_OK && tOp.Result.Index == 0 &&
+		tOp.Result.Result == XCHANNEL_OK, "ready zero-timeout Select lost to cancellation");
+	testRequire(xrtChannelTryRecv(&tChannel, &pItem) == XCHANNEL_OK &&
+		(uintptr_t)pItem == 2u, "zero-timeout Select sent wrong value");
 	xrtCancelDestroy(pCancel);
 
 	testRequire(xrtChannelUnit(&tChannel), "select cancel channel unit failed");

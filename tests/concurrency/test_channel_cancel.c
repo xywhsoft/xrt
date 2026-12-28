@@ -208,6 +208,16 @@ static void testChannelCancelReady(void)
 	);
 	testRequire((uintptr_t)pItem == 21u, "ready cancel payload mismatch");
 
+	/* 零超时仍先试一次，只有未就绪时才检查取消。 */
+	testRequire(xrtChannelRecvForCancel(&tChannel, &pItem, 0, pCancel) == XWAIT_CANCELLED &&
+		!pItem, "empty zero-timeout receive lost cancellation");
+	testRequire(xrtChannelSendForCancel(&tChannel, (ptr)(uintptr_t)22u, 0, pCancel) == XWAIT_OK,
+		"ready zero-timeout send lost to cancellation");
+	testRequire(xrtChannelSendForCancel(&tChannel, NULL, 0, pCancel) == XWAIT_CANCELLED,
+		"full zero-timeout send lost cancellation");
+	testRequire(xrtChannelRecvForCancel(&tChannel, &pItem, 0, pCancel) == XWAIT_OK &&
+		(uintptr_t)pItem == 22u, "ready zero-timeout receive lost to cancellation");
+
 	xrtChannelClose(&tChannel);
 	testRequire(
 		__xrtChannelRecvUntilCancel(
