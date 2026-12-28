@@ -46,19 +46,21 @@ static void testCancelUnlink(void)
 
 /* 回调内注销用例保存已经返回给调用方的监听。 */
 typedef struct testcancelself {
-	xcancelwatch* Watch;
+	xcancelwatch* Watch[2];
 	int Count;
 } testcancelself;
 
 
 
-/* 从回调自身注销监听，验证实现不会等待自己。 */
+/* 第一个回调同时注销自身和待派发的另一个监听，不依赖链表顺序。 */
 static void testCancelSelfUnwatch(ptr pData)
 {
 	testcancelself* pState = (testcancelself*)pData;
 
-	pState->Count++;
-	testRequire(xrtCancelUnwatchChecked(pState->Watch), "checked self unwatch refused");
+	testRequire(++pState->Count == 1, "unwatched peer was dispatched");
+	for ( int i = 0; i < 2; ++i ) {
+		testRequire(xrtCancelUnwatchChecked(pState->Watch[i]), "self or peer unwatch refused");
+	}
 }
 
 
@@ -150,7 +152,7 @@ static void testCancelSemantics(void)
 	int iCount = 0;
 	int iLateCount = 0;
 	int iChildCount = 0;
-	testcancelself tSelf = { NULL, 0 };
+	testcancelself tSelf = { 0 };
 
 	testRequire(pParent != NULL, "cancel parent create failed");
 	pChild = xrtCancelChild(pParent);
@@ -192,8 +194,10 @@ static void testCancelSemantics(void)
 
 	pParent = xrtCancelCreate();
 	testRequire(pParent != NULL, "self unwatch cancel create failed");
-	tSelf.Watch = xrtCancelWatch(pParent, testCancelSelfUnwatch, &tSelf);
-	testRequire(tSelf.Watch != NULL, "self unwatch registration failed");
+	for ( int i = 0; i < 2; ++i ) {
+		tSelf.Watch[i] = xrtCancelWatch(pParent, testCancelSelfUnwatch, &tSelf);
+		testRequire(tSelf.Watch[i] != NULL, "self unwatch registration failed");
+	}
 	testRequire(xrtCancelRequest(pParent), "self unwatch request failed");
 	testRequire(tSelf.Count == 1, "self unwatch callback count mismatch");
 	xrtCancelDestroy(pParent);
