@@ -1,32 +1,12 @@
 #include <stdio.h>
 #include <xrt.h>
 
-#include <math.h>
-static inline int64 exampleTimerRemaining(double Limit)
-{
-    double Ms;
-    if (Limit == INFINITY) return XRT_WAIT_FOREVER;
-    Ms = ceil((Limit - xrtTimer()) * 1000.0);
-    return Ms <= 0 ? 0 : Ms >= 0x1p63 ? INT64_MAX : (int64)Ms;
-}
-
 
 
 /*
- * 范例：concurrency/channel_select_cancel —— 可取消的多路等待
- * ----------------------------------------------------------------
- * 演示 API：
- *   xrtChannelSelectCancel   Select + 取消令牌
- * 模块宏：XRT_MODULE_CHANNEL（依赖 CANCEL）
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c $BS}
- *       examples/concurrency/channel_select_cancel/main.c -lws2_32 -liphlpapi
- * 预期输出：
- *   select wait result: 2
- *
- * 结果 2 = XWAIT_CANCELLED：两通道皆空时只有取消能唤醒
- *   Select——多路等待同样可被打断，与 channel_cancel
- *   单路版对称。
+ * 范例 concurrency/channel_select_cancel
+ * 使用 XRT_MODULE_CHANNEL_SELECT_CANCEL 和预先取消的令牌。
+ * 空通道无法立即接收。即使传入 XRT_WAIT_FOREVER，Select 仍会返回 XWAIT_CANCELLED。
  */
 
 
@@ -48,7 +28,8 @@ int main(void)
 		Case = xrtChannelCaseRecv(&Channel, &pValue);
 		Result = xrtChannelSelectForCancel(
 			&Case,
-			1u,exampleTimerRemaining(INFINITY),
+			1u,
+			XRT_WAIT_FOREVER,
 			pCancel
 		);
 		printf("select wait result: %d\n", (int)Result.Wait);

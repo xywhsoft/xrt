@@ -206,7 +206,7 @@ typedef void (*xchanneldrainfn)(ptr pItem, ptr pContext);
 
 | 宏 | 能力 | 依赖 |
 |---|---|---|
-| `XRT_FEATURE_CHANNEL` | 基础、deadline、关闭和 rendezvous | `XRT_FEATURE_COND` |
+| `XRT_FEATURE_CHANNEL` | 基础、限时等待、关闭和 rendezvous | `XRT_FEATURE_COND` |
 | `XRT_FEATURE_CHANNEL_CANCEL` | 可取消发送和接收 | `XRT_FEATURE_CHANNEL`、`XRT_FEATURE_CANCEL` |
 | `XRT_FEATURE_CHANNEL_SELECT` | 多 Channel 原子选择 | `XRT_FEATURE_CHANNEL`、`XRT_FEATURE_ATOMIC`、`XRT_FEATURE_EVENT` |
 | `XRT_FEATURE_CHANNEL_SELECT_CANCEL` | 可取消多路选择 | `XRT_FEATURE_CHANNEL_SELECT`、`XRT_FEATURE_CANCEL` |
@@ -521,24 +521,22 @@ xchannelresult xrtChannelTryRecv(
 
 ## 等待操作
 
-`xrtChannelSend` / `Recv` 无限等待。`SendFor` / `RecvFor` 接收相对毫秒数，
-`SendUntil` / `RecvUntil` 接收由单调时钟构造的 `int64`。可取消层保持
-同一口径：`SendCancel` / `RecvCancel` 无限等待，`SendForCancel` /
-`RecvForCancel` 使用相对时限，`SendUntilCancel` / `RecvUntilCancel` 使用
-绝对截止时间。传入空取消令牌时，行为与对应的普通 deadline API 一致。
+`xrtChannelSend`、`Recv`、`SendCancel` 和 `RecvCancel` 无限等待。
+`SendFor`、`RecvFor`、`SendForCancel` 和 `RecvForCancel` 的 `iTimeout`
+是相对毫秒数。`XRT_WAIT_FOREVER` 表示无限等待，零表示只尝试一次。
+传入空取消令牌时，行为与对应的普通等待相同。
 
-等待 API 返回：
+| 返回值 | 含义 |
+|---|---|
+| `XWAIT_OK` | 操作已经提交 |
+| `XWAIT_TIMEOUT` | 超时前未能提交 |
+| `XWAIT_CANCELLED` | 操作提交前被取消 |
+| `XWAIT_CLOSED` | 通道已关闭，发送被拒绝或接收时已排空 |
+| `XWAIT_ERROR` | 参数、状态或平台同步错误 |
 
-- `XWAIT_OK`：操作已经提交；
-- `XWAIT_TIMEOUT`：到达截止时间前没有提交；
-- `XWAIT_CANCELLED`：可取消版本在提交前被取消；
-- `XWAIT_CLOSED`：关闭阻止发送，或接收端已经关闭且排空；
-- `XWAIT_ERROR`：参数、状态或平台同步错误。
-
-每次等待都会先检查可执行操作，再检查关闭、取消和截止时间。因此零超时可作为
-等待语义的 try：已经可执行时仍成功，否则返回 `XWAIT_TIMEOUT`。若取消和截止
-时间在操作提交前同时成立，取消优先返回 `XWAIT_CANCELLED`；已关闭且不可提交的
-操作仍返回 `XWAIT_CLOSED`。
+除 `XRT_WAIT_FOREVER` 外，负数时限会在尝试收发前返回 `XWAIT_ERROR`，
+错误种类为 `XERR_ARGUMENT`。时限合法时，先尝试收发。就绪或关闭的结果
+优先于取消和超时。若操作仍需等待且取消与超时同时成立，返回 `XWAIT_CANCELLED`。
 
 取消监听只在操作确实需要阻塞时建立。取消回调和条件谓词共用 Channel mutex，
 没有固定轮询周期。无缓冲发送一旦与等待接收者配对，就忽略随后到达的取消，
@@ -1163,6 +1161,11 @@ xrtChannelIsClosed(&tEmbedded) ) {
 - 超时、取消和选择器错误不会选择 case，`Index == XCHANNEL_SELECT_NONE`；
 - 关闭是立即可选择的 case，不会伪装成整个 Select 的等待错误。
 
+`xrtChannelSelectFor` 和 `xrtChannelSelectForCancel` 的时限同样使用相对毫秒数。
+传入零时只轮转尝试一次，已就绪或已关闭的 case 可以立即选中。没有可选 case
+时，已取消的令牌使 `Wait` 为 `XWAIT_CANCELLED`，否则为 `XWAIT_TIMEOUT`。
+非法负数会在轮转前被拒绝，不会收发消息或改写接收输出。
+
 选择器使用轮转起点避免固定偏爱第一个就绪 case。阻塞选择注册轻量等待节点，
 任意时刻只有一个原子赢家；多个 Channel 同时就绪也只能提交一个操作。无缓冲的
 发送 Select 与接收 Select 可以直接 rendezvous，不会先在多个 Channel 中发布
@@ -1373,7 +1376,7 @@ if ( Select.Wait != XWAIT_TIMEOUT ) {
 
 ### `xrtChannelSelectForCancel`
 
-等待任意 case 提交，并允许取消令牌中断未提交的选择。
+在相对毫秒数内等待任意 case 提交，允许取消未提交的选择。
 
 ```c
 xchannelselectresult xrtChannelSelectForCancel(
@@ -1390,8 +1393,8 @@ xchannelselectresult xrtChannelSelectForCancel(
 |---|---|---|---|
 | `pCases` | 输入 | 非空 | case 数组 |
 | `iCount` | 输入 | `> 0` | case 数量 |
-| `iTimeout` | 输入 | 单调时钟 | 绝对截止时间 |
-| `pCancel` | 输入 | 允许空 | 取消令牌；空走普通 Until 语义 |
+| `iTimeout` | 输入 | 非负毫秒数或 `XRT_WAIT_FOREVER` | 相对时限，零表示只尝试一次 |
+| `pCancel` | 输入 | 允许空 | 取消令牌，传空时等同 `xrtChannelSelectFor` |
 
 #### 返回值
 
@@ -1404,26 +1407,30 @@ xchannelselectresult xrtChannelSelectForCancel(
 
 #### 错误
 
-- `XERR_ARGUMENT` / `XERR_STATE` — 同 `xrtChannelSelectTry`
+- `XERR_ARGUMENT` — 时限为 `XRT_WAIT_FOREVER` 以外的负数，或 case 参数无效
+- `XERR_STATE` — Channel 状态无效
 
 #### 范例
 
-参见已注册的 [examples/concurrency/channel_select_cancel/main.c](../../examples/concurrency/channel_select_cancel/main.c)；下面调用摘自该完整程序，初始化、返回值处理和清理见原文件。
+[可取消的 Select](../../examples/concurrency/channel_select_cancel/main.c) 在空通道上使用已取消的令牌，
+返回的 `Result.Wait` 为 `XWAIT_CANCELLED`。
 
 ```c
-xrtChannelSelectForCancel(
-			&Case,
-			1u,exampleTimerRemaining(INFINITY),
-			pCancel
-		);
+Result = xrtChannelSelectForCancel(
+	&Case,
+	1u,
+	XRT_WAIT_FOREVER,
+	pCancel
+);
 ```
+
 ## 协程等待
 
 `xrtChannelSendAwait` / `RecvAwait` 在当前调度协程中挂起，不会阻塞调度器所属
-原生线程。`AwaitFor` 与 `AwaitUntil` 分别接收相对毫秒数和单调时钟截止时间。
+原生线程。`AwaitFor` 的时限使用相对毫秒数。
 它们自动响应当前协程的取消请求，不需要另传一个取消令牌。
 
-`xrtChannelSelectAwait`、`SelectAwaitFor` 和 `SelectAwaitUntil` 是同一原子选择
+`xrtChannelSelectAwait` 和 `xrtChannelSelectAwaitFor` 是同一原子选择
 协议的协程驱动版本。它们与同步 Select 共享 case、结果、公平轮转、唯一提交、
 rendezvous 和输出所有权契约，但不创建原生事件。同步 Select 与协程 Select
 可以独立裁剪；只启用协程层不会引入 `XRT_FEATURE_EVENT`。

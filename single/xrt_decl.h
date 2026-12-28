@@ -22471,11 +22471,6 @@ XRT_API xwaitresult xrtChannelSendFor(
 
 
 
-/* 等待发送一个指针值到指定单调时钟截止时间。 */
-
-
-
-
 /* 非阻塞接收；输出必须对齐且不能覆盖 Channel 或内部指针环。 */
 XRT_API xchannelresult xrtChannelTryRecv(
 	xchannel* pChannel,
@@ -22495,11 +22490,6 @@ XRT_API xwaitresult xrtChannelRecvFor(
 	ptr* pItem,
 	int64 iTimeout
 );
-
-
-
-/* 等待接收一个指针值到指定单调时钟截止时间。 */
-
 
 
 
@@ -22524,11 +22514,6 @@ XRT_API xwaitresult xrtChannelSendForCancel(
 
 
 
-/* 等待发送到截止时间，并允许取消令牌中断尚未提交的操作。 */
-
-
-
-
 /* 无限等待接收，并允许取消令牌中断尚未完成的操作。 */
 XRT_API xwaitresult xrtChannelRecvCancel(
 	xchannel* pChannel,
@@ -22545,11 +22530,6 @@ XRT_API xwaitresult xrtChannelRecvForCancel(
 	int64 iTimeout,
 	xcancel* pCancel
 );
-
-
-
-/* 等待接收到截止时间，并允许取消令牌中断尚未完成的操作。 */
-
 
 #endif
 
@@ -22642,18 +22622,13 @@ XRT_API xchannelselectresult xrtChannelSelectFor(
 	int64 iTimeout
 );
 
-
-
-/* 等待任意一个 case 原子提交到指定单调时钟截止时间。 */
-
-
 #endif
 
 
 
 #if defined(XRT_FEATURE_CHANNEL_SELECT_CANCEL)
 
-/* 等待任意 case 提交，并允许取消令牌中断未提交的选择。 */
+/* 在相对毫秒数内等待任意 case 提交，允许取消未提交的选择。 */
 XRT_API xchannelselectresult xrtChannelSelectForCancel(
 	const xchannelcase* pCases,
 	size_t iCount,
@@ -22684,11 +22659,6 @@ XRT_API xwaitresult xrtChannelSendAwaitFor(
 
 
 
-/* 在当前调度协程中挂起发送，直到绝对截止时间。 */
-
-
-
-
 /* 在当前调度协程中挂起接收，不阻塞调度线程。 */
 XRT_API xwaitresult xrtChannelRecvAwait(
 	xchannel* pChannel,
@@ -22706,11 +22676,6 @@ XRT_API xwaitresult xrtChannelRecvAwaitFor(
 
 
 
-/* 在当前调度协程中挂起接收，直到绝对截止时间。 */
-
-
-
-
 /* 在当前调度协程中挂起，直到任意一个 case 原子提交。 */
 XRT_API xchannelselectresult xrtChannelSelectAwait(
 	const xchannelcase* pCases,
@@ -22725,11 +22690,6 @@ XRT_API xchannelselectresult xrtChannelSelectAwaitFor(
 	size_t iCount,
 	int64 iTimeout
 );
-
-
-
-/* 在当前调度协程中挂起，直到任意 case 提交或到达截止时间。 */
-
 
 #endif
 
