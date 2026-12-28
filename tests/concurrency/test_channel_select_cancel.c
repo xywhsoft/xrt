@@ -77,6 +77,15 @@ int main(void)
 	memset(&tOp, 0, sizeof(tOp));
 	tOp.Case = xrtChannelCaseRecv(&tChannel, &pItem);
 	tOp.Cancel = pCancel;
+
+	/* 非法超时不能把消息送入就绪的通道。 */
+	xchannelcase tSend = xrtChannelCaseSend(&tChannel, (ptr)(uintptr_t)2u);
+	tOp.Result = xrtChannelSelectForCancel(&tSend, 1u, -2, pCancel);
+	testRequire(tOp.Result.Wait == XWAIT_ERROR && tOp.Result.Index == XCHANNEL_SELECT_NONE &&
+		tOp.Result.Result == XCHANNEL_ERROR && xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
+		!xrtChannelCount(&tChannel), "invalid timeout committed Select send");
+	xrtClearError();
+
 	tThread.Proc = testChannelSelectCancelWorker;
 	tThread.Data = &tOp;
 	testThreadsStart(&tThread, 1u);
@@ -106,8 +115,13 @@ int main(void)
 		) == XCHANNEL_OK,
 		"ready cancel setup failed"
 	);
-	pItem = NULL;
-	tOp.Case = xrtChannelCaseRecv(&tChannel, &pItem);
+	/* 即使令牌已取消，非法时限也不能取走队首或改写接收输出。 */
+	tOp.Result = xrtChannelSelectForCancel(&tOp.Case, 1u, -2, pCancel);
+	testRequire(tOp.Result.Wait == XWAIT_ERROR && tOp.Result.Index == XCHANNEL_SELECT_NONE &&
+		tOp.Result.Result == XCHANNEL_ERROR && xrtErrorKind(xrtGetError()) == XERR_ARGUMENT &&
+		(uintptr_t)pItem == 1u && xrtChannelCount(&tChannel) == 1u,
+		"invalid timeout consumed ready Select receive");
+	xrtClearError();
 	tOp.Result = __xrtChannelSelectUntilCancel(
 		&tOp.Case,
 		1u,

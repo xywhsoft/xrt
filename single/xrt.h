@@ -138411,6 +138411,8 @@ static xchannelselectresult __xrtChannelSelectEvent(
 	xrt_channel_select_event tEvent;
 	xchannelselectresult tResult;
 
+	/* 非法时限必须在轮转和提交任何就绪 case 之前拒绝。 */
+	if ( !__xrtWaitValid(iDeadline) ) return __xrtChannelSelectEmpty(XWAIT_ERROR);
 	memset(&tEvent, 0, sizeof(tEvent));
 	tResult = __xrtChannelSelectWait(
 		pCases,
@@ -138482,14 +138484,7 @@ XRT_API xchannelselectresult __xrtChannelSelectUntil(
 	double iDeadline
 )
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return (xchannelselectresult){XWAIT_ERROR, SIZE_MAX, XCHANNEL_ERROR}; }
-
-	return __xrtChannelSelectEvent(
-		pCases,
-		iCount,
-		iDeadline,
-		NULL
-	);
+	return __xrtChannelSelectEvent(pCases, iCount, iDeadline, NULL);
 }
 
 
@@ -138504,30 +138499,12 @@ XRT_API xchannelselectresult __xrtChannelSelectUntilCancel(
 	xcancel* pCancel
 )
 {
-	if ( pCancel == NULL ) {
-    if ( !__xrtWaitValid(iDeadline) ) { return (xchannelselectresult){XWAIT_ERROR, SIZE_MAX, XCHANNEL_ERROR}; }
-
-		return __xrtChannelSelectUntil(
-			pCases,
-			iCount,
-			iDeadline
-		);
-	}
-	return __xrtChannelSelectEvent(
-		pCases,
-		iCount,
-		iDeadline,
-		(ptr)pCancel
-	);
+	return __xrtChannelSelectEvent(pCases, iCount, iDeadline, pCancel);
 }
 
-#endif
 
-#endif
 
-#endif
-
-#if (defined(XRT_FEATURE_CHANNEL)) && (defined(XRT_FEATURE_CHANNEL_SELECT_CANCEL))
+/* 在相对毫秒数内等待可取消的选择。 */
 XRT_API xchannelselectresult xrtChannelSelectForCancel(
 	const xchannelcase* pCases,
 	size_t iCount,
@@ -138535,8 +138512,13 @@ XRT_API xchannelselectresult xrtChannelSelectForCancel(
 	xcancel* pCancel
 )
 {
-    return __xrtChannelSelectUntilCancel(pCases, iCount, __xrtWaitAfter(iTimeout), pCancel);
+	return __xrtChannelSelectUntilCancel(pCases, iCount, __xrtWaitAfter(iTimeout), pCancel);
 }
+
+#endif
+
+#endif
+
 #endif
 #endif
 
