@@ -398,6 +398,10 @@ int main(void)
 		XWAIT_CANCELLED, "future cancelled wait mismatch");
 	testRequire(xrtPromiseClose(pPromise), "future explicit close failed");
 	testRequire(xrtFutureWait(pFuture) == XWAIT_OK, "closed future wait mismatch");
+	testRequire(xrtFutureWaitFor(pFuture, 0) == XWAIT_OK, "poll lost closed future");
+	testRequire(xrtFutureWaitForCancel(pFuture, -2, pToken) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "terminal masked invalid timeout");
+	xrtClearError();
 	xrtCancelDestroy(pToken);
 	xrtPromiseDestroy(pPromise);
 	xrtFutureDestroy(pFuture);

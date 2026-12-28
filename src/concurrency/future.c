@@ -1671,7 +1671,7 @@ XRT_API xwaitresult xrtFutureWait(xfuture* pFuture)
 /* 在相对毫秒数内等待 Future。 */
 XRT_API xwaitresult xrtFutureWaitFor(xfuture* pFuture, int64 iTimeout)
 {
-	return __xrtFutureWaitUntilCancel(pFuture, __xrtWaitAfter(iTimeout), NULL);
+	return xrtFutureWaitForCancel(pFuture, iTimeout, NULL);
 }
 
 
@@ -1691,24 +1691,27 @@ XRT_API xwaitresult __xrtFutureWaitUntilCancel(
 	xcancel* pCancel
 )
 {
-	xrt_future_cancel_wait CancelWait = { pFuture, false };
+	xrt_future_cancel_wait CancelWait;
 	xcancelwatch* pWatch = NULL;
 	xwaitresult Result = XWAIT_ERROR;
 
 	if ( !__xrtWaitValid(iDeadline) || !xrtFutureRef(pFuture) ) return XWAIT_ERROR;
 	if ( !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
+	CancelWait.Cancelled = false;
 	while ( pFuture->State == XFUTURE_PENDING && !CancelWait.Cancelled ) {
 		if ( pCancel && !pWatch && xrtCancelRequested(pCancel) ) {
 			Result = XWAIT_CANCELLED;
 			break;
 		}
-		if ( __xrtWaitExpired(iDeadline) ) {
+		/* 注册前检查到期，注册后的剩余时间由条件等待统一计算。 */
+		if ( iDeadline == 0.0 || (!pWatch && __xrtWaitExpired(iDeadline)) ) {
 			Result = XWAIT_TIMEOUT;
 			break;
 		}
 		if ( pCancel && !pWatch ) {
 			/* 注册可同步回调。锁外装配后，重新检查终态和本次等待的取消标记。 */
 			(void)xrtMutexUnlock(&pFuture->Lock);
+			CancelWait.Future = pFuture;
 			pWatch = xrtCancelWatch(pCancel, __xrtFutureWaitCancelled, &CancelWait);
 			if ( !pWatch || !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
 			continue;
@@ -1966,6 +1969,8 @@ XRT_API xwaitresult xrtFutureWaitForCancel(
 	xcancel* pCancel
 )
 {
-    return __xrtFutureWaitUntilCancel(pFuture, __xrtWaitAfter(iTimeout), pCancel);
+	/* 零超时只查询当前状态，无需读取单调时钟。 */
+	double iDeadline = iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout);
+	return __xrtFutureWaitUntilCancel(pFuture, iDeadline, pCancel);
 }
 #endif
