@@ -13,7 +13,8 @@ int main(void)
     testRequire(__xrtWaitExpired(Limit) && __xrtWaitRemaining(Limit) == 0, "elapsed budget changed");
     xrtClearError();
     testRequire(isnan(__xrtWaitAfter(-2)) && xrtGetError() != NULL, "negative timeout accepted");
-    testRequire(!__xrtWaitValid(NAN), "NaN budget accepted");
+    testRequire(__xrtWaitValid(0.0) && __xrtWaitValid(-0.0) && __xrtWaitValid(INFINITY), "valid limit rejected");
+    testRequire(!__xrtWaitValid(NAN) && !__xrtWaitValid(-INFINITY) && !__xrtWaitValid(-1.0), "invalid limit accepted");
     testRequire(isfinite(__xrtWaitAfter(INT64_MAX)), "finite long budget became infinite");
     printf("[PASS] relative-millisecond-wait\n");
     return 0;

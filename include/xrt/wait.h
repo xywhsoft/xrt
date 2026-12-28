@@ -55,7 +55,8 @@ static inline int64 __xrtWaitElapsedMs(double Start)
 }
 static inline bool __xrtWaitValid(double Limit)
 {
-    if ( isnan(Limit) || Limit < 0 ) { __xrtWaitInvalid(); return false; }
+    /* Check NaN before the ordered comparison, without a CRT classification call. */
+    if ( Limit != Limit || Limit < 0 ) { __xrtWaitInvalid(); return false; }
     return true;
 }
 static inline bool __xrtWaitExpired(double Limit)
