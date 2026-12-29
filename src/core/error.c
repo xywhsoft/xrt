@@ -884,7 +884,7 @@ XRT_API xerror* xrtErrorBuildViewAt(
 	if ( pError == NULL ) {
 		return NULL;
 	}
-	memset(pError, 0, sizeof(xerror));
+	pError->Flags = 0;
 	pError->RefCount = 1;
 	pError->Kind = pDesc->Kind;
 	pError->Code = pDesc->Code;
@@ -912,15 +912,7 @@ XRT_API xerror* xrtErrorBuildViewAt(
 /* 创建一个常用错误对象。 */
 XRT_API xerror* xrtErrorCreate(xerrkind Kind, cstr sDomain, int32 iCode, cstr sMessage)
 {
-	xerrordesc tDesc;
-
-	memset(&tDesc, 0, sizeof(tDesc));
-	tDesc.Kind = Kind;
-	tDesc.Domain = sDomain;
-	tDesc.Code = iCode;
-	tDesc.Message = sMessage;
-
-	return xrtErrorBuild(&tDesc);
+	return xrtErrorWrap(NULL, Kind, sDomain, iCode, sMessage);
 }
 
 
@@ -928,16 +920,11 @@ XRT_API xerror* xrtErrorCreate(xerrkind Kind, cstr sDomain, int32 iCode, cstr sM
 /* 创建带有原因链的错误对象。 */
 XRT_API xerror* xrtErrorWrap(const xerror* pCause, xerrkind Kind, cstr sDomain, int32 iCode, cstr sMessage)
 {
-	xerrordesc tDesc;
-
-	memset(&tDesc, 0, sizeof(tDesc));
-	tDesc.Kind = Kind;
-	tDesc.Domain = sDomain;
-	tDesc.Code = iCode;
-	tDesc.Message = sMessage;
-	tDesc.Cause = pCause;
-
-	return xrtErrorBuild(&tDesc);
+	xerrordescview Desc = {
+		Kind, iCode, 0, __xrtErrorCStringView(sDomain), {NULL, 0},
+		__xrtErrorCStringView(sMessage), {NULL, 0}, pCause
+	};
+	return xrtErrorBuildViewAt(&Desc, NULL);
 }
 
 
@@ -960,12 +947,10 @@ XRT_API void xrtErrorFree(xerror* pError)
 	}
 	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
-	while ( (pError != NULL) &&
-		 ((pError->Flags & XRT_ERROR_STATIC) == 0) &&
-		 (xrtRefRelease(&pError->RefCount) == 0) ) {
+	while ( xrtRefRelease(&pError->RefCount) == 0 ) {
 		xerror* pCause = pError->Cause;
-
 		xrtFree(pError);
+		if ( !pCause || (pCause->Flags & XRT_ERROR_STATIC) ) break;
 		pError = pCause;
 	}
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
