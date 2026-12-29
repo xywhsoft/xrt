@@ -68268,8 +68268,11 @@ XRT_API void xrtResourceLimitsInit(xrtresourcelimits* pLimits)
 
 
 
+/* 普通计数独立于所有权图。图内更新使用 xrtOwnershipRef* 或外层变更作用域。
+ * 首次读取仅提供候选值，增减仍以 CAS 成功为准，失败则沿用 CAS 返回的实际值。 */
+
 /* 原子增加有效引用计数，失败时返回 -1。 */
-static int32 __xrtRefRetainUnfenced(volatile int32* pCount)
+XRT_API int32 xrtRefRetain(volatile int32* pCount)
 {
 	int32 iOld;
 	int32 iNext;
@@ -68289,7 +68292,7 @@ static int32 __xrtRefRetainUnfenced(volatile int32* pCount)
 		(void)pthread_mutex_unlock(&__xrtPublicRefLock);
 		return iNext;
 	#else
-		iOld = __xrtAtomicRefLoad(pCount);
+		iOld = __xrtMemoryLoad(pCount);
 		for ( ;; ) {
 			if ( (iOld <= 0) || (iOld == INT32_MAX) ) {
 				return -1;
@@ -68305,7 +68308,7 @@ static int32 __xrtRefRetainUnfenced(volatile int32* pCount)
 
 
 /* 原子减少有效引用计数，失败时返回 -1。 */
-static int32 __xrtRefReleaseUnfenced(volatile int32* pCount)
+XRT_API int32 xrtRefRelease(volatile int32* pCount)
 {
 	int32 iOld;
 	int32 iNext;
@@ -68325,7 +68328,7 @@ static int32 __xrtRefReleaseUnfenced(volatile int32* pCount)
 		(void)pthread_mutex_unlock(&__xrtPublicRefLock);
 		return iNext;
 	#else
-		iOld = __xrtAtomicRefLoad(pCount);
+		iOld = __xrtMemoryLoad(pCount);
 		for ( ;; ) {
 			if ( iOld <= 0 ) {
 				return -1;
@@ -68338,23 +68341,6 @@ static int32 __xrtRefReleaseUnfenced(volatile int32* pCount)
 	#endif
 }
 
-/* Generic native reference counters stay independent from the optional
- * ownership graph. Most XRT objects are not graph participants, and imposing
- * freeze-domain admission on every retain/release makes their hottest path
- * several times more expensive. Graph-aware code uses the explicit
- * xrtOwnershipRef* pair or, for multi-field transitions, an outer scope. */
-XRT_API int32 xrtRefRetain(volatile int32* pCount)
-{
-	return __xrtRefRetainUnfenced(pCount);
-}
-
-XRT_API int32 xrtRefRelease(volatile int32* pCount)
-{
-	return __xrtRefReleaseUnfenced(pCount);
-}
-
-
-
 /* Explicitly fence a standalone graph-participating counter update. */
 XRT_API int32 xrtOwnershipRefRetain(volatile int32* pCount)
 {
@@ -68362,7 +68348,7 @@ XRT_API int32 xrtOwnershipRefRetain(volatile int32* pCount)
 	int32 iResult;
 	if (pCount == NULL) return -1;
 	if (!xrtOwnershipMutationBegin(&Scope)) return -1;
-	iResult = __xrtRefRetainUnfenced(pCount);
+	iResult = xrtRefRetain(pCount);
 	if (!xrtOwnershipScopeEnd(&Scope)) abort();
 	return iResult;
 }
@@ -68373,7 +68359,7 @@ XRT_API int32 xrtOwnershipRefRelease(volatile int32* pCount)
 	int32 iResult;
 	if (pCount == NULL) return -1;
 	if (!xrtOwnershipMutationBegin(&Scope)) return -1;
-	iResult = __xrtRefReleaseUnfenced(pCount);
+	iResult = xrtRefRelease(pCount);
 	if (!xrtOwnershipScopeEnd(&Scope)) abort();
 	return iResult;
 }

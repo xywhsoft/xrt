@@ -21,6 +21,8 @@ int main(void)
 	testRequire(xrtRefRelease(&iNegative) == -1, "negative release must fail");
 	testRequire(xrtRefRetain(&iMaximum) == -1, "maximum retain must not overflow");
 	testRequire(iMaximum == INT32_MAX, "failed retain changed maximum count");
+	testRequire(xrtRefRelease(&iMaximum) == INT32_MAX - 1, "maximum release must succeed");
+	testRequire(xrtRefRetain(&iMaximum) == INT32_MAX, "last available retain must succeed");
 	testRequire(xrtRefRetain(NULL) == -1, "null retain must fail");
 	testRequire(xrtRefRelease(NULL) == -1, "null release must fail");
 	iCount = 1;
