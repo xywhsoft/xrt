@@ -661,14 +661,17 @@ static void __xrtFutureRelease(xfuture* pFuture)
 
 
 
-static void __xrtFutureInvoke(void (*pProc)(ptr), ptr pData, bool bPhased)
+/* 普通回调复用当前变更范围，显式分阶段的回调自行协调，须在退出后执行。 */
+static void __xrtFutureReleaseAndEnd(
+	xrtownershipscope* pMutation, void (*pRelease)(ptr), ptr pData, bool bPhased
+)
 {
-	xrtownershipscope Mutation = {0};
-	if (pProc == NULL) return;
-	if (!bPhased && !xrtOwnershipMutationBegin(&Mutation)) abort();
-	pProc(pData);
-	if (!bPhased && !xrtOwnershipScopeEnd(&Mutation)) abort();
+	if ( bPhased && !xrtOwnershipScopeEnd(pMutation) ) abort();
+	if ( pRelease ) pRelease(pData);
+	if ( !bPhased && !xrtOwnershipScopeEnd(pMutation) ) abort();
 }
+
+
 
 /* 执行一个完成通知，并在回调返回后发布节点可移除状态。 */
 static void __xrtFutureNotifyOne(xrt_future_waiter* pWaiter)
@@ -683,18 +686,15 @@ static void __xrtFutureNotifyOne(xrt_future_waiter* pWaiter)
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	pWaiter->Next = NULL;
 	pWaiter->NotifyRelease = false;
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	__xrtFutureInvoke(pWaiter->Proc, pData, bPhased);
-	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+	if ( bPhased && !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	pWaiter->Proc(pData);
+	if ( bPhased && !xrtOwnershipMutationBegin(&Mutation) ) abort();
 	(void)xrtMutexLock(&pFuture->Lock);
 	pWaiter->Future = NULL;
 	pWaiter->Calling = false;
 	(void)xrtCondBroadcast(&pFuture->Ready);
 	(void)xrtMutexUnlock(&pFuture->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if ( pRelease != NULL ) {
-		__xrtFutureInvoke(pRelease, pData, bPhased);
-	}
+	__xrtFutureReleaseAndEnd(&Mutation, pRelease, pData, bPhased);
 	if ( bReleaseFuture ) {
 		xrtFutureDestroy(pFuture);
 	}
@@ -1025,7 +1025,7 @@ static bool __xrtFutureWaiterUnlink(xfuture* pFuture, xrt_future_waiter* pWaiter
 	}
 	bWait = bWait && pWaiter->Future == pFuture && pWaiter->Calling;
 	(void)xrtMutexUnlock(&pFuture->Lock);
-	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	__xrtFutureReleaseAndEnd(&Mutation, pRelease, pData, bPhased);
 
 	/* 等待前退出变更范围，让并发回调能进入自己的变更范围并完成通知。 */
 	if ( bWait ) {
@@ -1035,7 +1035,6 @@ static bool __xrtFutureWaiterUnlink(xfuture* pFuture, xrt_future_waiter* pWaiter
 		}
 		(void)xrtMutexUnlock(&pFuture->Lock);
 	}
-	if ( pRelease ) __xrtFutureInvoke(pRelease, pData, bPhased);
 	return bDetached;
 }
 
@@ -1099,7 +1098,7 @@ static bool __xrtOwnershipBody_FutureWatchInitTraced(xfuturewatch* pWatch,
 	if (pRelease == NULL || pTrace == NULL) {
 		__xrtErrorSetInvalidArgument(); return false;
 	}
-	if (!xrtFutureWatchInit(pWatch, pNotify, pRelease, pData)) return false;
+	if (!__xrtOwnershipBody_FutureWatchInit(pWatch, pNotify, pRelease, pData)) return false;
 	__xrtFutureWatchImpl(pWatch)->Waiter.OwnershipTrace = pTrace;
 	return true;
 }
@@ -1115,7 +1114,7 @@ static bool __xrtFutureWatchInitPhased(xfuturewatch* pWatch,
 	xfuturewatchproc pNotify, xfuturewatchreleaseproc pRelease, ptr pData,
 	xrtownershiptrace pTrace)
 {
-	if (!xrtFutureWatchInitTraced(pWatch, pNotify, pRelease, pData, pTrace)) return false;
+	if (!__xrtOwnershipBody_FutureWatchInitTraced(pWatch, pNotify, pRelease, pData, pTrace)) return false;
 	__xrtFutureWatchImpl(pWatch)->Waiter.Phased = true;
 	return true;
 }
@@ -1186,7 +1185,7 @@ static xfuturewatchresult __xrtOwnershipBody_FutureWatchAdd(
 		return XFUTURE_WATCH_ERROR;
 	}
 	pPrevious = __xrtErrorSwapOwned(NULL);
-	bAdded = __xrtFutureWaiterAdd(pFuture, &pImpl->Waiter);
+	bAdded = __xrtOwnershipBody_FutureWaiterAdd(pFuture, &pImpl->Waiter);
 	pCurrent = __xrtErrorSwapOwned(pPrevious);
 	if ( bAdded ) {
 		return XFUTURE_WATCH_PENDING;
