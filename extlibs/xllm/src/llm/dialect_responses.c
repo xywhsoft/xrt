@@ -939,6 +939,51 @@ done:
     return ok;
 }
 
+static bool xllm__responses_interruption_tag(xstrview tag)
+{
+    return !tag.Size || xllm__view_is(tag, "stream_error") ||
+           xllm__view_is(tag, "stream_disconnected") || xllm__view_is(tag, "server_error") ||
+           xllm__view_is(tag, "internal_server_error") || xllm__view_is(tag, "overloaded_error") ||
+           xllm__view_is(tag, "service_unavailable");
+}
+
+static void xllm__responses_stream_error(xllm_call *call, xvalue *root, bool failed)
+{
+    /* Responses puts code/message at the top level of an error event. Some
+     * bridges use an error object instead, including for permanent refusals. */
+    xvalue *envelope = failed ? xllm__json_get(root, "response") : root;
+    xvalue *nested = xllm__json_get(envelope, "error");
+    xvalue *source = xllm__json_get(nested, "code") ? nested : envelope;
+    xvalue *raw = xllm__json_get(source, "code");
+    xstrview code = xllm__json_text(source, "code");
+    xstrview type = xllm__json_text(nested, "type");
+    xstrview message = xllm__json_text(nested, "message");
+    xllm_error *error = &call->tError;
+    int64 number;
+    if (!message.Data) message = xllm__json_text(envelope, "message");
+    if (code.Data) xllm__copy_view(error->sProviderCode, sizeof(error->sProviderCode), code);
+    else if (raw && xrtValueGetInt(raw, &number))
+        (void)snprintf(error->sProviderCode, sizeof(error->sProviderCode), "%lld", (long long)number);
+    if (type.Data) xllm__copy_view(error->sProviderType, sizeof(error->sProviderType), type);
+    if (message.Data) xllm__copy_view(error->sProviderMessage, sizeof(error->sProviderMessage), message);
+
+    /* A generic stream break after an output item is an unfinished draft,
+     * even before the first text delta. It cannot be replayed by xllm.
+     * A failed response needs an explicit transient tag. Never infer a
+     * transient cause from provider prose or discard a conflicting code. */
+    bool incomplete = call->bSawEvent && !call->bDone &&
+        call->uHttpStatus >= 200 && call->uHttpStatus < 300 &&
+        !(call->pResponse && call->pResponse->sRefusal) &&
+        (!nested || xrtValueType(nested) == XVALUE_OBJECT) &&
+        (!raw || code.Data) && (!xllm__json_get(nested, "type") || type.Data) &&
+        !(source == nested && xllm__json_get(envelope, "code")) &&
+        (!failed || code.Size || type.Size) &&
+        xllm__responses_interruption_tag(code) && xllm__responses_interruption_tag(type);
+    xllm__error_set(error, incomplete ? XLLM_ERROR_INCOMPLETE_RESPONSE : XLLM_ERROR_UPSTREAM,
+                    incomplete ? "provider interrupted an unfinished response stream" :
+                    failed ? "provider reported a failed response" : "provider returned a stream error");
+}
+
 static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *pFields)
 {
     xvalue *pRoot;
@@ -1092,35 +1137,9 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         }
         pCall->bDone = true;
     }
-    else if (XLLM_IS("response.failed"))
+    else if (XLLM_IS("response.failed") || XLLM_IS("error"))
     {
-        xvalue *pResponse = xllm__json_get(pRoot, "response");
-        xvalue *pError = xllm__json_get(pResponse, "error");
-        xstrview tMessage = xllm__json_text(pError, "message");
-        xstrview tCode = xllm__json_text(pError, "code");
-        xstrview tErrorType = xllm__json_text(pError, "type");
-        if (tErrorType.Data)
-            xllm__copy_view(pCall->tError.sProviderType, sizeof(pCall->tError.sProviderType), tErrorType);
-        if (tMessage.Data)
-            xllm__copy_view(pCall->tError.sProviderMessage, sizeof(pCall->tError.sProviderMessage),
-                            tMessage);
-        if (tCode.Data)
-            xllm__copy_view(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
-                            tCode);
-        xllm__error_set(&pCall->tError, XLLM_ERROR_UPSTREAM, "provider reported a failed response");
-        bOk = false;
-    }
-    else if (XLLM_IS("error"))
-    {
-        xstrview tMessage = xllm__json_text(pRoot, "message");
-        xstrview tCode = xllm__json_text(pRoot, "code");
-        if (tMessage.Data)
-            xllm__copy_view(pCall->tError.sProviderMessage, sizeof(pCall->tError.sProviderMessage),
-                            tMessage);
-        if (tCode.Data)
-            xllm__copy_view(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
-                            tCode);
-        xllm__error_set(&pCall->tError, XLLM_ERROR_UPSTREAM, "provider returned a stream error");
+        xllm__responses_stream_error(pCall, pRoot, XLLM_IS("response.failed"));
         bOk = false;
     }
 #undef XLLM_IS

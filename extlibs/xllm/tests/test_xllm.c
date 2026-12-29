@@ -3009,6 +3009,37 @@ static void test_exchange_boundary(void)
         xllmResponseDestroy(reply);
         xllmClientDestroy(client);
     }
+    /* Only a caller with a draft budget can regenerate. Even with a client
+     * retry budget the original exchange must remain a single attempt. */
+    const struct { const char *event; bool interrupted; const char *code; } breaks[] = {
+        {"{\"type\":\"error\",\"message\":\"interrupted\"}", true, ""},
+        {"{\"type\":\"error\",\"code\":\"stream_disconnected\"}", true, "stream_disconnected"},
+        {"{\"type\":\"error\",\"error\":{\"type\":\"server_error\"}}", true, ""},
+        {"{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\"}}}", true, "server_error"},
+        {"{\"type\":\"response.failed\",\"response\":{}}", false, ""},
+        {"{\"type\":\"error\",\"error\":{\"code\":\"insufficient_quota\",\"type\":\"server_error\"}}", false, "insufficient_quota"},
+        {"{\"type\":\"error\",\"code\":1313}", false, "1313"},
+        {"{\"type\":\"error\",\"code\":\"unrecognized\",\"message\":\"server_error\"}", false, "unrecognized"},
+        {"{\"type\":\"error\",\"code\":\"server_error\",\"error\":{\"type\":\"authentication_error\"}}", false, "server_error"},
+    };
+    config.eProvider = XLLM_PROVIDER_OPENAI_RESPONSES;
+    client = xllmClientCreate(&config, &error);
+    request.uAttemptLimit = 3;
+    for (size_t i = 0; i < sizeof(breaks)/sizeof(breaks[0]); ++i) {
+        char body[512];
+        snprintf(body, sizeof(body), "data: {\"type\":\"response.output_item.added\","
+                 "\"item\":{\"id\":\"msg\",\"type\":\"message\"}}\n\ndata: %s\n\n", breaks[i].event);
+        fixture.calls = 0;
+        fixture.body = body;
+        reply = NULL;
+        CHECK(client && xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_ERROR &&
+              !reply && fixture.calls == 1 && error.tDiagnostics.bModelDataDelivered &&
+              error.eCode == (breaks[i].interrupted ? XLLM_ERROR_INCOMPLETE_RESPONSE : XLLM_ERROR_UPSTREAM) &&
+              !strcmp(error.sProviderCode, breaks[i].code) && !xllmErrorRetryable(&error),
+              "Responses preserves permanent refusals and identifies interrupted drafts without replay");
+        xllmResponseDestroy(reply);
+    }
+    xllmClientDestroy(client);
     xllmRequestUnit(&request);
 }
 
