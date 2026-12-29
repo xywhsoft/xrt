@@ -155,7 +155,7 @@ XRT_API xwaitresult xrtEventWait(xevent* pEvent)
 /* 非阻塞地检查并消费自动复位事件。 */
 XRT_API xwaitresult xrtEventTryWait(xevent* pEvent)
 {
-	return xrtEventWaitFor(pEvent, 0);
+	return __xrtEventWaitUntil(pEvent, 0);
 }
 
 
@@ -163,7 +163,7 @@ XRT_API xwaitresult xrtEventTryWait(xevent* pEvent)
 /* 在相对毫秒数内等待事件。 */
 XRT_API xwaitresult xrtEventWaitFor(xevent* pEvent, int64 iTimeout)
 {
-	return __xrtEventWaitUntil(pEvent, __xrtWaitAfter(iTimeout));
+	return __xrtEventWaitUntil(pEvent, iTimeout == 0 ? 0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -171,7 +171,7 @@ XRT_API xwaitresult xrtEventWaitFor(xevent* pEvent, int64 iTimeout)
 /* 等待事件到指定单调时钟截止时间。 */
 XRT_API xwaitresult __xrtEventWaitUntil(xevent* pEvent, double iDeadline)
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
+	if ( iDeadline != INFINITY && !__xrtWaitValid(iDeadline) ) return XWAIT_ERROR;
 
 	xrt_event_impl* pImpl = __xrtEventRequire(pEvent);
 
@@ -179,26 +179,7 @@ XRT_API xwaitresult __xrtEventWaitUntil(xevent* pEvent, double iDeadline)
 		return XWAIT_ERROR;
 	}
 	#if defined(_WIN32) || defined(_WIN64)
-		for ( ;; ) {
-			int64 iRemaining = __xrtWaitRemaining(iDeadline);
-            if ( iRemaining < XRT_WAIT_FOREVER ) { return XWAIT_ERROR; }
-			DWORD iMilliseconds = iRemaining == 0 ? 0 :
-				(iRemaining == XRT_WAIT_FOREVER ? INFINITE :
-				 (DWORD)__xrtWaitMilliseconds(iRemaining));
-			DWORD iResult = WaitForSingleObject(pImpl->Handle, iMilliseconds);
-
-			if ( iResult == WAIT_OBJECT_0 ) {
-				return XWAIT_OK;
-			}
-			if ( iResult == WAIT_TIMEOUT ) {
-				if ( (iDeadline != INFINITY) && __xrtWaitExpired(iDeadline) ) {
-					return XWAIT_TIMEOUT;
-				}
-				continue;
-			}
-			__xrtSyncSetSystemError("event.wait", (int)GetLastError(), "event wait failed");
-			return XWAIT_ERROR;
-		}
+		return __xrtSyncWaitHandle(pImpl->Handle, iDeadline, "event.wait", "event wait failed");
 	#else
 		{
 			int iResult = pthread_mutex_lock(&pImpl->Lock);

@@ -209,6 +209,37 @@ static inline xrt_event_impl* __xrtEventImpl(xevent* pEvent)
 void __xrtSyncSetSystemError(cstr sOperation, int iCode, cstr sMessage);
 
 
+
+#if (defined(_WIN32) || defined(_WIN64)) && (defined(XRT_FEATURE_EVENT) || defined(XRT_FEATURE_SEM))
+/* 事件和信号量即使已到期也要尝试消费一次。长等待分段后复核原截止时间。 */
+static inline xwaitresult __xrtSyncWaitHandle(
+	HANDLE hObject, double iDeadline, cstr sOperation, cstr sMessage
+)
+{
+	for ( ;; ) {
+		DWORD iMilliseconds, iResult;
+
+		if ( iDeadline == INFINITY ) {
+			iMilliseconds = INFINITE;
+		} else if ( iDeadline == 0 ) {
+			iMilliseconds = 0;
+		} else {
+			int64 iRemaining = __xrtWaitRemaining(iDeadline);
+			if ( iRemaining < 0 ) return XWAIT_ERROR;
+			iMilliseconds = __xrtWaitMilliseconds(iRemaining);
+		}
+		iResult = WaitForSingleObject(hObject, iMilliseconds);
+		if ( iResult == WAIT_OBJECT_0 ) return XWAIT_OK;
+		if ( iResult != WAIT_TIMEOUT ) {
+			__xrtSyncSetSystemError(sOperation, (int)GetLastError(), sMessage);
+			return XWAIT_ERROR;
+		}
+		if ( !iMilliseconds || __xrtWaitExpired(iDeadline) ) return XWAIT_TIMEOUT;
+	}
+}
+#endif
+
+
 #endif
 
 #endif
