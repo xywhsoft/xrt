@@ -963,7 +963,7 @@ static void test_readonly_subagent(void)
 
 typedef struct restart_fixture {
     unsigned attempts;
-    bool always_interrupt, veto, renew;
+    bool always_interrupt, veto, renew, separated;
     unsigned unavailable, refused, failures;
     bool repeat_refusal;
     uint64_t estimated;
@@ -987,7 +987,7 @@ static xwork_model_admission restart_admit(void *data, const xwork_model_view *v
           view->uDemandTokens >= view->uToolTokens && view->uToolTokens &&
           view->uMaxOutputTokens == 128u && view->uRequestConditions &&
           !strcmp(view->sModel, "stream-route") && view->iMessageCount &&
-          !strcmp(view->pMessages[view->iMessageCount - 1].sContent, "Reply once"),
+          (fixture->separated || !strcmp(view->pMessages[view->iMessageCount - 1].sContent, "Reply once")),
           "route receives the bound public input and final tool estimate");
     if (fixture->reject) error->eCode = XLLM_ERROR_LIMIT;
     if (fixture->storage) {
@@ -1099,6 +1099,14 @@ static bool restart_exchange(void *data, const xllm_exchange_request *request,
         : "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"replacement\"},"
           "\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     reply->uHttpStatus = 200;
+    if (fixture->separated && (fixture->attempts == 1 || fixture->attempts == 3)) {
+        reply->uHttpStatus = 503;
+        body = "{\"error\":{\"code\":\"server_error\"}}";
+    } else if (fixture->separated && fixture->attempts == 2) {
+        body = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,"
+               "\"id\":\"read_once\",\"type\":\"function\",\"function\":{\"name\":\"read\","
+               "\"arguments\":\"{\\\"path\\\":\\\"README.md\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    }
     if (fixture->refused) {
         reply->uHttpStatus = fixture->refused;
         if (!fixture->repeat_refusal) fixture->refused = 0;
@@ -1576,6 +1584,17 @@ static void test_stream_restart(void)
     CHECK(xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_ERROR &&
           !result.uModelCalls && !result.uModelRetries && fixture.attempts == 3,
           "oversized host cooldown prevents immediate replay");
+    xworkRunResultUnit(&result);
+    xworkAgentDestroy(agent);
+    xllmSessionDestroy(config.pSession);
+    config.pSession = xllmSessionCreate(&sc, &model_error);
+    memset(&fixture, 0, sizeof(fixture));
+    fixture.separated = true;
+    agent = xworkAgentCreate(&config, &error);
+    CHECK(agent && xworkAgentRun(agent, "Reply once", &result, &error) == XWORK_RESULT_OK &&
+          result.uModelCalls == 4 && result.uModelRetries == 2 && result.uToolCalls == 1 &&
+          fixture.attempts == 4 && fixture.released == 4,
+          "separate 503 failures recover around one committed tool without repeating it");
     xworkRunResultUnit(&result);
     xworkAgentDestroy(agent);
     xllmClientDestroy(config.pClient);

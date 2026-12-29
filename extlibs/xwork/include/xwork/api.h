@@ -1034,7 +1034,7 @@ typedef struct xwork_agent_config {
     uint32_t uCompletionVerificationRetries; /* Premature final answers after a write; default 2. */
     bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;       /* Retries after a structurally rejected summary. */
-    uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
+    uint32_t uModelRetries; /* Maximum ordinary retries per model generation. */
     xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;
@@ -1107,7 +1107,7 @@ typedef struct xwork_agent_definition_config {
     uint32_t uCompletionVerificationRetries;
     bool bAsyncCompaction; /* overlap a soft checkpoint with a root read-only batch */
     uint32_t uCompactionQualityRetries;
-    uint32_t uModelRetries; /* Shared retry budget for all model attempts in a run. */
+    uint32_t uModelRetries; /* Maximum ordinary retries per model generation. */
     xwork_result_limits ResultLimits;
     xwork_process_limits ProcessLimits;
     xwork_read_recovery ReadRecovery;

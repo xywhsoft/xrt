@@ -49,7 +49,9 @@ The selection receives the model, purpose, budget, deadline and cancellation
 token. The lease supplies the client, authorization headers, replay identity
 and provider limits. Its release callback settles the attempt exactly once.
 Both normal and summary requests use `xllmClientComplete` with one transport
-attempt, no client mutation hooks and a shared `uModelRetries` budget. The run
+attempt, no client mutation hooks and a per-generation `uModelRetries` budget.
+Only an opted-in route can replace a stalled, unfinished stream within the
+remaining operation deadline. The run
 records logical turns, physical calls and retries separately. A retry discards
 an incomplete draft before a new attempt. Only a final validated response
 can produce tool execution. Use `xllm_client_config.OnExchange` for an offline

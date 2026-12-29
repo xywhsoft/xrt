@@ -2414,6 +2414,7 @@ retry_request_build:
         tCallbacks.pUserData = &tBridge;
         tCallbacks.OnEvent = xwork__stream_event;
         bool repairArguments = false;
+        uint64_t retriesBefore = tRun.uModelRetries;
         eModelResult = xwork__model_complete(pAgent, &tRun, NULL, NULL, XWORK_MODEL_AGENT, nextAttempt,
                                             &repairArguments, &tRequest, &tCallbacks, &pResponse, &tModelError);
         nextAttempt = XWORK_MODEL_INITIAL;
@@ -2477,7 +2478,7 @@ retry_request_build:
             bool repeated = tModelError.eCode == XLLM_ERROR_HOOK &&
                 !strcmp(tModelError.sProviderCode, "repeated_output");
             bool repairOutput = (empty || tModelError.eCode == XLLM_ERROR_OUTPUT_LIMIT || repeated) &&
-                !bRepairedOutput && tRun.uModelRetries < pAgent->uModelRetries;
+                !bRepairedOutput && tRun.uModelRetries - retriesBefore < pAgent->uModelRetries;
             if (!pResponse && (repairOutput || (repairArguments && !bRepairedArguments)) &&
                 (!pAgent->uMaxAgentTurns || tRun.uAgentTurns < pAgent->uMaxAgentTurns))
             {

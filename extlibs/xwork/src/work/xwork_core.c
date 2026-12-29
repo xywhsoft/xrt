@@ -2092,8 +2092,15 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         strcpy(pError->sProviderCode, "repeated_output");
         strcpy(pError->sMessage, "the model repeated the same output continuously");
     }
-    if (result == XLLM_RESULT_ERROR && !*ppResponse && route.OnFailure)
+    /* Only an unfinished stream may opt into draft replacement. A caller
+     * deadline, a refused reply and a timeout before delivery stay terminal. */
+    bool stalled = result == XLLM_RESULT_TIMEOUT && pError->eCode == XLLM_ERROR_TIMEOUT &&
+        protect && pError->tDiagnostics.bOpenDraft && !xwork__is_cancelled(pAgent) &&
+        !xllmDeadlineExpired(request.uDeadline) && (!request.pCancel || !xrtCancelRequested(request.pCancel));
+    if ((result == XLLM_RESULT_ERROR || stalled) && !*ppResponse && route.OnFailure)
         route.OnFailure(route.pLease, pError, true, failure);
+    if (stalled && failure->eMode != XWORK_MODEL_RETRY_STREAM)
+        failure->eMode = XWORK_MODEL_RETRY_DENY;
     if (failure->eMode == XWORK_MODEL_RETRY_RECONNECT &&
         !xwork__bind_reconnect(bound, &route, kind == XWORK_MODEL_RECONNECT))
         failure->eMode = XWORK_MODEL_RETRY_DENY;
@@ -2128,6 +2135,9 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
     if (repairArguments) *repairArguments = false;
     bool replaced = false;
     uint32_t attempts = 0, checkpoints = 0, probes = 0, reconnects = 0;
+    /* The run counters are telemetry. Only consecutive retries of this
+     * generation spend its ordinary allowance. */
+    uint32_t consecutive = initial == XWORK_MODEL_CORRECTION ? 1u : 0u;
     xwork_reconnect bound = {0};
     for (;;)
     {
@@ -2170,7 +2180,9 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         bool exchanged = before != run->uModelCalls;
         if (exchanged && remaining && !--*remaining) return result;
         if (exchanged && attempts < UINT32_MAX) ++attempts;
-        if (result != XLLM_RESULT_ERROR || *reply || xwork__is_cancelled(agent) ||
+        bool stalled = result == XLLM_RESULT_TIMEOUT && error->eCode == XLLM_ERROR_TIMEOUT &&
+            error->tDiagnostics.bOpenDraft && failure.eMode == XWORK_MODEL_RETRY_STREAM;
+        if ((result != XLLM_RESULT_ERROR && !stalled) || *reply || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;
         /* A correction changes the input. Return to the agent to checkpoint
          * it and acquire a new route, never resubmit the malformed exchange. */
@@ -2204,20 +2216,20 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
                                    !error->tDiagnostics.uRetryAfterMs))) return result;
         /* Only an unfinished draft can be replaced. No tool has been dispatched.
          * A refused, malformed or length-limited generation requires a decision. */
-        bool draft = error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
+        bool draft = stalled || error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
             (error->eCode == XLLM_ERROR_NETWORK && error->tDiagnostics.bModelDataDelivered);
         if (!reconnect && !renew && !draft && !xllmErrorRetryable(error)) return result;
         if (stream) {
             if (!draft || run->uStreamRetries >= failure.uStreamRetryLimit) return result;
             kind = XWORK_MODEL_STREAM_RETRY;
-        } else if (!reconnect && run->uModelRetries >= agent->uModelRetries) return result;
+        } else if (!reconnect && consecutive >= agent->uModelRetries) return result;
         uint64_t wait = error->tDiagnostics.uRetryAfterMs;
         if (reconnect) {
             uint32_t backoff = 1000u << probes;
             if (probes < 5u) ++probes;
             if (wait < backoff) wait = backoff;
         }
-        uint64_t retries = stream ? run->uStreamRetries : run->uModelRetries;
+        uint64_t retries = stream ? run->uStreamRetries : consecutive;
         if (!wait) wait = 100u << (retries < 5 ? retries : 5);
         if (wait < failure.uMinimumDelayMs) wait = failure.uMinimumDelayMs;
         if (wait > 60000u) return result;
@@ -2259,7 +2271,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
             if (!xwork__emit(agent, &event)) return XLLM_RESULT_CANCELLED;
         }
         if (stream) ++run->uStreamRetries;
-        else if (!reconnect) ++run->uModelRetries;
+        else if (!reconnect) { ++consecutive; ++run->uModelRetries; }
     }
 }
 
