@@ -21,10 +21,11 @@ static bool xllm__sse_interruption_tag(xstrview tag)
     return !tag.Size || xllm__view_is(tag, "stream_error") ||
            xllm__view_is(tag, "stream_disconnected") || xllm__view_is(tag, "server_error") ||
            xllm__view_is(tag, "internal_server_error") || xllm__view_is(tag, "overloaded_error") ||
-           xllm__view_is(tag, "service_unavailable");
+           xllm__view_is(tag, "service_unavailable") || xllm__view_is(tag, "gateway_timeout") ||
+           xllm__view_is(tag, "upstream_timeout") || xllm__view_is(tag, "bad_gateway");
 }
 
-static bool xllm__sse_open_draft(const xllm_call *call)
+bool xllm__sse_open_draft(const xllm_call *call)
 {
     const xllm_response *r = call->pResponse;
     return call->bSawEvent && !call->bDone && call->uHttpStatus >= 200 && call->uHttpStatus < 300 &&
@@ -59,11 +60,15 @@ void xllm__sse_provider_error(xllm_call *call, xvalue *envelope, bool allowUntag
     if (type.Data) xllm__copy_view(error->sProviderType, sizeof(error->sProviderType), type);
     if (detail.Data) xllm__copy_view(error->sProviderMessage, sizeof(error->sProviderMessage), detail);
 
+    /* A wrapper is neutral only alongside a specific transient code.
+     * A conflicting business type or unknown code must still veto replay. */
+    bool wrapper = code.Size && (xllm__view_is(type, "api_error") || xllm__view_is(type, "error"));
     bool incomplete = xllm__sse_open_draft(call) &&
         (!nested || xrtValueType(nested) == XVALUE_OBJECT) &&
         (!raw || code.Data) && (!xllm__json_get(nested, "type") || type.Data) &&
-        !(inner && outer) && (allowUntagged || code.Size || type.Size) &&
-        xllm__sse_interruption_tag(code) && xllm__sse_interruption_tag(type);
+        (!(inner && outer) || (code.Size && xrtStrEqual(code, xllm__json_text(envelope, "code")))) &&
+        (allowUntagged || code.Size || type.Size) &&
+        xllm__sse_interruption_tag(code) && (wrapper || xllm__sse_interruption_tag(type));
     xllm__error_set(error, incomplete ? XLLM_ERROR_INCOMPLETE_RESPONSE : XLLM_ERROR_UPSTREAM,
                     incomplete ? "provider interrupted an unfinished response stream" : message);
 }

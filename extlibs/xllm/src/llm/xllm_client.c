@@ -1818,6 +1818,8 @@ xllm_result xllmCallWait(xllm_call *pCall, xllm_response **ppResponse, xllm_erro
 
 done:
     xllm__capture_diagnostics(pCall, &pCall->tError.tDiagnostics);
+    pCall->tError.tDiagnostics.bOpenDraft =
+        eResult != XLLM_RESULT_OK && !pCall->bCallbackCancelled && xllm__sse_open_draft(pCall);
     /* Preserve a validated receipt even when the body never finished. A
      * successful response head is not an HTTP error for retry decisions. */
     if (eResult != XLLM_RESULT_OK && !pCall->tError.sRequestId[0] &&

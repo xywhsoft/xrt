@@ -421,6 +421,7 @@ uint64_t xllm__json_u64(xvalue *pObject, const char *sKey);
 
 bool xllm__sse_feed(xllm_call *pCall, const void *pData, size_t iLen);
 bool xllm__sse_finish(xllm_call *pCall);
+bool xllm__sse_open_draft(const xllm_call *call);
 void xllm__sse_provider_error(xllm_call *call, xvalue *envelope, bool allowUntagged,
                               const char *message);
 void xllm__sse_reset(xllm_call *pCall);

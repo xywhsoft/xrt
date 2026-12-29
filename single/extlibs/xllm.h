@@ -399,6 +399,7 @@ typedef struct xllm_diagnostics {
     bool bReusedConnection;
     bool bContextAttached;
     bool bToolCallDropped;  /* a lifecycle hook removed a tool call */
+    bool bOpenDraft; /* failed SSE exchange, no terminal event or refusal */
     int32_t iTransportStatus;
     int32_t iSystemError;
     uint64_t uStartedMs;
@@ -1628,6 +1629,7 @@ uint64_t xllm__json_u64(xvalue *pObject, const char *sKey);
 
 bool xllm__sse_feed(xllm_call *pCall, const void *pData, size_t iLen);
 bool xllm__sse_finish(xllm_call *pCall);
+bool xllm__sse_open_draft(const xllm_call *call);
 void xllm__sse_provider_error(xllm_call *call, xvalue *envelope, bool allowUntagged,
                               const char *message);
 void xllm__sse_reset(xllm_call *pCall);
@@ -4106,10 +4108,11 @@ static bool xllm__sse_interruption_tag(xstrview tag)
     return !tag.Size || xllm__view_is(tag, "stream_error") ||
            xllm__view_is(tag, "stream_disconnected") || xllm__view_is(tag, "server_error") ||
            xllm__view_is(tag, "internal_server_error") || xllm__view_is(tag, "overloaded_error") ||
-           xllm__view_is(tag, "service_unavailable");
+           xllm__view_is(tag, "service_unavailable") || xllm__view_is(tag, "gateway_timeout") ||
+           xllm__view_is(tag, "upstream_timeout") || xllm__view_is(tag, "bad_gateway");
 }
 
-static bool xllm__sse_open_draft(const xllm_call *call)
+bool xllm__sse_open_draft(const xllm_call *call)
 {
     const xllm_response *r = call->pResponse;
     return call->bSawEvent && !call->bDone && call->uHttpStatus >= 200 && call->uHttpStatus < 300 &&
@@ -4144,11 +4147,15 @@ void xllm__sse_provider_error(xllm_call *call, xvalue *envelope, bool allowUntag
     if (type.Data) xllm__copy_view(error->sProviderType, sizeof(error->sProviderType), type);
     if (detail.Data) xllm__copy_view(error->sProviderMessage, sizeof(error->sProviderMessage), detail);
 
+    /* A wrapper is neutral only alongside a specific transient code.
+     * A conflicting business type or unknown code must still veto replay. */
+    bool wrapper = code.Size && (xllm__view_is(type, "api_error") || xllm__view_is(type, "error"));
     bool incomplete = xllm__sse_open_draft(call) &&
         (!nested || xrtValueType(nested) == XVALUE_OBJECT) &&
         (!raw || code.Data) && (!xllm__json_get(nested, "type") || type.Data) &&
-        !(inner && outer) && (allowUntagged || code.Size || type.Size) &&
-        xllm__sse_interruption_tag(code) && xllm__sse_interruption_tag(type);
+        (!(inner && outer) || (code.Size && xrtStrEqual(code, xllm__json_text(envelope, "code")))) &&
+        (allowUntagged || code.Size || type.Size) &&
+        xllm__sse_interruption_tag(code) && (wrapper || xllm__sse_interruption_tag(type));
     xllm__error_set(error, incomplete ? XLLM_ERROR_INCOMPLETE_RESPONSE : XLLM_ERROR_UPSTREAM,
                     incomplete ? "provider interrupted an unfinished response stream" : message);
 }
@@ -12583,6 +12590,8 @@ xllm_result xllmCallWait(xllm_call *pCall, xllm_response **ppResponse, xllm_erro
 
 done:
     xllm__capture_diagnostics(pCall, &pCall->tError.tDiagnostics);
+    pCall->tError.tDiagnostics.bOpenDraft =
+        eResult != XLLM_RESULT_OK && !pCall->bCallbackCancelled && xllm__sse_open_draft(pCall);
     /* Preserve a validated receipt even when the body never finished. A
      * successful response head is not an HTTP error for retry decisions. */
     if (eResult != XLLM_RESULT_OK && !pCall->tError.sRequestId[0] &&

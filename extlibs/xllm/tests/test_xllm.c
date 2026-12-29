@@ -3038,6 +3038,11 @@ static void test_exchange_boundary(void)
         {"{\"type\":\"error\",\"code\":\"stream_disconnected\"}", true, "stream_disconnected"},
         {"{\"type\":\"error\",\"error\":{\"type\":\"server_error\"}}", true, ""},
         {"{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\"}}}", true, "server_error"},
+        {"{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"type\":\"api_error\"}}}", true, "server_error"},
+        {"{\"type\":\"error\",\"code\":\"upstream_timeout\",\"error\":{\"code\":\"upstream_timeout\",\"type\":\"error\"}}", true, "upstream_timeout"},
+        {"{\"type\":\"error\",\"code\":\"invalid_api_key\",\"error\":{\"code\":\"server_error\"}}", false, "server_error"},
+        {"{\"type\":\"error\",\"error\":{\"type\":\"api_error\"}}", false, ""},
+        {"{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"code\":\"insufficient_quota\"}}", false, "insufficient_quota"},
         {"{\"type\":\"response.failed\",\"response\":{}}", false, ""},
         {"{\"type\":\"error\",\"error\":{\"code\":\"insufficient_quota\",\"type\":\"server_error\"}}", false, "insufficient_quota"},
         {"{\"type\":\"error\",\"code\":1313}", false, "1313"},
@@ -3056,6 +3061,7 @@ static void test_exchange_boundary(void)
         reply = NULL;
         CHECK(client && xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_ERROR &&
               !reply && fixture.calls == 1 && error.tDiagnostics.bModelDataDelivered &&
+              error.tDiagnostics.bOpenDraft &&
               error.eCode == (breaks[i].interrupted ? XLLM_ERROR_INCOMPLETE_RESPONSE : XLLM_ERROR_UPSTREAM) &&
               !strcmp(error.sProviderCode, breaks[i].code) && !xllmErrorRetryable(&error),
               "Responses preserves permanent refusals and identifies interrupted drafts without replay");

@@ -239,6 +239,7 @@ typedef struct xllm_diagnostics {
     bool bReusedConnection;
     bool bContextAttached;
     bool bToolCallDropped;  /* a lifecycle hook removed a tool call */
+    bool bOpenDraft; /* failed SSE exchange, no terminal event or refusal */
     int32_t iTransportStatus;
     int32_t iSystemError;
     uint64_t uStartedMs;
