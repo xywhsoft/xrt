@@ -50111,6 +50111,13 @@ static inline xrt_future_watch_impl* __xrtFutureWatchImpl(
 
 
 
+#if defined(XRT_FEATURE_FUTURE_COROUTINE)
+/* 仅 PENDING 结果向调用方移交一个等待期间的额外引用。 */
+xfuturewatchresult __xrtFutureRetainPending(xfuture* pFuture);
+#endif
+
+
+
 /* Future 尚未完成时挂入等待节点，已完成时返回 false 且不设置错误。
  * Add/Detach/Remove 自己在 Future 锁外进入拥有转换 scope；Remove 的等待不占
  * mutation。默认回调仍以完整 scope 保守隔离；只有显式 Phased 注册的
@@ -100057,6 +100064,35 @@ XRT_API xfuture* xrtFutureRef(xfuture* pFuture)
 {
 	XRT_OWNERSHIP_MUTATION_RETURN(xfuture*, NULL, __xrtOwnershipBody_FutureRef(pFuture));
 }
+
+
+
+#if defined(XRT_FEATURE_FUTURE_COROUTINE)
+/* 同一变更范围内检查终态和引用有效性，仅为未完成的 Future 增加等待引用。 */
+xfuturewatchresult __xrtFutureRetainPending(xfuture* pFuture)
+{
+	xrtownershipscope Mutation = {0};
+	xfuturewatchresult Result = XFUTURE_WATCH_ERROR;
+	size_t iCount;
+
+	if ( !xrtOwnershipMutationBegin(&Mutation) ) return Result;
+	if ( !pFuture ) {
+		__xrtErrorSetInvalidArgument();
+	} else if ( xrtMutexLock(&pFuture->Lock) ) {
+		bool bPending = pFuture->State == XFUTURE_PENDING;
+		(void)xrtMutexUnlock(&pFuture->Lock);
+		if ( bPending ) {
+			if ( __xrtOwnershipBody_FutureRef(pFuture) ) Result = XFUTURE_WATCH_PENDING;
+		} else if ( __xrtFutureOwnershipCount(pFuture, &iCount) && iCount < INT32_MAX ) {
+			Result = XFUTURE_WATCH_READY;
+		} else {
+			__xrtErrorSetInvalidState();
+		}
+	}
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	return Result;
+}
+#endif
 
 
 
@@ -251361,20 +251397,11 @@ XRT_API xwaitresult __xrtFutureAwaitUntil(xfuture* pFuture, double iDeadline)
 	xcoro* pCurrent;
 	xwaitresult Result = XWAIT_OK;
 
-	pFuture = xrtFutureRef(pFuture);
-	if ( pFuture == NULL ) {
-		return XWAIT_ERROR;
-	}
+	xfuturewatchresult State = __xrtFutureRetainPending(pFuture);
+	if ( State == XFUTURE_WATCH_ERROR ) return XWAIT_ERROR;
 	pCurrent = __xrtCoWaitCurrent();
-	if ( pCurrent == NULL ) {
-		xrtFutureDestroy(pFuture);
-		return XWAIT_ERROR;
-	}
-	if ( xrtFutureDone(pFuture) ) {
-		xrtFutureDestroy(pFuture);
-		return XWAIT_OK;
-	}
-	if ( !__xrtCoWaitOpen(pCurrent, &tWait) ) {
+	if ( State == XFUTURE_WATCH_READY ) return pCurrent ? XWAIT_OK : XWAIT_ERROR;
+	if ( !pCurrent || !__xrtCoWaitOpen(pCurrent, &tWait) ) {
 		xrtFutureDestroy(pFuture);
 		return XWAIT_ERROR;
 	}

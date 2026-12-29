@@ -1406,6 +1406,35 @@ XRT_API xfuture* xrtFutureRef(xfuture* pFuture)
 
 
 
+#if defined(XRT_FEATURE_FUTURE_COROUTINE)
+/* 同一变更范围内检查终态和引用有效性，仅为未完成的 Future 增加等待引用。 */
+xfuturewatchresult __xrtFutureRetainPending(xfuture* pFuture)
+{
+	xrtownershipscope Mutation = {0};
+	xfuturewatchresult Result = XFUTURE_WATCH_ERROR;
+	size_t iCount;
+
+	if ( !xrtOwnershipMutationBegin(&Mutation) ) return Result;
+	if ( !pFuture ) {
+		__xrtErrorSetInvalidArgument();
+	} else if ( xrtMutexLock(&pFuture->Lock) ) {
+		bool bPending = pFuture->State == XFUTURE_PENDING;
+		(void)xrtMutexUnlock(&pFuture->Lock);
+		if ( bPending ) {
+			if ( __xrtOwnershipBody_FutureRef(pFuture) ) Result = XFUTURE_WATCH_PENDING;
+		} else if ( __xrtFutureOwnershipCount(pFuture, &iCount) && iCount < INT32_MAX ) {
+			Result = XFUTURE_WATCH_READY;
+		} else {
+			__xrtErrorSetInvalidState();
+		}
+	}
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	return Result;
+}
+#endif
+
+
+
 /* 释放 Future 消费端引用。 */
 static void __xrtOwnershipBody_FutureDestroy(xfuture* pFuture)
 {

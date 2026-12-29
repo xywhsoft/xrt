@@ -63,6 +63,13 @@ static inline xrt_future_watch_impl* __xrtFutureWatchImpl(
 
 
 
+#if defined(XRT_FEATURE_FUTURE_COROUTINE)
+/* 仅 PENDING 结果向调用方移交一个等待期间的额外引用。 */
+xfuturewatchresult __xrtFutureRetainPending(xfuture* pFuture);
+#endif
+
+
+
 /* Future 尚未完成时挂入等待节点，已完成时返回 false 且不设置错误。
  * Add/Detach/Remove 自己在 Future 锁外进入拥有转换 scope；Remove 的等待不占
  * mutation。默认回调仍以完整 scope 保守隔离；只有显式 Phased 注册的

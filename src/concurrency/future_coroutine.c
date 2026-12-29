@@ -16,20 +16,11 @@ XRT_API xwaitresult __xrtFutureAwaitUntil(xfuture* pFuture, double iDeadline)
 	xcoro* pCurrent;
 	xwaitresult Result = XWAIT_OK;
 
-	pFuture = xrtFutureRef(pFuture);
-	if ( pFuture == NULL ) {
-		return XWAIT_ERROR;
-	}
+	xfuturewatchresult State = __xrtFutureRetainPending(pFuture);
+	if ( State == XFUTURE_WATCH_ERROR ) return XWAIT_ERROR;
 	pCurrent = __xrtCoWaitCurrent();
-	if ( pCurrent == NULL ) {
-		xrtFutureDestroy(pFuture);
-		return XWAIT_ERROR;
-	}
-	if ( xrtFutureDone(pFuture) ) {
-		xrtFutureDestroy(pFuture);
-		return XWAIT_OK;
-	}
-	if ( !__xrtCoWaitOpen(pCurrent, &tWait) ) {
+	if ( State == XFUTURE_WATCH_READY ) return pCurrent ? XWAIT_OK : XWAIT_ERROR;
+	if ( !pCurrent || !__xrtCoWaitOpen(pCurrent, &tWait) ) {
 		xrtFutureDestroy(pFuture);
 		return XWAIT_ERROR;
 	}
