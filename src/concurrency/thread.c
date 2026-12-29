@@ -14,6 +14,7 @@
 /* 线程对象同时保存平台句柄、完成通知和用户可观测状态。 */
 struct xthread {
 	volatile int32 RefCount;
+	volatile int32 StopRequested;
 	xthreadproc Proc;
 	ptr Data;
 	uint64 Id;
@@ -23,12 +24,10 @@ struct xthread {
 		HANDLE Handle;
 		CRITICAL_SECTION Lock;
 		CONDITION_VARIABLE Condition;
-		volatile LONG StopRequested;
 	#else
 		pthread_t Handle;
 		pthread_mutex_t Lock;
 		pthread_cond_t Condition;
-		volatile int32 StopRequested;
 		bool ConditionMonotonic;
 	#endif
 };
@@ -517,11 +516,13 @@ XRT_API bool xrtThreadStop(xthread* pThread)
 		return false;
 	}
 	#if defined(_WIN32) || defined(_WIN64)
-		(void)InterlockedExchange(&pThread->StopRequested, 1);
+		(void)InterlockedExchange((volatile LONG*)&pThread->StopRequested, 1);
 	#elif defined(__TINYC__)
 		(void)pthread_mutex_lock(&pThread->Lock);
 		pThread->StopRequested = 1;
 		(void)pthread_mutex_unlock(&pThread->Lock);
+	#elif defined(__GNUC__) || defined(__clang__)
+		__atomic_store_n(&pThread->StopRequested, 1, __ATOMIC_SEQ_CST);
 	#else
 		(void)__sync_lock_test_and_set(&pThread->StopRequested, 1);
 	#endif
@@ -536,9 +537,7 @@ XRT_API bool xrtThreadStopRequested(const xthread* pThread)
 	if ( pThread == NULL ) {
 		return false;
 	}
-	#if defined(_WIN32) || defined(_WIN64)
-		return InterlockedCompareExchange((volatile LONG*)&pThread->StopRequested, 0, 0) != 0;
-	#elif defined(__TINYC__)
+	#if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
 		bool bRequested;
 
 		(void)pthread_mutex_lock((pthread_mutex_t*)&pThread->Lock);
@@ -546,7 +545,7 @@ XRT_API bool xrtThreadStopRequested(const xthread* pThread)
 		(void)pthread_mutex_unlock((pthread_mutex_t*)&pThread->Lock);
 		return bRequested;
 	#else
-		return __sync_val_compare_and_swap((volatile int32*)&pThread->StopRequested, 0, 0) != 0;
+		return __xrtMemoryLoad(&pThread->StopRequested) != 0;
 	#endif
 }
 

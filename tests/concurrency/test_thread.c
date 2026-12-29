@@ -122,6 +122,7 @@ int main(void)
 	pThread = xrtThreadCreate(testThreadStopWorker, &iWorkerId, 0);
 	testRequire(pThread != NULL, "thread create failed");
 	testRequire(xrtThreadState(pThread) == XTHREAD_RUNNING, "new thread state mismatch");
+	testRequire(!xrtThreadStopRequested(pThread), "new thread already reported a stop request");
 	testRequire(xrtThreadExitCode(pThread) == 0, "running thread returned an exit code");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "running exit code error mismatch");
 	xrtClearError();
