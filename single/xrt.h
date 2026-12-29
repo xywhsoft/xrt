@@ -68681,9 +68681,9 @@ XRT_API void xrtOwnershipSnapshotDestroy(xrtownershipsnapshot* pSnapshot)
 
 /* One collective freeze domain per linked XRT instance; ordinary admission is
  * sharded by native thread, without TLS, allocation or a thread registry.
- * Locks/counts in different lanes occupy separate cache lines. The coordinator
- * is cold: only freeze begin/end touch it. No allocation, trace, user callback,
- * inner-state lock or reference operation runs under an admission lock.
+ * Locks/counts in different lanes occupy separate cache lines. All freezers
+ * start at lane zero and acquire lanes in order. No allocation, trace, user
+ * callback, object lock or reference operation runs under an admission lock.
  *
  * Frozen is read under any one lane lock and written under ALL lane locks.
  * Non-queuing freeze admission rolls back every acquired lock on contention
@@ -68699,7 +68699,6 @@ typedef union __xrtownershiplane {
 	unsigned char Padding[128];
 } __xrtownershiplane;
 
-static xrt_spinlock __xrtOwnershipCoordinator = XRT_INTERNAL_SPIN_INIT;
 #if defined(XRT_INTERNAL_SPIN_PTHREAD)
 #define __XRT_OWNERSHIP_LANE_INIT { { XRT_INTERNAL_SPIN_INIT, 0 } }
 #define __XRT_OWNERSHIP_LANE_4 __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT, __XRT_OWNERSHIP_LANE_INIT
@@ -68748,11 +68747,26 @@ static bool __xrtOwnershipScopeInvalid(const xrtownershipscope* pScope)
 	return false;
 }
 
-static void __xrtOwnershipAdmissionYield(void)
+#if defined(_WIN32) || defined(_WIN64)
+static SRWLOCK __xrtOwnershipWaitLock = SRWLOCK_INIT;
+static CONDITION_VARIABLE __xrtOwnershipThawed = {0};
+/* 等待者同时持有等待锁和自己的准入槽时置位。解冻者持有全部槽时取走标志。 */
+static bool __xrtOwnershipWaiting;
+#endif
+
+static void __xrtOwnershipWaitForThaw(__xrtownershiplane* pLane)
 {
 	#if defined(_WIN32) || defined(_WIN64)
-		(void)SwitchToThread();
+		/* 不持有准入槽等待系统锁。重新检查冻结，防止错过这段时间内的解冻。 */
+		AcquireSRWLockExclusive(&__xrtOwnershipWaitLock);
+		__xrtSpinLock(&pLane->State.Lock);
+		bool bFrozen = __xrtOwnershipFrozen != NULL;
+		if (bFrozen) __xrtOwnershipWaiting = true;
+		__xrtSpinUnlock(&pLane->State.Lock);
+		if (bFrozen) (void)SleepConditionVariableSRW(&__xrtOwnershipThawed, &__xrtOwnershipWaitLock, INFINITE, 0);
+		ReleaseSRWLockExclusive(&__xrtOwnershipWaitLock);
 	#else
+		(void)pLane;
 		(void)sched_yield();
 	#endif
 }
@@ -68786,7 +68800,7 @@ XRT_API bool xrtOwnershipMutationBegin(xrtownershipscope* pScope)
 			__xrtSpinUnlock(&pLane->State.Lock); return true;
 		}
 		__xrtSpinUnlock(&pLane->State.Lock);
-		__xrtOwnershipAdmissionYield();
+		__xrtOwnershipWaitForThaw(pLane);
 	}
 }
 
@@ -68794,23 +68808,23 @@ XRT_API bool xrtOwnershipFreezeTryBegin(xrtownershipscope* pScope)
 {
 	size_t iAcquired = 0;
 	if (!__xrtOwnershipScopeEmpty(pScope)) return __xrtOwnershipScopeInvalid(pScope);
-	if (!__xrtSpinTryLock(&__xrtOwnershipCoordinator)) return false;
+	/* 所有冻结按相同顺序取得全部槽，持有首槽期间冻结指针不会变化。 */
+	if (!__xrtSpinTryLock(&__xrtOwnershipLanes[0].State.Lock)) return false;
+	iAcquired = 1;
+	if (__xrtOwnershipFrozen || __xrtOwnershipLanes[0].State.Mutators) goto Busy;
 	while (iAcquired < XRT_OWNERSHIP_LANES) {
 		__xrtownershiplane* pLane = &__xrtOwnershipLanes[iAcquired];
-		if (!__xrtSpinTryLock(&pLane->State.Lock)) break;
+		if (!__xrtSpinTryLock(&pLane->State.Lock)) goto Busy;
 		++iAcquired;
-		if (__xrtOwnershipFrozen != NULL || pLane->State.Mutators != 0) break;
-	}
-	/* The last lane may have been acquired but refused for an active reader. */
-	if (iAcquired != XRT_OWNERSHIP_LANES || __xrtOwnershipFrozen != NULL ||
-		__xrtOwnershipLanes[XRT_OWNERSHIP_LANES - 1].State.Mutators != 0) {
-		__xrtOwnershipUnlockLanes(iAcquired);
-		__xrtSpinUnlock(&__xrtOwnershipCoordinator); return false;
+		if (pLane->State.Mutators != 0) goto Busy;
 	}
 	pScope->Self = pScope; pScope->Thread = __xrtCurrentThreadId();
 	pScope->Mode = XRT_OWNERSHIP_FROZEN; __xrtOwnershipFrozen = pScope;
 	__xrtOwnershipUnlockLanes(iAcquired);
-	__xrtSpinUnlock(&__xrtOwnershipCoordinator); return true;
+	return true;
+Busy:
+	__xrtOwnershipUnlockLanes(iAcquired);
+	return false;
 }
 
 XRT_API bool xrtOwnershipScopeEnd(xrtownershipscope* pScope)
@@ -68820,13 +68834,25 @@ XRT_API bool xrtOwnershipScopeEnd(xrtownershipscope* pScope)
 		return __xrtOwnershipScopeInvalid(pScope);
 	if (pScope->Mode == XRT_OWNERSHIP_FROZEN) {
 		size_t i;
-		__xrtSpinLock(&__xrtOwnershipCoordinator);
+		#if defined(_WIN32) || defined(_WIN64)
+			bool bWake = false;
+		#endif
 		for (i = 0; i < XRT_OWNERSHIP_LANES; ++i) __xrtSpinLock(&__xrtOwnershipLanes[i].State.Lock);
 		if (pScope->Parent == NULL && pScope->Children == 0 && __xrtOwnershipFrozen == pScope) {
 			__xrtOwnershipFrozen = NULL; *pScope = (xrtownershipscope){0}; bValid = true;
+			#if defined(_WIN32) || defined(_WIN64)
+				bWake = __xrtOwnershipWaiting;
+				__xrtOwnershipWaiting = false;
+			#endif
 		}
 		__xrtOwnershipUnlockLanes(XRT_OWNERSHIP_LANES);
-		__xrtSpinUnlock(&__xrtOwnershipCoordinator);
+		#if defined(_WIN32) || defined(_WIN64)
+			if (bWake) {
+				AcquireSRWLockExclusive(&__xrtOwnershipWaitLock);
+				WakeAllConditionVariable(&__xrtOwnershipThawed);
+				ReleaseSRWLockExclusive(&__xrtOwnershipWaitLock);
+			}
+		#endif
 		return bValid ? true : __xrtOwnershipScopeInvalid(pScope);
 	}
 	pLane = __xrtOwnershipLane(pScope->Thread);

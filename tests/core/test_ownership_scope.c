@@ -148,6 +148,7 @@ static void concurrent_refs(void)
 }
 
 typedef struct admission_group {
+	xatomic32 Started;
 	xatomic32 Entered;
 	xatomic32 Continue;
 	xatomic32 Exited;
@@ -157,6 +158,7 @@ static int grouped_admission(ptr data)
 {
 	admission_member* member = data; admission_group* group = member->Group;
 	xrtownershipscope Mutation = {0};
+	xrtAtomic32FetchAdd(&group->Started, 1, XMEMORY_RELEASE);
 	testRequire(xrtOwnershipMutationBegin(&Mutation), "group mutation admission");
 	xrtAtomic32FetchAdd(&group->Entered, 1, XMEMORY_RELEASE);
 	while (xrtAtomic32Load(&group->Continue, XMEMORY_ACQUIRE) <= member->Index) testThreadYield();
@@ -169,12 +171,17 @@ static void colliding_admissions(void)
 	 * without accessing implementation state or registering native roots. */
 	admission_group Group; admission_member Members[65]; testthread Threads[65] = {0};
 	xrtownershipscope Freeze = {0};
+	xrtAtomic32Init(&Group.Started, 0);
 	xrtAtomic32Init(&Group.Entered, 0); xrtAtomic32Init(&Group.Continue, 0); xrtAtomic32Init(&Group.Exited, 0);
 	for (unsigned i = 0; i < 65; ++i) {
 		Members[i].Group = &Group; Members[i].Index = i;
 		Threads[i].Proc = grouped_admission; Threads[i].Data = &Members[i];
 	}
+	testRequire(xrtOwnershipFreezeTryBegin(&Freeze), "freeze before colliding admissions");
 	testThreadsStart(Threads, 65);
+	while (xrtAtomic32Load(&Group.Started, XMEMORY_ACQUIRE) != 65) testThreadYield();
+	testRequire(xrtAtomic32Load(&Group.Entered, XMEMORY_ACQUIRE) == 0, "workers crossed an active freeze");
+	testRequire(xrtOwnershipScopeEnd(&Freeze), "release all waiting lanes");
 	while (xrtAtomic32Load(&Group.Entered, XMEMORY_ACQUIRE) != 65) testThreadYield();
 	for (uint32 i = 0; i < 65; ++i) {
 		testRequire(!xrtOwnershipFreezeTryBegin(&Freeze) && empty(&Freeze), "every remaining reader excludes freeze");
