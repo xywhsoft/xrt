@@ -942,17 +942,8 @@ XRT_API xerror* xrtErrorWrap(const xerror* pCause, xerrkind Kind, cstr sDomain, 
 /* 增加错误对象引用并返回原指针。 */
 XRT_API xerror* xrtErrorRef(const xerror* pError)
 {
-	if ( (pError != NULL) && ((pError->Flags & XRT_ERROR_STATIC) == 0) ) {
-		xrtownershipscope Mutation = {0};
-		int32 iReferences;
-		if (!xrtOwnershipMutationBegin(&Mutation)) return NULL;
-		iReferences = xrtRefRetain((volatile int32*)&pError->RefCount);
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		if ( iReferences < 0 ) {
-			return NULL;
-		}
-	}
-
+	if ( pError && !(pError->Flags & XRT_ERROR_STATIC) &&
+		 xrtOwnershipRefRetain((volatile int32*)&pError->RefCount) < 0 ) return NULL;
 	return (xerror*)pError;
 }
 
@@ -1181,7 +1172,8 @@ void __xrtErrorRestoreOwned(xerror* pError)
 /* 将错误对象设置到当前执行上下文，函数会增加引用。 */
 XRT_API void xrtSetError(const xerror* pError)
 {
-	__xrtErrorSetOwned(xrtErrorRef((xerror*)pError));
+	xerror* pOwned = xrtErrorRef(pError);
+	if ( pOwned || !pError ) __xrtErrorSetOwned(pOwned);
 }
 
 

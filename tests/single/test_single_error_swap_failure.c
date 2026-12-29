@@ -60,6 +60,11 @@ static void testPublishFailure(void)
     testRequire(A && B, "create publication fixtures");
     xrtSetErrorTake(A);
     xrtSetErrorHandler(notify, NULL);
+    B->RefCount = INT32_MAX;
+    xrtSetError(B);
+    testRequire(!Calls && xrtGetError() == A && A->RefCount == 1 && B->RefCount == INT32_MAX,
+        "failed retain must preserve the slot and both reference counts");
+    B->RefCount = 1;
     FailNativeSet = true;
     xrtSetError(B);
     xrtSetErrorTake(xrtErrorRef(B));
@@ -71,7 +76,8 @@ static void testPublishFailure(void)
     FailGuard = false;
     testRequire(!Calls && xrtGetError() == B && B->RefCount == 2,
         "failed recursion guard must suppress unsafe notification");
-    xrtClearError();
+    xrtSetError(NULL);
+    testRequire(!Calls && !xrtGetError() && B->RefCount == 1, "explicit NULL clears the slot");
     xrtSetErrorHandler(notify, B);
     xrtSetError(B);
     FailRestore = false;
