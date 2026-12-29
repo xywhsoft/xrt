@@ -310,11 +310,8 @@ static bool __xrtThreadErrorSet(ptr pPrevious, xerror* pError)
 
 
 /* 读取当前错误执行上下文。 */
-static xrt_error_context* __xrtBoundErrorContextGet(int iState)
-{
-	return iState == XRT_ERROR_TLS_CONTEXT ?
-		(xrt_error_context*)TlsGetValue(__xrtErrorTlsContext) : NULL;
-}
+#define XRT_BOUND_ERROR_CONTEXT(iState) \
+	((iState) == XRT_ERROR_TLS_CONTEXT ? (xrt_error_context*)TlsGetValue(__xrtErrorTlsContext) : NULL)
 
 
 
@@ -428,15 +425,11 @@ static bool __xrtThreadErrorSet(ptr pPrevious, xerror* pError)
 
 
 /* 读取当前错误执行上下文。 */
-static xrt_error_context* __xrtBoundErrorContextGet(int iState)
-{
-	(void)iState;
 #if defined(XRT_THREAD_LOCAL)
-	return __xrtErrorTlsContext;
+	#define XRT_BOUND_ERROR_CONTEXT(iState) __xrtErrorTlsContext
 #else
-	return (xrt_error_context*)pthread_getspecific(__xrtErrorTlsContext);
+	#define XRT_BOUND_ERROR_CONTEXT(iState) ((xrt_error_context*)pthread_getspecific(__xrtErrorTlsContext))
 #endif
-}
 
 
 
@@ -495,7 +488,7 @@ static xerror* __xrtErrorExchangeOwned(xerror* pError, bool* pInstalled)
 {
 	int iState = __xrtErrorTlsGetState();
 	if ( iState == XRT_ERROR_TLS_FAILED ) return pError;
-	xrt_error_context* pContext = __xrtBoundErrorContextGet(iState);
+	xrt_error_context* pContext = XRT_BOUND_ERROR_CONTEXT(iState);
 	xerror* pPrevious;
 
 	if ( pContext != NULL ) {
@@ -758,7 +751,7 @@ xrt_error_context* __xrtErrorContextCurrent(void)
 #else
 	int iState = __xrtErrorTlsGetState();
 
-	return iState == XRT_ERROR_TLS_FAILED ? NULL : __xrtBoundErrorContextGet(iState);
+	return iState == XRT_ERROR_TLS_FAILED ? NULL : XRT_BOUND_ERROR_CONTEXT(iState);
 #endif
 }
 
@@ -769,7 +762,7 @@ xrt_error_context* __xrtErrorContextSwap(xrt_error_context* pContext)
 {
 	int iState = __xrtErrorTlsGetState();
 	if ( iState == XRT_ERROR_TLS_FAILED ) return NULL;
-	xrt_error_context* pPrevious = __xrtBoundErrorContextGet(iState);
+	xrt_error_context* pPrevious = XRT_BOUND_ERROR_CONTEXT(iState);
 
 	__xrtBoundErrorContextSet(iState, pContext);
 	return pPrevious;
@@ -1121,7 +1114,7 @@ XRT_API const xerror* xrtGetError(void)
 		}
 		return NULL;
 	}
-	xrt_error_context* pContext = __xrtBoundErrorContextGet(iState);
+	xrt_error_context* pContext = XRT_BOUND_ERROR_CONTEXT(iState);
 	return pContext != NULL ? pContext->Error : XRT_THREAD_ERROR_VALUE(XRT_THREAD_ERROR_GET());
 #elif defined(XRT_THREAD_LOCAL)
 	/* 只有本线程成功写过非空错误才需要访问原生键，此时初始化已完成。 */
@@ -1130,7 +1123,7 @@ XRT_API const xerror* xrtGetError(void)
 #else
 	int iState = __xrtErrorTlsGetState();
 	if ( iState == XRT_ERROR_TLS_FAILED ) return NULL;
-	xrt_error_context* pContext = __xrtBoundErrorContextGet(iState);
+	xrt_error_context* pContext = XRT_BOUND_ERROR_CONTEXT(iState);
 	return pContext != NULL ? pContext->Error : XRT_THREAD_ERROR_VALUE(XRT_THREAD_ERROR_GET());
 #endif
 }
@@ -1148,7 +1141,7 @@ XRT_API bool xrtTrySwapErrorTake(xerror* pError,xerror** pPrevious)
 	if (pPrevious==NULL || !xrtMemRangeValid(pPrevious,sizeof(*pPrevious))) return false;
 	int iState=__xrtErrorTlsGetState();
 	if (iState==XRT_ERROR_TLS_FAILED) return false;
-	xrt_error_context* pContext=__xrtBoundErrorContextGet(iState);
+	xrt_error_context* pContext=XRT_BOUND_ERROR_CONTEXT(iState);
 	ptr pSlot=pContext!=NULL ? NULL : XRT_THREAD_ERROR_SLOT();
 	xerror* pOld=pContext!=NULL ? pContext->Error : XRT_THREAD_ERROR_VALUE(pSlot);
 	if ((pError!=NULL && xrtMemRangesOverlap(pPrevious,sizeof(*pPrevious),pError,sizeof(*pError))) ||
@@ -1221,7 +1214,7 @@ XRT_API void xrtSetErrorKind(xerrkind Kind)
 /* 清除只取走并释放当前错误，无需读取进程级通知处理器。 */
 XRT_API void xrtClearError(void)
 {
-	xerror* pError = xrtTakeError();
+	xerror* pError = __xrtErrorExchangeOwned(NULL, NULL);
 	if ( pError ) xrtErrorFree(pError);
 }
 
