@@ -595,6 +595,28 @@ static void testCoroutineSchedulerBasic(void)
 
 
 
+/* 零毫秒不让出，也不能绕过参数检查、取消或提前唤醒。 */
+static ptr testCoSchedPollProc(ptr pData)
+{
+	xcoro* pSelf = xrtCoCurrent();
+	xcoro* pTarget = (xcoro*)pData;
+
+	testRequire(xrtCoJoinFor(pTarget, 0) == XWAIT_TIMEOUT, "pending join poll succeeded");
+	testRequire(xrtCoWake(pSelf), "poll early wake failed");
+	testRequire(xrtCoSleepFor(-2) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "invalid sleep accepted");
+	xrtClearError();
+	testRequire(xrtCoParkFor(0) == XWAIT_OK && xrtCoParkFor(0) == XWAIT_TIMEOUT,
+		"poll did not consume exactly one wake");
+	testRequire(xrtCoSleepFor(0) == XWAIT_OK, "immediate sleep failed");
+	testRequire(xrtCoCancel(pSelf) && xrtCoSleepFor(0) == XWAIT_CANCELLED &&
+		xrtCoParkFor(0) == XWAIT_CANCELLED && xrtCoJoinFor(pTarget, 0) == XWAIT_CANCELLED,
+		"poll ignored cancellation");
+	return pData;
+}
+
+
+
 /* 验证提前唤醒、跨线程唤醒和取消 park。 */
 static void testCoroutineSchedulerWake(void)
 {
@@ -626,6 +648,11 @@ static void testCoroutineSchedulerWake(void)
 	testRequire(pCross != NULL, "cross wake spawn failed");
 	testRequire(xrtCoSchedStep(pSched) == XWAIT_OK, "cross wake entry step failed");
 	testRequire(tCross.Entered == 1, "cross wake coroutine did not enter");
+	testRequire(xrtCoSchedPollFor(pSched, 0) == XWAIT_TIMEOUT, "idle scheduler poll failed");
+	xcoro* pPoll = xrtCoSpawn(pSched, testCoSchedPollProc, pCross, NULL);
+	testRequire(pPoll && xrtCoSchedPollFor(pSched, 0) == XWAIT_OK &&
+		xrtCoResult(pPoll) == pCross && xrtCoDestroy(pPoll), "zero wait yielded unexpectedly");
+
 	tWake.Co = pCross;
 	tThread.Proc = testCoSchedWakeThread;
 	tThread.Data = &tWake;

@@ -141671,7 +141671,7 @@ XRT_API xwaitresult xrtCoSchedPollFor(
 	int64 iTimeout
 )
 {
-	return __xrtCoSchedPollUntil(pSched, __xrtWaitAfter(iTimeout));
+	return __xrtCoSchedPollUntil(pSched, iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -141746,7 +141746,7 @@ XRT_API xwaitresult __xrtCoParkUntil(double iDeadline)
 	if ( __xrtCoTakeWaitWake(pCo) ) {
 		return XWAIT_OK;
 	}
-	if ( __xrtWaitExpired(iDeadline) ) {
+	if ( iDeadline == 0.0 || __xrtWaitExpired(iDeadline) ) {
 		return XWAIT_TIMEOUT;
 	}
 	pCo->WaitKind = XRT_CO_WAIT_PARK;
@@ -141793,7 +141793,7 @@ XRT_API xwaitresult xrtCoPark(void)
 /* 在相对期限内挂起当前调度协程。 */
 XRT_API xwaitresult xrtCoParkFor(int64 iTimeout)
 {
-	return __xrtCoParkUntil(__xrtWaitAfter(iTimeout));
+	return __xrtCoParkUntil(iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -141801,8 +141801,6 @@ XRT_API xwaitresult xrtCoParkFor(int64 iTimeout)
 /* 让当前调度协程睡眠到指定截止时间。 */
 XRT_API xwaitresult __xrtCoSleepUntil(double iDeadline)
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
-
 	xwaitresult Result = __xrtCoParkUntil(iDeadline);
 
 	return Result == XWAIT_TIMEOUT ? XWAIT_OK : Result;
@@ -141817,6 +141815,14 @@ XRT_API xwaitresult xrtCoSleep(int64 iTimeout)
 		return xrtCoYield();
 	}
 	return __xrtCoSleepUntil(__xrtWaitAfter(iTimeout));
+}
+
+
+
+/* 相对等待为零时仍检查取消和提前唤醒，但不让出执行权。 */
+XRT_API xwaitresult xrtCoSleepFor(int64 iTimeout)
+{
+	return __xrtCoSleepUntil(iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -141863,7 +141869,7 @@ XRT_API xwaitresult __xrtCoJoinUntil(
 	if ( xrtCancelRequested(pCurrent->Cancel) ) {
 		return XWAIT_CANCELLED;
 	}
-	if ( __xrtWaitExpired(iDeadline) ) {
+	if ( iDeadline == 0.0 || __xrtWaitExpired(iDeadline) ) {
 		return XWAIT_TIMEOUT;
 	}
 	pCurrent->WaitKind = XRT_CO_WAIT_JOIN;
@@ -141891,7 +141897,7 @@ XRT_API xwaitresult xrtCoJoin(xcoro* pCo)
 /* 在相对期限内等待同一调度器目标。 */
 XRT_API xwaitresult xrtCoJoinFor(xcoro* pCo, int64 iTimeout)
 {
-	return __xrtCoJoinUntil(pCo, __xrtWaitAfter(iTimeout));
+	return __xrtCoJoinUntil(pCo, iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -141927,13 +141933,6 @@ bool __xrtCoSchedDestroyCoroutine(xcoro* pCo)
 	return true;
 }
 
-#endif
-
-#if (defined(XRT_FEATURE_COROUTINE_SCHEDULER))
-XRT_API xwaitresult xrtCoSleepFor(int64 iTimeout)
-{
-    return __xrtCoSleepUntil(__xrtWaitAfter(iTimeout));
-}
 #endif
 #endif
 
