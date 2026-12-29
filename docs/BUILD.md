@@ -71,7 +71,13 @@ python tools/build.py --compiler clang --suite net --no-single
 `--start-test`、`--single-test` 和 `--start-single-test` 可以缩小或续接回归范围；
 `--exclude-test` 与 `--exclude-single-test` 可重复使用 glob，透明排除目标机缺失的运行时
 能力测试；排除项只能用于兼容性分层，不能作为对应能力的发布证据。`--no-examples` 可在
-完整测试门禁中跳过示例，`--trim-only` 只执行裁剪依赖门禁。筛选后没有可执行目标时构建器会报错；`--no-run` 只提供编译证据。可设 `XRT_BUILD_OUT` 将输出隔离到另一个目录；同名入口使用独立产物路径。
+完整测试门禁中跳过示例，`--trim-only` 只执行裁剪依赖门禁。筛选后没有可执行目标时构建器会报错；`--no-run` 只提供编译证据。同名入口使用独立产物路径。
+
+编译、测试和性能验证优先用 `XRT_BUILD_OUT` 将本轮产物放到独立临时目录。
+`tools/build.py` 和 `tools/measure_performance.py` 都使用这个输出根目录，未设置时默认使用
+`out`。性能报告可用 `--report` 单独指定保留位置。
+每轮结束后立即清理本轮产生的 `build`、`out` 等临时目录和产物，失败或中止时也要清理。
+清理前核实路径和归属，共用目录只删除本轮产物，保留源码、正式交付物及其他任务的文件。
 
 交叉编译使用 `--target-platform` 覆盖宿主平台的依赖和测试资产选择，使用 `--runner`
 把生成的测试交给外部执行器。runner 命令会收到本地可执行文件路径作为最后一个参数；
