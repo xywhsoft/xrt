@@ -191,6 +191,8 @@ int main(void)
 	}
 	xrtSetErrorKind(XERR_NONE);
 	testRequire(xrtGetError() == NULL, "NONE did not clear common error");
+	xrtSetErrorKind((xerrkind)-1);
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "negative error kind mismatch");
 	xrtSetErrorKind((xerrkind)INT32_MAX);
 	testRequire(
 		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT,

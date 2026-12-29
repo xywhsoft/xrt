@@ -91,29 +91,32 @@ XRT_API const xrtownershipadapterv1* xrtErrorOwnershipAdapterV1(xrtownershipref 
 	  XRT_ERROR_LITERAL(Domain), XRT_ERROR_LITERAL(Operation), \
 	  XRT_ERROR_LITERAL(Message), XRT_ERROR_LITERAL(""), XRT_ERROR_LITERAL(""), \
 	  0, 0, NULL }
-static xerror __xrtOutOfMemoryError = {
-	INT32_MAX, XRT_ERROR_STATIC, XERR_MEMORY, 1, 0,
-	XRT_ERROR_LITERAL("xrt.memory"), XRT_ERROR_LITERAL("allocate"),
-	XRT_ERROR_LITERAL("memory allocation failed"), XRT_ERROR_LITERAL(""), XRT_ERROR_LITERAL(""), 0, 0, NULL
+/* NONE 不占对象。用类别直接定位，内部快捷入口复用同一地址。 */
+#define XRT_KIND_ERROR(Kind, ...) [(Kind) - 1] = XRT_STATIC_ERROR(Kind, __VA_ARGS__)
+static xerror __xrtKindErrors[XERR_INTERNAL] = {
+	XRT_KIND_ERROR(XERR_ARGUMENT, 1, "xrt.core", "validate", "invalid argument"),
+	XRT_KIND_ERROR(XERR_TYPE, 1, "xrt.core", "type", "value has an incompatible type"),
+	XRT_KIND_ERROR(XERR_VALUE, 1, "xrt.core", "value", "value is not valid for this operation"),
+	XRT_KIND_ERROR(XERR_RANGE, 2, "xrt.core", "index", "index or range is out of bounds"),
+	XRT_KIND_ERROR(XERR_STATE, 1, "xrt.core", "state", "operation is not valid in the current state"),
+	XRT_KIND_ERROR(XERR_MEMORY, 1, "xrt.memory", "allocate", "memory allocation failed"),
+	XRT_KIND_ERROR(XERR_IO, 1, "xrt.io", "io", "input or output operation failed"),
+	XRT_KIND_ERROR(XERR_NOT_FOUND, 1, "xrt.core", "lookup", "requested value was not found"),
+	XRT_KIND_ERROR(XERR_EXISTS, 1, "xrt.core", "insert", "value already exists"),
+	XRT_KIND_ERROR(XERR_PERMISSION, 1, "xrt.core", "access", "operation is not permitted"),
+	XRT_KIND_ERROR(XERR_AGAIN, 1, "xrt.core", "capacity", "operation cannot continue without available capacity"),
+	XRT_KIND_ERROR(XERR_TIMEOUT, 1, "xrt.core", "wait", "operation timed out"),
+	XRT_KIND_ERROR(XERR_CANCELLED, 1, "xrt.core", "cancel", "operation was cancelled"),
+	XRT_KIND_ERROR(XERR_CLOSED, 1, "xrt.core", "close", "resource is closed"),
+	XRT_KIND_ERROR(XERR_PROTOCOL, 1, "xrt.core", "protocol", "protocol contract was violated"),
+	XRT_KIND_ERROR(XERR_UNSUPPORTED, 1, "xrt.core", "operation", "operation is not supported"),
+	XRT_KIND_ERROR(XERR_INTERNAL, 1, "xrt.core", "invariant", "internal contract was violated"),
 };
-static xerror __xrtIoErrorStatic = XRT_STATIC_ERROR(XERR_IO, 1, "xrt.io", "io", "input or output operation failed");
-static xerror __xrtNotFoundErrorStatic = XRT_STATIC_ERROR(XERR_NOT_FOUND, 1, "xrt.core", "lookup", "requested value was not found");
-static xerror __xrtPermissionErrorStatic = XRT_STATIC_ERROR(XERR_PERMISSION, 1, "xrt.core", "access", "operation is not permitted");
-static xerror __xrtProtocolErrorStatic = XRT_STATIC_ERROR(XERR_PROTOCOL, 1, "xrt.core", "protocol", "protocol contract was violated");
-static xerror __xrtInvalidArgumentError = XRT_STATIC_ERROR(XERR_ARGUMENT, 1, "xrt.core", "validate", "invalid argument");
-static xerror __xrtTypeError = XRT_STATIC_ERROR(XERR_TYPE, 1, "xrt.core", "type", "value has an incompatible type");
+#undef XRT_KIND_ERROR
+#define XRT_KIND_OBJECT(Kind) (&__xrtKindErrors[(Kind) - 1])
+
 static xerror __xrtValueCycleError = XRT_STATIC_ERROR(XERR_VALUE, 1, "xrt.core", "value", "storing this value would create a reference cycle");
-static xerror __xrtValueError = XRT_STATIC_ERROR(XERR_VALUE, 1, "xrt.core", "value", "value is not valid for this operation");
-static xerror __xrtInvalidStateError = XRT_STATIC_ERROR(XERR_STATE, 1, "xrt.core", "state", "operation is not valid in the current state");
 static xerror __xrtSizeOverflowError = XRT_STATIC_ERROR(XERR_RANGE, 1, "xrt.memory", "size", "memory size overflow");
-static xerror __xrtRangeError = XRT_STATIC_ERROR(XERR_RANGE, 2, "xrt.core", "index", "index or range is out of bounds");
-static xerror __xrtAgainError = XRT_STATIC_ERROR(XERR_AGAIN, 1, "xrt.core", "capacity", "operation cannot continue without available capacity");
-static xerror __xrtUnsupportedError = XRT_STATIC_ERROR(XERR_UNSUPPORTED, 1, "xrt.core", "operation", "operation is not supported");
-static xerror __xrtExistsError = XRT_STATIC_ERROR(XERR_EXISTS, 1, "xrt.core", "insert", "value already exists");
-static xerror __xrtCancelledError = XRT_STATIC_ERROR(XERR_CANCELLED, 1, "xrt.core", "cancel", "operation was cancelled");
-static xerror __xrtTimeoutError = XRT_STATIC_ERROR(XERR_TIMEOUT, 1, "xrt.core", "wait", "operation timed out");
-static xerror __xrtClosedError = XRT_STATIC_ERROR(XERR_CLOSED, 1, "xrt.core", "close", "resource is closed");
-static xerror __xrtInternalError = XRT_STATIC_ERROR(XERR_INTERNAL, 1, "xrt.core", "invariant", "internal contract was violated");
 #undef XRT_STATIC_ERROR
 #undef XRT_ERROR_LITERAL
 
@@ -574,7 +577,7 @@ xerror* __xrtErrorSwapOwned(xerror* pError)
 /* 无分配地设置内存不足错误。 */
 void __xrtErrorSetOutOfMemory(void)
 {
-	__xrtErrorSetOwned(&__xrtOutOfMemoryError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_MEMORY));
 }
 
 
@@ -666,7 +669,7 @@ void __xrtErrorWrapDetail(
 /* 无分配地设置参数错误。 */
 void __xrtErrorSetInvalidArgument(void)
 {
-	__xrtErrorSetOwned(&__xrtInvalidArgumentError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_ARGUMENT));
 }
 
 
@@ -674,7 +677,7 @@ void __xrtErrorSetInvalidArgument(void)
 /* 无分配地设置类型不匹配错误。 */
 void __xrtErrorSetType(void)
 {
-	__xrtErrorSetOwned(&__xrtTypeError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_TYPE));
 }
 
 
@@ -682,7 +685,7 @@ void __xrtErrorSetType(void)
 /* 无分配地设置非法值错误。 */
 void __xrtErrorSetValue(void)
 {
-	__xrtErrorSetOwned(&__xrtValueError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_VALUE));
 }
 
 void __xrtErrorSetValueCycle(void)
@@ -695,7 +698,7 @@ void __xrtErrorSetValueCycle(void)
 /* 无分配地设置状态错误。 */
 void __xrtErrorSetInvalidState(void)
 {
-	__xrtErrorSetOwned(&__xrtInvalidStateError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_STATE));
 }
 
 
@@ -711,7 +714,7 @@ void __xrtErrorSetSizeOverflow(void)
 /* 无分配地设置索引越界错误。 */
 void __xrtErrorSetRange(void)
 {
-	__xrtErrorSetOwned(&__xrtRangeError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_RANGE));
 }
 
 
@@ -719,7 +722,7 @@ void __xrtErrorSetRange(void)
 /* 无分配地设置暂时无法继续错误。 */
 void __xrtErrorSetAgain(void)
 {
-	__xrtErrorSetOwned(&__xrtAgainError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_AGAIN));
 }
 
 
@@ -727,7 +730,7 @@ void __xrtErrorSetAgain(void)
 /* 无分配地设置不支持错误。 */
 void __xrtErrorSetUnsupported(void)
 {
-	__xrtErrorSetOwned(&__xrtUnsupportedError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_UNSUPPORTED));
 }
 
 
@@ -735,7 +738,7 @@ void __xrtErrorSetUnsupported(void)
 /* 无分配地设置资源或键已经存在错误。 */
 void __xrtErrorSetExists(void)
 {
-	__xrtErrorSetOwned(&__xrtExistsError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_EXISTS));
 }
 
 
@@ -743,7 +746,7 @@ void __xrtErrorSetExists(void)
 /* 无分配地设置操作已取消错误。 */
 void __xrtErrorSetCancelled(void)
 {
-	__xrtErrorSetOwned(&__xrtCancelledError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_CANCELLED));
 }
 
 
@@ -751,7 +754,7 @@ void __xrtErrorSetCancelled(void)
 /* 无分配地设置操作超时错误。 */
 void __xrtErrorSetTimeout(void)
 {
-	__xrtErrorSetOwned(&__xrtTimeoutError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_TIMEOUT));
 }
 
 
@@ -759,7 +762,7 @@ void __xrtErrorSetTimeout(void)
 /* 无分配地设置资源已经关闭错误。 */
 void __xrtErrorSetClosed(void)
 {
-	__xrtErrorSetOwned(&__xrtClosedError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_CLOSED));
 }
 
 
@@ -767,7 +770,7 @@ void __xrtErrorSetClosed(void)
 /* 无分配地设置内部契约错误。 */
 void __xrtErrorSetInternal(void)
 {
-	__xrtErrorSetOwned(&__xrtInternalError);
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(XERR_INTERNAL));
 }
 
 
@@ -952,10 +955,10 @@ XRT_API xerror* xrtErrorRef(const xerror* pError)
 /* 释放错误对象引用。 */
 XRT_API void xrtErrorFree(xerror* pError)
 {
-	xrtownershipscope Mutation = {0};
 	if ( (pError == NULL) || ((pError->Flags & XRT_ERROR_STATIC) != 0) ) {
 		return;
 	}
+	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	while ( (pError != NULL) &&
 		 ((pError->Flags & XRT_ERROR_STATIC) == 0) &&
@@ -1206,68 +1209,14 @@ XRT_API void xrtSetErrorInfo(
 /* 以静态对象发布稳定类别，确保 OOM 和终态路径无需再次分配。 */
 XRT_API void xrtSetErrorKind(xerrkind Kind)
 {
-	xerror* pError = NULL;
-
-	switch ( Kind ) {
-		case XERR_NONE:
-			break;
-		case XERR_ARGUMENT:
-			pError = &__xrtInvalidArgumentError;
-			break;
-		case XERR_TYPE:
-			pError = &__xrtTypeError;
-			break;
-		case XERR_VALUE:
-			pError = &__xrtValueError;
-			break;
-		case XERR_RANGE:
-			pError = &__xrtRangeError;
-			break;
-		case XERR_STATE:
-			pError = &__xrtInvalidStateError;
-			break;
-		case XERR_MEMORY:
-			pError = &__xrtOutOfMemoryError;
-			break;
-		case XERR_IO:
-			pError = &__xrtIoErrorStatic;
-			break;
-		case XERR_NOT_FOUND:
-			pError = &__xrtNotFoundErrorStatic;
-			break;
-		case XERR_EXISTS:
-			pError = &__xrtExistsError;
-			break;
-		case XERR_PERMISSION:
-			pError = &__xrtPermissionErrorStatic;
-			break;
-		case XERR_AGAIN:
-			pError = &__xrtAgainError;
-			break;
-		case XERR_TIMEOUT:
-			pError = &__xrtTimeoutError;
-			break;
-		case XERR_CANCELLED:
-			pError = &__xrtCancelledError;
-			break;
-		case XERR_CLOSED:
-			pError = &__xrtClosedError;
-			break;
-		case XERR_PROTOCOL:
-			pError = &__xrtProtocolErrorStatic;
-			break;
-		case XERR_UNSUPPORTED:
-			pError = &__xrtUnsupportedError;
-			break;
-		case XERR_INTERNAL:
-			pError = &__xrtInternalError;
-			break;
-		default:
-			pError = &__xrtInvalidArgumentError;
-			break;
+	if ( Kind == XERR_NONE ) {
+		xrtClearError();
+		return;
 	}
-	__xrtErrorSetOwned(pError);
+	if ( (unsigned)Kind > XERR_INTERNAL ) Kind = XERR_ARGUMENT;
+	__xrtErrorSetOwned(XRT_KIND_OBJECT(Kind));
 }
+#undef XRT_KIND_OBJECT
 
 
 
