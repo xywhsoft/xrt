@@ -935,19 +935,8 @@ static bool xllm__anthropic_decode_sse(xllm_call *pCall, const xllm_sse_fields *
 #undef XLLM_IS
     goto done;
 error:
-    {
-        xvalue *pError = xllm__json_get(pRoot, "error");
-        xstrview tMessage = xllm__json_text(pError, "message");
-        xstrview tErrorType = xllm__json_text(pError, "type");
-        if (tMessage.Data)
-            xllm__copy_view(pCall->tError.sProviderMessage, sizeof(pCall->tError.sProviderMessage),
-                            tMessage);
-        if (tErrorType.Data)
-            xllm__copy_view(pCall->tError.sProviderType, sizeof(pCall->tError.sProviderType),
-                            tErrorType);
-        xllm__error_set(&pCall->tError, XLLM_ERROR_UPSTREAM, "provider returned a stream error");
-        bOk = false;
-    }
+    xllm__sse_provider_error(pCall, pRoot, false, "provider returned a stream error");
+    bOk = false;
 done:
     xrtValueRelease(pRoot);
     return bOk;

@@ -3040,6 +3040,52 @@ static void test_exchange_boundary(void)
         xllmResponseDestroy(reply);
     }
     xllmClientDestroy(client);
+    const struct {
+        xllm_provider provider;
+        const char *first, *tail;
+        xllm_error_code error;
+        const char *code;
+    } tails[] = {
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}",
+         "data: {\"error\":{\"type\":\"server_error\",\"code\":null}}\n\n", XLLM_ERROR_INCOMPLETE_RESPONSE, ""},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}",
+         "data: {\"error\":{\"type\":\"server_error\",\"code\":\"invalid_api_key\"}}\n\n", XLLM_ERROR_UPSTREAM, "invalid_api_key"},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"refusal\":\"denied\"}}]}",
+         "data: {\"error\":{\"type\":\"server_error\"}}\n\n", XLLM_ERROR_UPSTREAM, ""},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
+         "event: error\ndata: {\"code\":\"server_error\"}\n\n", XLLM_ERROR_UPSTREAM, "server_error"},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}",
+         "data: {\"choices\":[{\"delta\":", XLLM_ERROR_INCOMPLETE_RESPONSE, ""},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}",
+         "data: {\"choices\":[{\"delta\":\n\n", XLLM_ERROR_PARSE, ""},
+        {XLLM_PROVIDER_OPENAI_RESPONSES, "{\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}",
+         "event: error\ndata: {\"code\":\"invalid_api_key\"}\n\n", XLLM_ERROR_UPSTREAM, "invalid_api_key"},
+        {XLLM_PROVIDER_OPENAI_RESPONSES, "{\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}",
+         "event: error\ndata: {\"code\":", XLLM_ERROR_PARSE, ""},
+        {XLLM_PROVIDER_OPENAI_RESPONSES, "{\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}",
+         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"cut", XLLM_ERROR_INCOMPLETE_RESPONSE, ""},
+        {XLLM_PROVIDER_ANTHROPIC, "{\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}",
+         "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n", XLLM_ERROR_INCOMPLETE_RESPONSE, ""},
+        {XLLM_PROVIDER_ANTHROPIC, "{\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}",
+         "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"code\":1313}}\n\n", XLLM_ERROR_UPSTREAM, "1313"},
+        {XLLM_PROVIDER_ANTHROPIC, "{\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}",
+         "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"server_error\"}}\n\n", XLLM_ERROR_UPSTREAM, ""},
+    };
+    for (size_t i = 0; i < sizeof(tails)/sizeof(tails[0]); ++i) {
+        char body[512];
+        snprintf(body, sizeof(body), "data: %s\n\n%s", tails[i].first, tails[i].tail);
+        config.eProvider = tails[i].provider;
+        client = xllmClientCreate(&config, &error);
+        fixture.calls = 0;
+        fixture.body = body;
+        reply = NULL;
+        CHECK(client && xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_ERROR &&
+              !reply && fixture.calls == 1 && error.tDiagnostics.bModelDataDelivered &&
+              error.eCode == tails[i].error && !strcmp(error.sProviderCode, tails[i].code) &&
+              !xllmErrorRetryable(&error), "SSE terminal decisions, refusals and torn tails stay distinct");
+        xllmResponseDestroy(reply);
+        xllmClientDestroy(client);
+    }
     xllmRequestUnit(&request);
 }
 

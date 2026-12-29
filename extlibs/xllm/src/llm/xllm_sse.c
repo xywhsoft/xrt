@@ -16,6 +16,58 @@ static size_t xllm__sse_event_limit(const xllm_call *pCall)
     return pCall && pCall->uMaxSseEventBytes ? pCall->uMaxSseEventBytes : XLLM_SSE_EVENT_LIMIT;
 }
 
+static bool xllm__sse_interruption_tag(xstrview tag)
+{
+    return !tag.Size || xllm__view_is(tag, "stream_error") ||
+           xllm__view_is(tag, "stream_disconnected") || xllm__view_is(tag, "server_error") ||
+           xllm__view_is(tag, "internal_server_error") || xllm__view_is(tag, "overloaded_error") ||
+           xllm__view_is(tag, "service_unavailable");
+}
+
+static bool xllm__sse_open_draft(const xllm_call *call)
+{
+    const xllm_response *r = call->pResponse;
+    return call->bSawEvent && !call->bDone && call->uHttpStatus >= 200 && call->uHttpStatus < 300 &&
+           !(r && (r->sRefusal || (r->sFinishReason && r->sFinishReason[0])));
+}
+
+/* A nested code can veto a generic temporary type. Preserve both fields,
+ * including numeric provider codes. Only the Responses error event permits
+ * an untagged interruption. A regular JSON error never comes through here. */
+void xllm__sse_provider_error(xllm_call *call, xvalue *envelope, bool allowUntagged,
+                              const char *message)
+{
+    xvalue *nested = xllm__json_get(envelope, "error");
+    xvalue *inner = xllm__json_get(nested, "code");
+    xvalue *outer = xllm__json_get(envelope, "code");
+    if (inner && xrtValueType(inner) == XVALUE_NULL) inner = NULL;
+    if (outer && xrtValueType(outer) == XVALUE_NULL) outer = NULL;
+    xvalue *raw = inner ? inner : outer;
+    xstrview code = xllm__json_text(inner ? nested : envelope, "code");
+    xstrview type = xllm__json_text(nested, "type");
+    xstrview detail = xllm__json_text(nested, "message");
+    xllm_error *error = &call->tError;
+    int64 number;
+    if (!detail.Data) detail = xllm__json_text(envelope, "message");
+    if (!type.Data && call->pDialect == xllm__dialect_completions()) {
+        xstrview top = xllm__json_text(envelope, "type");
+        if (!xllm__view_is(top, "error")) type = top;
+    }
+    if (code.Data) xllm__copy_view(error->sProviderCode, sizeof(error->sProviderCode), code);
+    else if (raw && xrtValueGetInt(raw, &number))
+        (void)snprintf(error->sProviderCode, sizeof(error->sProviderCode), "%lld", (long long)number);
+    if (type.Data) xllm__copy_view(error->sProviderType, sizeof(error->sProviderType), type);
+    if (detail.Data) xllm__copy_view(error->sProviderMessage, sizeof(error->sProviderMessage), detail);
+
+    bool incomplete = xllm__sse_open_draft(call) &&
+        (!nested || xrtValueType(nested) == XVALUE_OBJECT) &&
+        (!raw || code.Data) && (!xllm__json_get(nested, "type") || type.Data) &&
+        !(inner && outer) && (allowUntagged || code.Size || type.Size) &&
+        xllm__sse_interruption_tag(code) && xllm__sse_interruption_tag(type);
+    xllm__error_set(error, incomplete ? XLLM_ERROR_INCOMPLETE_RESPONSE : XLLM_ERROR_UPSTREAM,
+                    incomplete ? "provider interrupted an unfinished response stream" : message);
+}
+
 /* SSE framing: split the byte stream into lines, collect field values into
  * per-event buffers, and dispatch the assembled field set to the active
  * dialect when a blank line closes an event. Arbitrary fragmentation is
@@ -187,14 +239,29 @@ bool xllm__sse_finish(xllm_call *pCall)
     {
         return false;
     }
+    bool tail = pCall->tLine.iLen >= 5u && !memcmp(pCall->tLine.pData, "data:", 5u);
     if (pCall->tLine.iLen)
     {
         if (!xllm__sse_process_line(pCall, pCall->tLine.pData, pCall->tLine.iLen))
             return false;
         pCall->tLine.iLen = 0u;
     }
-    if (pCall->tEventData.iLen && !xllm__sse_dispatch(pCall))
+    /* Only an unterminated data line ending inside a JSON object can be
+     * a torn tail. A complete malformed event, an explicit error event and
+     * anything after a terminal decision keep their original classification. */
+    size_t len = pCall->tEventData.iLen;
+    const char *data = pCall->tEventData.pData;
+    xstrview event = {pCall->tEventName.pData, pCall->tEventName.iLen};
+    bool torn = tail && len && data[0] == '{' && data[len - 1u] != '}' &&
+        xllm__sse_open_draft(pCall) && !xllm__view_is(event, "error") &&
+        !xllm__view_is(event, "response.failed");
+    if (len && !xllm__sse_dispatch(pCall))
+    {
+        if (torn && pCall->tError.eCode == XLLM_ERROR_PARSE)
+            xllm__error_set(&pCall->tError, XLLM_ERROR_INCOMPLETE_RESPONSE,
+                            "provider event stream ended inside an unfinished event");
         return false;
+    }
     return true;
 }
 
