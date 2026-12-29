@@ -49,6 +49,9 @@ static unsigned one(internal_spin_state* state)
 {
 	testthread threads[INTERNAL_SPIN_THREADS] = {0};
 	unsigned snapshots = 0;
+	testRequire(__xrtSpinTryLock(&state->Lock) && !__xrtSpinTryLock(&state->Lock),
+		"try-lock admits only one holder");
+	__xrtSpinUnlock(&state->Lock);
 	state->Counter = 0; state->Mirror = INTERNAL_SPIN_PATTERN;
 	for (unsigned i = 0; i < INTERNAL_SPIN_THREADS; ++i) {
 		threads[i].Proc = writer; threads[i].Data = state;

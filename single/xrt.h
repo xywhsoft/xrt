@@ -46341,6 +46341,10 @@ static inline void __xrtSpinUnlock(xrt_spinlock* pLock)
 		(void)pthread_mutex_unlock(&pLock->Mutex);
 	#elif defined(_MSC_VER)
 		(void)_InterlockedExchange((volatile long*)&pLock->Value, 0);
+	#elif defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
+		/* x86 自然对齐的 32 位写入提供 release 顺序，屏障避免编译器跨越解锁重排。 */
+		__asm__ volatile ("" ::: "memory");
+		pLock->Value = 0;
 	#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
 		(void)InterlockedExchange((volatile LONG*)&pLock->Value, 0);
 	#else
@@ -46425,16 +46429,13 @@ static inline int32 __xrtMemoryLoad(const volatile int32* pState)
 
 
 /* 冻结尝试不排队，普通加锁也只在首次尝试失败时退避。 */
-static inline bool __xrtSpinTryLock(xrt_spinlock* pLock)
-{
-	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
-		return pthread_mutex_trylock(&pLock->Mutex) == 0;
-	#else
-		return __xrtAtomicRefCompareExchange(&pLock->Value, 1, 0) == 0;
-	#endif
-}
-
-
+#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+	#define __xrtSpinTryLock(pLock) (pthread_mutex_trylock(&(pLock)->Mutex) == 0)
+#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
+	#define __xrtSpinTryLock(pLock) (InterlockedCompareExchange((volatile LONG*)&(pLock)->Value, 1, 0) == 0)
+#else
+	#define __xrtSpinTryLock(pLock) (__xrtAtomicRefCompareExchange(&(pLock)->Value, 1, 0) == 0)
+#endif
 
 /* 竞争路径只保留一份，避免在每个调用点展开退避循环。 */
 #if !defined(XRT_INTERNAL_SPIN_PTHREAD)
