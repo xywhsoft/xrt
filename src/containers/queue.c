@@ -27,7 +27,7 @@ XRT_API size_t xrtQueueCapacity(size_t iMinimum)
 
 
 
-/* 清空队列对象并验证调用方提供的环形存储。 */
+/* 验证外部环，失败时清零队列对象。成功时由初始化函数清零。 */
 bool __xrtQueuePrepareBuffer(
 	void* pQueue,
 	size_t iQueueSize,
@@ -41,24 +41,23 @@ bool __xrtQueuePrepareBuffer(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	memset(pQueue, 0, iQueueSize);
 	if (
-		(pStorage == NULL) ||
-		!__xrtQueueCapacityValid(iCapacity, iMinimum) ||
-		(((uintptr_t)pStorage & (sizeof(ptr) - 1u)) != 0)
+		pStorage != NULL &&
+		__xrtQueueCapacityValid(iCapacity, iMinimum) &&
+		((uintptr_t)pStorage & (sizeof(ptr) - 1u)) == 0
 	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
+		if ( iCapacity > (SIZE_MAX / iItemSize) ) {
+			memset(pQueue, 0, iQueueSize);
+			__xrtErrorSetSizeOverflow();
+			return false;
+		}
+		if ( __xrtQueueStorageDisjoint(pQueue, iQueueSize, pStorage, iCapacity * iItemSize) ) {
+			return true;
+		}
 	}
-	if ( iCapacity > (SIZE_MAX / iItemSize) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	if ( !__xrtQueueStorageDisjoint(pQueue, iQueueSize, pStorage, iCapacity * iItemSize) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	return true;
+	memset(pQueue, 0, iQueueSize);
+	__xrtErrorSetInvalidArgument();
+	return false;
 }
 
 

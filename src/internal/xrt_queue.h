@@ -37,7 +37,7 @@ static inline bool __xrtQueueStorageDisjoint(
 
 
 
-/* 清空队列对象并验证调用方提供的环形存储。 */
+/* 验证外部环，失败时清零队列对象。成功时由初始化函数清零。 */
 bool __xrtQueuePrepareBuffer(
 	void* pQueue,
 	size_t iQueueSize,

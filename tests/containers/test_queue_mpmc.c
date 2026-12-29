@@ -289,8 +289,11 @@ static void testMPMCBufferAndAlias(void)
 	testRequire(!xrtMPMCQueueInitBuffer(&tQueue, pStorage, 1u), "one-slot external MPMC should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "external MPMC minimum capacity error mismatch");
 	xrtClearError();
+	memset(&tQueue, 0xaa, sizeof(tQueue));
 	testRequire(!xrtMPMCQueueInitBuffer(&tQueue, pStorage, 3u), "non-power-of-two external MPMC should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "external MPMC capacity error mismatch");
+	testRequire(tQueue.Slots == NULL && tQueue.Allocation == NULL && tQueue.Capacity == 0,
+		"invalid external MPMC init did not clear the queue");
 
 	xrtClearError();
 	testRequire(!xrtMPMCQueueInitBuffer(&tQueue, pUnaligned, 4u), "unaligned external MPMC should fail");

@@ -33,9 +33,6 @@ static void __xrtMPSCQueueSetup(
 	pQueue->Allocation = pAllocation;
 	pQueue->Capacity = iCapacity;
 	pQueue->Mask = iCapacity - 1u;
-	pQueue->Closed.Value = 0u;
-	pQueue->Tail.Position.Value = 0u;
-	pQueue->Head.Position.Value = 0u;
 }
 
 
@@ -68,12 +65,12 @@ XRT_API bool xrtMPSCQueueInit(xmpscqueue* pQueue, size_t iCapacity)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	memset(pQueue, 0, sizeof(xmpscqueue));
 	iActualCapacity = __xrtQueueSequenceCapacity(iCapacity);
-	if ( iActualCapacity == 0 ) {
-		return false;
+	if ( iActualCapacity != 0 && __xrtMPSCQueueAllocate(pQueue, iActualCapacity) ) {
+		return true;
 	}
-	return __xrtMPSCQueueAllocate(pQueue, iActualCapacity);
+	memset(pQueue, 0, sizeof(*pQueue));
+	return false;
 }
 
 

@@ -59,6 +59,7 @@ int main(void)
 	xqueueslot pStorage[4];
 
 	testRequire(xrtSetAllocator(&tAllocator), "failed to install MPSC OOM allocator");
+	memset(&tQueue, 0xaa, sizeof(tQueue));
 	testRequire(!xrtMPSCQueueInit(&tQueue, 8u), "MPSC init should fail under OOM");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_MEMORY, "MPSC init OOM error mismatch");
 	testRequire(tQueue.Slots == NULL, "failed MPSC init did not preserve zero state");

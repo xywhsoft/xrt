@@ -49224,7 +49224,7 @@ static inline bool __xrtQueueStorageDisjoint(
 
 
 
-/* 清空队列对象并验证调用方提供的环形存储。 */
+/* 验证外部环，失败时清零队列对象。成功时由初始化函数清零。 */
 bool __xrtQueuePrepareBuffer(
 	void* pQueue,
 	size_t iQueueSize,
@@ -84264,7 +84264,7 @@ XRT_API size_t xrtQueueCapacity(size_t iMinimum)
 
 
 
-/* 清空队列对象并验证调用方提供的环形存储。 */
+/* 验证外部环，失败时清零队列对象。成功时由初始化函数清零。 */
 bool __xrtQueuePrepareBuffer(
 	void* pQueue,
 	size_t iQueueSize,
@@ -84278,24 +84278,23 @@ bool __xrtQueuePrepareBuffer(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	memset(pQueue, 0, iQueueSize);
 	if (
-		(pStorage == NULL) ||
-		!__xrtQueueCapacityValid(iCapacity, iMinimum) ||
-		(((uintptr_t)pStorage & (sizeof(ptr) - 1u)) != 0)
+		pStorage != NULL &&
+		__xrtQueueCapacityValid(iCapacity, iMinimum) &&
+		((uintptr_t)pStorage & (sizeof(ptr) - 1u)) == 0
 	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
+		if ( iCapacity > (SIZE_MAX / iItemSize) ) {
+			memset(pQueue, 0, iQueueSize);
+			__xrtErrorSetSizeOverflow();
+			return false;
+		}
+		if ( __xrtQueueStorageDisjoint(pQueue, iQueueSize, pStorage, iCapacity * iItemSize) ) {
+			return true;
+		}
 	}
-	if ( iCapacity > (SIZE_MAX / iItemSize) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	if ( !__xrtQueueStorageDisjoint(pQueue, iQueueSize, pStorage, iCapacity * iItemSize) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	return true;
+	memset(pQueue, 0, iQueueSize);
+	__xrtErrorSetInvalidArgument();
+	return false;
 }
 
 
@@ -84549,9 +84548,6 @@ static void __xrtMPSCQueueSetup(
 	pQueue->Allocation = pAllocation;
 	pQueue->Capacity = iCapacity;
 	pQueue->Mask = iCapacity - 1u;
-	pQueue->Closed.Value = 0u;
-	pQueue->Tail.Position.Value = 0u;
-	pQueue->Head.Position.Value = 0u;
 }
 
 
@@ -84584,12 +84580,12 @@ XRT_API bool xrtMPSCQueueInit(xmpscqueue* pQueue, size_t iCapacity)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	memset(pQueue, 0, sizeof(xmpscqueue));
 	iActualCapacity = __xrtQueueSequenceCapacity(iCapacity);
-	if ( iActualCapacity == 0 ) {
-		return false;
+	if ( iActualCapacity != 0 && __xrtMPSCQueueAllocate(pQueue, iActualCapacity) ) {
+		return true;
 	}
-	return __xrtMPSCQueueAllocate(pQueue, iActualCapacity);
+	memset(pQueue, 0, sizeof(*pQueue));
+	return false;
 }
 
 
@@ -134909,9 +134905,6 @@ static void __xrtSPSCQueueSetup(
 	pQueue->Allocation = pAllocation;
 	pQueue->Capacity = iCapacity;
 	pQueue->Mask = iCapacity - 1u;
-	pQueue->Closed.Value = 0u;
-	pQueue->Tail.Position.Value = 0u;
-	pQueue->Head.Position.Value = 0u;
 }
 
 
@@ -134966,12 +134959,12 @@ XRT_API bool xrtSPSCQueueInit(xspscqueue* pQueue, size_t iCapacity)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	memset(pQueue, 0, sizeof(xspscqueue));
 	iActualCapacity = xrtQueueCapacity(iCapacity);
-	if ( iActualCapacity == 0 ) {
-		return false;
+	if ( iActualCapacity != 0 && __xrtSPSCQueueAllocate(pQueue, iActualCapacity) ) {
+		return true;
 	}
-	return __xrtSPSCQueueAllocate(pQueue, iActualCapacity);
+	memset(pQueue, 0, sizeof(*pQueue));
+	return false;
 }
 
 
@@ -135468,9 +135461,6 @@ static void __xrtMPMCQueueSetup(
 	pQueue->Allocation = pAllocation;
 	pQueue->Capacity = iCapacity;
 	pQueue->Mask = iCapacity - 1u;
-	pQueue->Closed.Value = 0u;
-	pQueue->Tail.Position.Value = 0u;
-	pQueue->Head.Position.Value = 0u;
 }
 
 
@@ -135501,12 +135491,12 @@ XRT_API bool xrtMPMCQueueInit(xmpmcqueue* pQueue, size_t iCapacity)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	memset(pQueue, 0, sizeof(xmpmcqueue));
 	iActualCapacity = __xrtQueueSequenceCapacity(iCapacity);
-	if ( iActualCapacity == 0 ) {
-		return false;
+	if ( iActualCapacity != 0 && __xrtMPMCQueueAllocate(pQueue, iActualCapacity) ) {
+		return true;
 	}
-	return __xrtMPMCQueueAllocate(pQueue, iActualCapacity);
+	memset(pQueue, 0, sizeof(*pQueue));
+	return false;
 }
 
 
