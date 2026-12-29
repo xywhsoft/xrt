@@ -7,14 +7,10 @@
 
 #if defined(XRT_FEATURE_QUEUE)
 
-/* 无副作用判断实际容量是否为队列支持的 2 次幂。 */
-static inline bool __xrtQueueCapacityValid(size_t iCapacity, size_t iMinimum)
-{
-	return
-		(iCapacity >= iMinimum) &&
-		(iCapacity <= XRT_QUEUE_MAX_CAPACITY) &&
-		((iCapacity & (iCapacity - 1u)) == 0);
-}
+/* 仅传入无副作用的容量值，避免 TinyCC 在每次入队、出队时调用短函数。 */
+#define __xrtQueueCapacityValid(Capacity, Minimum) \
+	((Capacity) >= (Minimum) && (Capacity) <= XRT_QUEUE_MAX_CAPACITY && \
+	 ((Capacity) & ((Capacity) - 1u)) == 0)
 
 
 
@@ -121,6 +117,34 @@ static inline bool __xrtQueueItemsValid(
 
 
 
+#if defined(XRT_FEATURE_QUEUE_SPSC) || defined(XRT_FEATURE_QUEUE_MPSC) || defined(XRT_FEATURE_QUEUE_MPMC)
+
+/* 按 32 位回绕计算游标差。并发读先取头游标，数量快照由调用方封顶。 */
+static inline uint32 __xrtQueueDistance(const xqueuecursor32* pHead, const xqueuecursor32* pTail)
+{
+	uint32 iHead = __xrtAtomic32LoadValue(&pHead->Position.Value, XMEMORY_ACQUIRE);
+	uint32 iTail = __xrtAtomic32LoadValue(&pTail->Position.Value, XMEMORY_ACQUIRE);
+
+	return (uint32)(iTail - iHead);
+}
+
+
+
+/* 独占重置时保留完整游标差，区分状态损坏和仍有元素。 */
+static inline bool __xrtQueueResetFailed(uint32 iCount, size_t iCapacity)
+{
+	if ( iCount > iCapacity ) {
+		__xrtErrorSetInvalidState();
+	} else {
+		__xrtErrorSetAgain();
+	}
+	return false;
+}
+
+#endif
+
+
+
 #if defined(XRT_FEATURE_QUEUE_MPSC) || defined(XRT_FEATURE_QUEUE_MPMC)
 
 /* 初始化序列槽，使指定空环的每个逻辑位置都可由生产者预留。 */
@@ -138,15 +162,30 @@ xqueueslot* __xrtQueueSlotsAllocate(size_t iCapacity);
 
 
 
-/* 判断序列槽存储与所有权字段是否自洽。 */
-bool __xrtQueueSlotsValid(
+/* 调用方已确认队列非空。统一验证槽环布局和所有权，失败时报告状态错误。 */
+static inline bool __xrtQueueSlotsValid(
 	const void* pQueue,
 	size_t iQueueSize,
 	const xqueueslot* pSlots,
 	ptr pAllocation,
 	size_t iCapacity,
 	size_t iMask
-);
+)
+{
+	if (
+		(pSlots == NULL) ||
+		!__xrtQueueCapacityValid(iCapacity, 2u) ||
+		(iCapacity > (SIZE_MAX / sizeof(xqueueslot))) ||
+		(iMask != (iCapacity - 1u)) ||
+		(((uintptr_t)pSlots & (sizeof(ptr) - 1u)) != 0) ||
+		((pAllocation != NULL) && (pAllocation != pSlots)) ||
+		!__xrtQueueStorageDisjoint(pQueue, iQueueSize, pSlots, iCapacity * sizeof(xqueueslot))
+	) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	return true;
+}
 
 
 
@@ -252,15 +291,6 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 	volatile uint32* pTail,
 	ptr const* pItems,
 	size_t iCount
-);
-
-
-
-/* 按 32 位回绕计算游标差。并发查询以容量为限，独占重置保留完整差值。 */
-size_t __xrtQueueSequenceCount(
-	const xqueuecursor32* pHead,
-	const xqueuecursor32* pTail,
-	size_t iLimit
 );
 
 #endif

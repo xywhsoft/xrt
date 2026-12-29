@@ -49194,14 +49194,10 @@ void __xrtNetBufClearSecure(xnetbuf* pBuffer);
 
 #if defined(XRT_FEATURE_QUEUE)
 
-/* 无副作用判断实际容量是否为队列支持的 2 次幂。 */
-static inline bool __xrtQueueCapacityValid(size_t iCapacity, size_t iMinimum)
-{
-	return
-		(iCapacity >= iMinimum) &&
-		(iCapacity <= XRT_QUEUE_MAX_CAPACITY) &&
-		((iCapacity & (iCapacity - 1u)) == 0);
-}
+/* 仅传入无副作用的容量值，避免 TinyCC 在每次入队、出队时调用短函数。 */
+#define __xrtQueueCapacityValid(Capacity, Minimum) \
+	((Capacity) >= (Minimum) && (Capacity) <= XRT_QUEUE_MAX_CAPACITY && \
+	 ((Capacity) & ((Capacity) - 1u)) == 0)
 
 
 
@@ -49308,6 +49304,34 @@ static inline bool __xrtQueueItemsValid(
 
 
 
+#if defined(XRT_FEATURE_QUEUE_SPSC) || defined(XRT_FEATURE_QUEUE_MPSC) || defined(XRT_FEATURE_QUEUE_MPMC)
+
+/* 按 32 位回绕计算游标差。并发读先取头游标，数量快照由调用方封顶。 */
+static inline uint32 __xrtQueueDistance(const xqueuecursor32* pHead, const xqueuecursor32* pTail)
+{
+	uint32 iHead = __xrtAtomic32LoadValue(&pHead->Position.Value, XMEMORY_ACQUIRE);
+	uint32 iTail = __xrtAtomic32LoadValue(&pTail->Position.Value, XMEMORY_ACQUIRE);
+
+	return (uint32)(iTail - iHead);
+}
+
+
+
+/* 独占重置时保留完整游标差，区分状态损坏和仍有元素。 */
+static inline bool __xrtQueueResetFailed(uint32 iCount, size_t iCapacity)
+{
+	if ( iCount > iCapacity ) {
+		__xrtErrorSetInvalidState();
+	} else {
+		__xrtErrorSetAgain();
+	}
+	return false;
+}
+
+#endif
+
+
+
 #if defined(XRT_FEATURE_QUEUE_MPSC) || defined(XRT_FEATURE_QUEUE_MPMC)
 
 /* 初始化序列槽，使指定空环的每个逻辑位置都可由生产者预留。 */
@@ -49325,15 +49349,30 @@ xqueueslot* __xrtQueueSlotsAllocate(size_t iCapacity);
 
 
 
-/* 判断序列槽存储与所有权字段是否自洽。 */
-bool __xrtQueueSlotsValid(
+/* 调用方已确认队列非空。统一验证槽环布局和所有权，失败时报告状态错误。 */
+static inline bool __xrtQueueSlotsValid(
 	const void* pQueue,
 	size_t iQueueSize,
 	const xqueueslot* pSlots,
 	ptr pAllocation,
 	size_t iCapacity,
 	size_t iMask
-);
+)
+{
+	if (
+		(pSlots == NULL) ||
+		!__xrtQueueCapacityValid(iCapacity, 2u) ||
+		(iCapacity > (SIZE_MAX / sizeof(xqueueslot))) ||
+		(iMask != (iCapacity - 1u)) ||
+		(((uintptr_t)pSlots & (sizeof(ptr) - 1u)) != 0) ||
+		((pAllocation != NULL) && (pAllocation != pSlots)) ||
+		!__xrtQueueStorageDisjoint(pQueue, iQueueSize, pSlots, iCapacity * sizeof(xqueueslot))
+	) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	return true;
+}
 
 
 
@@ -49439,15 +49478,6 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 	volatile uint32* pTail,
 	ptr const* pItems,
 	size_t iCount
-);
-
-
-
-/* 按 32 位回绕计算游标差。并发查询以容量为限，独占重置保留完整差值。 */
-size_t __xrtQueueSequenceCount(
-	const xqueuecursor32* pHead,
-	const xqueuecursor32* pTail,
-	size_t iLimit
 );
 
 #endif
@@ -84338,33 +84368,6 @@ xqueueslot* __xrtQueueSlotsAllocate(size_t iCapacity)
 
 
 
-/* 调用方已确认队列非空。统一验证槽环布局和所有权，失败时报告状态错误。 */
-bool __xrtQueueSlotsValid(
-	const void* pQueue,
-	size_t iQueueSize,
-	const xqueueslot* pSlots,
-	ptr pAllocation,
-	size_t iCapacity,
-	size_t iMask
-)
-{
-	if (
-		(pSlots == NULL) ||
-		!__xrtQueueCapacityValid(iCapacity, 2u) ||
-		(iCapacity > (SIZE_MAX / sizeof(xqueueslot))) ||
-		(iMask != (iCapacity - 1u)) ||
-		(((uintptr_t)pSlots & (sizeof(ptr) - 1u)) != 0) ||
-		((pAllocation != NULL) && (pAllocation != pSlots)) ||
-		!__xrtQueueStorageDisjoint(pQueue, iQueueSize, pSlots, iCapacity * sizeof(xqueueslot))
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	return true;
-}
-
-
-
 /* 在已经验证的序列槽环上由任意生产者尝试压入一个元素。 */
 xqueueresult __xrtQueueSequenceTryPush(
 	xqueueslot* pSlots,
@@ -84487,22 +84490,6 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 	}
 }
 
-
-
-/* 按 32 位回绕计算游标差。并发查询以容量为限，独占重置保留完整差值。 */
-size_t __xrtQueueSequenceCount(
-	const xqueuecursor32* pHead,
-	const xqueuecursor32* pTail,
-	size_t iLimit
-)
-{
-	uint32 iHead = __xrtAtomic32LoadValue(&pHead->Position.Value, XMEMORY_ACQUIRE);
-	uint32 iTail = __xrtAtomic32LoadValue(&pTail->Position.Value, XMEMORY_ACQUIRE);
-	size_t iCount = (uint32)(iTail - iHead);
-
-	return iCount < iLimit ? iCount : iLimit;
-}
-
 #endif
 
 #endif
@@ -84520,7 +84507,7 @@ size_t __xrtQueueSequenceCount(
 #if defined(XRT_FEATURE_QUEUE_MPSC)
 
 /* 检查 MPSC 队列公开静态状态是否自洽。 */
-static bool __xrtMPSCQueueValid(const xmpscqueue* pQueue)
+static inline bool __xrtMPSCQueueValid(const xmpscqueue* pQueue)
 {
 	if ( pQueue == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -84866,8 +84853,9 @@ XRT_API xqueuebatchresult xrtMPSCQueuePopBatch(
 /* 返回包含已预留槽位的并发近似元素数量。 */
 XRT_API size_t xrtMPSCQueueCount(const xmpscqueue* pQueue)
 {
-	return __xrtMPSCQueueValid(pQueue) ?
-		__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) : 0;
+	if ( !__xrtMPSCQueueValid(pQueue) ) return 0;
+	size_t iCount = __xrtQueueDistance(&pQueue->Head, &pQueue->Tail);
+	return iCount < pQueue->Capacity ? iCount : pQueue->Capacity;
 }
 
 
@@ -84898,7 +84886,7 @@ XRT_API bool xrtMPSCQueueIsClosed(const xmpscqueue* pQueue)
 XRT_API bool xrtMPSCQueueIsDrained(const xmpscqueue* pQueue)
 {
 	return xrtMPSCQueueIsClosed(pQueue) &&
-		(__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) == 0);
+		__xrtQueueDistance(&pQueue->Head, &pQueue->Tail) == 0;
 }
 
 
@@ -84933,25 +84921,15 @@ XRT_API size_t xrtMPSCQueueDrain(
 /* 在调用方独占且队列为空时重置全部序列槽并重新开放。 */
 XRT_API bool xrtMPSCQueueReset(xmpscqueue* pQueue)
 {
-	uint32 iCount;
+	if ( !__xrtMPSCQueueValid(pQueue) ) return false;
 
-	if ( !__xrtMPSCQueueValid(pQueue) ) {
-		return false;
-	}
-	iCount = (uint32)__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, UINT32_MAX);
-	if ( iCount > pQueue->Capacity ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if ( iCount != 0 ) {
-		__xrtErrorSetAgain();
-		return false;
-	}
+	uint32 iCount = (uint32)(pQueue->Tail.Position.Value - pQueue->Head.Position.Value);
+	if ( iCount != 0 ) return __xrtQueueResetFailed(iCount, pQueue->Capacity);
 
 	__xrtQueueSlotsSetup(pQueue->Slots, pQueue->Capacity);
-	__xrtAtomic32StoreValue(&pQueue->Head.Position.Value, 0u, XMEMORY_RELAXED);
-	__xrtAtomic32StoreValue(&pQueue->Tail.Position.Value, 0u, XMEMORY_RELAXED);
-	__xrtAtomic32StoreValue(&pQueue->Closed.Value, 0u, XMEMORY_RELAXED);
+	pQueue->Head.Position.Value = 0u;
+	pQueue->Tail.Position.Value = 0u;
+	pQueue->Closed.Value = 0u;
 	return true;
 }
 
@@ -134932,24 +134910,6 @@ static bool __xrtSPSCQueueAllocate(
 
 
 
-/* 返回不超过固定容量的并发数量快照。 */
-static size_t __xrtSPSCQueueCount(const xspscqueue* pQueue)
-{
-	uint32 iHead = __xrtAtomic32LoadValue(
-		&pQueue->Head.Position.Value,
-		XMEMORY_ACQUIRE
-	);
-	uint32 iTail = __xrtAtomic32LoadValue(
-		&pQueue->Tail.Position.Value,
-		XMEMORY_ACQUIRE
-	);
-	size_t iCount = (uint32)(iTail - iHead);
-
-	return iCount < pQueue->Capacity ? iCount : pQueue->Capacity;
-}
-
-
-
 /* 初始化拥有内部指针环的单生产者单消费者队列。 */
 XRT_API bool xrtSPSCQueueInit(xspscqueue* pQueue, size_t iCapacity)
 {
@@ -135316,7 +135276,9 @@ XRT_API xqueuebatchresult xrtSPSCQueuePopBatch(
 /* 返回并发快照下的近似元素数量。 */
 XRT_API size_t xrtSPSCQueueCount(const xspscqueue* pQueue)
 {
-	return __xrtSPSCQueueValid(pQueue) ? __xrtSPSCQueueCount(pQueue) : 0;
+	if ( !__xrtSPSCQueueValid(pQueue) ) return 0;
+	size_t iCount = __xrtQueueDistance(&pQueue->Head, &pQueue->Tail);
+	return iCount < pQueue->Capacity ? iCount : pQueue->Capacity;
 }
 
 
@@ -135346,7 +135308,8 @@ XRT_API bool xrtSPSCQueueIsClosed(const xspscqueue* pQueue)
 /* 判断队列是否已经关闭且排空。 */
 XRT_API bool xrtSPSCQueueIsDrained(const xspscqueue* pQueue)
 {
-	return xrtSPSCQueueIsClosed(pQueue) && (__xrtSPSCQueueCount(pQueue) == 0);
+	return xrtSPSCQueueIsClosed(pQueue) &&
+		__xrtQueueDistance(&pQueue->Head, &pQueue->Tail) == 0;
 }
 
 
@@ -135381,38 +135344,18 @@ XRT_API size_t xrtSPSCQueueDrain(
 /* 在调用方独占且队列为空时重置游标并重新开放。 */
 XRT_API bool xrtSPSCQueueReset(xspscqueue* pQueue)
 {
-	uint32 iHead;
-	uint32 iTail;
-	uint32 iCount;
+	if ( !__xrtSPSCQueueValid(pQueue) ) return false;
 
-	if ( !__xrtSPSCQueueValid(pQueue) ) {
-		return false;
-	}
-	iHead = __xrtAtomic32LoadValue(
-		&pQueue->Head.Position.Value,
-		XMEMORY_ACQUIRE
-	);
-	iTail = __xrtAtomic32LoadValue(
-		&pQueue->Tail.Position.Value,
-		XMEMORY_ACQUIRE
-	);
-	iCount = (uint32)(iTail - iHead);
-	if ( iCount > pQueue->Capacity ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if ( iCount != 0 ) {
-		__xrtErrorSetAgain();
-		return false;
-	}
+	uint32 iCount = (uint32)(pQueue->Tail.Position.Value - pQueue->Head.Position.Value);
+	if ( iCount != 0 ) return __xrtQueueResetFailed(iCount, pQueue->Capacity);
 
 	/* 自有环的已弹出槽位在发布头游标前已清空。外部数组维持原清零行为。 */
 	if ( pQueue->Allocation == NULL ) {
 		memset(pQueue->Items, 0, pQueue->Capacity * sizeof(ptr));
 	}
-	__xrtAtomic32StoreValue(&pQueue->Head.Position.Value, 0u, XMEMORY_RELAXED);
-	__xrtAtomic32StoreValue(&pQueue->Tail.Position.Value, 0u, XMEMORY_RELAXED);
-	__xrtAtomic32StoreValue(&pQueue->Closed.Value, 0u, XMEMORY_RELAXED);
+	pQueue->Head.Position.Value = 0u;
+	pQueue->Tail.Position.Value = 0u;
+	pQueue->Closed.Value = 0u;
 	return true;
 }
 
@@ -135433,7 +135376,7 @@ XRT_API bool xrtSPSCQueueReset(xspscqueue* pQueue)
 #if defined(XRT_FEATURE_QUEUE_MPMC)
 
 /* 检查 MPMC 队列公开静态状态是否自洽。 */
-static bool __xrtMPMCQueueValid(const xmpmcqueue* pQueue)
+static inline bool __xrtMPMCQueueValid(const xmpmcqueue* pQueue)
 {
 	if ( pQueue == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -135794,8 +135737,9 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 /* 返回包含已预留生产和消费区间的并发近似元素数量。 */
 XRT_API size_t xrtMPMCQueueCount(const xmpmcqueue* pQueue)
 {
-	return __xrtMPMCQueueValid(pQueue) ?
-		__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) : 0;
+	if ( !__xrtMPMCQueueValid(pQueue) ) return 0;
+	size_t iCount = __xrtQueueDistance(&pQueue->Head, &pQueue->Tail);
+	return iCount < pQueue->Capacity ? iCount : pQueue->Capacity;
 }
 
 
@@ -135825,7 +135769,7 @@ XRT_API bool xrtMPMCQueueIsClosed(const xmpmcqueue* pQueue)
 XRT_API bool xrtMPMCQueueIsDrained(const xmpmcqueue* pQueue)
 {
 	return xrtMPMCQueueIsClosed(pQueue) &&
-		(__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) == 0);
+		__xrtQueueDistance(&pQueue->Head, &pQueue->Tail) == 0;
 }
 
 
@@ -135860,25 +135804,15 @@ XRT_API size_t xrtMPMCQueueDrain(
 /* 在调用方独占且队列为空时重置全部序列槽并重新开放。 */
 XRT_API bool xrtMPMCQueueReset(xmpmcqueue* pQueue)
 {
-	uint32 iCount;
+	if ( !__xrtMPMCQueueValid(pQueue) ) return false;
 
-	if ( !__xrtMPMCQueueValid(pQueue) ) {
-		return false;
-	}
-	iCount = (uint32)__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, UINT32_MAX);
-	if ( iCount > pQueue->Capacity ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if ( iCount != 0 ) {
-		__xrtErrorSetAgain();
-		return false;
-	}
+	uint32 iCount = (uint32)(pQueue->Tail.Position.Value - pQueue->Head.Position.Value);
+	if ( iCount != 0 ) return __xrtQueueResetFailed(iCount, pQueue->Capacity);
 
 	__xrtQueueSlotsSetup(pQueue->Slots, pQueue->Capacity);
-	__xrtAtomic32StoreValue(&pQueue->Head.Position.Value, 0u, XMEMORY_RELAXED);
-	__xrtAtomic32StoreValue(&pQueue->Tail.Position.Value, 0u, XMEMORY_RELAXED);
-	__xrtAtomic32StoreValue(&pQueue->Closed.Value, 0u, XMEMORY_RELAXED);
+	pQueue->Head.Position.Value = 0u;
+	pQueue->Tail.Position.Value = 0u;
+	pQueue->Closed.Value = 0u;
 	return true;
 }
 

@@ -5,7 +5,7 @@
 #if defined(XRT_FEATURE_QUEUE_MPMC)
 
 /* 检查 MPMC 队列公开静态状态是否自洽。 */
-static bool __xrtMPMCQueueValid(const xmpmcqueue* pQueue)
+static inline bool __xrtMPMCQueueValid(const xmpmcqueue* pQueue)
 {
 	if ( pQueue == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -366,8 +366,9 @@ XRT_API xqueuebatchresult xrtMPMCQueuePopBatch(
 /* 返回包含已预留生产和消费区间的并发近似元素数量。 */
 XRT_API size_t xrtMPMCQueueCount(const xmpmcqueue* pQueue)
 {
-	return __xrtMPMCQueueValid(pQueue) ?
-		__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) : 0;
+	if ( !__xrtMPMCQueueValid(pQueue) ) return 0;
+	size_t iCount = __xrtQueueDistance(&pQueue->Head, &pQueue->Tail);
+	return iCount < pQueue->Capacity ? iCount : pQueue->Capacity;
 }
 
 
@@ -397,7 +398,7 @@ XRT_API bool xrtMPMCQueueIsClosed(const xmpmcqueue* pQueue)
 XRT_API bool xrtMPMCQueueIsDrained(const xmpmcqueue* pQueue)
 {
 	return xrtMPMCQueueIsClosed(pQueue) &&
-		(__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, pQueue->Capacity) == 0);
+		__xrtQueueDistance(&pQueue->Head, &pQueue->Tail) == 0;
 }
 
 
@@ -432,25 +433,15 @@ XRT_API size_t xrtMPMCQueueDrain(
 /* 在调用方独占且队列为空时重置全部序列槽并重新开放。 */
 XRT_API bool xrtMPMCQueueReset(xmpmcqueue* pQueue)
 {
-	uint32 iCount;
+	if ( !__xrtMPMCQueueValid(pQueue) ) return false;
 
-	if ( !__xrtMPMCQueueValid(pQueue) ) {
-		return false;
-	}
-	iCount = (uint32)__xrtQueueSequenceCount(&pQueue->Head, &pQueue->Tail, UINT32_MAX);
-	if ( iCount > pQueue->Capacity ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if ( iCount != 0 ) {
-		__xrtErrorSetAgain();
-		return false;
-	}
+	uint32 iCount = (uint32)(pQueue->Tail.Position.Value - pQueue->Head.Position.Value);
+	if ( iCount != 0 ) return __xrtQueueResetFailed(iCount, pQueue->Capacity);
 
 	__xrtQueueSlotsSetup(pQueue->Slots, pQueue->Capacity);
-	__xrtAtomic32StoreValue(&pQueue->Head.Position.Value, 0u, XMEMORY_RELAXED);
-	__xrtAtomic32StoreValue(&pQueue->Tail.Position.Value, 0u, XMEMORY_RELAXED);
-	__xrtAtomic32StoreValue(&pQueue->Closed.Value, 0u, XMEMORY_RELAXED);
+	pQueue->Head.Position.Value = 0u;
+	pQueue->Tail.Position.Value = 0u;
+	pQueue->Closed.Value = 0u;
 	return true;
 }
 

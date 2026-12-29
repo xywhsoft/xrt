@@ -101,33 +101,6 @@ xqueueslot* __xrtQueueSlotsAllocate(size_t iCapacity)
 
 
 
-/* 调用方已确认队列非空。统一验证槽环布局和所有权，失败时报告状态错误。 */
-bool __xrtQueueSlotsValid(
-	const void* pQueue,
-	size_t iQueueSize,
-	const xqueueslot* pSlots,
-	ptr pAllocation,
-	size_t iCapacity,
-	size_t iMask
-)
-{
-	if (
-		(pSlots == NULL) ||
-		!__xrtQueueCapacityValid(iCapacity, 2u) ||
-		(iCapacity > (SIZE_MAX / sizeof(xqueueslot))) ||
-		(iMask != (iCapacity - 1u)) ||
-		(((uintptr_t)pSlots & (sizeof(ptr) - 1u)) != 0) ||
-		((pAllocation != NULL) && (pAllocation != pSlots)) ||
-		!__xrtQueueStorageDisjoint(pQueue, iQueueSize, pSlots, iCapacity * sizeof(xqueueslot))
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	return true;
-}
-
-
-
 /* 在已经验证的序列槽环上由任意生产者尝试压入一个元素。 */
 xqueueresult __xrtQueueSequenceTryPush(
 	xqueueslot* pSlots,
@@ -248,22 +221,6 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 		}
 		__xrtAtomicPause();
 	}
-}
-
-
-
-/* 按 32 位回绕计算游标差。并发查询以容量为限，独占重置保留完整差值。 */
-size_t __xrtQueueSequenceCount(
-	const xqueuecursor32* pHead,
-	const xqueuecursor32* pTail,
-	size_t iLimit
-)
-{
-	uint32 iHead = __xrtAtomic32LoadValue(&pHead->Position.Value, XMEMORY_ACQUIRE);
-	uint32 iTail = __xrtAtomic32LoadValue(&pTail->Position.Value, XMEMORY_ACQUIRE);
-	size_t iCount = (uint32)(iTail - iHead);
-
-	return iCount < iLimit ? iCount : iLimit;
 }
 
 #endif
