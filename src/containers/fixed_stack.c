@@ -66,45 +66,22 @@ XRT_API bool xrtFixedStackInit(
 	size_t iItemSize
 )
 {
-	uintptr_t iMemory;
-	uintptr_t iStack;
-	size_t iCapacity;
-	size_t iBytes;
+	uintptr_t iMemory = (uintptr_t)pMemory;
+	uintptr_t iStack = (uintptr_t)pStack;
 
-	if (
-		(pStack == NULL) ||
-		(pMemory == NULL) ||
-		(iItemSize == 0) ||
-		(iMemorySize < iItemSize)
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	iCapacity = iMemorySize / iItemSize;
-	iBytes = iCapacity * iItemSize;
-	iMemory = (uintptr_t)pMemory;
-	iStack = (uintptr_t)pStack;
-	if (
-		(iMemory > (UINTPTR_MAX - iBytes)) ||
-		(iStack > (UINTPTR_MAX - sizeof(xfixedstack)))
-	) {
+	/* 末尾不足一个元素的字节也属于调用方缓冲，先检查整个区间再计算容量。 */
+	if ( !pStack || !pMemory || !iItemSize || iMemorySize < iItemSize ||
+		 iMemory > UINTPTR_MAX - iMemorySize || iStack > UINTPTR_MAX - sizeof(*pStack) ||
+		 (iMemory < iStack + sizeof(*pStack) && iStack < iMemory + iMemorySize) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
 
-	/* 元数据必须位于数据区之外，避免首次写入破坏栈结构。 */
-	if (
-		(iMemory < (iStack + sizeof(xfixedstack))) &&
-		(iStack < (iMemory + iBytes))
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-
-	memset(pStack, 0, sizeof(xfixedstack));
 	pStack->Data = (bytes)pMemory;
+	pStack->Allocation = NULL;
 	pStack->ItemSize = iItemSize;
-	pStack->Capacity = iCapacity;
+	pStack->Count = 0;
+	pStack->Capacity = iMemorySize / iItemSize;
 	return true;
 }
 
