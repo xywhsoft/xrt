@@ -220,6 +220,26 @@ static void testArrayAlias(void)
 
 
 
+/* 来源指向数组自身字段时，写入调用前的值，包括扩容和原地插入。 */
+static void testArrayFieldSource(void)
+{
+	xarray tArray;
+	const size_t pExpected[] = { 1, 2, 0, 3 };
+
+	testRequire(xrtArrayInit(&tArray, sizeof(size_t)), "field source init failed");
+	testRequire(xrtArrayPush(&tArray, &tArray.Count), "push count failed");
+	testRequire(xrtArrayInsert(&tArray, 0, &tArray.Count, 1), "insert count failed");
+	testRequire(xrtArrayTrim(&tArray) &&
+		xrtArrayInsert(&tArray, 1, &tArray.Capacity, 1), "insert capacity failed");
+	testRequire(xrtArrayTrim(&tArray) &&
+		xrtArrayAppend(&tArray, &tArray.Capacity, 1), "append capacity failed");
+	testRequire(tArray.Count == 4 && !memcmp(tArray.Data, pExpected, sizeof(pExpected)),
+		"array copied updated field values");
+	xrtArrayUnit(&tArray);
+}
+
+
+
 /* 穷举短数组的来源区间、插入位点和扩容状态。 */
 static void testArrayAliasMatrix(void)
 {
@@ -498,6 +518,7 @@ int main(void)
 	testArrayOperations();
 	testArraySpaces();
 	testArrayAlias();
+	testArrayFieldSource();
 	testArrayAliasMatrix();
 	testArrayInvalidState();
 	testArrayResize();

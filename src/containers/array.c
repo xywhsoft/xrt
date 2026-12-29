@@ -110,8 +110,22 @@ static bool __xrtArrayAlignedAlloc(
 
 
 
-/* 精确设置容量，失败时保留数组原有数据和状态。 */
-static bool __xrtArraySetCapacity(xarray* pArray, size_t iCapacity)
+/* 只在需要重新分配时计算几何增长容量。 */
+static size_t __xrtArrayGrowth(size_t iCapacity, size_t iNeed)
+{
+	if ( iCapacity < 8u ) iCapacity = 8u;
+	while ( iCapacity < iNeed ) {
+		size_t iGrowth = (iCapacity / 2u) + 8u;
+		if ( iGrowth > SIZE_MAX - iCapacity ) return iNeed;
+		iCapacity += iGrowth;
+	}
+	return iCapacity;
+}
+
+
+
+/* 扩容时采用几何增长，缩容时精确裁剪，失败时保留原有数据和状态。 */
+static bool __xrtArrayChangeCapacity(xarray* pArray, size_t iCapacity)
 {
 	size_t iBytes;
 	ptr pAllocation;
@@ -130,6 +144,9 @@ static bool __xrtArraySetCapacity(xarray* pArray, size_t iCapacity)
 		pArray->Allocation = NULL;
 		pArray->Capacity = 0;
 		return true;
+	}
+	if ( iCapacity > pArray->Capacity ) {
+		iCapacity = __xrtArrayGrowth(pArray->Capacity, iCapacity);
 	}
 	if ( !__xrtArrayBytes(pArray, iCapacity, &iBytes) ) {
 		return false;
@@ -179,12 +196,11 @@ static inline bool __xrtArrayOverlaps(const xarray* pArray, const void* pData, s
 
 
 
-/* 验证复制来源，并返回别名偏移和可选的复制字节数。 */
+/* 验证复制来源，外部来源的偏移记为 XRT_NPOS。 */
 static bool __xrtArraySource(
 	const xarray* pArray,
 	const void* pItems,
 	size_t iCount,
-	bool* pAlias,
 	size_t* pOffset,
 	size_t* pBytes
 )
@@ -192,8 +208,7 @@ static bool __xrtArraySource(
 	size_t iCopyBytes;
 	uintptr_t iSource, iData;
 
-	*pAlias = false;
-	*pOffset = 0;
+	*pOffset = XRT_NPOS;
 	if ( pItems == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
@@ -214,7 +229,6 @@ static bool __xrtArraySource(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	*pAlias = true;
 	*pOffset = (size_t)(iSource - iData);
 	return true;
 }
@@ -375,21 +389,7 @@ XRT_API void xrtArrayClear(xarray* pArray)
 /* 在状态已经验证后保证数组至少具有指定元素容量。 */
 bool __xrtArrayReserveValid(xarray* pArray, size_t iNeed)
 {
-	size_t iCapacity = pArray->Capacity;
-
-	if ( iNeed <= iCapacity ) return true;
-	if ( iCapacity < 8u ) iCapacity = 8u;
-	while ( iCapacity < iNeed ) {
-		size_t iGrowth = (iCapacity / 2u) + 8u;
-		/* 接近上限时直接使用精确需求，避免增长计算回绕。 */
-		if ( iGrowth > (SIZE_MAX - iCapacity) ) {
-			iCapacity = iNeed;
-			break;
-		}
-		iCapacity += iGrowth;
-	}
-	/* 由设置容量的路径统一检查字节数溢出。 */
-	return __xrtArraySetCapacity(pArray, iCapacity);
+	return iNeed <= pArray->Capacity || __xrtArrayChangeCapacity(pArray, iNeed);
 }
 
 
@@ -442,7 +442,7 @@ XRT_API bool xrtArrayTrim(xarray* pArray)
 		return false;
 	}
 
-	return __xrtArraySetCapacity(pArray, pArray->Count);
+	return __xrtArrayChangeCapacity(pArray, pArray->Count);
 }
 
 
@@ -471,6 +471,18 @@ XRT_API const void* xrtArrayConstGet(const xarray* pArray, size_t iIndex)
 
 
 
+/* 容量不足时按新增元素数量扩容。 */
+static bool __xrtArrayGrowBy(xarray* pArray, size_t iCount)
+{
+	if ( iCount > SIZE_MAX - pArray->Count ) {
+		__xrtErrorSetSizeOverflow();
+		return false;
+	}
+	return __xrtArrayChangeCapacity(pArray, pArray->Count + iCount);
+}
+
+
+
 /* 在状态已经验证后增加未初始化尾部元素。 */
 ptr __xrtArrayAddValid(xarray* pArray, size_t iCount)
 {
@@ -480,11 +492,7 @@ ptr __xrtArrayAddValid(xarray* pArray, size_t iCount)
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	if ( iCount > (SIZE_MAX - pArray->Count) ) {
-		__xrtErrorSetSizeOverflow();
-		return NULL;
-	}
-	if ( !__xrtArrayReserveValid(pArray, pArray->Count + iCount) ) {
+	if ( iCount > pArray->Capacity - pArray->Count && !__xrtArrayGrowBy(pArray, iCount) ) {
 		return NULL;
 	}
 
@@ -507,40 +515,14 @@ XRT_API ptr xrtArrayAdd(xarray* pArray, size_t iCount)
 
 
 
-/* 在状态已经验证后插入未初始化元素。 */
-static ptr __xrtArrayInsertSpaceValid(
-	xarray* pArray,
-	size_t iIndex,
-	size_t iCount
-)
+/* 容量已足够，移动插入位点之后的元素，保留原计数。 */
+static inline bytes __xrtArrayShift(xarray* pArray, size_t iIndex, size_t iBytes)
 {
-	bytes pInsert;
+	bytes pInsert = pArray->Data + iIndex * pArray->ItemSize;
 
-	if ( iCount == 0 ) {
-		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-	if ( iIndex > pArray->Count ) {
-		__xrtErrorSetRange();
-		return NULL;
-	}
-	if ( iCount > (SIZE_MAX - pArray->Count) ) {
-		__xrtErrorSetSizeOverflow();
-		return NULL;
-	}
-	if ( !__xrtArrayReserveValid(pArray, pArray->Count + iCount) ) {
-		return NULL;
-	}
-
-	pInsert = pArray->Data + (iIndex * pArray->ItemSize);
 	if ( iIndex < pArray->Count ) {
-		memmove(
-			pInsert + (iCount * pArray->ItemSize),
-			pInsert,
-			(pArray->Count - iIndex) * pArray->ItemSize
-		);
+		memmove(pInsert + iBytes, pInsert, (pArray->Count - iIndex) * pArray->ItemSize);
 	}
-	pArray->Count += iCount;
 	return pInsert;
 }
 
@@ -549,11 +531,62 @@ static ptr __xrtArrayInsertSpaceValid(
 /* 在指定 0 基位点插入未初始化元素，并返回第一个新增元素。 */
 XRT_API ptr xrtArrayInsertSpace(xarray* pArray, size_t iIndex, size_t iCount)
 {
-	if ( !__xrtArrayValid(pArray) ) {
+	bytes pInsert;
+
+	if ( !__xrtArrayValid(pArray) ) return NULL;
+	if ( iCount == 0 ) {
+		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
+	if ( iIndex > pArray->Count ) {
+		__xrtErrorSetRange();
+		return NULL;
+	}
+	if ( iCount > pArray->Capacity - pArray->Count && !__xrtArrayGrowBy(pArray, iCount) ) {
+		return NULL;
+	}
+	pInsert = __xrtArrayShift(pArray, iIndex, iCount * pArray->ItemSize);
+	pArray->Count += iCount;
+	return pInsert;
+}
 
-	return __xrtArrayInsertSpaceValid(pArray, iIndex, iCount);
+
+
+/* 在已验证的位点复制插入元素，追加时位点就是原末尾。 */
+static bool __xrtArrayCopyAt(xarray* pArray, size_t iIndex, const void* pItems, size_t iCount)
+{
+	xarray tNew;
+	xarray* pTarget = pArray;
+	size_t iOffset, iBytes, iInsert;
+	bytes pInsert;
+
+	if ( !__xrtArraySource(pArray, pItems, iCount, &iOffset, &iBytes) ) return false;
+
+	/* 来源可能是数组结构自身的字段，复制完成后再发布新布局和元素数量。 */
+	if ( iCount > pArray->Capacity - pArray->Count ) {
+		tNew = *pArray;
+		if ( !__xrtArrayGrowBy(&tNew, iCount) ) return false;
+		pTarget = &tNew;
+	}
+	pInsert = __xrtArrayShift(pTarget, iIndex, iBytes);
+	if ( iOffset != XRT_NPOS ) {
+		iInsert = iIndex * pTarget->ItemSize;
+		/* 仅插入点之后的来源发生右移。跨越插入点时先复制后半段。 */
+		if ( iOffset + iBytes > iInsert ) {
+			if ( iOffset >= iInsert ) {
+				iOffset += iBytes;
+			} else {
+				size_t iPrefix = iInsert - iOffset;
+				memcpy(pInsert + iPrefix, pInsert + iBytes, iBytes - iPrefix);
+				iBytes = iPrefix;
+			}
+		}
+		pItems = pTarget->Data + iOffset;
+	}
+	memcpy(pInsert, pItems, iBytes);
+	pTarget->Count += iCount;
+	if ( pTarget != pArray ) *pArray = tNew;
+	return true;
 }
 
 
@@ -569,28 +602,8 @@ XRT_API bool xrtArrayPush(xarray* pArray, const void* pItem)
 /* 复制一段连续元素到数组末尾，允许来源是数组自身的有效区间。 */
 XRT_API bool xrtArrayAppend(xarray* pArray, const void* pItems, size_t iCount)
 {
-	bool bAlias;
-	size_t iOffset;
-	size_t iCopyBytes;
-	ptr pTarget;
-	const void* pSource;
-
-	if ( !__xrtArrayValid(pArray) ) {
-		return false;
-	}
-	if ( iCount == 0 ) {
-		return true;
-	}
-	if ( !__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset, &iCopyBytes) ) {
-		return false;
-	}
-	pTarget = __xrtArrayAddValid(pArray, iCount);
-	if ( pTarget == NULL ) {
-		return false;
-	}
-	pSource = bAlias ? pArray->Data + iOffset : pItems;
-	memmove(pTarget, pSource, iCopyBytes);
-	return true;
+	if ( !__xrtArrayValid(pArray) ) return false;
+	return !iCount || __xrtArrayCopyAt(pArray, pArray->Count, pItems, iCount);
 }
 
 
@@ -598,66 +611,12 @@ XRT_API bool xrtArrayAppend(xarray* pArray, const void* pItems, size_t iCount)
 /* 在指定 0 基位点复制插入连续元素，允许来源是数组自身的有效区间。 */
 XRT_API bool xrtArrayInsert(xarray* pArray, size_t iIndex, const void* pItems, size_t iCount)
 {
-	bool bAlias;
-	size_t iOffset;
-	size_t iCopyBytes;
-	size_t iInsertOffset;
-	size_t iSourceEnd;
-	size_t iPrefixBytes;
-	ptr pTarget;
-
-	if ( !__xrtArrayValid(pArray) ) {
-		return false;
-	}
+	if ( !__xrtArrayValid(pArray) ) return false;
 	if ( iIndex > pArray->Count ) {
 		__xrtErrorSetRange();
 		return false;
 	}
-	if ( iCount == 0 ) {
-		return true;
-	}
-	if ( !__xrtArraySource(pArray, pItems, iCount, &bAlias, &iOffset, &iCopyBytes) ) {
-		return false;
-	}
-
-	iInsertOffset = iIndex * pArray->ItemSize;
-	iSourceEnd = iOffset + iCopyBytes;
-	pTarget = __xrtArrayInsertSpaceValid(pArray, iIndex, iCount);
-	if ( pTarget == NULL ) {
-		return false;
-	}
-
-	/* 外部来源与数组分配区不重叠，可以直接复制。 */
-	if ( !bAlias ) {
-		memcpy(pTarget, pItems, iCopyBytes);
-		return true;
-	}
-
-	/* 插入点后的来源已经随尾部整体右移。 */
-	if ( iOffset >= iInsertOffset ) {
-		memmove(
-			pTarget,
-			pArray->Data + iOffset + iCopyBytes,
-			iCopyBytes
-		);
-		return true;
-	}
-
-	/* 插入点前的完整来源仍保留在原偏移。 */
-	if ( iSourceEnd <= iInsertOffset ) {
-		memmove(pTarget, pArray->Data + iOffset, iCopyBytes);
-		return true;
-	}
-
-	/* 跨越插入点的来源在移动后分为相邻的前后两段。 */
-	iPrefixBytes = iInsertOffset - iOffset;
-	memmove(pTarget, pArray->Data + iOffset, iPrefixBytes);
-	memmove(
-		(bytes)pTarget + iPrefixBytes,
-		pArray->Data + iInsertOffset + iCopyBytes,
-		iCopyBytes - iPrefixBytes
-	);
-	return true;
+	return !iCount || __xrtArrayCopyAt(pArray, iIndex, pItems, iCount);
 }
 
 
@@ -665,7 +624,6 @@ XRT_API bool xrtArrayInsert(xarray* pArray, size_t iIndex, const void* pItems, s
 /* 覆盖指定 0 基索引处的一个元素。 */
 XRT_API bool xrtArraySet(xarray* pArray, size_t iIndex, const void* pItem)
 {
-	bool bAlias;
 	size_t iOffset;
 
 	if ( !__xrtArrayValid(pArray) ) {
@@ -675,7 +633,7 @@ XRT_API bool xrtArraySet(xarray* pArray, size_t iIndex, const void* pItem)
 		__xrtErrorSetRange();
 		return false;
 	}
-	if ( !__xrtArraySource(pArray, pItem, 1, &bAlias, &iOffset, NULL) ) {
+	if ( !__xrtArraySource(pArray, pItem, 1, &iOffset, NULL) ) {
 		return false;
 	}
 
