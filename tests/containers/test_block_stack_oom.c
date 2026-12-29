@@ -74,6 +74,12 @@ int main(void)
 		"block stack OOM init failed"
 	);
 
+	/* 块数和元素数都可表示，但加上块头和索引后总字节数溢出。 */
+	xrtClearError();
+	testRequire(!xrtBlockStackReserve(&tStack, SIZE_MAX / sizeof(pValue)) &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE && !tState.Calls &&
+		!tStack.Capacity && !tStack.Blocks.Data, "oversized reserve attempted allocation");
+
 	/*
 	 * 大于小对象阈值的块逐个走底层分配：
 	 * 两个临时块成功、块索引 span 分配失败时必须完整回滚。

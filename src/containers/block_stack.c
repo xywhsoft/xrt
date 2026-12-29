@@ -193,23 +193,11 @@ static bool __xrtBlockStackBlockValid(
 
 
 /* 分配一个包含管理头和过对齐元素区的数据块。 */
-static xblockstackblock* __xrtBlockStackBlockCreate(const xblockstack* pStack)
+static xblockstackblock* __xrtBlockStackBlockCreate(const xblockstack* pStack, size_t iAllocationSize)
 {
 	xblockstackblock* pBlock;
-	size_t iAllocationSize;
 	uintptr_t iData;
 
-	if (
-		!__xrtBlockStackAllocationSize(
-			pStack->ItemSize,
-			pStack->Alignment,
-			pStack->BlockItems,
-			&iAllocationSize
-		)
-	) {
-		__xrtErrorSetInvalidState();
-		return NULL;
-	}
 	pBlock = (xblockstackblock*)xrtMalloc(iAllocationSize);
 	if ( pBlock == NULL ) {
 		return NULL;
@@ -247,74 +235,50 @@ static void __xrtBlockStackBlockListFree(xblockstackblock* pBlock)
 
 
 
-/* 计算覆盖目标元素容量所需的完整块数量。 */
-static bool __xrtBlockStackBlockCount(
-	const xblockstack* pStack,
-	size_t iCapacity,
-	size_t* pBlockCount
-)
+/* 向上取整，不在容量上叠加可能回绕的偏移。 */
+static size_t __xrtBlockStackBlockCount(const xblockstack* pStack, size_t iCapacity)
 {
-	size_t iBlockCount = iCapacity / pStack->BlockItems;
-
-	if ( (iCapacity % pStack->BlockItems) != 0 ) {
-		iBlockCount++;
-	}
-	if ( iBlockCount > (SIZE_MAX / pStack->BlockItems) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-
-	*pBlockCount = iBlockCount;
-	return true;
+	return iCapacity ? (iCapacity - 1u) / pStack->BlockItems + 1u : 0;
 }
 
 
 
-/* 在栈状态已经验证后，原子增加足以覆盖目标容量的数据块。 */
-static bool __xrtBlockStackReserveValid(xblockstack* pStack, size_t iCapacity)
+/* 一次提交所有新增块，返回第一个新槽。压栈扩容时可同时复制元素。 */
+static ptr __xrtBlockStackGrow(xblockstack* pStack, size_t iTargetBlocks, const void* pItem)
 {
 	xblockstackblock* pHead = NULL;
-	xblockstackblock* pTail = NULL;
+	xblockstackblock** ppNext = &pHead;
 	xblockstackblock** pSlots;
-	size_t iTargetBlocks;
-	size_t iAddBlocks;
+	size_t iAddBlocks = iTargetBlocks - pStack->Blocks.Count;
+	size_t iAllocationSize;
 
-	if ( iCapacity <= pStack->Capacity ) {
-		return true;
+	/* 每块至少占用完整的分配大小和一个索引槽，先排除总字节数溢出。 */
+	if ( !__xrtBlockStackAllocationSize(pStack->ItemSize, pStack->Alignment,
+			pStack->BlockItems, &iAllocationSize) ||
+		 iAllocationSize > SIZE_MAX - sizeof(*pSlots) ||
+		 iTargetBlocks > SIZE_MAX / (iAllocationSize + sizeof(*pSlots)) ) {
+		__xrtErrorSetSizeOverflow();
+		return NULL;
 	}
-	if ( !__xrtBlockStackBlockCount(pStack, iCapacity, &iTargetBlocks) ) {
-		return false;
-	}
-	iAddBlocks = iTargetBlocks - pStack->Blocks.Count;
 
 	/* 先取得所有数据块，任何失败都不会触及原栈。 */
 	for ( size_t i = 0; i < iAddBlocks; i++ ) {
-		xblockstackblock* pBlock = __xrtBlockStackBlockCreate(pStack);
+		xblockstackblock* pBlock = __xrtBlockStackBlockCreate(pStack, iAllocationSize);
 
 		if ( pBlock == NULL ) {
 			__xrtBlockStackBlockListFree(pHead);
-			return false;
+			return NULL;
 		}
-		if ( pTail == NULL ) {
-			pHead = pBlock;
-		} else {
-			pTail->Next = pBlock;
-		}
-		pTail = pBlock;
+		*ppNext = pBlock;
+		ppNext = &pBlock->Next;
 	}
 
-	/* 块索引预留失败时，临时块仍可完整回滚。 */
-	if ( !__xrtArrayReserveValid(&pStack->Blocks, iTargetBlocks) ) {
-		__xrtBlockStackBlockListFree(pHead);
-		return false;
-	}
-	pSlots = (xblockstackblock**)__xrtArrayAddValid(
-		&pStack->Blocks,
-		iAddBlocks
-	);
+	/* 来源可能是栈的容量或块数，扩展索引和更新容量前先复制。 */
+	if ( pItem != NULL ) memcpy(pHead->Data, pItem, pStack->ItemSize);
+	pSlots = (xblockstackblock**)__xrtArrayAddValid(&pStack->Blocks, iAddBlocks);
 	if ( pSlots == NULL ) {
 		__xrtBlockStackBlockListFree(pHead);
-		return false;
+		return NULL;
 	}
 
 	/* 预留完成后只做不会失败的块链提交。 */
@@ -326,7 +290,7 @@ static bool __xrtBlockStackReserveValid(xblockstack* pStack, size_t iCapacity)
 		pSlots[i] = pBlock;
 	}
 	pStack->Capacity = iTargetBlocks * pStack->BlockItems;
-	return true;
+	return pSlots[0]->Data;
 }
 
 
@@ -538,7 +502,8 @@ XRT_API bool xrtBlockStackReserve(xblockstack* pStack, size_t iCapacity)
 		return false;
 	}
 
-	return __xrtBlockStackReserveValid(pStack, iCapacity);
+	if ( iCapacity <= pStack->Capacity ) return true;
+	return __xrtBlockStackGrow(pStack, __xrtBlockStackBlockCount(pStack, iCapacity), NULL) != NULL;
 }
 
 
@@ -552,9 +517,7 @@ XRT_API bool xrtBlockStackTrim(xblockstack* pStack)
 	if ( !__xrtBlockStackValid(pStack) ) {
 		return false;
 	}
-	if ( !__xrtBlockStackBlockCount(pStack, pStack->Count, &iNeededBlocks) ) {
-		return false;
-	}
+	iNeededBlocks = __xrtBlockStackBlockCount(pStack, pStack->Count);
 	pBlocks = (xblockstackblock**)pStack->Blocks.Data;
 
 	/* 先验证所有待释放块，避免损坏状态下释放部分资源。 */
@@ -590,30 +553,33 @@ XRT_API const void* xrtBlockStackConstGet(const xblockstack* pStack, size_t iInd
 
 
 
-/* 取得一个未初始化栈顶槽，既有活动元素地址保持稳定。 */
-XRT_API ptr xrtBlockStackAdd(xblockstack* pStack)
+/* 满栈时只需新增一块。新槽已经定位，无需再按索引查找。 */
+static ptr __xrtBlockStackGrowOne(xblockstack* pStack, const void* pItem)
 {
-	ptr pItem;
+	ptr pTarget;
 
-	if ( !__xrtBlockStackValid(pStack) ) {
-		return NULL;
-	}
 	if ( pStack->Count == SIZE_MAX ) {
 		__xrtErrorSetSizeOverflow();
 		return NULL;
 	}
-	if (
-		(pStack->Count == pStack->Capacity) &&
-		!__xrtBlockStackReserveValid(pStack, pStack->Count + 1u)
-	) {
-		return NULL;
-	}
-	pItem = __xrtBlockStackAtValid(pStack, pStack->Count);
-	if ( pItem == NULL ) {
-		return NULL;
-	}
-	pStack->Count++;
-	return pItem;
+	pTarget = __xrtBlockStackGrow(pStack, pStack->Blocks.Count + 1u, pItem);
+	if ( pTarget != NULL ) pStack->Count++;
+	return pTarget;
+}
+
+
+
+/* 取得一个未初始化栈顶槽，既有活动元素地址保持稳定。 */
+XRT_API ptr xrtBlockStackAdd(xblockstack* pStack)
+{
+	ptr pTarget;
+
+	if ( !__xrtBlockStackValid(pStack) ) return NULL;
+	if ( pStack->Count == pStack->Capacity ) return __xrtBlockStackGrowOne(pStack, NULL);
+
+	pTarget = __xrtBlockStackAtValid(pStack, pStack->Count);
+	if ( pTarget != NULL ) pStack->Count++;
+	return pTarget;
 }
 
 
@@ -623,27 +589,15 @@ XRT_API bool xrtBlockStackPush(xblockstack* pStack, const void* pItem)
 {
 	ptr pTarget;
 
-	if ( !__xrtBlockStackValid(pStack) ) {
-		return false;
-	}
+	if ( !__xrtBlockStackValid(pStack) ) return false;
 	if ( pItem == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( pStack->Count == SIZE_MAX ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	if (
-		(pStack->Count == pStack->Capacity) &&
-		!__xrtBlockStackReserveValid(pStack, pStack->Count + 1u)
-	) {
-		return false;
-	}
+	if ( pStack->Count == pStack->Capacity ) return __xrtBlockStackGrowOne(pStack, pItem) != NULL;
+
 	pTarget = __xrtBlockStackAtValid(pStack, pStack->Count);
-	if ( pTarget == NULL ) {
-		return false;
-	}
+	if ( pTarget == NULL ) return false;
 	memmove(pTarget, pItem, pStack->ItemSize);
 	pStack->Count++;
 	return true;

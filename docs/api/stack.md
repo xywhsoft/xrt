@@ -1874,6 +1874,7 @@ bool xrtBlockStackReserve(xblockstack* pStack, size_t iCapacity);
 bool xrtBlockStackTrim(xblockstack* pStack);
 ```
 
+`Reserve` 在分配前检查全部数据块和必要索引槽的总字节数，溢出时返回 `false` 并报告 `XERR_RANGE`。
 `Reserve` 先取得全部新数据块，再一次性扩展块索引；
 任一分配失败都会释放临时块，保持深度、容量、块数和既有地址不变。
 `Pop` 和 `Clear` 不隐式释放块，避免块边界反复分配；
@@ -1896,7 +1897,7 @@ ptr xrtBlockStackTop(xblockstack* pStack);
 const void* xrtBlockStackConstTop(const xblockstack* pStack);
 ```
 
-BlockStack 的常用 LIFO 和随机检查路径均为 O(1)；新块分配是摊销成本。`Push` 可以直接复制任一仍活动的 BlockStack 元素，因为既有块不会移动。
+BlockStack 的常用 LIFO 和随机检查路径均为 O(1)；新块分配是摊销成本。`Push` 可以直接复制任一仍活动的 BlockStack 元素，因为既有块不会移动。若来源是栈自身的容量或块数等字段，复制的是扩容前的值。
 
 BlockStack 的 `Pop` 会在 O(1) 时间内拒绝与栈结构或块索引重叠的输出，并报告 `XERR_ARGUMENT`。它不扫描各个数据块。调用方必须保证 `Push` 来源可读完整 `ItemSize` 字节，并保证 `Pop` 输出不与该栈任何块重叠。
 
