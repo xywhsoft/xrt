@@ -59,6 +59,52 @@ static bool testRepost(xcosched* pSched)
 
 
 
+/* 长期限只用于入堆，所有定时器都由测试主动唤醒。 */
+static ptr testTimedPark(ptr pData)
+{
+	return xrtCoParkFor(*(int64*)pData) == XWAIT_OK ? pData : NULL;
+}
+
+
+
+static void testPostWake(xcosched* pSched, ptr pData)
+{
+	(void)pSched;
+	(void)xrtCoWake((xcoro*)pData);
+}
+
+
+
+/* 逆序挂入定时器，乱序唤醒，逐步检查最小堆和协程的反向索引。 */
+static bool testTimers(xcosched* pSched)
+{
+	enum { COUNT = 23 };
+	int64 Timeouts[COUNT];
+	xcoro* Co[COUNT];
+
+	for ( int i = 0; i < COUNT; ++i ) {
+		Timeouts[i] = 60000 + (COUNT - i) * 1000;
+		Co[i] = xrtCoSpawn(pSched, testTimedPark, &Timeouts[i], NULL);
+		if ( !Co[i] || xrtCoSchedStep(pSched) != XWAIT_OK ) return false;
+	}
+	if ( xrtCoSchedStep(pSched) != XWAIT_TIMEOUT ) return false;
+	for ( size_t n = COUNT; n != 0; --n ) {
+		size_t k = (n * 7u) % COUNT;
+		if ( pSched->TimerCount != n ) return false;
+		for ( size_t i = 0; i < n; ++i ) {
+			xcoro** pHeap = pSched->Timers;
+			if ( pHeap[i]->TimerIndex != i ||
+				(i && pHeap[(i - 1u) / 2u]->Deadline > pHeap[i]->Deadline) ) return false;
+		}
+		if ( !xrtCoSchedPost(pSched, testPostWake, Co[k]) ||
+			xrtCoSchedStep(pSched) != XWAIT_OK || xrtCoResult(Co[k]) != &Timeouts[k] ||
+			Co[k]->TimerIndex != SIZE_MAX || !xrtCoDestroy(Co[k]) ) return false;
+	}
+	return pSched->TimerCount == 0 && xrtCoSchedAlive(pSched) == 0;
+}
+
+
+
 /* 单头文件调度协程执行一次异步睡眠。 */
 static ptr testSingleCoSchedProc(ptr pData)
 {
@@ -81,6 +127,7 @@ int main(void)
 	#if defined(_WIN32) || defined(_WIN64)
 		if ( !testRepost(pSched) ) return 2;
 	#endif
+	if ( !testTimers(pSched) ) return 3;
 	pCo = xrtCoSpawn(pSched, testSingleCoSchedProc, &iValue, NULL);
 	if ( (pCo != NULL) && xrtCoSchedRun(pSched) &&
 		 (xrtCoResult(pCo) == &iValue) && xrtCoDestroy(pCo) ) {

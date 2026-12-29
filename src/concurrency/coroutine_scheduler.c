@@ -216,57 +216,34 @@ static bool __xrtCoTimerEnsure(xcosched* pSched, size_t iNeed)
 
 
 
-/* 交换定时器堆节点并同步反向索引。 */
-static void __xrtCoTimerSwap(xcosched* pSched, size_t iLeft, size_t iRight)
+/* 插入或补位时只沿一个方向移动相邻节点，最后一次写入待放置的协程。 */
+static void __xrtCoTimerPlace(xcosched* pSched, size_t iIndex, xcoro* pCo)
 {
-	xcoro* pSwap = pSched->Timers[iLeft];
+	xcoro** pHeap = pSched->Timers;
+	size_t iStart = iIndex;
 
-	pSched->Timers[iLeft] = pSched->Timers[iRight];
-	pSched->Timers[iRight] = pSwap;
-	pSched->Timers[iLeft]->TimerIndex = iLeft;
-	pSched->Timers[iRight]->TimerIndex = iRight;
-}
-
-
-
-/* 向上恢复定时器最小堆。 */
-static void __xrtCoTimerUp(xcosched* pSched, size_t iIndex)
-{
 	while ( iIndex != 0 ) {
 		size_t iParent = (iIndex - 1u) / 2u;
-
-		if ( pSched->Timers[iParent]->Deadline <= pSched->Timers[iIndex]->Deadline ) {
-			break;
-		}
-		__xrtCoTimerSwap(pSched, iParent, iIndex);
+		xcoro* pMove = pHeap[iParent];
+		if ( pMove->Deadline <= pCo->Deadline ) break;
+		pHeap[iIndex] = pMove;
+		pMove->TimerIndex = iIndex;
 		iIndex = iParent;
 	}
-}
-
-
-
-/* 向下恢复定时器最小堆。 */
-static void __xrtCoTimerDown(xcosched* pSched, size_t iIndex)
-{
-	for ( ;; ) {
-		size_t iLeft = (iIndex * 2u) + 1u;
-		size_t iRight = iLeft + 1u;
-		size_t iSmallest = iIndex;
-
-		if ( (iLeft < pSched->TimerCount) &&
-			 (pSched->Timers[iLeft]->Deadline < pSched->Timers[iSmallest]->Deadline) ) {
-			iSmallest = iLeft;
+	if ( iIndex == iStart ) {
+		while ( iIndex < pSched->TimerCount / 2u ) {
+			size_t iChild = iIndex * 2u + 1u;
+			if ( iChild + 1u < pSched->TimerCount &&
+				 pHeap[iChild + 1u]->Deadline < pHeap[iChild]->Deadline ) ++iChild;
+			xcoro* pMove = pHeap[iChild];
+			if ( pCo->Deadline <= pMove->Deadline ) break;
+			pHeap[iIndex] = pMove;
+			pMove->TimerIndex = iIndex;
+			iIndex = iChild;
 		}
-		if ( (iRight < pSched->TimerCount) &&
-			 (pSched->Timers[iRight]->Deadline < pSched->Timers[iSmallest]->Deadline) ) {
-			iSmallest = iRight;
-		}
-		if ( iSmallest == iIndex ) {
-			break;
-		}
-		__xrtCoTimerSwap(pSched, iIndex, iSmallest);
-		iIndex = iSmallest;
 	}
+	pHeap[iIndex] = pCo;
+	pCo->TimerIndex = iIndex;
 }
 
 
@@ -278,9 +255,8 @@ static void __xrtCoTimerAttach(xcosched* pSched, xcoro* pCo)
 		 (pCo->TimerIndex != SIZE_MAX) ) {
 		return;
 	}
-	pCo->TimerIndex = pSched->TimerCount;
-	pSched->Timers[pSched->TimerCount++] = pCo;
-	__xrtCoTimerUp(pSched, pCo->TimerIndex);
+	size_t iIndex = pSched->TimerCount++;
+	__xrtCoTimerPlace(pSched, iIndex, pCo);
 }
 
 
@@ -296,17 +272,8 @@ static void __xrtCoTimerRemove(xcosched* pSched, xcoro* pCo)
 	}
 	iLast = --pSched->TimerCount;
 	pCo->TimerIndex = SIZE_MAX;
-	if ( iIndex == iLast ) {
-		return;
-	}
-	pSched->Timers[iIndex] = pSched->Timers[iLast];
-	pSched->Timers[iIndex]->TimerIndex = iIndex;
-	if ( (iIndex != 0) &&
-		 (pSched->Timers[iIndex]->Deadline <
-		  pSched->Timers[(iIndex - 1u) / 2u]->Deadline) ) {
-		__xrtCoTimerUp(pSched, iIndex);
-	} else {
-		__xrtCoTimerDown(pSched, iIndex);
+	if ( iIndex != iLast ) {
+		__xrtCoTimerPlace(pSched, iIndex, pSched->Timers[iLast]);
 	}
 }
 
@@ -518,7 +485,7 @@ static void __xrtCoWaitFinish(xcoro* pCo, xwaitresult Result)
 	xcosched* pSched = pCo->Scheduler;
 
 	__xrtCoTimerRemove(pSched, pCo);
-	if ( pCo->WaitKind == XRT_CO_WAIT_JOIN ) {
+	if ( pCo->JoinTarget != NULL ) {
 		__xrtCoJoinRemove(pCo);
 	}
 	pCo->WaitKind = XRT_CO_WAIT_NONE;
@@ -533,14 +500,7 @@ static void __xrtCoWaitFinish(xcoro* pCo, xwaitresult Result)
 static void __xrtCoJoinWakeAll(xcoro* pTarget, xwaitresult Result)
 {
 	while ( pTarget->JoinHead != NULL ) {
-		xcoro* pWaiter = pTarget->JoinHead;
-
-		__xrtCoJoinRemove(pWaiter);
-		__xrtCoTimerRemove(pWaiter->Scheduler, pWaiter);
-		pWaiter->WaitKind = XRT_CO_WAIT_NONE;
-		pWaiter->Deadline = INFINITY;
-		pWaiter->WaitResult = Result;
-		__xrtCoReadyPush(pWaiter->Scheduler, pWaiter);
+		__xrtCoWaitFinish(pTarget->JoinHead, Result);
 	}
 }
 
@@ -666,41 +626,31 @@ static void __xrtCoSchedDrainPosts(xcosched* pSched)
 
 
 
-/* 从线程安全投递队列取出一个通用过程。 */
-static xrt_co_post* __xrtCoSchedWorkTake(xcosched* pSched)
+/* 同一把锁检查两个队列。回调也可能投递唤醒，执行后要重新检查。 */
+static bool __xrtCoSchedDispatch(xcosched* pSched)
 {
 	xrt_co_post* pPost;
+	bool bWorked;
+	bool bDrain;
 
 	(void)xrtMutexLock(&pSched->PostLock);
 	pPost = pSched->WorkHead;
-	if ( pPost != NULL ) {
+	bWorked = pPost != NULL;
+	bDrain = bWorked || pSched->PostHead != NULL;
+	if ( bWorked ) {
 		pSched->WorkHead = pPost->Next;
-		if ( pSched->WorkTail == pPost ) {
-			pSched->WorkTail = NULL;
-		}
-		pPost->Next = NULL;
+		if ( pSched->WorkHead == NULL ) pSched->WorkTail = NULL;
 		pSched->WorkCount--;
 	}
 	(void)xrtMutexUnlock(&pSched->PostLock);
-	return pPost;
-}
 
-
-
-/* 在所属线程执行一个通用投递，并在回调返回后释放受理的数据。 */
-static bool __xrtCoSchedWorkRun(xcosched* pSched)
-{
-	xrt_co_post* pPost = __xrtCoSchedWorkTake(pSched);
-
-	if ( pPost == NULL ) {
-		return false;
+	if ( bWorked ) {
+		pPost->Proc(pSched, pPost->Data);
+		if ( pPost->Destroy != NULL ) pPost->Destroy(pPost->Data);
+		xrtFree(pPost);
 	}
-	pPost->Proc(pSched, pPost->Data);
-	if ( pPost->Destroy != NULL ) {
-		pPost->Destroy(pPost->Data);
-	}
-	xrtFree(pPost);
-	return true;
+	if ( bDrain ) __xrtCoSchedDrainPosts(pSched);
+	return bWorked;
 }
 
 
@@ -727,7 +677,6 @@ static void __xrtCoSchedExpireTimers(xcosched* pSched)
 			(pSched->Timers[0]->Deadline <= iNow) ) {
 		xcoro* pCo = pSched->Timers[0];
 
-		__xrtCoTimerRemove(pSched, pCo);
 		if ( xrtCancelRequested(pCo->Cancel) ) {
 			(void)__xrtCoTakeWaitWake(pCo);
 			__xrtCoWaitFinish(pCo, XWAIT_CANCELLED);
@@ -1081,11 +1030,9 @@ XRT_API xwaitresult __xrtCoSchedPollUntil(
 	for ( ;; ) {
 		xcoro* pCo;
 		double iWaitDeadline;
-		bool bWorked;
+		bool bWorked = __xrtCoSchedDispatch(pSched);
 
-		bWorked = __xrtCoSchedWorkRun(pSched);
-		__xrtCoSchedDrainPosts(pSched);
-		__xrtCoSchedExpireTimers(pSched);
+		if ( pSched->TimerCount != 0 ) __xrtCoSchedExpireTimers(pSched);
 		pCo = __xrtCoReadyPop(pSched);
 		if ( pCo != NULL ) {
 			if ( !xrtCoResume(pCo) ) {
@@ -1112,7 +1059,7 @@ XRT_API xwaitresult __xrtCoSchedPollUntil(
 			Result = XWAIT_CLOSED;
 			break;
 		}
-		if ( __xrtWaitExpired(iDeadline) ) {
+		if ( iDeadline == 0.0 || __xrtWaitExpired(iDeadline) ) {
 			Result = XWAIT_TIMEOUT;
 			break;
 		}
@@ -1131,7 +1078,7 @@ XRT_API xwaitresult __xrtCoSchedPollUntil(
 /* 非阻塞执行至多一个就绪协程。 */
 XRT_API xwaitresult xrtCoSchedStep(xcosched* pSched)
 {
-	return __xrtCoSchedPollUntil(pSched, xrtTimer());
+	return __xrtCoSchedPollUntil(pSched, 0.0);
 }
 
 
