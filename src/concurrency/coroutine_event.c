@@ -281,7 +281,7 @@ XRT_API xwaitresult __xrtCoEventAwaitUntil(
 	double iDeadline
 )
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
+	if ( !__xrtWaitValid(iDeadline) ) return XWAIT_ERROR;
 
 	xrt_co_event_impl* pImpl = __xrtCoEventRequire(pEvent);
 	xrt_co_event_waiter tWaiter;
@@ -291,73 +291,53 @@ XRT_API xwaitresult __xrtCoEventAwaitUntil(
 	if ( pImpl == NULL ) {
 		return XWAIT_ERROR;
 	}
-	pCo = xrtCoCurrent();
-	if ( (pCo == NULL) || (xrtCoSchedCurrent() == NULL) ) {
+	pCo = __xrtCoWaitCurrent();
+	if ( pCo == NULL ) return XWAIT_ERROR;
+	/* 即使无需挂起，也必须拒绝重入等待和不属于当前线程的协程。 */
+	if ( pCo->WaitTokenArmed || !__xrtCoSchedIsOwner(pCo->Scheduler) ) {
 		__xrtErrorSetInvalidState();
 		return XWAIT_ERROR;
 	}
-	memset(&tWaiter, 0, sizeof(tWaiter));
-	if ( !__xrtCoWaitOpen(pCo, &tWaiter.Wait) ) {
-		return XWAIT_ERROR;
-	}
-	if ( xrtCancelRequested(pCo->Cancel) ) {
-		__xrtCoWaitClose(&tWaiter.Wait);
-		return XWAIT_CANCELLED;
-	}
-	if ( !xrtMutexLock(&pImpl->Lock) ) {
-		__xrtCoWaitClose(&tWaiter.Wait);
-		return XWAIT_ERROR;
-	}
+	if ( xrtCancelRequested(pCo->Cancel) ) return XWAIT_CANCELLED;
+	if ( !xrtMutexLock(&pImpl->Lock) ) return XWAIT_ERROR;
 	if ( pImpl->Signaled ) {
-		if ( !pImpl->ManualReset ) {
-			pImpl->Signaled = false;
-		}
+		if ( !pImpl->ManualReset ) pImpl->Signaled = false;
+		Result = XWAIT_OK;
+	} else if ( iDeadline == 0.0 || __xrtWaitExpired(iDeadline) ) {
+		Result = XWAIT_TIMEOUT;
+	} else if ( pImpl->ActiveWaits == SIZE_MAX ) {
 		(void)xrtMutexUnlock(&pImpl->Lock);
-		__xrtCoWaitClose(&tWaiter.Wait);
-		return XWAIT_OK;
-	}
-	if ( __xrtWaitExpired(iDeadline) ) {
-		(void)xrtMutexUnlock(&pImpl->Lock);
-		__xrtCoWaitClose(&tWaiter.Wait);
-		return XWAIT_TIMEOUT;
-	}
-	if ( pImpl->ActiveWaits == SIZE_MAX ) {
-		(void)xrtMutexUnlock(&pImpl->Lock);
-		__xrtCoWaitClose(&tWaiter.Wait);
 		__xrtErrorSetSizeOverflow();
 		return XWAIT_ERROR;
-	}
-	pImpl->ActiveWaits++;
-	__xrtCoEventWaitPush(pImpl, &tWaiter);
-	(void)xrtMutexUnlock(&pImpl->Lock);
-
-	for ( ;; ) {
-		Result = __xrtCoWaitParkUntil(&tWaiter.Wait, iDeadline);
-		if ( !xrtMutexLock(&pImpl->Lock) ) {
-			Result = XWAIT_ERROR;
-			break;
-		}
-		if ( tWaiter.Signaled ) {
-			Result = XWAIT_OK;
+	} else if ( !__xrtCoWaitOpen(pCo, &tWaiter.Wait) ) {
+		Result = XWAIT_ERROR;
+	} else {
+		tWaiter.Signaled = false;
+		pImpl->ActiveWaits++;
+		__xrtCoEventWaitPush(pImpl, &tWaiter);
+		do {
 			(void)xrtMutexUnlock(&pImpl->Lock);
-			break;
-		}
-		if ( Result != XWAIT_OK ) {
-			__xrtCoEventWaitRemove(pImpl, &tWaiter);
-			(void)xrtMutexUnlock(&pImpl->Lock);
-			break;
-		}
-		(void)xrtMutexUnlock(&pImpl->Lock);
-	}
-
-	if ( xrtMutexLock(&pImpl->Lock) ) {
+			Result = __xrtCoWaitParkUntil(&tWaiter.Wait, iDeadline);
+			if ( !xrtMutexLock(&pImpl->Lock) ) {
+				Result = XWAIT_ERROR;
+				/* 保留锁失败后为摘链再获取一次锁的处理。 */
+				if ( !xrtMutexLock(&pImpl->Lock) ) goto Close;
+				break;
+			}
+			if ( tWaiter.Signaled ) {
+				Result = XWAIT_OK;
+				break;
+			}
+		} while ( Result == XWAIT_OK );
+		/* 在检查唤醒结果的同一把锁下摘链并结束活动等待。 */
 		__xrtCoEventWaitRemove(pImpl, &tWaiter);
 		pImpl->ActiveWaits--;
 		(void)xrtMutexUnlock(&pImpl->Lock);
-	} else {
-		Result = XWAIT_ERROR;
+Close:
+		__xrtCoWaitClose(&tWaiter.Wait);
+		return Result;
 	}
-	__xrtCoWaitClose(&tWaiter.Wait);
+	(void)xrtMutexUnlock(&pImpl->Lock);
 	return Result;
 }
 
@@ -374,7 +354,7 @@ XRT_API xwaitresult xrtCoEventAwait(xcoevent* pEvent)
 /* 非阻塞地检查并消费自动复位事件。 */
 XRT_API xwaitresult xrtCoEventTryAwait(xcoevent* pEvent)
 {
-	return __xrtCoEventAwaitUntil(pEvent, xrtTimer());
+	return __xrtCoEventAwaitUntil(pEvent, 0.0);
 }
 
 
@@ -385,7 +365,7 @@ XRT_API xwaitresult xrtCoEventAwaitFor(
 	int64 iTimeout
 )
 {
-	return __xrtCoEventAwaitUntil(pEvent, __xrtWaitAfter(iTimeout));
+	return __xrtCoEventAwaitUntil(pEvent, iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout));
 }
 
 #endif
