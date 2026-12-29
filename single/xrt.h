@@ -70481,6 +70481,10 @@ static xrt_local_slot __xrtErrorSlot, __xrtErrorContextSlot, __xrtErrorHandlerSl
 
 
 
+/* 分模块编译时将低频析构移出热代码段，单头版保留原布局。 */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__) && !defined(XRT_SINGLE_HEADER)
+__attribute__((cold))
+#endif
 static VOID WINAPI __xrtErrorTlsDestroy(PVOID pValue);
 
 /* 初始化两个 FLS 槽和一个 TLS 槽，失败时释放全部已取得资源。 */
