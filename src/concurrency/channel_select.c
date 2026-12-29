@@ -522,7 +522,7 @@ xchannelselectresult __xrtChannelSelectWait(
 		return __xrtChannelSelectEmpty(XWAIT_ERROR);
 	}
 	tTry = __xrtChannelSelectTryCases(pCases, iCount, &iStart);
-	if ( tTry.Wait != XWAIT_TIMEOUT ) {
+	if ( tTry.Wait != XWAIT_TIMEOUT || (iDeadline == 0.0 && !pCancel) ) {
 		return tTry;
 	}
 	tTry.Wait = __xrtChannelSelectStopReason(

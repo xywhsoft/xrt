@@ -137696,7 +137696,7 @@ xchannelselectresult __xrtChannelSelectWait(
 		return __xrtChannelSelectEmpty(XWAIT_ERROR);
 	}
 	tTry = __xrtChannelSelectTryCases(pCases, iCount, &iStart);
-	if ( tTry.Wait != XWAIT_TIMEOUT ) {
+	if ( tTry.Wait != XWAIT_TIMEOUT || (iDeadline == 0.0 && !pCancel) ) {
 		return tTry;
 	}
 	tTry.Wait = __xrtChannelSelectStopReason(
@@ -141899,15 +141899,6 @@ bool __xrtCoSchedDestroyCoroutine(xcoro* pCo)
 
 #if defined(XRT_FEATURE_CHANNEL_COROUTINE)
 
-/* 协程 Select 只在真正注册等待时开启资源通知代际。 */
-typedef struct xrt_channel_await {
-	xrt_co_wait Wait;
-	xcoro* Coroutine;
-	bool Opened;
-} xrt_channel_await;
-
-
-
 /* 把 Channel 操作结果映射为统一等待结果。 */
 static xwaitresult __xrtChannelAwaitResult(
 	xchannelselectresult tResult
@@ -141927,55 +141918,22 @@ static xwaitresult __xrtChannelAwaitResult(
 
 
 
-/* 快速路径失败后按需开启一次资源等待令牌。 */
+/* 只有需要挂起才申请令牌，后续重检复用同一代际。 */
 static bool __xrtChannelAwaitPrepare(ptr pData)
 {
-	xrt_channel_await* pAwait = (xrt_channel_await*)pData;
+	xrt_co_wait* pWait = (xrt_co_wait*)pData;
 
-	if ( pAwait->Opened ) {
-		return true;
-	}
-	if ( !__xrtCoWaitOpen(pAwait->Coroutine, &pAwait->Wait) ) {
-		return false;
-	}
-	pAwait->Opened = true;
-	return true;
+	return pWait->Token != 0 || __xrtCoWaitOpen(pWait->Coroutine, pWait);
 }
 
 
 
-/* Channel 状态变化只通知当前 Await 的资源代际。 */
+/* 注册 case 后当前协程会主动重检，只有其他执行上下文才需要投递。 */
 static void __xrtChannelAwaitWake(ptr pData)
 {
-	xrt_channel_await* pAwait = (xrt_channel_await*)pData;
+	xrt_co_wait* pWait = (xrt_co_wait*)pData;
 
-	/*
-	 * 当前协程注册 case 时会在返回后主动重检，只有其他执行上下文
-	 * 才需要向调度器投递通知。
-	 */
-	if (
-		pAwait->Opened &&
-		(xrtCoCurrent() != pAwait->Coroutine)
-	) {
-		__xrtCoWaitWake(&pAwait->Wait);
-	}
-}
-
-
-
-/* 通过当前 Await 的资源令牌挂起协程。 */
-static xwaitresult __xrtChannelAwaitPark(
-	ptr pData,
-	double iDeadline
-)
-{
-	xrt_channel_await* pAwait = (xrt_channel_await*)pData;
-
-	if ( !pAwait->Opened ) {
-		__xrtErrorSetInvalidState();
-		return XWAIT_ERROR;
-	}
-	return __xrtCoWaitParkUntil(&pAwait->Wait, iDeadline);
+	if ( xrtCoCurrent() != pWait->Coroutine ) __xrtCoWaitWake(pWait);
 }
 
 
@@ -141988,14 +141946,12 @@ XRT_API xchannelselectresult __xrtChannelSelectAwaitUntil(
 )
 {
 	xchannelselectresult tResult;
-	xrt_channel_await tAwait;
-	xcoro* pCo;
+	xrt_co_wait tWait;
 
-	if ( !__xrtWaitValid(iDeadline) || !(pCo = __xrtCoWaitCurrent()) ) {
+	if ( !__xrtWaitValid(iDeadline) || !(tWait.Coroutine = __xrtCoWaitCurrent()) ) {
 		return (xchannelselectresult){XWAIT_ERROR, XCHANNEL_SELECT_NONE, XCHANNEL_ERROR};
 	}
-	memset(&tAwait, 0, sizeof(tAwait));
-	tAwait.Coroutine = pCo;
+	tWait.Token = 0;
 	tResult = __xrtChannelSelectWait(
 		pCases,
 		iCount,
@@ -142003,12 +141959,10 @@ XRT_API xchannelselectresult __xrtChannelSelectAwaitUntil(
 		NULL,
 		__xrtChannelAwaitWake,
 		__xrtChannelAwaitPrepare,
-		__xrtChannelAwaitPark,
-		&tAwait
+		__xrtCoWaitParkUntil,
+		&tWait
 	);
-	if ( tAwait.Opened ) {
-		__xrtCoWaitClose(&tAwait.Wait);
-	}
+	if ( tWait.Token ) __xrtCoWaitClose(&tWait);
 	return tResult;
 }
 
@@ -142039,7 +141993,7 @@ XRT_API xchannelselectresult xrtChannelSelectAwaitFor(
 	return __xrtChannelSelectAwaitUntil(
 		pCases,
 		iCount,
-		__xrtWaitAfter(iTimeout)
+		iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout)
 	);
 }
 
@@ -142052,7 +142006,6 @@ XRT_API xwaitresult __xrtChannelSendAwaitUntil(
 	double iDeadline
 )
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
 
 	xchannelcase tCase = xrtChannelCaseSend(pChannel, pItem);
 
@@ -142088,7 +142041,7 @@ XRT_API xwaitresult xrtChannelSendAwaitFor(
 	return __xrtChannelSendAwaitUntil(
 		pChannel,
 		pItem,
-		__xrtWaitAfter(iTimeout)
+		iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout)
 	);
 }
 
@@ -142101,7 +142054,6 @@ XRT_API xwaitresult __xrtChannelRecvAwaitUntil(
 	double iDeadline
 )
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
 
 	xchannelcase tCase = xrtChannelCaseRecv(pChannel, pItem);
 
@@ -142137,7 +142089,7 @@ XRT_API xwaitresult xrtChannelRecvAwaitFor(
 	return __xrtChannelRecvAwaitUntil(
 		pChannel,
 		pItem,
-		__xrtWaitAfter(iTimeout)
+		iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout)
 	);
 }
 
