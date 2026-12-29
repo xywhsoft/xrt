@@ -2181,9 +2181,16 @@ cleanup:
     test_server_stop(&tServerCtx);
 }
 
+static bool test_signal_text(void *data, const xllm_event *event)
+{
+    if (event->eKind == XLLM_EVENT_TEXT_DELTA)
+        xrtAtomic32Store((xatomic32 *)data, 1u, XMEMORY_RELEASE);
+    return true;
+}
+
 static void test_stream_progress(void)
 {
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         test_server_ctx server = {0};
         CHECK(test_server_start(&server), "stream timeout server starts");
         if (server.pListener) {
@@ -2199,7 +2206,17 @@ static void test_stream_progress(void)
             if (i == 3) xllmRequestSetTimeout(&request, 650);
             xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "Ping");
             if (client) client->uTimeoutMs = 450;
-            xllm_call *call = client ? xllmClientStart(client, &request, NULL, &error) : NULL;
+            xatomic32 delivered;
+            xrtAtomic32Init(&delivered, 0u);
+            xllm_stream_callbacks callbacks = {&delivered, test_signal_text};
+            xllm_call *call = client ? xllmClientStart(client, &request, i == 4 ? &callbacks : NULL, &error) : NULL;
+            if (call && i == 4) {
+                for (int n = 0; n < 500 && !xrtAtomic32Load(&delivered, XMEMORY_ACQUIRE); ++n)
+                    xrtSleep(2);
+                CHECK(xrtAtomic32Load(&delivered, XMEMORY_ACQUIRE) && xllmCallCancel(call) &&
+                      xrtFutureWaitFor(xllmCallFuture(call), 2400) == XWAIT_OK,
+                      "cancel after a delta, wait for the socket abort before collecting the call");
+            }
             if (call && (i == 1 || i == 2))
                 CHECK(xrtFutureWaitFor(xllmCallFuture(call), 2400) == XWAIT_OK,
                       "watchdog runs without a waiting call");
@@ -2208,6 +2225,11 @@ static void test_stream_progress(void)
                 CHECK(result == XLLM_RESULT_OK && response && response->sContent &&
                       !strcmp(response->sContent, "xxxxxxxx"),
                       "decoded progress renews the stream without observers");
+            else if (i == 4)
+                CHECK(result == XLLM_RESULT_CANCELLED && error.eCode == XLLM_ERROR_CANCELLED &&
+                      !response && !xllmErrorRetryable(&error) &&
+                      !strcmp(error.tDiagnostics.sTransportError, "cancelled"),
+                      "a completed cancel abort cannot be reported as a stream interruption");
             else
                 CHECK(result == XLLM_RESULT_TIMEOUT && error.eCode == XLLM_ERROR_TIMEOUT,
                       "heartbeats cannot renew and caller deadlines remain absolute");
@@ -3006,6 +3028,83 @@ static void test_exchange_boundary(void)
                          i, fixture.calls, (int)error.eCode, error.sProviderType, error.sProviderCode,
                          (unsigned)error.tDiagnostics.bModelDataDelivered, (unsigned)error.tDiagnostics.bRetryExhausted);
         CHECK(ok, "SSE refusals preserve typed retry facts and actual prior delivery");
+        xllmResponseDestroy(reply);
+        xllmClientDestroy(client);
+    }
+    /* Only a caller with a draft budget can regenerate. Even with a client
+     * retry budget the original exchange must remain a single attempt. */
+    const struct { const char *event; bool interrupted; const char *code; } breaks[] = {
+        {"{\"type\":\"error\",\"message\":\"interrupted\"}", true, ""},
+        {"{\"type\":\"error\",\"code\":\"stream_disconnected\"}", true, "stream_disconnected"},
+        {"{\"type\":\"error\",\"error\":{\"type\":\"server_error\"}}", true, ""},
+        {"{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\"}}}", true, "server_error"},
+        {"{\"type\":\"response.failed\",\"response\":{}}", false, ""},
+        {"{\"type\":\"error\",\"error\":{\"code\":\"insufficient_quota\",\"type\":\"server_error\"}}", false, "insufficient_quota"},
+        {"{\"type\":\"error\",\"code\":1313}", false, "1313"},
+        {"{\"type\":\"error\",\"code\":\"unrecognized\",\"message\":\"server_error\"}", false, "unrecognized"},
+        {"{\"type\":\"error\",\"code\":\"server_error\",\"error\":{\"type\":\"authentication_error\"}}", false, "server_error"},
+    };
+    config.eProvider = XLLM_PROVIDER_OPENAI_RESPONSES;
+    client = xllmClientCreate(&config, &error);
+    request.uAttemptLimit = 3;
+    for (size_t i = 0; i < sizeof(breaks)/sizeof(breaks[0]); ++i) {
+        char body[512];
+        snprintf(body, sizeof(body), "data: {\"type\":\"response.output_item.added\","
+                 "\"item\":{\"id\":\"msg\",\"type\":\"message\"}}\n\ndata: %s\n\n", breaks[i].event);
+        fixture.calls = 0;
+        fixture.body = body;
+        reply = NULL;
+        CHECK(client && xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_ERROR &&
+              !reply && fixture.calls == 1 && error.tDiagnostics.bModelDataDelivered &&
+              error.eCode == (breaks[i].interrupted ? XLLM_ERROR_INCOMPLETE_RESPONSE : XLLM_ERROR_UPSTREAM) &&
+              !strcmp(error.sProviderCode, breaks[i].code) && !xllmErrorRetryable(&error),
+              "Responses preserves permanent refusals and identifies interrupted drafts without replay");
+        xllmResponseDestroy(reply);
+    }
+    xllmClientDestroy(client);
+    const struct {
+        xllm_provider provider;
+        const char *first, *tail;
+        xllm_error_code error;
+        const char *code;
+    } tails[] = {
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}",
+         "data: {\"error\":{\"type\":\"server_error\",\"code\":null}}\n\n", XLLM_ERROR_INCOMPLETE_RESPONSE, ""},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}",
+         "data: {\"error\":{\"type\":\"server_error\",\"code\":\"invalid_api_key\"}}\n\n", XLLM_ERROR_UPSTREAM, "invalid_api_key"},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"refusal\":\"denied\"}}]}",
+         "data: {\"error\":{\"type\":\"server_error\"}}\n\n", XLLM_ERROR_UPSTREAM, ""},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
+         "event: error\ndata: {\"code\":\"server_error\"}\n\n", XLLM_ERROR_UPSTREAM, "server_error"},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}",
+         "data: {\"choices\":[{\"delta\":", XLLM_ERROR_INCOMPLETE_RESPONSE, ""},
+        {XLLM_PROVIDER_OPENAI_COMPAT, "{\"choices\":[{\"delta\":{\"content\":\"draft\"}}]}",
+         "data: {\"choices\":[{\"delta\":\n\n", XLLM_ERROR_PARSE, ""},
+        {XLLM_PROVIDER_OPENAI_RESPONSES, "{\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}",
+         "event: error\ndata: {\"code\":\"invalid_api_key\"}\n\n", XLLM_ERROR_UPSTREAM, "invalid_api_key"},
+        {XLLM_PROVIDER_OPENAI_RESPONSES, "{\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}",
+         "event: error\ndata: {\"code\":", XLLM_ERROR_PARSE, ""},
+        {XLLM_PROVIDER_OPENAI_RESPONSES, "{\"type\":\"response.output_text.delta\",\"delta\":\"draft\"}",
+         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"cut", XLLM_ERROR_INCOMPLETE_RESPONSE, ""},
+        {XLLM_PROVIDER_ANTHROPIC, "{\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}",
+         "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}\n\n", XLLM_ERROR_INCOMPLETE_RESPONSE, ""},
+        {XLLM_PROVIDER_ANTHROPIC, "{\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}",
+         "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"code\":1313}}\n\n", XLLM_ERROR_UPSTREAM, "1313"},
+        {XLLM_PROVIDER_ANTHROPIC, "{\"type\":\"message_start\",\"message\":{\"id\":\"m\"}}",
+         "event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"server_error\"}}\n\n", XLLM_ERROR_UPSTREAM, ""},
+    };
+    for (size_t i = 0; i < sizeof(tails)/sizeof(tails[0]); ++i) {
+        char body[512];
+        snprintf(body, sizeof(body), "data: %s\n\n%s", tails[i].first, tails[i].tail);
+        config.eProvider = tails[i].provider;
+        client = xllmClientCreate(&config, &error);
+        fixture.calls = 0;
+        fixture.body = body;
+        reply = NULL;
+        CHECK(client && xllmClientComplete(client, &request, NULL, &reply, &error) == XLLM_RESULT_ERROR &&
+              !reply && fixture.calls == 1 && error.tDiagnostics.bModelDataDelivered &&
+              error.eCode == tails[i].error && !strcmp(error.sProviderCode, tails[i].code) &&
+              !xllmErrorRetryable(&error), "SSE terminal decisions, refusals and torn tails stay distinct");
         xllmResponseDestroy(reply);
         xllmClientDestroy(client);
     }

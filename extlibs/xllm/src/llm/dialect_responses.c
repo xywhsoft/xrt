@@ -964,6 +964,9 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         return false;
     }
     tType = xllm__json_text(pRoot, "type");
+    if (!tType.Size && (xllm__view_is(pFields->tEvent, "error") ||
+                        xllm__view_is(pFields->tEvent, "response.failed")))
+        tType = pFields->tEvent;
 #define XLLM_IS(name)                                                                              \
     (tType.Size == sizeof(name) - 1u && memcmp(tType.Data, name, sizeof(name) - 1u) == 0)
     if (!XLLM_IS("error") && !XLLM_IS("response.failed") &&
@@ -1092,35 +1095,12 @@ static bool xllm__responses_decode_sse(xllm_call *pCall, const xllm_sse_fields *
         }
         pCall->bDone = true;
     }
-    else if (XLLM_IS("response.failed"))
+    else if (XLLM_IS("response.failed") || XLLM_IS("error"))
     {
-        xvalue *pResponse = xllm__json_get(pRoot, "response");
-        xvalue *pError = xllm__json_get(pResponse, "error");
-        xstrview tMessage = xllm__json_text(pError, "message");
-        xstrview tCode = xllm__json_text(pError, "code");
-        xstrview tErrorType = xllm__json_text(pError, "type");
-        if (tErrorType.Data)
-            xllm__copy_view(pCall->tError.sProviderType, sizeof(pCall->tError.sProviderType), tErrorType);
-        if (tMessage.Data)
-            xllm__copy_view(pCall->tError.sProviderMessage, sizeof(pCall->tError.sProviderMessage),
-                            tMessage);
-        if (tCode.Data)
-            xllm__copy_view(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
-                            tCode);
-        xllm__error_set(&pCall->tError, XLLM_ERROR_UPSTREAM, "provider reported a failed response");
-        bOk = false;
-    }
-    else if (XLLM_IS("error"))
-    {
-        xstrview tMessage = xllm__json_text(pRoot, "message");
-        xstrview tCode = xllm__json_text(pRoot, "code");
-        if (tMessage.Data)
-            xllm__copy_view(pCall->tError.sProviderMessage, sizeof(pCall->tError.sProviderMessage),
-                            tMessage);
-        if (tCode.Data)
-            xllm__copy_view(pCall->tError.sProviderCode, sizeof(pCall->tError.sProviderCode),
-                            tCode);
-        xllm__error_set(&pCall->tError, XLLM_ERROR_UPSTREAM, "provider returned a stream error");
+        bool failed = XLLM_IS("response.failed");
+        xllm__sse_provider_error(pCall, failed ? xllm__json_get(pRoot, "response") : pRoot,
+                                 !failed, failed ? "provider reported a failed response" :
+                                                   "provider returned a stream error");
         bOk = false;
     }
 #undef XLLM_IS

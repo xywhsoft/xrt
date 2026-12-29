@@ -1091,7 +1091,13 @@ static bool xllm__completions_decode_sse(xllm_call *pCall, const xllm_sse_fields
         xllm__error_set(&pCall->tError, XLLM_ERROR_PARSE, "invalid JSON in provider event stream");
         return false;
     }
-    bOk = xllm__completions_decode_root(pCall, pRoot);
+    if (xllm__json_get(pRoot, "error") || xllm__view_is(pFields->tEvent, "error"))
+    {
+        xllm__sse_provider_error(pCall, pRoot, false, "provider returned an error");
+        bOk = false;
+    }
+    else
+        bOk = xllm__completions_decode_root(pCall, pRoot);
     xrtValueRelease(pRoot);
     return bOk;
 }
