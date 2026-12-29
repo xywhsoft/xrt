@@ -191,7 +191,7 @@ static bool __xrtFutureOwnershipTrace(const void* pData, xrtownershipvisitor pVi
 	/* Locks alone cannot stabilize the transitive graph. This entire traversal
 	 * uses the caller's quiescent point, exactly like Value/callable views. */
 	for (const xrt_future_waiter* pWaiter = pFuture->Waiters; pWaiter != NULL; pWaiter = pWaiter->Next) {
-		if (!pWaiter->Linked || pWaiter->Calling) return false;
+		if (!pWaiter->Linked || pWaiter->Calling || pWaiter->Future != pFuture || pWaiter->Previous != pLast) return false;
 		if (pWaiter->Certified == 1) {
 			const xfuturewatchownershipv1* pPolicy = pWaiter->OwnershipPolicy;
 			if (pPolicy == NULL || pPolicy->size != sizeof(*pPolicy) || pPolicy->Ops == NULL ||
@@ -399,7 +399,8 @@ static const xrtownershipadapterv1* __xrtFutureAdapterQuery(xrtownershipref Refe
 	const xrt_future_waiter* pLast = NULL;
 	for (const xrt_future_waiter* pWaiter = pFuture->Waiters; pWaiter != NULL; pWaiter = pWaiter->Next) {
 		bool bKnown = false;
-		if (!pWaiter->Certified || !pWaiter->Phased || !pWaiter->Linked || pWaiter->Calling || pWaiter->Data == NULL) return NULL;
+		if (!pWaiter->Linked || pWaiter->Calling || pWaiter->Future != pFuture || pWaiter->Previous != pLast) return NULL;
+		if (!pWaiter->Certified || !pWaiter->Phased || pWaiter->Data == NULL) return NULL;
 		if (pWaiter->Certified == 1) {
 			for (size_t i = 0; i < iWatchPolicyCount; ++i)
 				if (pWatchPolicies[i] != NULL && pWaiter->OwnershipPolicy == pWatchPolicies[i]) { bKnown = true; break; }
@@ -673,7 +674,7 @@ static void __xrtFutureInvoke(void (*pProc)(ptr), ptr pData, bool bPhased)
 static void __xrtFutureNotifyOne(xrt_future_waiter* pWaiter)
 {
 	xrtownershipscope Mutation = {0};
-	xfuture* pFuture = pWaiter->NotifyFuture;
+	xfuture* pFuture = pWaiter->Future;
 	void (*pRelease)(ptr pData) = pWaiter->Release;
 	ptr pData = pWaiter->Data;
 	bool bReleaseFuture = pWaiter->NotifyRelease;
@@ -681,12 +682,12 @@ static void __xrtFutureNotifyOne(xrt_future_waiter* pWaiter)
 
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	pWaiter->Next = NULL;
-	pWaiter->NotifyFuture = NULL;
 	pWaiter->NotifyRelease = false;
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	__xrtFutureInvoke(pWaiter->Proc, pData, bPhased);
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	(void)xrtMutexLock(&pFuture->Lock);
+	pWaiter->Future = NULL;
 	pWaiter->Calling = false;
 	(void)xrtCondBroadcast(&pFuture->Ready);
 	(void)xrtMutexUnlock(&pFuture->Lock);
@@ -786,7 +787,7 @@ static void __xrtFuturePublishLocked(
 		pCurrent != NULL; pCurrent = pCurrent->Next ) {
 		pCurrent->Linked = false;
 		pCurrent->Calling = true;
-		pCurrent->NotifyFuture = pFuture;
+		pCurrent->Previous = NULL;
 		pCurrent->NotifyRelease = false;
 		pWaiterTail = pCurrent;
 	}
@@ -971,6 +972,8 @@ static bool __xrtOwnershipBody_FutureWaiterAdd(xfuture* pFuture, xrt_future_wait
 		return false;
 	}
 	if ( pFuture->State == XFUTURE_PENDING ) {
+		pWaiter->Future = pFuture;
+		pWaiter->Previous = pFuture->WaitersTail;
 		pWaiter->Next = NULL;
 		pWaiter->Linked = true;
 		if ( pFuture->WaitersTail != NULL ) {
@@ -992,113 +995,62 @@ bool __xrtFutureWaiterAdd(xfuture* pFuture, xrt_future_waiter* pWaiter)
 
 
 
-/* 摘除尚未进入完成批次的等待节点，但不等待已经开始的回调。 */
-static bool __xrtOwnershipBody_FutureWaiterDetach(xfuture* pFuture, xrt_future_waiter* pWaiter)
+/* 未发布时在原 Future 锁内摘链。发布后只有同步移除需要等待通知结束。 */
+static bool __xrtFutureWaiterUnlink(xfuture* pFuture, xrt_future_waiter* pWaiter, bool bWait)
 {
 	xrtownershipscope Mutation = {0};
-	xrt_future_waiter** ppWaiter;
-	xrt_future_waiter* pPrevious = NULL;
 	void (*pRelease)(ptr pData) = NULL;
 	ptr pData = NULL;
+	bool bPhased = false;
 	bool bDetached = false;
-	bool bPhased = false;
 
-	if ( (pFuture == NULL) || (pWaiter == NULL) ) {
+	if ( !pFuture || !pWaiter || !xrtOwnershipMutationBegin(&Mutation) ) return false;
+	if ( !xrtMutexLock(&pFuture->Lock) ) {
+		if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
 		return false;
 	}
-	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
-	if ( !xrtMutexLock(&pFuture->Lock) ) {
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		return false;
-	}
-	if ( pWaiter->Linked ) {
-		ppWaiter = &pFuture->Waiters;
-		while ( (*ppWaiter != NULL) && (*ppWaiter != pWaiter) ) {
-			pPrevious = *ppWaiter;
-			ppWaiter = &(*ppWaiter)->Next;
-		}
-		if ( *ppWaiter == pWaiter ) {
-			*ppWaiter = pWaiter->Next;
-			if ( pFuture->WaitersTail == pWaiter ) {
-				pFuture->WaitersTail = pPrevious;
-			}
-			pWaiter->Next = NULL;
-			pWaiter->Linked = false;
-			pRelease = pWaiter->Release;
-			pData = pWaiter->Data;
-			bPhased = pWaiter->Phased;
-			bDetached = true;
-		}
-	}
-	(void)xrtMutexUnlock(&pFuture->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if ( pRelease != NULL ) {
-		__xrtFutureInvoke(pRelease, pData, bPhased);
-	}
-	return bDetached;
-}
-
-bool __xrtFutureWaiterDetach(xfuture* pFuture, xrt_future_waiter* pWaiter)
-{
-	return __xrtOwnershipBody_FutureWaiterDetach(pFuture, pWaiter);
-}
-
-
-
-/* 从等待链移除仍然挂接的内部节点。 */
-static void __xrtOwnershipBody_FutureWaiterRemove(xfuture* pFuture, xrt_future_waiter* pWaiter)
-{
-	xrtownershipscope Mutation = {0};
-	xrt_future_waiter** ppWaiter;
-	xrt_future_waiter* pPrevious = NULL;
-	void (*pRelease)(ptr pData) = NULL;
-	ptr pData = NULL;
-	bool bPhased = false;
-
-	if ( (pFuture == NULL) || (pWaiter == NULL) ) {
-		return;
-	}
-	if (!xrtOwnershipMutationBegin(&Mutation)) return;
-	if ( !xrtMutexLock(&pFuture->Lock) ) {
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		return;
-	}
-	if ( pWaiter->Linked ) {
-		ppWaiter = &pFuture->Waiters;
-		while ( (*ppWaiter != NULL) && (*ppWaiter != pWaiter) ) {
-			pPrevious = *ppWaiter;
-			ppWaiter = &(*ppWaiter)->Next;
-		}
-		if ( *ppWaiter == pWaiter ) {
-			*ppWaiter = pWaiter->Next;
-			if ( pFuture->WaitersTail == pWaiter ) {
-				pFuture->WaitersTail = pPrevious;
-			}
-		}
+	if ( pWaiter->Future == pFuture && pWaiter->Linked ) {
+		if ( pWaiter->Previous ) pWaiter->Previous->Next = pWaiter->Next;
+		else pFuture->Waiters = pWaiter->Next;
+		if ( pWaiter->Next ) pWaiter->Next->Previous = pWaiter->Previous;
+		else pFuture->WaitersTail = pWaiter->Previous;
+		pWaiter->Previous = NULL;
 		pWaiter->Next = NULL;
+		pWaiter->Future = NULL;
 		pWaiter->Linked = false;
 		pRelease = pWaiter->Release;
 		pData = pWaiter->Data;
 		bPhased = pWaiter->Phased;
+		bDetached = true;
 	}
-	/* No graph mutation is needed to wait for the already detached callback.
-	 * End admission before reacquiring the condition lock, so callback writes
-	 * can enter their own mutation even while a graph inspector is active. */
+	bWait = bWait && pWaiter->Future == pFuture && pWaiter->Calling;
 	(void)xrtMutexUnlock(&pFuture->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if (!xrtMutexLock(&pFuture->Lock)) abort();
-	while ( pWaiter->Calling ) {
-		(void)xrtCondWait(&pFuture->Ready, &pFuture->Lock);
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+
+	/* 等待前退出变更范围，让并发回调能进入自己的变更范围并完成通知。 */
+	if ( bWait ) {
+		if ( !xrtMutexLock(&pFuture->Lock) ) abort();
+		while ( pWaiter->Calling ) {
+			(void)xrtCondWait(&pFuture->Ready, &pFuture->Lock);
+		}
+		(void)xrtMutexUnlock(&pFuture->Lock);
 	}
-	(void)xrtMutexUnlock(&pFuture->Lock);
-	if ( pRelease != NULL ) {
-		__xrtFutureInvoke(pRelease, pData, bPhased);
-	}
+	if ( pRelease ) __xrtFutureInvoke(pRelease, pData, bPhased);
+	return bDetached;
 }
+
+
+
+bool __xrtFutureWaiterDetach(xfuture* pFuture, xrt_future_waiter* pWaiter)
+{
+	return __xrtFutureWaiterUnlink(pFuture, pWaiter, false);
+}
+
+
 
 void __xrtFutureWaiterRemove(xfuture* pFuture, xrt_future_waiter* pWaiter)
 {
-	__xrtOwnershipBody_FutureWaiterRemove(pFuture, pWaiter);
+	(void)__xrtFutureWaiterUnlink(pFuture, pWaiter, true);
 }
 
 
@@ -1124,7 +1076,7 @@ static bool __xrtOwnershipBody_FutureWatchInit(
 	pImpl->Waiter.Proc = pNotify;
 	pImpl->Waiter.Release = pRelease;
 	pImpl->Waiter.Data = pData;
-	pImpl->Magic = XRT_FUTURE_WATCH_MAGIC;
+	pImpl->Waiter.Magic = XRT_FUTURE_WATCH_MAGIC;
 	return true;
 }
 
@@ -1228,7 +1180,7 @@ static xfuturewatchresult __xrtOwnershipBody_FutureWatchAdd(
 		return XFUTURE_WATCH_ERROR;
 	}
 	pImpl = __xrtFutureWatchImpl(pWatch);
-	if ( (pImpl->Magic != XRT_FUTURE_WATCH_MAGIC) ||
+	if ( (pImpl->Waiter.Magic != XRT_FUTURE_WATCH_MAGIC) ||
 		(pImpl->Waiter.Proc == NULL) ) {
 		__xrtErrorSetInvalidState();
 		return XFUTURE_WATCH_ERROR;
@@ -1270,7 +1222,7 @@ static bool __xrtOwnershipBody_FutureWatchDetach(
 		return false;
 	}
 	pImpl = __xrtFutureWatchImpl(pWatch);
-	if ( pImpl->Magic != XRT_FUTURE_WATCH_MAGIC ) {
+	if ( pImpl->Waiter.Magic != XRT_FUTURE_WATCH_MAGIC ) {
 		__xrtErrorSetInvalidState();
 		return false;
 	}
@@ -1301,7 +1253,7 @@ static void __xrtOwnershipBody_FutureWatchRemove(
 		return;
 	}
 	pImpl = __xrtFutureWatchImpl(pWatch);
-	if ( pImpl->Magic != XRT_FUTURE_WATCH_MAGIC ) {
+	if ( pImpl->Waiter.Magic != XRT_FUTURE_WATCH_MAGIC ) {
 		__xrtErrorSetInvalidState();
 		return;
 	}
