@@ -98,4 +98,19 @@ static inline void testThreadYield(void)
 	#endif
 }
 
+
+
+/* 线程已经报告开始操作。Windows 上连续让出时间片会放大繁忙主机的调度延迟。 */
+static inline void testThreadExpectBlocked(testthread* pThread, unsigned iYields)
+{
+	#if defined(_WIN32) || defined(_WIN64)
+		(void)iYields;
+		testRequire(WaitForSingleObject(pThread->Handle, 2) == WAIT_TIMEOUT,
+			"worker exited while ownership was frozen");
+	#else
+		(void)pThread;
+		for (unsigned i = 0; i < iYields; ++i) testThreadYield();
+	#endif
+}
+
 #endif

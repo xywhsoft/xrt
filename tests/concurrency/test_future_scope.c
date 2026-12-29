@@ -109,7 +109,7 @@ static void frozen_transition(unsigned kind)
     testRequire(xrtOwnershipFreezeTryBegin(&Freeze) && xrtOwnershipInspect(&anchor,1,NULL,0,&Graph),"freeze known future graph");
     testThreadsStart(&Thread,1);
     while(xrtAtomic32Load(&Work.Stage,XMEMORY_ACQUIRE)==0) testThreadYield();
-    for(unsigned i=0;i<2000;++i) testThreadYield();
+    testThreadExpectBlocked(&Thread, 2000);
     testRequire(xrtAtomic32Load(&Work.Stage,XMEMORY_ACQUIRE)==1,"entire native Future/Promise/watch transition waits outside freeze");
     testRequire(xrtFutureState(Work.Future)==XFUTURE_PENDING &&
         xrtOwnershipInspect(&anchor,1,NULL,0,&During) && !memcmp(&Graph,&During,sizeof(Graph)),

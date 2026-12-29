@@ -79,18 +79,10 @@ static void admission(void)
 	testRequire(empty(&Freeze) && !xrtOwnershipScopeEnd(&Freeze), "double end refused"); xrtClearError();
 }
 
-/* Observe the worker after it reports the freeze. Repeated SwitchToThread
- * calls can each cost an entire time slice on a loaded Windows host. */
 static void wait_for_frozen_worker(testthread* thread, xatomic32* stage)
 {
 	while (xrtAtomic32Load(stage, XMEMORY_ACQUIRE) == 0) testThreadYield();
-#if defined(_WIN32) || defined(_WIN64)
-	testRequire(WaitForSingleObject(thread->Handle, 2) == WAIT_TIMEOUT,
-		"worker must remain blocked while ownership is frozen");
-#else
-	(void)thread;
-	for (unsigned i = 0; i < 100; ++i) testThreadYield();
-#endif
+	testThreadExpectBlocked(thread, 100);
 }
 
 /* The native worker is not wrapped in a language entry or root-registration
