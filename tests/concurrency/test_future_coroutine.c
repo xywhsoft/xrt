@@ -36,6 +36,17 @@ static ptr testFutureAwaitProc(ptr pData)
 
 
 
+/* 终结过程中已完成的 Future 也不能绕过 Await 上下文检查。 */
+static void testFutureAwaitFinal(xcoroterm Term, ptr pResult, const xerror* pError, ptr pData)
+{
+	testRequire(Term == XCORO_TERM_RETURNED && pResult && !pError, "future await exit failed");
+	testRequire(xrtFutureDone((xfuture*)pData) && xrtFutureAwait((xfuture*)pData) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE, "finalizer awaited ready future");
+	xrtClearError();
+}
+
+
+
 /* 轮询不能把提前唤醒当成 Future 完成，也不能让它泄漏给下一次 park。 */
 static ptr testFuturePollProc(ptr pData)
 {
@@ -92,6 +103,7 @@ static ptr testFutureAwaitCancelProc(ptr pData)
 /* 验证完成、超时、取消与跨线程唤醒不会阻塞调度线程。 */
 int main(void)
 {
+	xcoroargs tArgs = {0};
 	testfutureawait tCross;
 	testfutureawait tTimeout;
 	testfutureawait tCancel;
@@ -117,7 +129,9 @@ int main(void)
 	testRequire(tCross.Promise != NULL, "cross-thread future pair create failed");
 	tCross.Timeout = XRT_WAIT_FOREVER;
 	tCross.Value = &iValue;
-	pCross = xrtCoSpawn(pSched, testFutureAwaitProc, &tCross, NULL);
+	tArgs.Finalize = testFutureAwaitFinal;
+	tArgs.FinalizeData = tCross.Future;
+	pCross = xrtCoSpawn(pSched, testFutureAwaitProc, &tCross, &tArgs);
 	testRequire(pCross != NULL, "cross-thread future await spawn failed");
 	tProducer.Proc = testFutureAwaitProducer;
 	tProducer.Data = &tCross;

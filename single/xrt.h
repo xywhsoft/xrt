@@ -52294,6 +52294,25 @@ bool __xrtCoSchedIsOwner(const xcosched* pSched);
 
 
 
+/* 返回当前调度协程并验证执行上下文。 */
+static inline xcoro* __xrtCoWaitCurrent(void)
+{
+	xcoro* pCo = xrtCoCurrent();
+
+	if (
+		(pCo == NULL) ||
+		(pCo->Scheduler == NULL) ||
+		pCo->InCleanup ||
+		pCo->InFinalize
+	) {
+		__xrtErrorSetInvalidState();
+		return NULL;
+	}
+	return pCo;
+}
+
+
+
 /* 为当前协程开启一次资源等待，后续通知只属于返回的代际。 */
 bool __xrtCoWaitOpen(xcoro* pCo, xrt_co_wait* pWait);
 
@@ -141663,25 +141682,6 @@ XRT_API bool xrtCoWake(xcoro* pCo)
 
 
 
-/* 返回当前调度协程并验证执行上下文。 */
-static xcoro* __xrtCoWaitCurrent(void)
-{
-	xcoro* pCo = xrtCoCurrent();
-
-	if (
-		(pCo == NULL) ||
-		(pCo->Scheduler == NULL) ||
-		pCo->InCleanup ||
-		pCo->InFinalize
-	) {
-		__xrtErrorSetInvalidState();
-		return NULL;
-	}
-	return pCo;
-}
-
-
-
 /* 挂起当前协程到唤醒、取消或截止时间。 */
 XRT_API xwaitresult __xrtCoParkUntil(double iDeadline)
 {
@@ -141908,19 +141908,6 @@ typedef struct xrt_channel_await {
 
 
 
-/* 构造没有 case 被选中的协程等待结果。 */
-static xchannelselectresult __xrtChannelAwaitEmpty(xwaitresult iWait)
-{
-	xchannelselectresult tResult;
-
-	tResult.Wait = iWait;
-	tResult.Index = XCHANNEL_SELECT_NONE;
-	tResult.Result = XCHANNEL_ERROR;
-	return tResult;
-}
-
-
-
 /* 把 Channel 操作结果映射为统一等待结果。 */
 static xwaitresult __xrtChannelAwaitResult(
 	xchannelselectresult tResult
@@ -141993,20 +141980,6 @@ static xwaitresult __xrtChannelAwaitPark(
 
 
 
-/* 验证调用点位于调度器管理的当前协程中。 */
-static xcoro* __xrtChannelAwaitCurrent(void)
-{
-	xcoro* pCo = xrtCoCurrent();
-
-	if ( (pCo == NULL) || (xrtCoSchedCurrent() == NULL) ) {
-		__xrtErrorSetInvalidState();
-		return NULL;
-	}
-	return pCo;
-}
-
-
-
 /* 在当前协程中执行一次多路 Channel 等待。 */
 XRT_API xchannelselectresult __xrtChannelSelectAwaitUntil(
 	const xchannelcase* pCases,
@@ -142014,14 +141987,12 @@ XRT_API xchannelselectresult __xrtChannelSelectAwaitUntil(
 	double iDeadline
 )
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return (xchannelselectresult){XWAIT_ERROR, SIZE_MAX, XCHANNEL_ERROR}; }
-
 	xchannelselectresult tResult;
-	xcoro* pCo = __xrtChannelAwaitCurrent();
 	xrt_channel_await tAwait;
+	xcoro* pCo;
 
-	if ( pCo == NULL ) {
-		return __xrtChannelAwaitEmpty(XWAIT_ERROR);
+	if ( !__xrtWaitValid(iDeadline) || !(pCo = __xrtCoWaitCurrent()) ) {
+		return (xchannelselectresult){XWAIT_ERROR, XCHANNEL_SELECT_NONE, XCHANNEL_ERROR};
 	}
 	memset(&tAwait, 0, sizeof(tAwait));
 	tAwait.Coroutine = pCo;
@@ -251462,10 +251433,9 @@ XRT_API xwaitresult __xrtFutureAwaitUntil(xfuture* pFuture, double iDeadline)
 	if ( pFuture == NULL ) {
 		return XWAIT_ERROR;
 	}
-	pCurrent = xrtCoCurrent();
-	if ( (pCurrent == NULL) || (pCurrent->Scheduler == NULL) ) {
+	pCurrent = __xrtCoWaitCurrent();
+	if ( pCurrent == NULL ) {
 		xrtFutureDestroy(pFuture);
-		__xrtErrorSetInvalidState();
 		return XWAIT_ERROR;
 	}
 	if ( xrtFutureDone(pFuture) ) {

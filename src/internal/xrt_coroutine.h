@@ -291,6 +291,25 @@ bool __xrtCoSchedIsOwner(const xcosched* pSched);
 
 
 
+/* 返回当前调度协程并验证执行上下文。 */
+static inline xcoro* __xrtCoWaitCurrent(void)
+{
+	xcoro* pCo = xrtCoCurrent();
+
+	if (
+		(pCo == NULL) ||
+		(pCo->Scheduler == NULL) ||
+		pCo->InCleanup ||
+		pCo->InFinalize
+	) {
+		__xrtErrorSetInvalidState();
+		return NULL;
+	}
+	return pCo;
+}
+
+
+
 /* 为当前协程开启一次资源等待，后续通知只属于返回的代际。 */
 bool __xrtCoWaitOpen(xcoro* pCo, xrt_co_wait* pWait);
 

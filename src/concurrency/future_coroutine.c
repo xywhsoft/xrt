@@ -20,10 +20,9 @@ XRT_API xwaitresult __xrtFutureAwaitUntil(xfuture* pFuture, double iDeadline)
 	if ( pFuture == NULL ) {
 		return XWAIT_ERROR;
 	}
-	pCurrent = xrtCoCurrent();
-	if ( (pCurrent == NULL) || (pCurrent->Scheduler == NULL) ) {
+	pCurrent = __xrtCoWaitCurrent();
+	if ( pCurrent == NULL ) {
 		xrtFutureDestroy(pFuture);
-		__xrtErrorSetInvalidState();
 		return XWAIT_ERROR;
 	}
 	if ( xrtFutureDone(pFuture) ) {

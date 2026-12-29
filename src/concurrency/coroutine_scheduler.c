@@ -1129,25 +1129,6 @@ XRT_API bool xrtCoWake(xcoro* pCo)
 
 
 
-/* 返回当前调度协程并验证执行上下文。 */
-static xcoro* __xrtCoWaitCurrent(void)
-{
-	xcoro* pCo = xrtCoCurrent();
-
-	if (
-		(pCo == NULL) ||
-		(pCo->Scheduler == NULL) ||
-		pCo->InCleanup ||
-		pCo->InFinalize
-	) {
-		__xrtErrorSetInvalidState();
-		return NULL;
-	}
-	return pCo;
-}
-
-
-
 /* 挂起当前协程到唤醒、取消或截止时间。 */
 XRT_API xwaitresult __xrtCoParkUntil(double iDeadline)
 {
