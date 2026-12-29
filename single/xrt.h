@@ -70829,8 +70829,12 @@ static xerror* __xrtErrorExchangeOwned(xerror* pError, bool* pInstalled)
 		ptr pSlot = pError ? XRT_THREAD_ERROR_SLOT() : XRT_THREAD_ERROR_GET();
 		if ( !pSlot && !pError ) return NULL;
 		pPrevious = XRT_THREAD_ERROR_VALUE(pSlot);
-		/* 重复的静态错误无需回写，通知仍逐次送达。 */
-		if ( pPrevious != pError || (pError && !(pError->Flags & XRT_ERROR_STATIC)) ) {
+		/* 同一对象可直接交换引用。FLS 析构重入时仍为动态错误预留槽计数。 */
+		if ( pPrevious != pError
+			#if defined(XRT_ERROR_TRACK_DEFAULT_SLOTS)
+				|| (pError && !(pError->Flags & XRT_ERROR_STATIC) && XRT_DEFAULT_ERROR_DESTROYING())
+			#endif
+		) {
 			if ( !__xrtThreadErrorSet(pSlot, pError) ) return pError;
 		}
 	}

@@ -126,6 +126,11 @@ int main(void)
 
     xrtSetError(pError);
     testRequire(xrtGetError() == pError, "nonempty default slot is visible");
+    iBefore = WriteCount;
+    xrtSetError(pError);
+    xrtSetErrorTake(xrtErrorRef(pError));
+    testRequire(WriteCount == iBefore && xrtGetError() == pError && pError->RefCount == 2,
+        "repeated owned errors exchange references without rewriting the slot");
     RejectWrite = TRUE;
     testRequire(!xrtTrySwapErrorTake(NULL, &pOld) && pOld == NULL &&
         xrtGetError() == pError, "failed clear keeps the slot visible");
