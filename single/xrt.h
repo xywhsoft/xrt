@@ -141293,11 +141293,11 @@ static void __xrtCoSchedDrainPosts(xcosched* pSched)
 			pCo->PostNext = NULL;
 			pCo->PostQueued = 0;
 		}
+		/* 解锁后该节点可能立即重新入队，不能再改写它的投递链接。 */
 		(void)xrtMutexUnlock(&pSched->PostLock);
 		if ( pCo == NULL ) {
 			break;
 		}
-		pCo->PostNext = NULL;
 		if ( (pCo->Scheduler != pSched) ||
 			 (xrtCoState(pCo) == XCORO_DONE) ) {
 			continue;
