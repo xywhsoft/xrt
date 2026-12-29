@@ -650,6 +650,36 @@ static void testCoroutineSchedulerWake(void)
 
 
 
+/* 提前唤醒一组 READY 协程，再从队首、队中、队尾撤销，最后复用队尾。 */
+static void testCoroutineSchedulerUnlink(void)
+{
+	xcosched* pSched = xrtCoSchedCreate();
+	testcoschedpark State[7] = {0};
+	xcoro* Co[7];
+	const int Remaining[] = {1, 2, 4, 6};
+
+	testRequire(pSched != NULL, "unlink scheduler create failed");
+	for ( int i = 0; i < 7; ++i ) {
+		Co[i] = xrtCoSpawn(pSched, testCoSchedParkProc, &State[i], NULL);
+		testRequire(Co[i] != NULL, "unlink spawn failed");
+		if ( i != 6 ) testRequire(xrtCoWake(Co[i]), "unlink early wake failed");
+	}
+	testRequire(xrtCoDestroy(Co[0]) && xrtCoDestroy(Co[3]) && xrtCoDestroy(Co[5]),
+		"queued coroutine removal failed");
+	testRequire(xrtCoWake(Co[6]) && xrtCoWake(Co[2]), "tail append or duplicate wake failed");
+	for ( int i = 0; i < 4; ++i ) {
+		int k = Remaining[i];
+		testRequire(xrtCoSchedStep(pSched) == XWAIT_OK &&
+			xrtCoResult(Co[k]) == &State[k] && State[k].Result == XWAIT_OK,
+			"surviving wake or ready order lost");
+	}
+	testRequire(xrtCoSchedAlive(pSched) == 0 && xrtCoDestroy(Co[2]) &&
+		xrtCoDestroy(Co[6]) && xrtCoDestroy(Co[1]), "completed handle removal failed");
+	testRequire(xrtCoSchedDestroy(pSched), "remaining completed handle cleanup failed");
+}
+
+
+
 /* 高频交错验证投递节点不会丢失、重复或截断。 */
 static void testCoroutineSchedulerStress(void)
 {
@@ -846,6 +876,7 @@ int main(void)
 	testCoroutineSchedulerBounded();
 	testCoroutineSchedulerBasic();
 	testCoroutineSchedulerWake();
+	testCoroutineSchedulerUnlink();
 	testCoroutineSchedulerStress();
 	testCoroutineSchedulerJoin();
 	testCoroutineSchedulerLifecycle();

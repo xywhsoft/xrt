@@ -130,15 +130,21 @@ typedef struct xrt_co_wait {
 
 
 
+/* 活跃链和完成链互斥，每个协程只需一组归属链接。 */
+typedef struct xrt_co_list {
+	xcoro* Head;
+	xcoro* Tail;
+} xrt_co_list;
+
+
+
 /* 调度器仅在所属线程操作执行队列，投递链由独立锁保护。 */
 struct xcosched {
 	uint64 OwnerThreadId;
 	xmutex PostLock;
 	xcond PostReady;
-	xcoro* ActiveHead;
-	xcoro* ActiveTail;
-	xcoro* CompleteHead;
-	xcoro* CompleteTail;
+	xrt_co_list Active;
+	xrt_co_list Complete;
 	xcoro* ReadyHead;
 	xcoro* ReadyTail;
 	xcoro* PostHead;
@@ -193,12 +199,12 @@ struct xcoro {
 	#endif
 	#if defined(XRT_FEATURE_COROUTINE_SCHEDULER)
 		xcosched* Scheduler;
-		struct xcoro* ActivePrevious;
-		struct xcoro* ActiveNext;
-		struct xcoro* CompletePrevious;
-		struct xcoro* CompleteNext;
+		xrt_co_list* OwnerList;
+		struct xcoro* OwnerPrevious;
+		struct xcoro* OwnerNext;
 		struct xcoro* ReadyPrevious;
 		struct xcoro* ReadyNext;
+		struct xcoro* PostPrevious;
 		struct xcoro* PostNext;
 		struct xcoro* JoinTarget;
 		struct xcoro* JoinPrevious;
@@ -208,16 +214,14 @@ struct xcoro {
 		xcancelwatch* CancelWatch;
 		double Deadline;
 		size_t TimerIndex;
-		volatile int32 WakePending;
-		volatile int32 PostQueued;
 		uint32 WaitTokenNext;
 		uint32 WaitTokenArmed;
 		uint32 WaitTokenPending;
 		xwaitresult WaitResult;
 		xrt_co_wait_kind WaitKind;
 		bool Detached;
-		bool ActiveQueued;
-		bool CompleteQueued;
+		bool WakePending;
+		bool PostQueued;
 		bool ReadyQueued;
 	#endif
 };
