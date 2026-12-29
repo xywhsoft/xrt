@@ -79,6 +79,20 @@ static void admission(void)
 	testRequire(empty(&Freeze) && !xrtOwnershipScopeEnd(&Freeze), "double end refused"); xrtClearError();
 }
 
+/* Observe the worker after it reports the freeze. Repeated SwitchToThread
+ * calls can each cost an entire time slice on a loaded Windows host. */
+static void wait_for_frozen_worker(testthread* thread, xatomic32* stage)
+{
+	while (xrtAtomic32Load(stage, XMEMORY_ACQUIRE) == 0) testThreadYield();
+#if defined(_WIN32) || defined(_WIN64)
+	testRequire(WaitForSingleObject(thread->Handle, 2) == WAIT_TIMEOUT,
+		"worker must remain blocked while ownership is frozen");
+#else
+	(void)thread;
+	for (unsigned i = 0; i < 100; ++i) testThreadYield();
+#endif
+}
+
 /* The native worker is not wrapped in a language entry or root-registration
  * API. Its existing xrtValueWeakRefLock reaches the actual fenced strong CAS. */
 static void promotion(bool bRetire)
@@ -93,8 +107,7 @@ static void promotion(bool bRetire)
 	xrtAtomic32Init(&Work.Stage, 0); Thread.Proc = worker; Thread.Data = &Work;
 	testRequire(xrtOwnershipFreezeTryBegin(&Freeze), "freeze before native promotion");
 	testThreadsStart(&Thread, 1);
-	while (xrtAtomic32Load(&Work.Stage, XMEMORY_ACQUIRE) == 0) testThreadYield();
-	for (unsigned i = 0; i < 100; ++i) testThreadYield();
+	wait_for_frozen_worker(&Thread, &Work.Stage);
 	testRequire(xrtAtomic32Load(&Work.Stage, XMEMORY_ACQUIRE) == 1,
 		"weak promotion cannot cross an active freeze");
 	if (bRetire) { xrtValueRelease(pValue); pValue = NULL; }
@@ -312,8 +325,7 @@ static void container_transition(unsigned kind)
 	Thread.Proc = container_mutate; Thread.Data = &Work;
 	testRequire(xrtOwnershipFreezeTryBegin(&Freeze) && xrtOwnershipInspect(&Anchor, 1, NULL, 0, &BeforeGraph), "freeze container graph");
 	testThreadsStart(&Thread, 1);
-	while (xrtAtomic32Load(&Work.Stage, XMEMORY_ACQUIRE) == 0) testThreadYield();
-	for (unsigned i = 0; i < 100; ++i) testThreadYield();
+	wait_for_frozen_worker(&Thread, &Work.Stage);
 	testRequire(xrtAtomic32Load(&Work.Stage, XMEMORY_ACQUIRE) == 1 && xrtValueCount(Work.Target) == 1 &&
 		xrtOwnershipInspect(&Anchor, 1, NULL, 0, &During) && !memcmp(&BeforeGraph, &During, sizeof(During)),
 		"complete COW/field/merge/take transition waits outside frozen graph");
