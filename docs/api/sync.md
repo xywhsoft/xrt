@@ -381,6 +381,10 @@ bool xrtMutexUnlock(xmutex* pMutex)
 
 ## Condition
 
+`xrtCondWaitFor`、`xrtSemWaitFor` 和 `xrtEventWaitFor` 的 `iTimeout` 都是有符号的相对毫秒数。
+`XRT_WAIT_FOREVER` 表示无限等待。其他负数返回 `XWAIT_ERROR` 并设置 `XERR_ARGUMENT`，
+即使信号量或事件已经就绪，也不会消费信号。
+
 `xcond` 必须与 `xmutex` 配合。等待会原子释放 mutex，返回前重新获得 mutex。
 通知不保存状态，因此必须始终在受 mutex 保护的谓词循环中等待。
 调用等待函数时，当前线程必须已经持有传入的 mutex；否则返回 `XWAIT_ERROR` 并设置
@@ -394,8 +398,7 @@ bool xrtMutexUnlock(xmutex* pMutex)
 | `xrtCondCreate()` | 创建 condition。 |
 | `xrtCondDestroy(pCond)` | 释放拥有式 condition。 |
 | `xrtCondWait(pCond, pMutex)` | 无限等待通知。 |
-| `xrtCondWaitFor(pCond, pMutex, iTimeout)` | 最多等待相对毫秒数。 |
-| `xrtCondWaitFor(pCond, pMutex, iDeadline)` | 等待到绝对单调 deadline。 |
+| `xrtCondWaitFor(pCond, pMutex, iTimeout)` | 按相对毫秒数等待。零时限在校验互斥锁所有权后直接返回 `XWAIT_TIMEOUT`。 |
 | `xrtCondSignal(pCond)` | 唤醒一个当前等待者。 |
 | `xrtCondBroadcast(pCond)` | 唤醒全部当前等待者。 |
 
@@ -405,7 +408,7 @@ while ( !tState.Ready ) {
 	xwaitresult Result = xrtCondWaitFor(
 		&tState.Cond,
 		&tState.Mutex,
-		iDeadline
+		INT64_C(500)
 	);
 	if ( Result != XWAIT_OK ) {
 		xrtMutexUnlock(&tState.Mutex);
@@ -417,7 +420,8 @@ xrtMutexUnlock(&tState.Mutex);
 ```
 
 修改谓词的线程应在同一 mutex 内更新状态，再调用 `Signal` 或 `Broadcast`。
-条件变量允许虚假唤醒，通知也不会保存为可供未来等待者消费的状态。因此 `Wait`、`WaitFor` 和 `WaitUntil` 只能放在受同一 mutex 保护的谓词循环中；返回 `XWAIT_OK` 只表示线程已经重新取得 mutex，不表示谓词必然成立。
+条件变量允许虚假唤醒，返回 `XWAIT_OK` 后仍需重新检查谓词。
+示例中的 500 毫秒是每次等待的时限。若整个操作共用一个时限，应在每次等待前扣除已用时间。
 
 ### `xrtCondInit`
 
@@ -576,7 +580,6 @@ xwaitresult xrtCondWait(xcond* pCond, xmutex* pMutex)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `XWAIT_OK` | 获得/等到 | — |
-| `XWAIT_TIMEOUT` | 虚假唤醒后的再次超时 | 不设错误 |
 | `XWAIT_ERROR` | 参数或状态非法 | `XERR_ARGUMENT` / `XERR_STATE` |
 
 #### 错误
@@ -609,14 +612,14 @@ xwaitresult xrtCondWaitFor(xcond* pCond, xmutex* pMutex, int64 iTimeout)
 |---|---|---|---|
 | `pCond` | 输入 | 非空 | 目标条件变量 |
 | `pMutex` | 输入 | 非空、本线程持有 | 配对互斥锁 |
-| `iTimeout` | 输入 | — | 相对毫秒数 |
+| `iTimeout` | 输入 | 非负数或 `XRT_WAIT_FOREVER` | 相对毫秒数，零表示不阻塞 |
 
 #### 返回值
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `XWAIT_OK` | 获得/等到 | — |
-| `XWAIT_TIMEOUT` | 期限或截止时间先到达 | 不设错误 |
+| `XWAIT_TIMEOUT` | 等待超时 | 不设错误 |
 | `XWAIT_ERROR` | 参数或状态非法 | `XERR_ARGUMENT` / `XERR_STATE` |
 
 #### 错误
@@ -719,15 +722,14 @@ bool xrtCondBroadcast(xcond* pCond)
 | `xrtSemDestroy(pSem)` | 释放拥有式 semaphore。 |
 | `xrtSemWait(pSem)` | 无限等待并消费一个计数。 |
 | `xrtSemTryWait(pSem)` | 非阻塞尝试消费，空时返回 `XWAIT_TIMEOUT`。 |
-| `xrtSemWaitFor(pSem, iTimeout)` | 在相对毫秒数内等待。 |
-| `xrtSemWaitFor(pSem, iDeadline)` | 等待到绝对单调 deadline。 |
+| `xrtSemWaitFor(pSem, iTimeout)` | 按相对毫秒数等待。零时限等同于 `xrtSemTryWait`。 |
 | `xrtSemPost(pSem)` | 发布一个计数。 |
 | `xrtSemPostMany(pSem, iCount)` | 原子发布多个计数；`0` 成功且无操作。 |
 
 ```c
 xsem* pSlots = xrtSemCreate(4, 4);
 
-if ( xrtSemWaitFor(pSlots, UINT64_C(500000)) == XWAIT_OK ) {
+if ( xrtSemWaitFor(pSlots, INT64_C(500)) == XWAIT_OK ) {
 	useOneSlot();
 	xrtSemPost(pSlots);
 }
@@ -896,7 +898,6 @@ xwaitresult xrtSemWait(xsem* pSem)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `XWAIT_OK` | 获得/等到 | — |
-| `XWAIT_TIMEOUT` | 期限或截止时间先到达 | 不设错误 |
 | `XWAIT_ERROR` | 参数或状态非法 | `XERR_ARGUMENT` / `XERR_STATE` |
 
 #### 错误
@@ -962,14 +963,14 @@ xwaitresult xrtSemWaitFor(xsem* pSem, int64 iTimeout)
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pSem` | 输入 | 非空 | 目标信号量 |
-| `iTimeout` | 输入 | — | 相对毫秒数 |
+| `iTimeout` | 输入 | 非负数或 `XRT_WAIT_FOREVER` | 相对毫秒数，零表示不阻塞 |
 
 #### 返回值
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `XWAIT_OK` | 获得/等到 | — |
-| `XWAIT_TIMEOUT` | 期限或截止时间先到达 | 不设错误 |
+| `XWAIT_TIMEOUT` | 等待超时 | 不设错误 |
 | `XWAIT_ERROR` | 参数或状态非法 | `XERR_ARGUMENT` / `XERR_STATE` |
 
 #### 错误
@@ -1527,8 +1528,7 @@ bool xrtRWLockUpgrade(xrwlock* pLock)
 | `xrtEventDestroy(pEvent)` | 释放拥有式事件。 |
 | `xrtEventWait(pEvent)` | 无限等待信号。 |
 | `xrtEventTryWait(pEvent)` | 非阻塞检查；自动复位事件成功时消费信号。 |
-| `xrtEventWaitFor(pEvent, iTimeout)` | 在相对毫秒数内等待。 |
-| `xrtEventWaitFor(pEvent, iDeadline)` | 等待到绝对单调 deadline。 |
+| `xrtEventWaitFor(pEvent, iTimeout)` | 按相对毫秒数等待。零时限等同于 `xrtEventTryWait`。 |
 | `xrtEventSet(pEvent)` | 设置有信号状态并按复位方式唤醒等待者。 |
 | `xrtEventReset(pEvent)` | 清除有信号状态。 |
 
@@ -1536,10 +1536,10 @@ bool xrtRWLockUpgrade(xrwlock* pLock)
 xevent* pStopped = xrtEventCreate(true, false);
 
 startWorker(pStopped);
-if ( xrtEventWaitFor(pStopped, UINT64_C(2000000)) == XWAIT_OK ) {
+if ( xrtEventWaitFor(pStopped, INT64_C(2000)) == XWAIT_OK ) {
 	consumeWorkerResult();
 }
-xrtEventReset(pStopped);
+joinWorker();  /* 等工作线程停止访问事件后再销毁。 */
 xrtEventDestroy(pStopped);
 ```
 
@@ -1774,14 +1774,14 @@ xwaitresult xrtEventWaitFor(xevent* pEvent, int64 iTimeout)
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pEvent` | 输入 | 非空 | 目标事件 |
-| `iTimeout` | 输入 | — | 相对毫秒数 |
+| `iTimeout` | 输入 | 非负数或 `XRT_WAIT_FOREVER` | 相对毫秒数，零表示不阻塞 |
 
 #### 返回值
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `XWAIT_OK` | 获得/等到 | — |
-| `XWAIT_TIMEOUT` | 期限或截止时间先到达 | 不设错误 |
+| `XWAIT_TIMEOUT` | 等待超时 | 不设错误 |
 | `XWAIT_ERROR` | 参数或状态非法 | `XERR_ARGUMENT` / `XERR_STATE` |
 
 #### 错误

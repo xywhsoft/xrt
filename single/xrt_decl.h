@@ -9681,13 +9681,8 @@ XRT_API xwaitresult xrtCondWait(xcond* pCond, xmutex* pMutex);
 
 
 
-/* 在相对毫秒数内等待；允许虚假唤醒，超时和成功后都重新持有 mutex。 */
+/* 按相对毫秒数等待。零时限也要求持有 mutex，唤醒后应重新检查谓词。 */
 XRT_API xwaitresult xrtCondWaitFor(xcond* pCond, xmutex* pMutex, int64 iTimeout);
-
-
-
-/* 等待到单调时钟截止时间；允许虚假唤醒，应循环检查受 mutex 保护的谓词。 */
-
 
 
 
@@ -9733,13 +9728,8 @@ XRT_API xwaitresult xrtSemTryWait(xsem* pSem);
 
 
 
-/* 在相对毫秒数内等待并消费一个信号。 */
+/* 按相对毫秒数等待并消费一个信号，零时限等价于 xrtSemTryWait。 */
 XRT_API xwaitresult xrtSemWaitFor(xsem* pSem, int64 iTimeout);
-
-
-
-/* 等待并消费一个信号到指定单调时钟截止时间。 */
-
 
 
 
@@ -9847,13 +9837,8 @@ XRT_API xwaitresult xrtEventTryWait(xevent* pEvent);
 
 
 
-/* 在相对毫秒数内等待事件。 */
+/* 按相对毫秒数等待事件，零时限等价于 xrtEventTryWait。 */
 XRT_API xwaitresult xrtEventWaitFor(xevent* pEvent, int64 iTimeout);
-
-
-
-/* 等待事件到指定单调时钟截止时间。 */
-
 
 
 
