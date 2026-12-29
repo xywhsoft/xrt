@@ -104147,12 +104147,8 @@ XRT_API bool xrtValueScalarEqual(const xvalue* pLeft, const xvalue* pRight)
 /* 检查数组公开状态是否自洽。 */
 bool __xrtArrayValid(const xarray* pArray)
 {
-	size_t iCapacityBytes;
-	size_t iAllocationBytes;
-	uintptr_t iAllocation;
-	uintptr_t iAllocationEnd;
-	uintptr_t iData;
-	uintptr_t iDataEnd;
+	size_t iBytes, iExtra;
+	uintptr_t iAllocation, iData;
 
 	if ( pArray == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -104162,63 +104158,28 @@ bool __xrtArrayValid(const xarray* pArray)
 		(pArray->ItemSize == 0) ||
 		(pArray->Count > pArray->Capacity) ||
 		(pArray->Alignment == 0) ||
-		((pArray->Alignment & (pArray->Alignment - 1u)) != 0) ||
-		((pArray->Capacity == 0) && ((pArray->Data != NULL) || (pArray->Allocation != NULL))) ||
-		((pArray->Capacity != 0) && ((pArray->Data == NULL) || (pArray->Allocation == NULL)))
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if ( pArray->Capacity > (SIZE_MAX / pArray->ItemSize) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if (
-		(pArray->Data != NULL) &&
-		(((uintptr_t)pArray->Data & (pArray->Alignment - 1u)) != 0)
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
+		((pArray->Alignment & (pArray->Alignment - 1u)) != 0)
+	) goto invalid;
+
 	if ( pArray->Capacity == 0 ) {
-		return true;
+		if ( !pArray->Data && !pArray->Allocation ) return true;
+		goto invalid;
 	}
-
-	/* 验证公开结构描述的完整分配区间和活动数据区间。 */
-	iCapacityBytes = pArray->Capacity * pArray->ItemSize;
-	iAllocationBytes = iCapacityBytes;
-	if ( pArray->Alignment > XRT_ARRAY_ALIGNMENT_DEFAULT ) {
-		if ( iAllocationBytes > (SIZE_MAX - (pArray->Alignment - 1u)) ) {
-			__xrtErrorSetInvalidState();
-			return false;
-		}
-		iAllocationBytes += pArray->Alignment - 1u;
-	} else if ( pArray->Data != (bytes)pArray->Allocation ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-
-	iAllocation = (uintptr_t)pArray->Allocation;
 	iData = (uintptr_t)pArray->Data;
-	if (
-		(iAllocation > (UINTPTR_MAX - iAllocationBytes)) ||
-		(iData > (UINTPTR_MAX - iCapacityBytes))
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iAllocationEnd = iAllocation + iAllocationBytes;
-	iDataEnd = iData + iCapacityBytes;
-	if (
-		(iData < iAllocation) ||
-		(iDataEnd > iAllocationEnd) ||
-		((iData - iAllocation) >= pArray->Alignment)
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
+	iAllocation = (uintptr_t)pArray->Allocation;
+	if ( !iData || !iAllocation || (iData & (pArray->Alignment - 1u)) ||
+		 pArray->Capacity > SIZE_MAX / pArray->ItemSize ) goto invalid;
 
+	/* 分配区间不回绕，且数据起点的偏移不超过对齐填充，则整个容量都能放下。 */
+	iBytes = pArray->Capacity * pArray->ItemSize;
+	iExtra = pArray->Alignment > XRT_ARRAY_ALIGNMENT_DEFAULT ? pArray->Alignment - 1u : 0;
+	if ( iBytes > SIZE_MAX - iExtra || iAllocation > UINTPTR_MAX - (iBytes + iExtra) ||
+		 iData < iAllocation || iData - iAllocation > iExtra ) goto invalid;
 	return true;
+
+invalid:
+	__xrtErrorSetInvalidState();
+	return false;
 }
 
 
@@ -104230,7 +104191,7 @@ static bool __xrtArrayAlignmentValid(size_t iItemSize, size_t iAlignment)
 		(iItemSize == 0) ||
 		(iAlignment == 0) ||
 		((iAlignment & (iAlignment - 1u)) != 0) ||
-		((iItemSize % iAlignment) != 0)
+		((iItemSize & (iAlignment - 1u)) != 0)
 	) {
 		__xrtErrorSetInvalidArgument();
 		return false;
@@ -104250,33 +104211,6 @@ static bool __xrtArrayBytes(const xarray* pArray, size_t iCapacity, size_t* pByt
 	}
 
 	*pBytes = iCapacity * pArray->ItemSize;
-	return true;
-}
-
-
-
-/* 计算满足需求且不过度浪费小数组空间的几何容量。 */
-static bool __xrtArrayGrowth(const xarray* pArray, size_t iNeed, size_t* pCapacity)
-{
-	size_t iCapacity = pArray->Capacity >= 8u ? pArray->Capacity : 8u;
-	size_t iBytes;
-
-	while ( iCapacity < iNeed ) {
-		size_t iGrowth = (iCapacity / 2u) + 8u;
-
-		/* 接近上限时直接使用精确需求，避免增长计算回绕。 */
-		if ( iGrowth > (SIZE_MAX - iCapacity) ) {
-			iCapacity = iNeed;
-			break;
-		}
-		iCapacity += iGrowth;
-	}
-	if ( !__xrtArrayBytes(pArray, iCapacity, &iBytes) ) {
-		return false;
-	}
-
-	(void)iBytes;
-	*pCapacity = iCapacity;
 	return true;
 }
 
@@ -104579,18 +104513,23 @@ XRT_API void xrtArrayClear(xarray* pArray)
 
 
 /* 在状态已经验证后保证数组至少具有指定元素容量。 */
-bool __xrtArrayReserveValid(xarray* pArray, size_t iCapacity)
+bool __xrtArrayReserveValid(xarray* pArray, size_t iNeed)
 {
-	size_t iNewCapacity;
+	size_t iCapacity = pArray->Capacity;
 
-	if ( iCapacity <= pArray->Capacity ) {
-		return true;
+	if ( iNeed <= iCapacity ) return true;
+	if ( iCapacity < 8u ) iCapacity = 8u;
+	while ( iCapacity < iNeed ) {
+		size_t iGrowth = (iCapacity / 2u) + 8u;
+		/* 接近上限时直接使用精确需求，避免增长计算回绕。 */
+		if ( iGrowth > (SIZE_MAX - iCapacity) ) {
+			iCapacity = iNeed;
+			break;
+		}
+		iCapacity += iGrowth;
 	}
-	if ( !__xrtArrayGrowth(pArray, iCapacity, &iNewCapacity) ) {
-		return false;
-	}
-
-	return __xrtArraySetCapacity(pArray, iNewCapacity);
+	/* 由设置容量的路径统一检查字节数溢出。 */
+	return __xrtArraySetCapacity(pArray, iCapacity);
 }
 
 
