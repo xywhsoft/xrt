@@ -240,6 +240,13 @@ static void testTaskCancelReentrant(testtaskcancel* pContext)
 	testRequire(testTaskWaitStarted(pContext, Count) && xrtTaskPoolCancel(pPool) &&
 		xrtTaskPoolGet(pPool, &tStats) && tStats.Running == Count && !tStats.Completed &&
 		xrtTaskPoolWaitFor(pPool, 0) == XWAIT_TIMEOUT, "cancelled workers drained too soon");
+	xcancel* pStopped = xrtFutureCancelToken(arrJobs[0]);
+	testRequire(pStopped && xrtTaskPoolWaitForCancel(pPool, 0, pStopped) == XWAIT_CANCELLED,
+		"busy pool poll lost cancellation");
+	xrtCancelDestroy(pStopped);
+	testRequire(xrtTaskPoolWaitFor(pPool, -2) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "invalid drain timeout accepted");
+	xrtClearError();
 	for ( int i = 0; i < Count; i++ ) {
 		testRequire(xrtCancelTriggered(arrWatch[i]), "running task missed cancellation");
 		xrtCancelUnwatch(arrWatch[i]);
@@ -279,6 +286,9 @@ int main(void)
 	tArgs.DestroyData = &tContext;
 	pPool = xrtTaskPoolCreate(&tConfig);
 	testRequire(pPool != NULL, "bounded task pool create failed");
+	testRequire(!xrtTaskSubmitFor(pPool, testTaskCancelQueued, &tContext, &tArgs, -2) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "invalid submission timeout accepted");
+	xrtClearError();
 	pRunning = xrtTaskSubmit(pPool, testTaskCancelRunning, &tContext, &tArgs);
 	testRequire(pRunning != NULL, "running task submit failed");
 	testRequire(testTaskWaitStarted(&tContext, 1), "running task did not start");
