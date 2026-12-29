@@ -249791,35 +249791,29 @@ typedef char xrt_once_storage_check[
 
 #if defined(__TINYC__) && !defined(_WIN32) && !defined(_WIN64)
 static pthread_mutex_t __xrtOnceAtomicLock = PTHREAD_MUTEX_INITIALIZER;
-#endif
 
-
-
-/* 原子读取 Once 状态。 */
+/* POSIX TinyCC 与状态发布共用同一把锁。 */
 static int32 __xrtOnceLoad(const volatile int32* pState)
 {
-	#if defined(XRT_INTERNAL_ONCE_ATOMICS)
-		return __atomic_load_n(pState, __ATOMIC_ACQUIRE);
-	#elif defined(_WIN32) || defined(_WIN64)
-		return (int32)InterlockedCompareExchange((volatile LONG*)pState, 0, 0);
-	#elif defined(__TINYC__)
-		int32 iState;
+	int32 iState;
 
-		(void)pthread_mutex_lock(&__xrtOnceAtomicLock);
-		iState = *pState;
-		(void)pthread_mutex_unlock(&__xrtOnceAtomicLock);
-		return iState;
-	#else
-		return (int32)__sync_val_compare_and_swap((volatile int32*)pState, 0, 0);
-	#endif
+	(void)pthread_mutex_lock(&__xrtOnceAtomicLock);
+	iState = *pState;
+	(void)pthread_mutex_unlock(&__xrtOnceAtomicLock);
+	return iState;
 }
+#else
+	#define __xrtOnceLoad __xrtMemoryLoad
+#endif
 
 
 
 /* 原子读取正在执行初始化的线程标识。 */
 static uint64 __xrtOnceOwnerLoad(const volatile uint64* pOwner)
 {
-	#if defined(_WIN32) || defined(_WIN64)
+	#if defined(XRT_INTERNAL_ONCE_ATOMICS) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+		return __atomic_load_n(pOwner, __ATOMIC_ACQUIRE);
+	#elif defined(_WIN32) || defined(_WIN64)
 		return (uint64)InterlockedCompareExchange64(
 			(volatile LONG64*)pOwner,
 			0,
@@ -249846,7 +249840,9 @@ static uint64 __xrtOnceOwnerLoad(const volatile uint64* pOwner)
 /* 原子发布或清除正在执行初始化的线程标识。 */
 static void __xrtOnceOwnerStore(volatile uint64* pOwner, uint64 iOwner)
 {
-	#if defined(_WIN32) || defined(_WIN64)
+	#if defined(XRT_INTERNAL_ONCE_ATOMICS) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+		__atomic_store_n(pOwner, iOwner, __ATOMIC_RELEASE);
+	#elif defined(_WIN32) || defined(_WIN64)
 		(void)InterlockedExchange64((volatile LONG64*)pOwner, (LONG64)iOwner);
 	#elif defined(__TINYC__)
 		(void)pthread_mutex_lock(&__xrtOnceAtomicLock);
@@ -249939,6 +249935,7 @@ XRT_API bool xrtOnce(xonce* pOnce, xonceproc pProc, ptr pData)
 {
 	xrt_once_impl* pImpl;
 	uint64 iCurrent;
+	int32 iState;
 	uint32 iAttempt = 0;
 
 	if ( (pOnce == NULL) || (pProc == NULL) ) {
@@ -249946,13 +249943,10 @@ XRT_API bool xrtOnce(xonce* pOnce, xonceproc pProc, ptr pData)
 		return false;
 	}
 	pImpl = (xrt_once_impl*)pOnce;
+	iState = __xrtOnceLoad(&pImpl->State);
+	if ( iState == XRT_ONCE_COMPLETE ) return true;
 	iCurrent = __xrtCurrentThreadId();
-	for ( ;; ) {
-		int32 iState = __xrtOnceLoad(&pImpl->State);
-
-		if ( iState == XRT_ONCE_COMPLETE ) {
-			return true;
-		}
+	do {
 		if ( iState == XRT_ONCE_PENDING ) {
 			if ( __xrtOnceStart(&pImpl->State) ) {
 				bool bResult;
@@ -249966,23 +249960,24 @@ XRT_API bool xrtOnce(xonce* pOnce, xonceproc pProc, ptr pData)
 				);
 				return bResult;
 			}
-			iAttempt++;
-			continue;
-		}
-		if (
+		} else if (
 			(iState == XRT_ONCE_RUNNING) &&
 			(__xrtOnceOwnerLoad(&pImpl->Owner) == iCurrent)
 		) {
 			__xrtErrorSetInvalidState();
 			return false;
+		} else {
+			__xrtOnceWait(iAttempt);
 		}
-		__xrtOnceWait(iAttempt);
 		if ( iAttempt != UINT32_MAX ) {
 			iAttempt++;
 		}
-	}
+		iState = __xrtOnceLoad(&pImpl->State);
+	} while ( iState != XRT_ONCE_COMPLETE );
+	return true;
 }
 
+#undef __xrtOnceLoad
 #undef XRT_INTERNAL_ONCE_ATOMICS
 #endif
 #endif
