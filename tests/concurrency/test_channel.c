@@ -324,6 +324,30 @@ static void testChannelBufferAndDamage(void)
 
 
 
+/* 外部环两侧紧邻的输出合法，首尾槽和回绕输出都必须拒绝。 */
+static void testChannelOutputBounds(void)
+{
+	xchannel tChannel;
+	ptr slots[4] = {0};
+	ptr* pEnd = (ptr*)(UINTPTR_MAX - sizeof(ptr) + 1u);
+
+	testRequire(xrtChannelInitBuffer(&tChannel, slots + 1, 2u), "output bounds init failed");
+	testRequire(xrtChannelTrySend(&tChannel, &slots[0]) == XCHANNEL_OK &&
+		xrtChannelTrySend(&tChannel, &slots[3]) == XCHANNEL_OK, "output bounds setup failed");
+	xrtClearError();
+	testRequire(xrtChannelTryRecv(&tChannel, slots + 1) == XCHANNEL_ERROR &&
+		xrtChannelTryRecv(&tChannel, slots + 2) == XCHANNEL_ERROR &&
+		xrtChannelTryRecv(&tChannel, pEnd) == XCHANNEL_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "invalid channel output accepted");
+	xrtClearError();
+	testRequire(xrtChannelTryRecv(&tChannel, slots) == XCHANNEL_OK && slots[0] == &slots[0] &&
+		xrtChannelTryRecv(&tChannel, slots + 3) == XCHANNEL_OK && slots[3] == &slots[3],
+		"adjacent channel output rejected or payload changed");
+	testRequire(xrtChannelUnit(&tChannel), "output bounds unit failed");
+}
+
+
+
 /* 验证空参数、溢出和未初始化对象的错误口径。 */
 static void testChannelErrors(void)
 {
@@ -394,6 +418,7 @@ int main(void)
 	testChannelBuffered();
 	testChannelRendezvous();
 	testChannelBufferAndDamage();
+	testChannelOutputBounds();
 	testChannelErrors();
 	printf("[PASS] channel\n");
 	return 0;

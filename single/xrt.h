@@ -135650,12 +135650,8 @@ static bool __xrtChannelStateValid(const xrt_channel_impl* pImpl)
 	iBytes = pImpl->Capacity * sizeof(ptr);
 	if (
 		((uintptr_t)pImpl->Items > (UINTPTR_MAX - iBytes)) ||
-		__xrtRangesOverlap(
-			pImpl,
-			sizeof(xchannel),
-			pImpl->Items,
-			iBytes
-		) ||
+		((uintptr_t)pImpl->Items < (uintptr_t)pImpl + sizeof(xchannel) &&
+		 (uintptr_t)pImpl < (uintptr_t)pImpl->Items + iBytes) ||
 		((pImpl->Allocation != NULL) &&
 		 (pImpl->Allocation != (ptr)pImpl->Items))
 	) {
@@ -135727,13 +135723,14 @@ xrt_channel_impl* __xrtChannelLockRecv(xchannel* pChannel, const ptr* pItem)
 {
 	xrt_channel_impl* pImpl = __xrtChannelLock(pChannel);
 
+	uintptr_t iOutput = (uintptr_t)pItem;
+
 	if ( !pImpl ) return NULL;
-	if ( !pItem || ((uintptr_t)pItem & (sizeof(ptr) - 1u)) != 0 ||
-		(uintptr_t)pItem > UINTPTR_MAX - sizeof(ptr) ||
-		__xrtRangesOverlap(pImpl, sizeof(xchannel), pItem, sizeof(ptr)) ||
-		(pImpl->Capacity && __xrtRangesOverlap(
-			pImpl->Items, pImpl->Capacity * sizeof(ptr), pItem, sizeof(ptr)
-		)) ) {
+	/* 消息环不会回绕，且输出和槽均按指针大小对齐，只需检查输出起点是否落在环中。 */
+	if ( !iOutput || (iOutput & (sizeof(ptr) - 1u)) != 0 ||
+		iOutput > UINTPTR_MAX - sizeof(ptr) ||
+		(iOutput < (uintptr_t)pImpl + sizeof(xchannel) && (uintptr_t)pImpl < iOutput + sizeof(ptr)) ||
+		iOutput - (uintptr_t)pImpl->Items < pImpl->Capacity * sizeof(ptr) ) {
 		__xrtChannelUnlock(pImpl);
 		__xrtErrorSetInvalidArgument();
 		return NULL;
