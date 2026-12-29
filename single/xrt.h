@@ -137220,11 +137220,12 @@ static xwaitresult __xrtChannelSelectStopReason(
 
 
 
-/* 检查全部 case 和跨 Channel 别名。单 case 成功时保留锁供立即尝试。 */
+/* 检查全部 case 和跨 Channel 别名，最后校验轮转起点以复用它的锁。 */
 static bool __xrtChannelSelectValidate(
 	const xchannelcase* pCases,
 	size_t iCount,
-	xrt_channel_impl** ppSingle
+	size_t* pStart,
+	xrt_channel_impl** ppFirst
 )
 {
 	size_t iCaseBytes;
@@ -137270,15 +137271,18 @@ static bool __xrtChannelSelectValidate(
 		if ( iOutput + sizeof(ptr) > iLimit ) iLimit = iOutput + sizeof(ptr);
 	}
 
-	/* 连续重复的 Channel 只检查一次。锁内取得环范围，锁外复核分散的输出。 */
-	for ( size_t i = 0; i < iCount; i++ ) {
-		xchannel* pChannel = pCases[i].Channel;
+	/* 从起点的前一项倒序检查。始终只持有一个锁，分散的输出仍在锁外复核。 */
+	*pStart = __xrtChannelSelectStartIndex(iCount);
+	size_t i = *pStart;
+	for ( size_t n = iCount; n; --n ) {
+		if ( !i ) i = iCount;
+		xchannel* pChannel = pCases[--i].Channel;
 		xrt_channel_impl* pImpl;
 		uintptr_t iChannel = (uintptr_t)pChannel;
 		uintptr_t iItems;
 		size_t iItemBytes;
 
-		if ( i && pChannel == pCases[i - 1u].Channel ) continue;
+		if ( n > 1 && pChannel == pCases[i ? i - 1u : iCount - 1u].Channel ) continue;
 		pImpl = __xrtChannelLock(pChannel);
 		if ( !pImpl ) return false;
 		iItems = (uintptr_t)pImpl->Items;
@@ -137293,8 +137297,8 @@ static bool __xrtChannelSelectValidate(
 		/* 对象、消息环和输出都已排除地址回绕。纯发送时 iLimit 为零。 */
 		if ( (iChannel >= iLimit || iChannel + sizeof(xchannel) <= iFirst) &&
 			(iItems >= iLimit || iItems + iItemBytes <= iFirst) ) {
-			if ( iCount == 1u ) {
-				*ppSingle = pImpl;
+			if ( n == 1u ) {
+				*ppFirst = pImpl;
 				return true;
 			}
 			__xrtChannelUnlock(pImpl);
@@ -137318,7 +137322,7 @@ static bool __xrtChannelSelectValidate(
 
 
 
-/* 尝试一个未注册 case，单 case 复用校验时的锁。只写回选中的接收输出。 */
+/* 尝试一个未注册 case，首项可复用校验时的锁。只写回选中的接收输出。 */
 static xchannelresult __xrtChannelSelectTryCase(
 	const xchannelcase* pCase,
 	xrt_channel_impl* pImpl
@@ -137358,12 +137362,11 @@ static xchannelselectresult __xrtChannelSelectTryCases(
 	size_t* pStart
 )
 {
-	xrt_channel_impl* pSingle = NULL;
+	xrt_channel_impl* pFirst = NULL;
 
-	if ( !__xrtChannelSelectValidate(pCases, iCount, &pSingle) ) {
+	if ( !__xrtChannelSelectValidate(pCases, iCount, pStart, &pFirst) ) {
 		return __xrtChannelSelectEmpty(XWAIT_ERROR);
 	}
-	*pStart = __xrtChannelSelectStartIndex(iCount);
 	for ( size_t i = 0; i < iCount; i++ ) {
 		size_t iIndex = *pStart + i;
 		xchannelresult iResult;
@@ -137371,7 +137374,7 @@ static xchannelselectresult __xrtChannelSelectTryCases(
 		if ( iIndex >= iCount ) {
 			iIndex -= iCount;
 		}
-		iResult = __xrtChannelSelectTryCase(&pCases[iIndex], pSingle);
+		iResult = __xrtChannelSelectTryCase(&pCases[iIndex], i ? NULL : pFirst);
 		if (
 			(iResult != XCHANNEL_EMPTY) &&
 			(iResult != XCHANNEL_FULL)
