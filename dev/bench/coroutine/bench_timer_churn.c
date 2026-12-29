@@ -3,7 +3,6 @@
 #define XRT_MODULE_COROUTINE_SCHEDULER
 #define XRT_IMPLEMENTATION
 #include "../../../single/xrt.h"
-#include <xrt/detail/wait.h>
 
 
 
@@ -15,13 +14,13 @@ typedef struct benchcoroutinetimer {
 
 
 
-/* 每轮注册一个立即到期的截止时间，覆盖定时器插入、摘除和恢复。 */
+/* 保留原有零毫秒路径，已到期的等待直接返回，不会进入定时器堆。 */
 static ptr benchCoroutineTimerProc(ptr pData)
 {
 	benchcoroutinetimer* pState = (benchcoroutinetimer*)pData;
 
 	while ( pState->Completed < pState->Target ) {
-		if ( __xrtCoSleepUntil(__xrtWaitAfter(0)) != XWAIT_OK ) {
+		if ( xrtCoSleepFor(0) != XWAIT_OK ) {
 			return NULL;
 		}
 		pState->Completed++;
@@ -31,62 +30,74 @@ static ptr benchCoroutineTimerProc(ptr pData)
 
 
 
-/* 测量调度器即时定时器的完整周转吞吐。 */
+/* 协程在同一调度线程领取等待次数，只有提前唤醒才算成功。 */
+static ptr benchTimedPark(ptr pData)
+{
+	uint64* pRemaining = (uint64*)pData;
+
+	while ( *pRemaining != 0 ) {
+		--*pRemaining;
+		if ( xrtCoParkFor(60000) != XWAIT_OK ) return NULL;
+	}
+	return pData;
+}
+
+
+
+/* 预先挂满定时器，轮流唤醒堆中的协程，让它们重新挂入。 */
+static bool benchTimedWakes(xcosched* pSched, uint64* pRemaining)
+{
+	enum { WIDTH = 64 };
+	xcoro* Co[WIDTH];
+	uint64 iTarget = *pRemaining;
+	size_t iCount = iTarget < WIDTH ? (size_t)iTarget : WIDTH;
+	xbenchtimer Timer;
+
+	for ( size_t i = 0; i < iCount; ++i ) {
+		Co[i] = xrtCoSpawn(pSched, benchTimedPark, pRemaining, NULL);
+		if ( !Co[i] || xrtCoSchedStep(pSched) != XWAIT_OK ) return false;
+	}
+	if ( pSched->TimerCount != iCount ) return false;
+	xbenchTimerStart(&Timer);
+	for ( uint64 i = 0; i < iTarget; ++i ) {
+		if ( !xrtCoWake(Co[i % WIDTH]) || xrtCoSchedStep(pSched) != XWAIT_OK ) return false;
+	}
+	xbenchTimerStop(&Timer);
+	if ( *pRemaining || pSched->TimerCount || xrtCoSchedAlive(pSched) ) return false;
+	for ( size_t i = 0; i < iCount; ++i ) {
+		if ( xrtCoResult(Co[i]) != pRemaining ) return false;
+	}
+	xbenchPrintMetricDouble("coroutine_timed_wakes_per_sec",
+		xbenchSafeRate(iTarget, xbenchTimerElapsedNs(&Timer)));
+	return true;
+}
+
+
+
+/* 分开测量即时到期检查和实际挂起后的轮转唤醒。 */
 int main(int argc, char** argv)
 {
 	uint64 iTarget = xbenchArgU64(argc, argv, 1, 200000u);
-	benchcoroutinetimer State;
+	benchcoroutinetimer State = {iTarget, 0};
 	xbenchtimer Timer;
-	xcosched* pScheduler;
-	xcoro* pCoroutine;
-	uint64 iElapsed;
+	xcosched* pSched;
+	xcoro* pCo;
 	int iResult = 1;
 
-	if ( iTarget == 0 ) {
-		return 1;
-	}
-	memset(&State, 0, sizeof(State));
-	State.Target = iTarget;
-	pScheduler = xrtCoSchedCreate();
-	if ( pScheduler == NULL ) {
-		return 2;
-	}
-	pCoroutine = xrtCoSpawn(
-		pScheduler,
-		benchCoroutineTimerProc,
-		&State,
-		NULL
-	);
-	if ( pCoroutine == NULL ) {
-		goto Exit;
-	}
-
+	if ( !iTarget ) return 1;
+	pSched = xrtCoSchedCreate();
+	if ( !pSched ) return 2;
+	pCo = xrtCoSpawn(pSched, benchCoroutineTimerProc, &State, NULL);
+	if ( !pCo ) goto Exit;
 	xbenchTimerStart(&Timer);
-	if ( !xrtCoSchedRun(pScheduler) ) {
-		goto DestroyCoroutine;
-	}
+	if ( !xrtCoSchedRun(pSched) ) goto Exit;
 	xbenchTimerStop(&Timer);
-	iElapsed = xbenchTimerElapsedNs(&Timer);
-	if (
-		(State.Completed != iTarget) ||
-		(xrtCoResult(pCoroutine) != &State)
-	) {
-		goto DestroyCoroutine;
-	}
-	xbenchPrintMetricDouble(
-		"coroutine_timers_per_sec",
-		xbenchSafeRate(iTarget, iElapsed)
-	);
-	iResult = 0;
-
-DestroyCoroutine:
-	if ( !xrtCoDestroy(pCoroutine) ) {
-		iResult = 3;
-	}
-
+	if ( State.Completed != iTarget || xrtCoResult(pCo) != &State ) goto Exit;
+	xbenchPrintMetricDouble("coroutine_timers_per_sec",
+		xbenchSafeRate(iTarget, xbenchTimerElapsedNs(&Timer)));
+	if ( benchTimedWakes(pSched, &iTarget) ) iResult = 0;
 Exit:
-	if ( !xrtCoSchedDestroy(pScheduler) ) {
-		iResult = 4;
-	}
+	if ( iResult && xrtCoSchedClose(pSched) ) (void)xrtCoSchedRun(pSched);
+	if ( !xrtCoSchedDestroy(pSched) ) return 4;
 	return iResult;
 }

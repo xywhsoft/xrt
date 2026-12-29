@@ -156,6 +156,10 @@
 						"coroutine_timers_per_sec": {
 							"direction": "higher",
 							"unit": "timers/s"
+						},
+						"coroutine_timed_wakes_per_sec": {
+							"direction": "higher",
+							"unit": "wakes/s"
 						}
 					}
 				}
