@@ -100324,31 +100324,37 @@ XRT_API xwaitresult __xrtFutureWaitUntilCancel(
 	xcancel* pCancel
 )
 {
-	xrt_future_cancel_wait CancelWait;
+	xrtownershipscope Mutation = {0};
+	xrt_future_cancel_wait CancelWait = {pFuture, false};
 	xcancelwatch* pWatch = NULL;
 	xwaitresult Result = XWAIT_ERROR;
+	size_t iCount;
 
-	if ( !__xrtWaitValid(iDeadline) || !xrtFutureRef(pFuture) ) return XWAIT_ERROR;
-	if ( !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
-	CancelWait.Cancelled = false;
+	if ( !__xrtWaitValid(iDeadline) || !xrtOwnershipMutationBegin(&Mutation) ) return XWAIT_ERROR;
+	if ( !pFuture ) {
+		__xrtErrorSetInvalidArgument();
+	} else if ( !__xrtFutureOwnershipCount(pFuture, &iCount) || iCount == INT32_MAX ) {
+		__xrtErrorSetInvalidState();
+	} else if ( xrtMutexLock(&pFuture->Lock) ) {
+		/* 首次检查先看终态，再看外部取消和期限，只有阻塞才增加引用。 */
+		if ( pFuture->State != XFUTURE_PENDING ) Result = XWAIT_OK;
+		else if ( pCancel && xrtCancelRequested(pCancel) ) Result = XWAIT_CANCELLED;
+		else if ( iDeadline == 0.0 || __xrtWaitExpired(iDeadline) ) Result = XWAIT_TIMEOUT;
+		else if ( __xrtOwnershipBody_FutureRef(pFuture) ) goto Wait;
+		(void)xrtMutexUnlock(&pFuture->Lock);
+	}
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	return Result;
+
+Wait:
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	if ( pCancel ) {
+		/* 注册可能同步回调，须在锁外进行，随后重检两个终态。 */
+		(void)xrtMutexUnlock(&pFuture->Lock);
+		pWatch = xrtCancelWatch(pCancel, __xrtFutureWaitCancelled, &CancelWait);
+		if ( !pWatch || !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
+	}
 	while ( pFuture->State == XFUTURE_PENDING && !CancelWait.Cancelled ) {
-		if ( pCancel && !pWatch && xrtCancelRequested(pCancel) ) {
-			Result = XWAIT_CANCELLED;
-			break;
-		}
-		/* 注册前检查到期，注册后的剩余时间由条件等待统一计算。 */
-		if ( iDeadline == 0.0 || (!pWatch && __xrtWaitExpired(iDeadline)) ) {
-			Result = XWAIT_TIMEOUT;
-			break;
-		}
-		if ( pCancel && !pWatch ) {
-			/* 注册可同步回调。锁外装配后，重新检查终态和本次等待的取消标记。 */
-			(void)xrtMutexUnlock(&pFuture->Lock);
-			CancelWait.Future = pFuture;
-			pWatch = xrtCancelWatch(pCancel, __xrtFutureWaitCancelled, &CancelWait);
-			if ( !pWatch || !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
-			continue;
-		}
 		Result = __xrtCondWaitUntil(&pFuture->Ready, &pFuture->Lock, iDeadline);
 		if ( Result != XWAIT_OK ) break;
 	}
