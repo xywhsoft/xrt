@@ -50046,6 +50046,10 @@ struct xnetresolver {
 #ifndef XRT_INTERNAL_CANCEL_H
 #define XRT_INTERNAL_CANCEL_H
 #if defined(XRT_FEATURE_CANCEL)
+/* 调用方须已持有所有权变更作用域，返回的令牌仍须正常释放。 */
+xcancel* __xrtCancelRefInScope(xcancel* pCancel);
+xcancel* __xrtCancelChildInScope(xcancel* pParent);
+
 #if defined(XRT_FEATURE_TASK_POOL)
 uint64 __xrtCancelQueueStamp(void);
 bool __xrtCancelQueueCheck(xcancel* pCancel);
@@ -98140,7 +98144,7 @@ XRT_API xcancel* xrtCancelCreate(void)
 
 
 /* 增加取消令牌引用。 */
-static xcancel* __xrtOwnershipBody_CancelRef(xcancel* pCancel)
+xcancel* __xrtCancelRefInScope(xcancel* pCancel)
 {
 	if ( (pCancel == NULL) || pCancel->OwnershipCleared || (xrtRefRetain(&pCancel->RefCount) < 0) ) {
 		__xrtErrorSetInvalidArgument();
@@ -98151,18 +98155,18 @@ static xcancel* __xrtOwnershipBody_CancelRef(xcancel* pCancel)
 
 XRT_API xcancel* xrtCancelRef(xcancel* pCancel)
 {
-	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtOwnershipBody_CancelRef(pCancel));
+	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtCancelRefInScope(pCancel));
 }
 
 
 
 /* 创建子令牌和保留父引用共用外层所有权保护。 */
-static xcancel* __xrtOwnershipBody_CancelChild(xcancel* pParent)
+xcancel* __xrtCancelChildInScope(xcancel* pParent)
 {
 	xcancel* pCancel = __xrtOwnershipBody_CancelCreate();
 
 	if ( pCancel && pParent ) {
-		pCancel->Parent = __xrtOwnershipBody_CancelRef(pParent);
+		pCancel->Parent = __xrtCancelRefInScope(pParent);
 		if ( !pCancel->Parent ) {
 			__xrtOwnershipBody_CancelDestroy(pCancel);
 			return NULL;
@@ -98175,7 +98179,7 @@ static xcancel* __xrtOwnershipBody_CancelChild(xcancel* pParent)
 
 XRT_API xcancel* xrtCancelChild(xcancel* pParent)
 {
-	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtOwnershipBody_CancelChild(pParent));
+	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtCancelChildInScope(pParent));
 }
 
 
@@ -98287,7 +98291,7 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pCancel = __xrtOwnershipBody_CancelRef(pCancel);
+	pCancel = __xrtCancelRefInScope(pCancel);
 	if ( pCancel == NULL ) {
 		return NULL;
 	}
@@ -100067,7 +100071,7 @@ static xpromise* __xrtOwnershipBody_PromiseCreate(xfuture** ppFuture, xcancel* p
 		xrtFree(pFuture);
 		return NULL;
 	}
-	pFuture->Cancel = xrtCancelChild(pParentCancel);
+	pFuture->Cancel = __xrtCancelChildInScope(pParentCancel);
 	if ( pFuture->Cancel == NULL ) {
 		(void)xrtCondUnit(&pFuture->Ready);
 		(void)xrtMutexUnit(&pFuture->Lock);
@@ -100337,7 +100341,7 @@ XRT_API bool xrtFutureCancel(xfuture* pFuture)
 		Producer = pFuture->Producer; pPolicy = pFuture->ProducerPolicy;
 	}
 	pCancel = pFuture->State == XFUTURE_PENDING && !pFuture->OwnershipCleared ?
-		xrtCancelRef(pFuture->Cancel) : NULL;
+		__xrtCancelRefInScope(pFuture->Cancel) : NULL;
 	(void)xrtMutexUnlock(&pFuture->Lock);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	bRequested = pCancel != NULL && xrtCancelRequest(pCancel);
@@ -100355,7 +100359,7 @@ static xcancel* __xrtOwnershipBody_FutureCancelToken(const xfuture* pFuture)
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	return xrtCancelRef(pFuture->Cancel);
+	return __xrtCancelRefInScope(pFuture->Cancel);
 }
 
 XRT_API xcancel* xrtFutureCancelToken(const xfuture* pFuture)
@@ -100366,18 +100370,10 @@ XRT_API xcancel* xrtFutureCancelToken(const xfuture* pFuture)
 
 
 /* 返回 Promise 取消令牌的新增引用。 */
-static xcancel* __xrtOwnershipBody_PromiseCancelToken(const xpromise* pPromise)
-{
-	if ( pPromise == NULL || pPromise->Future->OwnershipCleared ) {
-		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-	return xrtCancelRef(pPromise->Future->Cancel);
-}
-
 XRT_API xcancel* xrtPromiseCancelToken(const xpromise* pPromise)
 {
-	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtOwnershipBody_PromiseCancelToken(pPromise));
+	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL,
+		__xrtOwnershipBody_FutureCancelToken(pPromise ? pPromise->Future : NULL));
 }
 
 
@@ -250676,16 +250672,9 @@ XRT_API bool xrtTaskGroupClose(xtaskgroup* pGroup)
 /* 请求组取消；取消监听负责统一关闭和锁外传播。 */
 XRT_API bool xrtTaskGroupCancel(xtaskgroup* pGroup)
 {
-	xrtownershipscope Scope = {0}; xcancel* pCancel; bool bResult;
-	if ( pGroup == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	__xrtTaskGroupBegin(pGroup, &Scope);
-	if (pGroup->OwnershipCleared) {
-		__xrtTaskGroupEnd(pGroup, &Scope); __xrtErrorSetInvalidState(); return false;
-	}
-	pCancel = xrtCancelRef(pGroup->Cancel); __xrtTaskGroupEnd(pGroup, &Scope);
+	xcancel* pCancel = xrtTaskGroupCancelToken(pGroup);
+	bool bResult;
+
 	if (!pCancel) return false;
 	bResult = xrtCancelRequest(pCancel); xrtCancelDestroy(pCancel); return bResult;
 }
@@ -250835,7 +250824,7 @@ XRT_API xcancel* xrtTaskGroupCancelToken(const xtaskgroup* pGroup)
 	if (pGroup->OwnershipCleared) {
 		__xrtTaskGroupEnd(pGroup, &Scope); __xrtErrorSetInvalidState(); return NULL;
 	}
-	pCancel = xrtCancelRef(pGroup->Cancel); __xrtTaskGroupEnd(pGroup, &Scope); return pCancel;
+	pCancel = __xrtCancelRefInScope(pGroup->Cancel); __xrtTaskGroupEnd(pGroup, &Scope); return pCancel;
 }
 
 

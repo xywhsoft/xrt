@@ -382,7 +382,7 @@ XRT_API xcancel* xrtCancelCreate(void)
 
 
 /* 增加取消令牌引用。 */
-static xcancel* __xrtOwnershipBody_CancelRef(xcancel* pCancel)
+xcancel* __xrtCancelRefInScope(xcancel* pCancel)
 {
 	if ( (pCancel == NULL) || pCancel->OwnershipCleared || (xrtRefRetain(&pCancel->RefCount) < 0) ) {
 		__xrtErrorSetInvalidArgument();
@@ -393,18 +393,18 @@ static xcancel* __xrtOwnershipBody_CancelRef(xcancel* pCancel)
 
 XRT_API xcancel* xrtCancelRef(xcancel* pCancel)
 {
-	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtOwnershipBody_CancelRef(pCancel));
+	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtCancelRefInScope(pCancel));
 }
 
 
 
 /* 创建子令牌和保留父引用共用外层所有权保护。 */
-static xcancel* __xrtOwnershipBody_CancelChild(xcancel* pParent)
+xcancel* __xrtCancelChildInScope(xcancel* pParent)
 {
 	xcancel* pCancel = __xrtOwnershipBody_CancelCreate();
 
 	if ( pCancel && pParent ) {
-		pCancel->Parent = __xrtOwnershipBody_CancelRef(pParent);
+		pCancel->Parent = __xrtCancelRefInScope(pParent);
 		if ( !pCancel->Parent ) {
 			__xrtOwnershipBody_CancelDestroy(pCancel);
 			return NULL;
@@ -417,7 +417,7 @@ static xcancel* __xrtOwnershipBody_CancelChild(xcancel* pParent)
 
 XRT_API xcancel* xrtCancelChild(xcancel* pParent)
 {
-	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtOwnershipBody_CancelChild(pParent));
+	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtCancelChildInScope(pParent));
 }
 
 
@@ -529,7 +529,7 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pCancel = __xrtOwnershipBody_CancelRef(pCancel);
+	pCancel = __xrtCancelRefInScope(pCancel);
 	if ( pCancel == NULL ) {
 		return NULL;
 	}

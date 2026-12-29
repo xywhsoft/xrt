@@ -1345,7 +1345,7 @@ static xpromise* __xrtOwnershipBody_PromiseCreate(xfuture** ppFuture, xcancel* p
 		xrtFree(pFuture);
 		return NULL;
 	}
-	pFuture->Cancel = xrtCancelChild(pParentCancel);
+	pFuture->Cancel = __xrtCancelChildInScope(pParentCancel);
 	if ( pFuture->Cancel == NULL ) {
 		(void)xrtCondUnit(&pFuture->Ready);
 		(void)xrtMutexUnit(&pFuture->Lock);
@@ -1615,7 +1615,7 @@ XRT_API bool xrtFutureCancel(xfuture* pFuture)
 		Producer = pFuture->Producer; pPolicy = pFuture->ProducerPolicy;
 	}
 	pCancel = pFuture->State == XFUTURE_PENDING && !pFuture->OwnershipCleared ?
-		xrtCancelRef(pFuture->Cancel) : NULL;
+		__xrtCancelRefInScope(pFuture->Cancel) : NULL;
 	(void)xrtMutexUnlock(&pFuture->Lock);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	bRequested = pCancel != NULL && xrtCancelRequest(pCancel);
@@ -1633,7 +1633,7 @@ static xcancel* __xrtOwnershipBody_FutureCancelToken(const xfuture* pFuture)
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	return xrtCancelRef(pFuture->Cancel);
+	return __xrtCancelRefInScope(pFuture->Cancel);
 }
 
 XRT_API xcancel* xrtFutureCancelToken(const xfuture* pFuture)
@@ -1644,18 +1644,10 @@ XRT_API xcancel* xrtFutureCancelToken(const xfuture* pFuture)
 
 
 /* 返回 Promise 取消令牌的新增引用。 */
-static xcancel* __xrtOwnershipBody_PromiseCancelToken(const xpromise* pPromise)
-{
-	if ( pPromise == NULL || pPromise->Future->OwnershipCleared ) {
-		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-	return xrtCancelRef(pPromise->Future->Cancel);
-}
-
 XRT_API xcancel* xrtPromiseCancelToken(const xpromise* pPromise)
 {
-	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtOwnershipBody_PromiseCancelToken(pPromise));
+	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL,
+		__xrtOwnershipBody_FutureCancelToken(pPromise ? pPromise->Future : NULL));
 }
 
 

@@ -861,16 +861,9 @@ XRT_API bool xrtTaskGroupClose(xtaskgroup* pGroup)
 /* 请求组取消；取消监听负责统一关闭和锁外传播。 */
 XRT_API bool xrtTaskGroupCancel(xtaskgroup* pGroup)
 {
-	xrtownershipscope Scope = {0}; xcancel* pCancel; bool bResult;
-	if ( pGroup == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	__xrtTaskGroupBegin(pGroup, &Scope);
-	if (pGroup->OwnershipCleared) {
-		__xrtTaskGroupEnd(pGroup, &Scope); __xrtErrorSetInvalidState(); return false;
-	}
-	pCancel = xrtCancelRef(pGroup->Cancel); __xrtTaskGroupEnd(pGroup, &Scope);
+	xcancel* pCancel = xrtTaskGroupCancelToken(pGroup);
+	bool bResult;
+
 	if (!pCancel) return false;
 	bResult = xrtCancelRequest(pCancel); xrtCancelDestroy(pCancel); return bResult;
 }
@@ -1020,7 +1013,7 @@ XRT_API xcancel* xrtTaskGroupCancelToken(const xtaskgroup* pGroup)
 	if (pGroup->OwnershipCleared) {
 		__xrtTaskGroupEnd(pGroup, &Scope); __xrtErrorSetInvalidState(); return NULL;
 	}
-	pCancel = xrtCancelRef(pGroup->Cancel); __xrtTaskGroupEnd(pGroup, &Scope); return pCancel;
+	pCancel = __xrtCancelRefInScope(pGroup->Cancel); __xrtTaskGroupEnd(pGroup, &Scope); return pCancel;
 }
 
 
