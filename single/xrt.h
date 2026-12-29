@@ -98143,6 +98143,7 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 {
 	xcancelnode* pList;
 	xcancelnode* pNode;
+	bool bFirst = false;
 	xrtownershipscope Mutation = {0};
 
 	if ( pCancel == NULL ) {
@@ -98154,17 +98155,19 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 		__xrtErrorSetInvalidState(); return false;
 	}
+	/* 已发布的本地请求不会复位，首次请求仍须在锁内复查。 */
+	if ( __xrtCancelFlagLoad(&pCancel->Requested) > 0 ) goto Finish;
 	(void)xrtMutexLock(&pCancel->Lock);
-	if ( __xrtCancelFlagLoad(&pCancel->Requested) > 0 ) {
-		(void)xrtMutexUnlock(&pCancel->Lock);
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		return false;
-	}
-	if (xrtRefRetain(&pCancel->RefCount) < 0) abort();
-	__xrtCancelPublish(pCancel);
+	bFirst = __xrtCancelFlagLoad(&pCancel->Requested) <= 0;
+	if ( bFirst ) __xrtCancelPublish(pCancel);
 	pList = pCancel->WatchHead;
-	/* 无监听时直接在当前作用域归还请求引用。 */
-	if ( pList == NULL ) goto Finish;
+	if ( !bFirst || !pList ) {
+		(void)xrtMutexUnlock(&pCancel->Lock);
+		goto Finish;
+	}
+
+	/* 只有锁外派发回调时才需要额外保活令牌。 */
+	if (xrtRefRetain(&pCancel->RefCount) < 0) abort();
 	++pCancel->ActiveRequests;
 	pCancel->WatchHead = NULL;
 	for ( pNode = pList; pNode != NULL; pNode = pNode->Next ) {
@@ -98175,23 +98178,22 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 		(void)xrtMutexUnlock(&pNode->Watch->Lock);
 	}
 	(void)xrtMutexUnlock(&pCancel->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 
-	while ( pList != NULL ) {
-		if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+	/* 首项复用请求的变更范围。每次派发都会结束它，下一项或收尾前再进入。 */
+	do {
 		pNode = pList;
 		pList = pNode->Next;
 		pNode->Next = NULL;
 		__xrtCancelWatchDeliver(pNode->Watch, false, &Mutation);
-	}
-	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+		if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+	} while ( pList );
 	(void)xrtMutexLock(&pCancel->Lock);
 	--pCancel->ActiveRequests;
-Finish:
 	(void)xrtMutexUnlock(&pCancel->Lock);
 	__xrtOwnershipBody_CancelDestroy(pCancel);
+Finish:
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	return true;
+	return bFirst;
 }
 
 
