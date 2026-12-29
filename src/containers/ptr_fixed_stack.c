@@ -113,11 +113,13 @@ XRT_API ptr xrtPtrFixedStackGet(const xptrfixedstack* pStack, size_t iIndex)
 /* 压入一个可为空的指针值。 */
 XRT_API bool xrtPtrFixedStackPush(xptrfixedstack* pStack, ptr pValue)
 {
-	if ( !__xrtPtrFixedStackTypeValid(pStack) ) {
-		return false;
-	}
+	ptr* pSlot;
 
-	return xrtFixedStackPush(pStack, &pValue);
+	if ( !__xrtPtrFixedStackTypeValid(pStack) ) return false;
+	pSlot = (ptr*)xrtFixedStackAdd(pStack);
+	if ( pSlot == NULL ) return false;
+	*pSlot = pValue;
+	return true;
 }
 
 

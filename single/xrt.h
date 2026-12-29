@@ -335966,30 +335966,26 @@ XRT_API bool xrtProcessResize(
 /* 检查固定栈公开状态是否自洽。 */
 static bool __xrtFixedStackValid(const xfixedstack* pStack)
 {
-	size_t iBytes;
-
 	if ( pStack == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if (
-		(pStack->Data == NULL) ||
-		(pStack->ItemSize == 0) ||
-		(pStack->Capacity == 0) ||
-		(pStack->Count > pStack->Capacity) ||
-		(pStack->Capacity > (SIZE_MAX / pStack->ItemSize)) ||
-		((pStack->Allocation != NULL) && (pStack->Allocation != pStack->Data))
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iBytes = pStack->Capacity * pStack->ItemSize;
-	if ( (uintptr_t)pStack->Data > (UINTPTR_MAX - iBytes) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
+	if ( !pStack->Data || !pStack->ItemSize || !pStack->Capacity ||
+		 pStack->Count > pStack->Capacity ||
+		 (pStack->Allocation && pStack->Allocation != pStack->Data) ) goto invalid;
 
+	/* TCC 已用除法判断乘法溢出，直接按剩余地址空间计算上限。 */
+	#if defined(__TINYC__) && SIZE_MAX == UINTPTR_MAX
+		if ( pStack->Capacity > (UINTPTR_MAX - (uintptr_t)pStack->Data) / pStack->ItemSize ) goto invalid;
+	#else
+		if ( pStack->Capacity > SIZE_MAX / pStack->ItemSize ||
+			 pStack->Capacity * pStack->ItemSize > UINTPTR_MAX - (uintptr_t)pStack->Data ) goto invalid;
+	#endif
 	return true;
+
+invalid:
+	__xrtErrorSetInvalidState();
+	return false;
 }
 
 
@@ -336001,18 +335997,17 @@ static inline bool __xrtFixedStackItemValid(const xfixedstack* pStack, const voi
 	uintptr_t iItem = (uintptr_t)pItem;
 	size_t iSize = pStack->ItemSize;
 
-	if ( !__xrtRangeValid(pItem, iSize) ||
-		 (bOutput && iItem < (uintptr_t)(pStack + 1) && iItem + iSize > (uintptr_t)pStack) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
+	if ( !pItem || iSize > UINTPTR_MAX - iItem ) goto invalid;
+	if ( bOutput && iItem < (uintptr_t)(pStack + 1) && iItem + iSize > (uintptr_t)pStack ) goto invalid;
+
+	/* 栈外区间不重叠。内部来源只允许完整活动元素，必定位于新增槽之前。 */
 	if ( iItem >= iData + pStack->Capacity * iSize || iItem + iSize <= iData ) return true;
-	if ( bOutput || iItem < iData || iItem + iSize > iData + pStack->Count * iSize ||
-		 (iItem - iData) % iSize != 0 ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	return true;
+	if ( !bOutput && iItem >= iData && iItem + iSize <= iData + pStack->Count * iSize &&
+		 (iItem - iData) % iSize == 0 ) return true;
+
+invalid:
+	__xrtErrorSetInvalidArgument();
+	return false;
 }
 
 
@@ -336030,7 +336025,7 @@ XRT_API bool xrtFixedStackInit(
 
 	/* 末尾不足一个元素的字节也属于调用方缓冲，先检查整个区间再计算容量。 */
 	if ( !pStack || !pMemory || !iItemSize || iMemorySize < iItemSize ||
-		 iMemory > UINTPTR_MAX - iMemorySize || iStack > UINTPTR_MAX - sizeof(*pStack) ||
+		 iMemorySize > UINTPTR_MAX - iMemory || iStack > UINTPTR_MAX - sizeof(*pStack) ||
 		 (iMemory < iStack + sizeof(*pStack) && iStack < iMemory + iMemorySize) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
@@ -336192,7 +336187,7 @@ XRT_API bool xrtFixedStackPush(xfixedstack* pStack, const void* pItem)
 		return false;
 	}
 	pTarget = pStack->Data + (pStack->Count * pStack->ItemSize);
-	memmove(pTarget, pItem, pStack->ItemSize);
+	memcpy(pTarget, pItem, pStack->ItemSize);
 	pStack->Count++;
 	return true;
 }
@@ -336211,7 +336206,7 @@ XRT_API bool xrtFixedStackPop(xfixedstack* pStack, ptr pItem)
 	}
 	if ( pItem != NULL ) {
 		if ( !__xrtFixedStackItemValid(pStack, pItem, true) ) return false;
-		memmove(
+		memcpy(
 			pItem,
 			pStack->Data + ((pStack->Count - 1u) * pStack->ItemSize),
 			pStack->ItemSize
@@ -336392,11 +336387,13 @@ XRT_API ptr xrtPtrFixedStackGet(const xptrfixedstack* pStack, size_t iIndex)
 /* 压入一个可为空的指针值。 */
 XRT_API bool xrtPtrFixedStackPush(xptrfixedstack* pStack, ptr pValue)
 {
-	if ( !__xrtPtrFixedStackTypeValid(pStack) ) {
-		return false;
-	}
+	ptr* pSlot;
 
-	return xrtFixedStackPush(pStack, &pValue);
+	if ( !__xrtPtrFixedStackTypeValid(pStack) ) return false;
+	pSlot = (ptr*)xrtFixedStackAdd(pStack);
+	if ( pSlot == NULL ) return false;
+	*pSlot = pValue;
+	return true;
 }
 
 

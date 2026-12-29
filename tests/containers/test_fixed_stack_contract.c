@@ -215,6 +215,14 @@ static void testFixedStackOperationContract(void)
 		"fixed stack unaligned source changed state"
 	);
 
+	/* 输入和输出的地址范围都必须完整可表示。 */
+	xrtClearError();
+	testRequire(!xrtFixedStackPush(&tStack, (ptr)UINTPTR_MAX) && tStack.Count == iCount &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "fixed stack accepted wrapping source");
+	xrtClearError();
+	testRequire(!xrtFixedStackPop(&tStack, (ptr)UINTPTR_MAX) && tStack.Count == iCount &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "fixed stack accepted wrapping output");
+
 	/* Pop 输出不得覆盖固定栈的活动区或保留容量。 */
 	xrtClearError();
 	testRequire(
