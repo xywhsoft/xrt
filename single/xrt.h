@@ -141721,7 +141721,8 @@ XRT_API bool xrtCoWake(xcoro* pCo)
 /* 挂起当前协程到唤醒、取消或截止时间。 */
 XRT_API xwaitresult __xrtCoParkUntil(double iDeadline)
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
+	bool bPoll = iDeadline == 0.0;
+	if ( !bPoll && !__xrtWaitValid(iDeadline) ) return XWAIT_ERROR;
 
 	xcoro* pCo = __xrtCoWaitCurrent();
 
@@ -141734,7 +141735,7 @@ XRT_API xwaitresult __xrtCoParkUntil(double iDeadline)
 	if ( __xrtCoTakeWaitWake(pCo) ) {
 		return XWAIT_OK;
 	}
-	if ( iDeadline == 0.0 || __xrtWaitExpired(iDeadline) ) {
+	if ( bPoll || __xrtWaitExpired(iDeadline) ) {
 		return XWAIT_TIMEOUT;
 	}
 	pCo->WaitKind = XRT_CO_WAIT_PARK;
