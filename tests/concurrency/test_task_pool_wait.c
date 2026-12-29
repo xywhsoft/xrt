@@ -550,6 +550,9 @@ static xtaskoutcome testTaskWaitFromWorker(
 	);
 	bRejected = (pFuture == NULL) &&
 		(xrtErrorKind(xrtGetError()) == XERR_STATE);
+	xrtClearError();
+	bRejected = bRejected && !xrtTaskSubmitFor(pContext->Pool, testTaskWaitQueued,
+		pContext, &tArgs, 0) && xrtErrorKind(xrtGetError()) == XERR_STATE;
 	(void)xrtMutexLock(&pContext->Lock);
 	pContext->WorkerRejected = bRejected;
 	pContext->Signals |= TEST_SIGNAL_SELF_DONE;

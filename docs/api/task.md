@@ -999,7 +999,7 @@ void xrtTaskGroupDestroy(xtaskgroup* pGroup)
 - `xrtTaskSubmitFor`：在相对毫秒数内等待槽位。
 - `xrtTaskSubmitForCancel` 在指定毫秒数内等待槽位，调用方可取消等待。
 
-槽位已经可用时，受理成功优先于同时到达的超时或等待取消。等待调用尚未受理任务时，超时设置 `XERR_TIMEOUT`，调用方取消设置 `XERR_CANCELLED`，任务池关闭设置 `XERR_CLOSED`。关闭和整体取消都会唤醒全部容量等待者。提交时若已确认池关闭，直接报告 `XERR_CLOSED` 并计入 `Rejected`，不为该次提交分配作业或 Future。
+槽位已经可用时，受理成功优先于同时到达的超时或等待取消。等待调用尚未受理任务时，超时设置 `XERR_TIMEOUT`，调用方取消设置 `XERR_CANCELLED`，任务池关闭设置 `XERR_CLOSED`。关闭和整体取消都会唤醒全部容量等待者。在创建作业前若能确认池已关闭，或队列已满、没有可回收槽位且等待已取消或超时，则直接报告对应错误并计入 `Rejected`，不分配作业或 Future。
 
 `xrtTaskSubmitForCancel` 的取消令牌只约束当前容量等待，不会成为任务的父令牌，也不会取消已经受理的任务。任务执行期取消必须通过 `xtaskargs.Cancel` 或 `xrtFutureCancel` 表达。任务池工作线程可以在槽位立即可用时提交到所属池，但队列已满时不得等待自身释放槽位，运行库返回 `XERR_STATE`，从契约上阻止自锁。
 

@@ -120998,6 +120998,17 @@ typedef struct xrt_task_pool_wait {
 
 
 
+/* 满载时判断是否还需等待，槽位可用或任务本身已取消时仍优先受理。 */
+static xrt_task_submit_stop __xrtTaskPoolWaitStop(const xrt_task_pool_wait* pWait)
+{
+	if ( !pWait ) return XRT_TASK_SUBMIT_FULL;
+	if ( (pWait->Caller && xrtCancelRequested(pWait->Caller)) ||
+		(pWait->Group && xrtCancelRequested(pWait->Group)) ) return XRT_TASK_SUBMIT_CANCELLED;
+	return __xrtWaitExpired(pWait->Deadline) ? XRT_TASK_SUBMIT_TIMEOUT : XRT_TASK_SUBMIT_NONE;
+}
+
+
+
 /* 按立即或可等待模式提交，并且只在受理成功后取得任务数据所有权。 */
 static xfuture* __xrtTaskPoolSubmitBody(
 	xtaskpool* pPool,
@@ -121010,7 +121021,7 @@ static xfuture* __xrtTaskPoolSubmitBody(
 	const xrt_task_pool_wait* pWait
 )
 {
-	xrt_task_job* pJob = NULL;
+	xrt_task_job* pJob;
 	xfuture* pFuture;
 	xcancelwatch* arrWatch[3]; /* 任务、调用方和任务组。 */
 	size_t iWatches = 0;
@@ -121025,22 +121036,27 @@ static xfuture* __xrtTaskPoolSubmitBody(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	/* 关闭时所有提交都应直接拒绝。满载只预检立即提交，保留等待和已取消任务的语义。 */
+	/* 只为可直接拒绝的提交提前加锁，复核可用槽位和关闭状态。 */
 	int32 iHint = __xrtAtomicRefLoad(&pPool->SubmitHint);
-	if ( iHint < 0 || (!pWait && iHint) ) {
+	if ( iHint ) Stop = iHint < 0 ? XRT_TASK_SUBMIT_CLOSED : __xrtTaskPoolWaitStop(pWait);
+	if ( Stop != XRT_TASK_SUBMIT_NONE ) {
 		(void)xrtMutexLock(&pPool->Lock);
 		if ( pPool->Closed ) {
 			Stop = XRT_TASK_SUBMIT_CLOSED;
-		} else if ( pPool->QueueDepth == pPool->QueueLimit &&
-			(!pArgs || !xrtCancelRequested(pArgs->Cancel)) ) {
+		} else if ( pPool->QueueDepth < pPool->QueueLimit ||
+			(pArgs && xrtCancelRequested(pArgs->Cancel)) ) {
+			Stop = XRT_TASK_SUBMIT_NONE;
+		} else {
 			pCancelledList = __xrtTaskPoolPruneCancelledLocked(pPool);
-			if ( !pCancelledList ) Stop = XRT_TASK_SUBMIT_FULL;
+			if ( pCancelledList ) Stop = XRT_TASK_SUBMIT_NONE;
+			else if ( pWait && __xrtTaskPoolIsWorker(pPool) ) Stop = XRT_TASK_SUBMIT_WORKER;
 		}
 		if ( Stop != XRT_TASK_SUBMIT_NONE ) pPool->Rejected++;
 		(void)xrtMutexUnlock(&pPool->Lock);
-		if ( Stop != XRT_TASK_SUBMIT_NONE ) goto Cleanup;
+		if ( Stop != XRT_TASK_SUBMIT_NONE ) goto Rejected;
 	}
 	pJob = __xrtTaskCreateOwned(pProc, pData, pArgs, pDataPolicy, &pFuture);
+	if ( pJob && pWait && pArgs && pArgs->Cancel ) pTaskCancel = pJob->Cancel;
 	/* 先读取传入参数，再在锁外运行旧任务的析构；分配失败也要完成回收。 */
 	if ( pCancelledList ) {
 		if ( !pJob ) pWaitError = xrtTakeError();
@@ -121052,7 +121068,6 @@ static xfuture* __xrtTaskPoolSubmitBody(
 	}
 	pJob->ResultTrace = pResultTrace;
 	pJob->ResultPolicy = pResultPolicy;
-	if ( pWait && pArgs && pArgs->Cancel ) pTaskCancel = pJob->Cancel;
 
 	(void)xrtMutexLock(&pPool->Lock);
 	for ( ;; ) {
@@ -121065,16 +121080,10 @@ static xfuture* __xrtTaskPoolSubmitBody(
 			break;
 		}
 
-		if ( !pWait ) {
-			Stop = XRT_TASK_SUBMIT_FULL;
-		} else if ( !bPrepared && __xrtTaskPoolIsWorker(pPool) ) {
-			Stop = XRT_TASK_SUBMIT_WORKER;
-		} else if ( (pWait->Caller && xrtCancelRequested(pWait->Caller)) ||
-			(pWait->Group && xrtCancelRequested(pWait->Group)) ) {
-			Stop = XRT_TASK_SUBMIT_CANCELLED;
-		} else if ( __xrtWaitExpired(pWait->Deadline) ) {
-			Stop = XRT_TASK_SUBMIT_TIMEOUT;
-		} else if ( !bPrepared && (pTaskCancel || pWait->Caller || pWait->Group) ) {
+		Stop = pWait && !bPrepared && __xrtTaskPoolIsWorker(pPool)
+			? XRT_TASK_SUBMIT_WORKER : __xrtTaskPoolWaitStop(pWait);
+		if ( Stop == XRT_TASK_SUBMIT_NONE && !bPrepared &&
+			(pTaskCancel || pWait->Caller || pWait->Group) ) {
 			xcancel* arrCancel[] = { pTaskCancel, pWait->Caller, pWait->Group };
 
 			/* 注册时可能同步回调。锁外装配后必须重新检查槽位、关闭及取消。 */
@@ -121142,6 +121151,7 @@ Cleanup:
 
 	if ( Stop != XRT_TASK_SUBMIT_NONE ) {
 		__xrtTaskDestroy(pJob, false);
+Rejected:
 		if ( Stop == XRT_TASK_SUBMIT_CLOSED ) {
 			__xrtErrorSetClosed();
 		} else if ( Stop == XRT_TASK_SUBMIT_FULL ) {
