@@ -38,73 +38,30 @@ static size_t __xrtBlockStackDefaultItems(size_t iItemSize)
 
 
 
-/* 计算单个数据块的完整分配尺寸，失败时不修改错误状态。 */
-static bool __xrtBlockStackAllocationSize(
-	size_t iItemSize,
-	size_t iAlignment,
-	size_t iBlockItems,
-	size_t* pAllocationSize
-)
-{
-	size_t iBlockBytes;
-	size_t iOverhead;
-
-	if (
-		(iItemSize == 0) ||
-		(iAlignment == 0) ||
-		(iBlockItems == 0)
-	) {
-		return false;
-	}
-	if ( iBlockItems > (SIZE_MAX / iItemSize) ) {
-		return false;
-	}
-	iBlockBytes = iBlockItems * iItemSize;
-	if ( (iAlignment - 1u) > (SIZE_MAX - sizeof(xblockstackblock)) ) {
-		return false;
-	}
-	iOverhead = sizeof(xblockstackblock) + (iAlignment - 1u);
-	if ( iBlockBytes > (SIZE_MAX - iOverhead) ) {
-		return false;
-	}
-	if ( pAllocationSize != NULL ) {
-		*pAllocationSize = iOverhead + iBlockBytes;
-	}
-
-	return true;
-}
-
-
-
-/* 验证每块布局可以安全分配并保持所有元素对齐。 */
+/* 初始化时区分参数和尺寸错误，运行时遇到相同问题表示公开状态损坏。 */
 static bool __xrtBlockStackLayoutValid(
 	size_t iItemSize,
 	size_t iAlignment,
-	size_t iBlockItems
+	size_t iBlockItems,
+	bool bInit
 )
 {
-	if (
-		(iItemSize == 0) ||
-		(iAlignment == 0) ||
-		((iAlignment & (iAlignment - 1u)) != 0) ||
-		((iItemSize & (iAlignment - 1u)) != 0) ||
-		(iBlockItems == 0)
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if (
-		!__xrtBlockStackAllocationSize(
-			iItemSize,
-			iAlignment,
-			iBlockItems,
-			NULL
-		)
-	) {
-		__xrtErrorSetSizeOverflow();
+	size_t iMask = iAlignment - 1u;
+
+	if ( !iItemSize || !iBlockItems || !iAlignment ||
+		 (iAlignment & iMask) || (iItemSize & iMask) ) {
+		if ( bInit ) __xrtErrorSetInvalidArgument();
+		else __xrtErrorSetInvalidState();
 		return false;
 	}
 
+	/* 对齐值是二次幂，块头与最多 iMask 字节的填充相加不会回绕。 */
+	if ( iBlockItems > SIZE_MAX / iItemSize ||
+		 iBlockItems * iItemSize > SIZE_MAX - sizeof(xblockstackblock) - iMask ) {
+		if ( bInit ) __xrtErrorSetSizeOverflow();
+		else __xrtErrorSetInvalidState();
+		return false;
+	}
 	return true;
 }
 
@@ -113,48 +70,32 @@ static bool __xrtBlockStackLayoutValid(
 /* 检查分块栈公开摘要和块索引数组是否自洽。 */
 static bool __xrtBlockStackValid(const xblockstack* pStack)
 {
-	size_t iCapacity;
-
 	if ( pStack == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if (
-		(pStack->ItemSize == 0) ||
-		(pStack->Alignment == 0) ||
-		((pStack->Alignment & (pStack->Alignment - 1u)) != 0) ||
-		((pStack->ItemSize & (pStack->Alignment - 1u)) != 0) ||
-		(pStack->BlockItems == 0) ||
-		(pStack->Blocks.ItemSize != sizeof(xblockstackblock*))
-	) {
+	if ( !__xrtBlockStackLayoutValid(pStack->ItemSize, pStack->Alignment,
+			pStack->BlockItems, false) ) return false;
+	if ( pStack->Blocks.ItemSize != sizeof(xblockstackblock*) ||
+		 pStack->Blocks.Count > SIZE_MAX / pStack->BlockItems ||
+		 pStack->Capacity != pStack->Blocks.Count * pStack->BlockItems ||
+		 pStack->Count > pStack->Capacity ) {
 		__xrtErrorSetInvalidState();
 		return false;
 	}
-	if (
-		!__xrtBlockStackAllocationSize(
-			pStack->ItemSize,
-			pStack->Alignment,
-			pStack->BlockItems,
-			NULL
-		)
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if ( !__xrtArrayValid(&pStack->Blocks) ) {
-		return false;
-	}
-	if ( pStack->Blocks.Count > (SIZE_MAX / pStack->BlockItems) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iCapacity = pStack->Blocks.Count * pStack->BlockItems;
-	if ( (pStack->Capacity != iCapacity) || (pStack->Count > iCapacity) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
+	return __xrtArrayValid(&pStack->Blocks);
+}
 
-	return true;
+
+
+/* 对已验证的布局，计算块头之后第一个满足对齐要求的数据地址。 */
+static inline bytes __xrtBlockStackData(const xblockstackblock* pBlock, size_t iAlignment)
+{
+	uintptr_t iMask = iAlignment - 1u;
+	uintptr_t iBase = (uintptr_t)pBlock;
+
+	if ( !pBlock || iBase > UINTPTR_MAX - sizeof(*pBlock) - iMask ) return NULL;
+	return (bytes)((iBase + sizeof(*pBlock) + iMask) & ~iMask);
 }
 
 
@@ -165,28 +106,12 @@ static bool __xrtBlockStackBlockValid(
 	const xblockstackblock* pBlock
 )
 {
-	uintptr_t iData;
+	bytes pData = __xrtBlockStackData(pBlock, pStack->Alignment);
 
-	if ( pBlock == NULL ) {
+	if ( !pData || pBlock->Data != pData ) {
 		__xrtErrorSetInvalidState();
 		return false;
 	}
-	if ( (uintptr_t)pBlock > (UINTPTR_MAX - sizeof(xblockstackblock)) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iData = (uintptr_t)pBlock + sizeof(xblockstackblock);
-	if ( iData > (UINTPTR_MAX - (pStack->Alignment - 1u)) ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	iData = (iData + (pStack->Alignment - 1u)) &
-		~((uintptr_t)pStack->Alignment - 1u);
-	if ( (uintptr_t)pBlock->Data != iData ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-
 	return true;
 }
 
@@ -195,28 +120,18 @@ static bool __xrtBlockStackBlockValid(
 /* 分配一个包含管理头和过对齐元素区的数据块。 */
 static xblockstackblock* __xrtBlockStackBlockCreate(const xblockstack* pStack, size_t iAllocationSize)
 {
-	xblockstackblock* pBlock;
-	uintptr_t iData;
+	xblockstackblock* pBlock = (xblockstackblock*)xrtMalloc(iAllocationSize);
+	bytes pData;
 
-	pBlock = (xblockstackblock*)xrtMalloc(iAllocationSize);
-	if ( pBlock == NULL ) {
-		return NULL;
-	}
-	if ( (uintptr_t)pBlock > (UINTPTR_MAX - sizeof(xblockstackblock)) ) {
+	if ( pBlock == NULL ) return NULL;
+	pData = __xrtBlockStackData(pBlock, pStack->Alignment);
+	if ( !pData ) {
 		xrtFree(pBlock);
 		__xrtErrorSetInvalidState();
 		return NULL;
 	}
-	iData = (uintptr_t)pBlock + sizeof(xblockstackblock);
-	if ( iData > (UINTPTR_MAX - (pStack->Alignment - 1u)) ) {
-		xrtFree(pBlock);
-		__xrtErrorSetInvalidState();
-		return NULL;
-	}
-	iData = (iData + (pStack->Alignment - 1u)) &
-		~((uintptr_t)pStack->Alignment - 1u);
 	pBlock->Next = NULL;
-	pBlock->Data = (bytes)iData;
+	pBlock->Data = pData;
 	return pBlock;
 }
 
@@ -250,12 +165,11 @@ static ptr __xrtBlockStackGrow(xblockstack* pStack, size_t iTargetBlocks, const 
 	xblockstackblock** ppNext = &pHead;
 	xblockstackblock** pSlots;
 	size_t iAddBlocks = iTargetBlocks - pStack->Blocks.Count;
-	size_t iAllocationSize;
+	size_t iAllocationSize = sizeof(xblockstackblock) + (pStack->Alignment - 1u) +
+		pStack->BlockItems * pStack->ItemSize;
 
 	/* 每块至少占用完整的分配大小和一个索引槽，先排除总字节数溢出。 */
-	if ( !__xrtBlockStackAllocationSize(pStack->ItemSize, pStack->Alignment,
-			pStack->BlockItems, &iAllocationSize) ||
-		 iAllocationSize > SIZE_MAX - sizeof(*pSlots) ||
+	if ( iAllocationSize > SIZE_MAX - sizeof(*pSlots) ||
 		 iTargetBlocks > SIZE_MAX / (iAllocationSize + sizeof(*pSlots)) ) {
 		__xrtErrorSetSizeOverflow();
 		return NULL;
@@ -301,7 +215,7 @@ static ptr __xrtBlockStackAtValid(const xblockstack* pStack, size_t iIndex)
 	xblockstackblock* const* pBlocks =
 		(xblockstackblock* const*)pStack->Blocks.Data;
 	size_t iBlock = iIndex / pStack->BlockItems;
-	size_t iOffset = iIndex % pStack->BlockItems;
+	size_t iOffset = iIndex - iBlock * pStack->BlockItems;
 	xblockstackblock* pBlock = pBlocks[iBlock];
 
 	if ( !__xrtBlockStackBlockValid(pStack, pBlock) ) {
@@ -382,7 +296,7 @@ XRT_API bool xrtBlockStackInitLayout(
 {
 	if (
 		(pStack == NULL) ||
-		!__xrtBlockStackLayoutValid(iItemSize, iAlignment, iBlockItems)
+		!__xrtBlockStackLayoutValid(iItemSize, iAlignment, iBlockItems, true)
 	) {
 		if ( pStack == NULL ) {
 			__xrtErrorSetInvalidArgument();
@@ -428,7 +342,7 @@ XRT_API xblockstack* xrtBlockStackCreateLayout(
 {
 	xblockstack* pStack;
 
-	if ( !__xrtBlockStackLayoutValid(iItemSize, iAlignment, iBlockItems) ) {
+	if ( !__xrtBlockStackLayoutValid(iItemSize, iAlignment, iBlockItems, true) ) {
 		return NULL;
 	}
 	pStack = (xblockstack*)xrtMalloc(sizeof(xblockstack));
