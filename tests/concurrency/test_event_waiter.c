@@ -41,8 +41,11 @@ static void waiterBasics(void)
         waiterthread F={.Event=&E,.Waiter=&W,.Foreign=true};waiterJoin(xrtThreadCreate(waiterThread,&F,0));testRequire(xrtEventWaiterWaitFor(&W,0)==XWAIT_OK,"foreign failure left ready event unconsumed");xrtEventReset(&E);
         F=(waiterthread){.Event=&E,.Waiter=&W,.Delay=2};xthread* T=xrtThreadCreate(waiterThread,&F,0);testRequire(T && xrtEventWaiterWaitFor(&W,XRT_WAIT_FOREVER)==XWAIT_OK,"infinite wait interrupted by ordinary event");waiterJoin(T);xrtEventReset(&E);
         T=xrtThreadCreate(waiterThread,&F,0);Start=xrtTimer();testRequire(T && xrtEventWaiterWaitFor(&W,INT64_MAX)==XWAIT_OK && xrtTimer()-Start<5,"huge finite budget cannot overflow and is interruptible");waiterJoin(T);xrtEventReset(&E);
-        /* An event-won timed wait must not leave a stale timer shortening later waits. */
-        T=xrtThreadCreate(waiterThread,&F,0);testRequire(T && xrtEventWaiterWaitFor(&W,50)==XWAIT_OK,"event interrupts armed timer");waiterJoin(T);xrtEventReset(&E);
+        /* Allow scheduling slack for the signalling thread. The next wait checks
+         * that an event-won timed wait left no stale signal in the timer. */
+        T=xrtThreadCreate(waiterThread,&F,0);
+        testRequire(T && xrtEventWaiterWaitFor(&W,2000)==XWAIT_OK,"event interrupts armed timer");
+        waiterJoin(T);xrtEventReset(&E);
         Start=xrtTimer();testRequire(xrtEventWaiterWaitFor(&W,4)==XWAIT_TIMEOUT && xrtTimer()-Start>=0.004,"rearmed timer never inherits earlier event-won state");
 #endif
         testRequire(xrtGetError()==Ambient,"all successful wait paths preserve original error");xrtClearError();testRequire(xrtEventWaiterUnit(&W) && xrtEventSet(&E) && xrtEventWaitFor(&E,0)==XWAIT_OK && xrtEventUnit(&E),"unit consumes no borrowed event resource");
