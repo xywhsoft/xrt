@@ -39,6 +39,7 @@ typedef struct testfuturecancelbarrier {
 	xmutex Lock;
 	xcond Ready;
 	xpromise* Promise;
+	int Notified;
 	bool Entered;
 	bool Release;
 } testfuturecancelbarrier;
@@ -82,10 +83,22 @@ static int testFutureCancelProducer(ptr pData)
 
 
 
+/* 在令牌回调期间加入的 Future 监听也必须看到已发布的终态。 */
+static void testFutureCancelPublished(ptr pData)
+{
+	testfuturecancelbarrier* pBarrier = (testfuturecancelbarrier*)pData;
+
+	testRequire(xrtPromiseDone(pBarrier->Promise), "late watch ran before publication");
+	pBarrier->Notified++;
+}
+
+
+
 /* 验证取消通知完成前 Future 仍保持 Pending，且其他生产者不能抢占预留终态。 */
 static void testFutureCancelPublication(void)
 {
 	testfuturecancelbarrier tBarrier = { 0 };
+	xfuturewatch Late;
 	testthread tProducer = { 0 };
 	xcancelwatch* pWatch;
 	xcancel* pCancel;
@@ -123,6 +136,8 @@ static void testFutureCancelPublication(void)
 		"future cancel request was not visible during notification");
 	testRequire(xrtFutureState(pFuture) == XFUTURE_PENDING,
 		"future cancel terminal was published before cancellation notification");
+	testRequire(xrtFutureWatchInit(&Late, testFutureCancelPublished, NULL, &tBarrier) &&
+		xrtFutureWatchAdd(pFuture, &Late) == XFUTURE_WATCH_PENDING, "late watch registration failed");
 	xrtClearError();
 	testRequire(!xrtPromiseResolve(pPromise, NULL),
 		"future cancel reservation allowed another terminal writer");
@@ -134,7 +149,7 @@ static void testFutureCancelPublication(void)
 	(void)xrtCondBroadcast(&tBarrier.Ready);
 	(void)xrtMutexUnlock(&tBarrier.Lock);
 	testThreadsJoin(&tProducer, 1);
-	testRequire((tProducer.Result == 0) &&
+	testRequire((tProducer.Result == 0) && (tBarrier.Notified == 1) &&
 		(xrtFutureState(pFuture) == XFUTURE_CANCELLED),
 		"future cancel publication terminal mismatch");
 	xrtCancelUnwatch(pWatch);
