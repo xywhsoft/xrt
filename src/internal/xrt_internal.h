@@ -653,7 +653,7 @@ void __xrtErrorSetOwned(xerror* pError);
 
 
 
-/* 静默交换当前错误所有权，不通知处理器也不改变引用计数。 */
+/* 静默交换引用。成功返回旧引用，失败退回传入引用，均由调用方接管。 */
 xerror* __xrtErrorSwapOwned(xerror* pError);
 
 /* 静默恢复已经报告过的错误，接管引用并释放被替换的错误。 */

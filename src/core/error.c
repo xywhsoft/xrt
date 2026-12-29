@@ -353,24 +353,18 @@ static void __xrtBoundErrorContextSet(int iState, xrt_error_context* pContext)
 
 
 
-/* 返回当前线程是否正在执行错误处理器。 */
-static bool __xrtErrorHandlerActive(void)
+/* 仅在错误槽写入成功后调用。无法建立递归保护时跳过本次通知。 */
+static bool __xrtErrorHandlerEnter(void)
 {
-	return __xrtErrorTlsGetState() >= XRT_ERROR_TLS_DEFAULT &&
-		(FlsGetValue(__xrtErrorTlsHandler) != NULL);
+	return !FlsGetValue(__xrtErrorTlsHandler) &&
+		FlsSetValue(__xrtErrorTlsHandler, (ptr)(uintptr_t)1) != 0;
 }
 
 
 
-/* 设置当前线程的错误处理器递归保护。 */
-static void __xrtErrorHandlerSetActive(bool bActive)
+static void __xrtErrorHandlerLeave(void)
 {
-	if ( __xrtErrorTlsGetState() >= XRT_ERROR_TLS_DEFAULT ) {
-		(void)FlsSetValue(
-			__xrtErrorTlsHandler,
-			bActive ? (ptr)(uintptr_t)1 : NULL
-		);
-	}
+	(void)FlsSetValue(__xrtErrorTlsHandler, NULL);
 }
 
 #else
@@ -482,21 +476,18 @@ static void __xrtBoundErrorContextSet(int iState, xrt_error_context* pContext)
 
 
 
-/* 返回当前线程是否正在执行错误处理器。 */
-static bool __xrtErrorHandlerActive(void)
+/* 仅在错误槽写入成功后调用。无法建立递归保护时跳过本次通知。 */
+static bool __xrtErrorHandlerEnter(void)
 {
-	return __xrtErrorTlsGetState() >= XRT_ERROR_TLS_DEFAULT &&
-		(pthread_getspecific(__xrtErrorTlsHandler) != NULL);
+	return !pthread_getspecific(__xrtErrorTlsHandler) &&
+		pthread_setspecific(__xrtErrorTlsHandler, (ptr)(uintptr_t)1) == 0;
 }
 
 
 
-/* 设置当前线程的错误处理器递归保护。 */
-static void __xrtErrorHandlerSetActive(bool bActive)
+static void __xrtErrorHandlerLeave(void)
 {
-	if ( __xrtErrorTlsGetState() >= XRT_ERROR_TLS_DEFAULT ) {
-		(void)pthread_setspecific(__xrtErrorTlsHandler, bActive ? (ptr)(uintptr_t)1 : NULL);
-	}
+	(void)pthread_setspecific(__xrtErrorTlsHandler, NULL);
 }
 
 #endif
@@ -522,50 +513,51 @@ static xstrview __xrtErrorCopyText(char** pWrite, xstrview Text)
 
 
 
-/* 将错误所有权转移到当前执行上下文。 */
-void __xrtErrorSetOwned(xerror* pError)
-{
-	xerror* pOldError = __xrtErrorSwapOwned(pError);
-	xerror* pObservedError;
-	xerror* pHandlerError;
-	xerrorhandler pHandler;
-	ptr pUserData;
-
-	__xrtErrorHandlerGet(&pHandler, &pUserData);
-	if ( (pHandler != NULL) && !__xrtErrorHandlerActive() && (pError != NULL) ) {
-		/* 处理器中的失败不能覆盖正在通知的主错误。 */
-		pObservedError = xrtErrorRef(pError);
-		__xrtErrorHandlerSetActive(true);
-		pHandler(pError, pUserData);
-		__xrtErrorHandlerSetActive(false);
-		if ( pObservedError != NULL ) {
-			pHandlerError = __xrtErrorSwapOwned(pObservedError);
-			xrtErrorFree(pHandlerError);
-		}
-	}
-	xrtErrorFree(pOldError);
-}
-
-
-
-/* 静默交换当前错误所有权，供受控的用户回调边界隔离旧错误。 */
-xerror* __xrtErrorSwapOwned(xerror* pError)
+/* 交换失败时槽保留旧引用，原样退回未安装的引用，不向处理器报告。 */
+static xerror* __xrtErrorExchangeOwned(xerror* pError, bool bNotify)
 {
 	int iState = __xrtErrorTlsGetState();
-	if ( iState == XRT_ERROR_TLS_FAILED ) return NULL;
+	if ( iState == XRT_ERROR_TLS_FAILED ) return pError;
 	xrt_error_context* pContext = __xrtBoundErrorContextGet(iState);
 	xerror* pPrevious;
+
 	if ( pContext != NULL ) {
 		pPrevious = pContext->Error;
 		pContext->Error = pError;
 	} else {
 		ptr pSlot = pError ? XRT_THREAD_ERROR_SLOT() : XRT_THREAD_ERROR_GET();
-		/* 空槽无需回写。原生写入失败时，旧引用仍归槽所有。 */
 		if ( !pSlot && !pError ) return NULL;
-		if ( !__xrtThreadErrorSet(pSlot, pError) ) return NULL;
+		if ( !__xrtThreadErrorSet(pSlot, pError) ) return pError;
 		pPrevious = XRT_THREAD_ERROR_VALUE(pSlot);
 	}
+	if ( bNotify && pError ) {
+		xerrorhandler pHandler;
+		ptr pUserData;
+
+		__xrtErrorHandlerGet(&pHandler, &pUserData);
+		if ( pHandler && __xrtErrorHandlerEnter() ) {
+			/* 回调可以取走或覆盖主错误，保留独立引用用于静默恢复。 */
+			xerror* pObserved = xrtErrorRef(pError);
+			if ( pObserved ) pHandler(pObserved, pUserData);
+			__xrtErrorHandlerLeave();
+			if ( pObserved ) __xrtErrorRestoreOwned(pObserved);
+		}
+	}
 	return pPrevious;
+}
+
+
+
+void __xrtErrorSetOwned(xerror* pError)
+{
+	xrtErrorFree(__xrtErrorExchangeOwned(pError, true));
+}
+
+
+
+xerror* __xrtErrorSwapOwned(xerror* pError)
+{
+	return __xrtErrorExchangeOwned(pError, false);
 }
 
 
@@ -1147,7 +1139,7 @@ XRT_API const xerror* xrtGetError(void)
 /* 取走当前执行上下文的错误对象。 */
 XRT_API xerror* xrtTakeError(void)
 {
-	return __xrtErrorSwapOwned(NULL);
+	return __xrtErrorExchangeOwned(NULL, false);
 }
 
 XRT_API bool xrtTrySwapErrorTake(xerror* pError,xerror** pPrevious)
@@ -1172,12 +1164,7 @@ XRT_API bool xrtTrySwapErrorTake(xerror* pError,xerror** pPrevious)
 /* 恢复已通知的错误，避免清理和回调退出时重复通知处理器。 */
 void __xrtErrorRestoreOwned(xerror* pError)
 {
-	xerror* pPrevious;
-	if ( xrtTrySwapErrorTake(pError, &pPrevious) ) {
-		xrtErrorFree(pPrevious);
-	} else {
-		xrtErrorFree(pError);
-	}
+	xrtErrorFree(__xrtErrorExchangeOwned(pError, false));
 }
 
 
