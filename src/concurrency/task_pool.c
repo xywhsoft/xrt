@@ -42,7 +42,7 @@ struct xtaskpool {
 	bool Closed;
 	bool Cancelling;
 	bool Shutdown;
-	volatile int32 FullHint; /* 锁外只作提示，提交结果由池锁内的状态决定。 */
+	volatile int32 SubmitHint; /* 0 有空位，1 已满，-1 已关闭。锁内复核后决定。 */
 	xrt_task_job* Head;
 	xrt_task_job* Tail;
 	xrt_task_job* RunningHead; /* 仍需发出取消请求的运行任务。 */
@@ -247,7 +247,7 @@ static xrt_task_job* __xrtTaskPoolPruneCancelledLocked(xtaskpool* pPool)
 	pPool->Tail = pPrevious;
 	if ( pCancelledHead != NULL ) {
 		*ppCancelled = NULL;
-		(void)__xrtAtomicRefCompareExchange(&pPool->FullHint, 0, 1);
+		(void)__xrtAtomicRefCompareExchange(&pPool->SubmitHint, 0, 1);
 		pPool->QueueStamp = 0;
 		(void)xrtCondBroadcast(&pPool->Space);
 	} else if ( pPool->QueueLimit >= 64 ) {
@@ -352,7 +352,7 @@ static int32 __xrtTaskPoolWorker(ptr pData)
 		pPool->RunningHead = pJob;
 		pPool->QueueStamp = 0;
 		if ( pPool->QueueDepth == pPool->QueueLimit ) {
-			(void)__xrtAtomicRefCompareExchange(&pPool->FullHint, 0, 1);
+			(void)__xrtAtomicRefCompareExchange(&pPool->SubmitHint, 0, 1);
 		}
 		pPool->QueueDepth--;
 		pPool->Queued--;
@@ -394,11 +394,22 @@ static int32 __xrtTaskPoolWorker(ptr pData)
 
 
 
+/* 所有提示更新都持有池锁。关闭后出队只能把满载提示 1 改为 0，不会覆盖 -1。 */
+static void __xrtTaskPoolCloseLocked(xtaskpool* pPool)
+{
+	if ( pPool->Closed ) return;
+	pPool->Closed = true;
+	(void)__xrtAtomicRefCompareExchange(&pPool->SubmitHint, -1, __xrtAtomicRefLoad(&pPool->SubmitHint));
+	(void)xrtCondBroadcast(&pPool->Space);
+}
+
+
+
 /* 停止创建失败的半成品任务池并释放已启动线程。 */
 static void __xrtTaskPoolCreateCleanup(xtaskpool* pPool)
 {
 	(void)xrtMutexLock(&pPool->Lock);
-	pPool->Closed = true;
+	__xrtTaskPoolCloseLocked(pPool);
 	pPool->Shutdown = true;
 	(void)xrtCondBroadcast(&pPool->Work);
 	(void)xrtMutexUnlock(&pPool->Lock);
@@ -579,7 +590,7 @@ static xfuture* __xrtTaskPoolSubmitBody(
 	const xrt_task_pool_wait* pWait
 )
 {
-	xrt_task_job* pJob;
+	xrt_task_job* pJob = NULL;
 	xfuture* pFuture;
 	xcancelwatch* arrWatch[3]; /* 任务、调用方和任务组。 */
 	size_t iWatches = 0;
@@ -594,21 +605,20 @@ static xfuture* __xrtTaskPoolSubmitBody(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	/* 立即提交遇到满队列时，先尝试回收槽位，避免为确定拒绝的任务
-	 * 分配作业和 Future。已取消的传入任务仍须受理，等待提交保留原流程。 */
-	if ( !pWait && __xrtAtomicRefLoad(&pPool->FullHint) ) {
+	/* 关闭时所有提交都应直接拒绝。满载只预检立即提交，保留等待和已取消任务的语义。 */
+	int32 iHint = __xrtAtomicRefLoad(&pPool->SubmitHint);
+	if ( iHint < 0 || (!pWait && iHint) ) {
 		(void)xrtMutexLock(&pPool->Lock);
-		if ( !pPool->Closed && pPool->QueueDepth == pPool->QueueLimit &&
+		if ( pPool->Closed ) {
+			Stop = XRT_TASK_SUBMIT_CLOSED;
+		} else if ( pPool->QueueDepth == pPool->QueueLimit &&
 			(!pArgs || !xrtCancelRequested(pArgs->Cancel)) ) {
 			pCancelledList = __xrtTaskPoolPruneCancelledLocked(pPool);
-			if ( !pCancelledList ) {
-				pPool->Rejected++;
-				(void)xrtMutexUnlock(&pPool->Lock);
-				__xrtErrorSetAgain();
-				return NULL;
-			}
+			if ( !pCancelledList ) Stop = XRT_TASK_SUBMIT_FULL;
 		}
+		if ( Stop != XRT_TASK_SUBMIT_NONE ) pPool->Rejected++;
 		(void)xrtMutexUnlock(&pPool->Lock);
+		if ( Stop != XRT_TASK_SUBMIT_NONE ) goto Cleanup;
 	}
 	pJob = __xrtTaskCreateOwned(pProc, pData, pArgs, pDataPolicy, &pFuture);
 	/* 先读取传入参数，再在锁外运行旧任务的析构；分配失败也要完成回收。 */
@@ -699,7 +709,7 @@ static xfuture* __xrtTaskPoolSubmitBody(
 			}
 			pPool->Tail = pJob;
 			if ( ++pPool->QueueDepth == pPool->QueueLimit ) {
-				(void)__xrtAtomicRefCompareExchange(&pPool->FullHint, 1, 0);
+				(void)__xrtAtomicRefCompareExchange(&pPool->SubmitHint, 1, 0);
 			}
 			(void)xrtCondSignal(&pPool->Work);
 		}
@@ -953,8 +963,7 @@ static bool __xrtTaskPoolCloseBody(xtaskpool* pPool)
 		return false;
 	}
 	(void)xrtMutexLock(&pPool->Lock);
-	pPool->Closed = true;
-	(void)xrtCondBroadcast(&pPool->Space);
+	__xrtTaskPoolCloseLocked(pPool);
 	if ( __xrtTaskPoolIdleLocked(pPool) ) {
 		(void)xrtCondBroadcast(&pPool->Idle);
 	}
@@ -1012,15 +1021,13 @@ static bool __xrtTaskPoolCancelBody(xtaskpool* pPool)
 		return false;
 	}
 	(void)xrtMutexLock(&pPool->Lock);
-	pPool->Closed = true;
+	__xrtTaskPoolCloseLocked(pPool);
 	pPool->Cancelling = true;
 	pList = pPool->Head;
 	pPool->Head = NULL;
 	pPool->Tail = NULL;
 	pPool->QueueDepth = 0;
-	(void)__xrtAtomicRefCompareExchange(&pPool->FullHint, 0, 1);
 	(void)xrtCondBroadcast(&pPool->Work);
-	(void)xrtCondBroadcast(&pPool->Space);
 	(void)xrtMutexUnlock(&pPool->Lock);
 
 	/* 排队计数直到对应 Future 完成后才减少，保持 Wait 的严格含义。 */
@@ -1279,8 +1286,7 @@ static xwaitresult __xrtTaskPoolTryJoin(xtaskpool* pPool, size_t iEntries,
 		 * Lock before requesting mutation, so Lock cannot invert freeze. */
 		(void)xrtMutexLock(&pPool->Lock);
 		if (bClaimed) {
-			pPool->Closed = true;
-			(void)xrtCondBroadcast(&pPool->Space);
+			__xrtTaskPoolCloseLocked(pPool);
 		} else if (!pPool->Closed) bInvalid = true;
 		if (!bInvalid && __xrtTaskPoolIdleLocked(pPool)) {
 			pPool->JoinStarted = true;
