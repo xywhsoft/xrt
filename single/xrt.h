@@ -83804,7 +83804,7 @@ static xwaitresult __xrtThreadWaitDeadline(xthread* pThread, double iDeadline)
 {
 	EnterCriticalSection(&pThread->Lock);
 	while ( pThread->State != XTHREAD_FINISHED ) {
-		int64 iRemaining = __xrtWaitRemaining(iDeadline);
+		int64 iRemaining = iDeadline == 0 ? 0 : __xrtWaitRemaining(iDeadline);
 		DWORD iMilliseconds;
 
 		if ( iRemaining < XRT_WAIT_FOREVER ) { LeaveCriticalSection(&pThread->Lock); return XWAIT_ERROR; }
@@ -84026,10 +84026,10 @@ XRT_API xwaitresult xrtThreadWait(xthread* pThread)
 /* 在相对毫秒数内等待线程完成。 */
 XRT_API xwaitresult xrtThreadWaitFor(xthread* pThread, int64 iTimeout)
 {
-	double iDeadline = __xrtWaitAfter(iTimeout);
+	double iDeadline = iTimeout == 0 ? 0 : __xrtWaitAfter(iTimeout);
 
 	/* Conversion already reported an invalid timeout or a clock failure. */
-	return isnan(iDeadline) ? XWAIT_ERROR :
+	return iDeadline != iDeadline ? XWAIT_ERROR :
 		__xrtThreadWaitUntil(pThread, iDeadline);
 }
 
@@ -352204,13 +352204,20 @@ static HANDLE __xrtEventWaiterTimer(uint32 Flags,xeventwaiterbackend* Backend)
 static xwaitresult __xrtEventWaiterWindows(xrt_event_waiter_impl* I,double Deadline)
 {
     HANDLE Event=__xrtEventImpl(I->Event)->Handle;
+    DWORD Wait = Deadline == INFINITY ? INFINITE : 0;
     for(;;){
-        DWORD Ready=WaitForSingleObject(Event,0);
-        if(Ready==WAIT_OBJECT_0)return XWAIT_OK;
-        if(Ready!=WAIT_TIMEOUT){__xrtEventWaiterFail(XERR_IO,"wait.poll",(int32)GetLastError());return XWAIT_ERROR;}
-        if(Deadline==INFINITY){DWORD R=WaitForSingleObject(Event,INFINITE);if(R==WAIT_OBJECT_0)return XWAIT_OK;__xrtEventWaiterFail(XERR_IO,"wait.forever",(int32)GetLastError());return XWAIT_ERROR;}
+        DWORD Ready = WaitForSingleObject(Event, Wait);
+        if (Ready == WAIT_OBJECT_0) return XWAIT_OK;
+        if (Ready != WAIT_TIMEOUT) {
+            __xrtEventWaiterFail(XERR_IO, Wait ? "wait.forever" : "wait.poll", (int32)GetLastError());
+            return XWAIT_ERROR;
+        }
+        if (Deadline == 0) return XWAIT_TIMEOUT;
         double Now=xrtTimer();if(!isfinite(Now))return XWAIT_ERROR;
-        if(Now>=Deadline){Ready=WaitForSingleObject(Event,0);if(Ready==WAIT_OBJECT_0)return XWAIT_OK;if(Ready==WAIT_TIMEOUT)return XWAIT_TIMEOUT;__xrtEventWaiterFail(XERR_IO,"wait.poll",(int32)GetLastError());return XWAIT_ERROR;}
+        if (Now >= Deadline) {
+            Deadline = 0;
+            continue; /* One last poll after sampling the clock. */
+        }
         /* Chunk very large durations before converting outward to signed 100ns.
          * No signed overflow, periodic timer or change to global clock resolution. */
         double Remaining=Deadline-Now;if(Remaining>4294967.0)Remaining=4294967.0;
@@ -352290,8 +352297,8 @@ XRT_API xwaitresult xrtEventWaiterWaitFor(xeventwaiter* W, int64 Timeout)
         return XWAIT_ERROR;
     }
     if (!__xrtEventWaiterCanWait(I)) return XWAIT_ERROR;
-    double Deadline = __xrtWaitAfter(Timeout);
-    return isnan(Deadline) ? XWAIT_ERROR : __xrtEventWaiterDrive(I, Deadline);
+    double Deadline = Timeout == 0 ? 0 : __xrtWaitAfter(Timeout);
+    return Deadline != Deadline ? XWAIT_ERROR : __xrtEventWaiterDrive(I, Deadline);
 }
 
 XRT_API xwaitresult __xrtEventWaiterWaitUntil(xeventwaiter* W, double Deadline)

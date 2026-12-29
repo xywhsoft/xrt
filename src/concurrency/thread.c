@@ -259,7 +259,7 @@ static xwaitresult __xrtThreadWaitDeadline(xthread* pThread, double iDeadline)
 {
 	EnterCriticalSection(&pThread->Lock);
 	while ( pThread->State != XTHREAD_FINISHED ) {
-		int64 iRemaining = __xrtWaitRemaining(iDeadline);
+		int64 iRemaining = iDeadline == 0 ? 0 : __xrtWaitRemaining(iDeadline);
 		DWORD iMilliseconds;
 
 		if ( iRemaining < XRT_WAIT_FOREVER ) { LeaveCriticalSection(&pThread->Lock); return XWAIT_ERROR; }
@@ -481,10 +481,10 @@ XRT_API xwaitresult xrtThreadWait(xthread* pThread)
 /* 在相对毫秒数内等待线程完成。 */
 XRT_API xwaitresult xrtThreadWaitFor(xthread* pThread, int64 iTimeout)
 {
-	double iDeadline = __xrtWaitAfter(iTimeout);
+	double iDeadline = iTimeout == 0 ? 0 : __xrtWaitAfter(iTimeout);
 
 	/* Conversion already reported an invalid timeout or a clock failure. */
-	return isnan(iDeadline) ? XWAIT_ERROR :
+	return iDeadline != iDeadline ? XWAIT_ERROR :
 		__xrtThreadWaitUntil(pThread, iDeadline);
 }
 

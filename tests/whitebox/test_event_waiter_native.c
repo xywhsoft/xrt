@@ -9,11 +9,13 @@ static unsigned NativeFault,NativeFallbacks,NativeReentry;
 static xeventwaiter* NativeActive;
 static bool NativeExpireOnArm;
 static double NativeNow;
-static xevent* NativeArmSignal;
+static xevent *NativeArmSignal, *NativeReadSignal;
 static unsigned NativeExpiredCancels;
 
 static double nativeTestClock(void)
 {
+    if (NativeReadSignal)
+        testRequire(xrtEventSet(NativeReadSignal), "signal during deadline check");
     return NativeExpireOnArm ? NativeNow : xrtTimer();
 }
 XRT_API bool nativeTestWaiterUnit(xeventwaiter* W);
@@ -82,6 +84,12 @@ static void nativeTestExpiredArm(xeventwaiter* W, xevent* E)
 {
     NativeExpireOnArm = true;
     NativeNow = 5.0;
+    NativeReadSignal = E;
+    testRequire(nativeTestWaiterWaitFor(W, 0) == XWAIT_TIMEOUT,
+                "empty poll skips the native clock");
+    testRequire(nativeTestWaiterWaitUntil(W, 4.0) == XWAIT_OK,
+                "event signaled during the deadline check still wins");
+    NativeReadSignal = NULL;
     testRequire(nativeTestWaiterWaitUntil(W, 6.0) == XWAIT_TIMEOUT && NativeExpiredCancels == 1,
                 "deadline passed during arming cancels the timer and times out");
     NativeNow = 5.0;

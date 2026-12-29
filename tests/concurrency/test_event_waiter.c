@@ -10,7 +10,14 @@ typedef struct waiterthread {xevent* Event;xeventwaiter* Waiter;bool Foreign,Uni
 static int32 waiterThread(ptr Raw)
 {
     waiterthread* T=Raw;if(T->Delay)xrtSleep(T->Delay);
-    if(T->Foreign){xeventwaiterinfo Info;testRequire(xrtEventWaiterGet(T->Waiter,&Info),"foreign metadata inspection");testRequire(xrtEventWaiterWaitFor(T->Waiter,0)==XWAIT_ERROR && xrtErrorKind(xrtGetError())==XERR_STATE,"foreign native wait rejected without consuming signal");xrtClearError();}
+    if(T->Foreign){
+        xeventwaiterinfo Info;
+        testRequire(xrtEventWaiterGet(T->Waiter,&Info),"foreign metadata inspection");
+        testRequire(xrtEventWaiterWaitFor(T->Waiter,0)==XWAIT_ERROR &&
+            xrtErrorKind(xrtGetError())==XERR_STATE,"foreign native wait rejected without consuming signal");
+        xrtClearError();
+        return 0;
+    }
     if(T->Unit)testRequire(xrtEventWaiterUnit(T->Waiter),"physical handoff allows caller-exclusive unit");
     else testRequire(xrtEventSet(T->Event),"cross-thread signal");
     return 0;
@@ -32,13 +39,20 @@ static void waiterBasics(void)
         double Deadline = xrtTimer() + 0.00035;
         testRequire(__xrtEventWaiterWaitUntil(&W, Deadline) == XWAIT_TIMEOUT &&
             xrtTimer() >= Deadline && xrtGetError() == Ambient, "fractional deadline never expires early");
+        testRequire(__xrtEventWaiterWaitUntil(&W, Deadline) == XWAIT_TIMEOUT &&
+            __xrtEventWaiterWaitUntil(&W, 0) == XWAIT_TIMEOUT && xrtGetError() == Ambient,
+            "expired and zero deadlines poll an empty event without error");
         testRequire(xrtEventSet(&E) && __xrtEventWaiterWaitUntil(&W, 0) == XWAIT_OK &&
             xrtGetError() == Ambient, "ready wins after absolute expiry");
         if(Manual)testRequire(xrtEventWaiterWaitFor(&W,0)==XWAIT_OK,"manual signal remains signalled");
         else testRequire(xrtEventWaiterWaitFor(&W,0)==XWAIT_TIMEOUT,"auto signal consumed exactly once");
         testRequire(xrtEventReset(&E) && xrtEventWaiterWaitFor(&W,0)==XWAIT_TIMEOUT,"normal reset remains authoritative");
 #if defined(XRT_FEATURE_THREAD)
-        waiterthread F={.Event=&E,.Waiter=&W,.Foreign=true};waiterJoin(xrtThreadCreate(waiterThread,&F,0));testRequire(xrtEventWaiterWaitFor(&W,0)==XWAIT_OK,"foreign failure left ready event unconsumed");xrtEventReset(&E);
+        waiterthread F={.Event=&E,.Waiter=&W,.Foreign=true};
+        testRequire(xrtEventSet(&E),"ready signal before foreign wait");
+        waiterJoin(xrtThreadCreate(waiterThread,&F,0));
+        testRequire(xrtEventWaiterWaitFor(&W,0)==XWAIT_OK,"foreign failure left ready event unconsumed");
+        testRequire(xrtEventReset(&E),"reset after owner poll");
         F=(waiterthread){.Event=&E,.Waiter=&W,.Delay=2};xthread* T=xrtThreadCreate(waiterThread,&F,0);testRequire(T && xrtEventWaiterWaitFor(&W,XRT_WAIT_FOREVER)==XWAIT_OK,"infinite wait interrupted by ordinary event");waiterJoin(T);xrtEventReset(&E);
         T=xrtThreadCreate(waiterThread,&F,0);Start=xrtTimer();testRequire(T && xrtEventWaiterWaitFor(&W,INT64_MAX)==XWAIT_OK && xrtTimer()-Start<5,"huge finite budget cannot overflow and is interruptible");waiterJoin(T);xrtEventReset(&E);
         /* Allow scheduling slack for the signalling thread. The next wait checks

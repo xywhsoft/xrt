@@ -33,7 +33,11 @@ static int32 testThreadStopWorker(ptr pData)
 static int32 testThreadSelfWait(ptr pData)
 {
 	(void)pData;
-	return xrtThreadWait(xrtThreadCurrent()) == XWAIT_ERROR ? 23 : -1;
+	xthread* pSelf = xrtThreadCurrent();
+	if ( xrtThreadWaitFor(pSelf, 0) != XWAIT_ERROR ||
+		xrtErrorKind(xrtGetError()) != XERR_STATE ) return -1;
+	xrtClearError();
+	return xrtThreadWait(pSelf) == XWAIT_ERROR ? 23 : -1;
 }
 
 
