@@ -247,7 +247,14 @@ int main(void)
 	pTaken = xrtTakeError();
 	testRequire((pTaken != NULL) && (xrtGetError() == NULL), "take error ownership mismatch");
 	xrtErrorFree(pTaken);
+
+	tHandler.ReplaceError = false;
+	xrtSetErrorKind(XERR_AGAIN);
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(tHandler.Count == 3, "repeated static errors must each notify");
 	xrtSetErrorHandler(NULL, NULL);
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(tHandler.Count == 3, "disabled handler must not be called");
 	xrtClearError();
 	memset(&tDesc, 0, sizeof(tDesc));
 	tDesc.Kind = XERR_NONE;

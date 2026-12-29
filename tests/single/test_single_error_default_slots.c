@@ -111,6 +111,14 @@ int main(void)
     pError = xrtErrorCreate(XERR_RANGE, "default.slot", 1, "slot owner");
     testRequire(pError != NULL, "create test diagnostic");
     testNoDefaultLookup();
+    xrtSetErrorKind(XERR_AGAIN);
+    iBefore = WriteCount;
+    xrtSetErrorKind(XERR_AGAIN);
+    testRequire(WriteCount == iBefore && xrtErrorKind(xrtGetError()) == XERR_AGAIN,
+        "repeated static error skips the OS write");
+    xrtClearError();
+    testNoDefaultLookup();
+
     RejectWrite = TRUE;
     testRequire(!xrtTrySwapErrorTake(pError, &pOld) && pOld == NULL, "first write fails");
     RejectWrite = FALSE;
