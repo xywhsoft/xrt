@@ -70466,7 +70466,6 @@ static xrt_local_slot __xrtErrorSlot, __xrtErrorContextSlot, __xrtErrorHandlerSl
 	} xrt_default_error_shard;
 	_Static_assert(sizeof(xrt_default_error_shard) == 64u, "default error slot counters are cache-line spaced");
 	static _Alignas(64) xrt_default_error_shard __xrtDefaultErrorSlots[4];
-	static volatile LONG __xrtDefaultErrorDestroying;
 	/* 任意尚有错误的调用方，其槽对应的计数在整个读取期间非零。
 	 * 其他 fiber 同时在不同分片增减，不需要全局一致快照。 */
 	#if defined(__TINYC__)
@@ -70476,16 +70475,12 @@ static xrt_local_slot __xrtErrorSlot, __xrtErrorContextSlot, __xrtErrorHandlerSl
 				: "=&r"(iSlots) : "r"(&__xrtDefaultErrorSlots) : "cc", "memory"); \
 			iSlots; \
 		})
-		#define XRT_DEFAULT_ERROR_DESTROYING() \
-			(InterlockedCompareExchange(&__xrtDefaultErrorDestroying, 0, 0) != 0)
 	#else
 		#define XRT_DEFAULT_ERROR_SLOTS() \
 			(__atomic_load_n(&__xrtDefaultErrorSlots[0].Count, __ATOMIC_ACQUIRE) | \
 			 __atomic_load_n(&__xrtDefaultErrorSlots[1].Count, __ATOMIC_ACQUIRE) | \
 			 __atomic_load_n(&__xrtDefaultErrorSlots[2].Count, __ATOMIC_ACQUIRE) | \
 			 __atomic_load_n(&__xrtDefaultErrorSlots[3].Count, __ATOMIC_ACQUIRE))
-		#define XRT_DEFAULT_ERROR_DESTROYING() \
-			(__atomic_load_n(&__xrtDefaultErrorDestroying, __ATOMIC_ACQUIRE) != 0)
 	#endif
 
 	static inline void __xrtDefaultErrorAdjustSlots(unsigned iShard, uint64 iChange)
@@ -70506,21 +70501,7 @@ static xrt_local_slot __xrtErrorSlot, __xrtErrorContextSlot, __xrtErrorHandlerSl
 
 
 
-/* 释放线程退出时仍未取走或清除的错误对象。 */
-static VOID WINAPI __xrtErrorTlsDestroy(PVOID pValue)
-{
-	#if defined(XRT_ERROR_TRACK_DEFAULT_SLOTS)
-		if ( pValue == NULL ) return;
-		(void)InterlockedIncrement(&__xrtDefaultErrorDestroying);
-	#endif
-	xrtErrorFree(XRT_THREAD_ERROR_VALUE(pValue));
-	#if defined(XRT_ERROR_TRACK_DEFAULT_SLOTS)
-		__xrtDefaultErrorAdjustSlots((unsigned)((uintptr_t)pValue & XRT_ERROR_SHARD_MASK), UINT64_MAX);
-		(void)InterlockedDecrement(&__xrtDefaultErrorDestroying);
-	#endif
-}
-
-
+static VOID WINAPI __xrtErrorTlsDestroy(PVOID pValue);
 
 /* 初始化两个 FLS 槽和一个 TLS 槽，失败时释放全部已取得资源。 */
 static int __xrtErrorTlsInitialize(void)
@@ -70606,14 +70587,11 @@ static inline int __xrtErrorTlsGetState(void)
 static bool __xrtThreadErrorSet(ptr pPrevious, xerror* pError)
 {
 	#if defined(XRT_ERROR_TRACK_DEFAULT_SLOTS)
-		/* 析构器可通过底层分配器回调重新进入。此时保守保留旧槽的
-		 * 计数，并为非空写入单独预留，避免把正在析构的槽扣两次。 */
-		bool bDestroying = pPrevious != NULL && XRT_DEFAULT_ERROR_DESTROYING();
-		bool bReserve = pError != NULL && (pPrevious == NULL || bDestroying);
+		bool bReserve = pError != NULL && pPrevious == NULL;
 		/* 非空槽的标签随 fiber 保存。线程或 CPU 迁移后仍归还原分片。 */
 		unsigned iShard = pPrevious != NULL ? (unsigned)((uintptr_t)pPrevious & XRT_ERROR_SHARD_MASK) : 0u;
 		if ( bReserve ) {
-			if ( pPrevious == NULL ) iShard = GetCurrentProcessorNumber() & XRT_ERROR_SHARD_MASK;
+			iShard = GetCurrentProcessorNumber() & XRT_ERROR_SHARD_MASK;
 			__xrtDefaultErrorAdjustSlots(iShard, 1);
 		}
 		ptr pSlot = pError != NULL ? (ptr)((uintptr_t)pError | iShard) : NULL;
@@ -70621,7 +70599,7 @@ static bool __xrtThreadErrorSet(ptr pPrevious, xerror* pError)
 			if ( bReserve ) __xrtDefaultErrorAdjustSlots(iShard, UINT64_MAX);
 			return false;
 		}
-		if ( pPrevious != NULL && pError == NULL && !bDestroying ) {
+		if ( pPrevious != NULL && pError == NULL ) {
 			__xrtDefaultErrorAdjustSlots(iShard, UINT64_MAX);
 		}
 		return true;
@@ -70829,14 +70807,7 @@ static xerror* __xrtErrorExchangeOwned(xerror* pError, bool* pInstalled)
 		ptr pSlot = pError ? XRT_THREAD_ERROR_SLOT() : XRT_THREAD_ERROR_GET();
 		if ( !pSlot && !pError ) return NULL;
 		pPrevious = XRT_THREAD_ERROR_VALUE(pSlot);
-		/* 同一对象可直接交换引用。FLS 析构重入时仍为动态错误预留槽计数。 */
-		if ( pPrevious != pError
-			#if defined(XRT_ERROR_TRACK_DEFAULT_SLOTS)
-				|| (pError && !(pError->Flags & XRT_ERROR_STATIC) && XRT_DEFAULT_ERROR_DESTROYING())
-			#endif
-		) {
-			if ( !__xrtThreadErrorSet(pSlot, pError) ) return pError;
-		}
+		if ( pPrevious != pError && !__xrtThreadErrorSet(pSlot, pError) ) return pError;
 	}
 	if ( pInstalled ) *pInstalled = true;
 	return pPrevious;
@@ -71245,24 +71216,62 @@ XRT_API xerror* xrtErrorRef(const xerror* pError)
 
 
 
-/* 释放错误对象引用。 */
-XRT_API void xrtErrorFree(xerror* pError)
+/* 调用方持有变更作用域，首个对象的最后一份引用已经释放。 */
+static void __xrtErrorFreeChain(xerror* pError)
 {
-	if ( (pError == NULL) || ((pError->Flags & XRT_ERROR_STATIC) != 0) ) {
-		return;
-	}
-	xrtownershipscope Mutation = {0};
-	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
-	while ( xrtRefRelease(&pError->RefCount) == 0 ) {
+	do {
 		xerror* pCause = pError->Cause;
 		xrtFree(pError);
 		if ( !pCause || (pCause->Flags & XRT_ERROR_STATIC) ) break;
 		pError = pCause;
-	}
+	} while ( xrtRefRelease(&pError->RefCount) == 0 );
+}
+
+/* 释放错误对象引用。 */
+XRT_API void xrtErrorFree(xerror* pError)
+{
+	if ( !pError || (pError->Flags & XRT_ERROR_STATIC) ) return;
+	xrtownershipscope Mutation = {0};
+	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+	if ( xrtRefRelease(&pError->RefCount) == 0 ) __xrtErrorFreeChain(pError);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 }
 
+#if defined(_WIN32) || defined(_WIN64)
+/* 删除其他 fiber 时，分配器重入应操作当前 fiber 的槽。只有最后一份
+ * 引用仍在当前槽时，才需要先隔离它，再回收重入留下的错误。 */
+static VOID WINAPI __xrtErrorTlsDestroy(PVOID pValue)
+{
+	while ( pValue ) {
+		#if defined(XRT_ERROR_TRACK_DEFAULT_SLOTS)
+			__xrtDefaultErrorAdjustSlots((unsigned)((uintptr_t)pValue & XRT_ERROR_SHARD_MASK), UINT64_MAX);
+		#endif
+		xerror* pError = XRT_THREAD_ERROR_VALUE(pValue);
+		if ( pError->Flags & XRT_ERROR_STATIC ) return;
+		if ( XRT_THREAD_ERROR_SLOT() != pValue ) {
+			xrtErrorFree(pError);
+			return;
+		}
 
+		xrtownershipscope Mutation = {0};
+		if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+		pValue = NULL;
+		if ( xrtRefRelease(&pError->RefCount) == 0 ) {
+			if ( FlsSetValue(__xrtErrorTlsError, NULL) ) {
+				__xrtErrorFreeChain(pError);
+				pValue = XRT_THREAD_ERROR_SLOT();
+			} else {
+				xrt_error_context Local = {0};
+				xrt_error_context* pBound = __xrtErrorContextSwap(&Local);
+				__xrtErrorFreeChain(pError);
+				while ( Local.Error ) xrtClearError();
+				__xrtErrorContextSwap(pBound);
+			}
+		}
+		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
+	}
+}
+#endif
 
 /* 返回错误的通用类别。 */
 XRT_API xerrkind xrtErrorKind(const xerror* pError)
