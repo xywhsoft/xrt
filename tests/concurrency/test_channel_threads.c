@@ -36,6 +36,44 @@ static int testChannelRecvWorker(ptr pData)
 
 
 
+/* 排空回调期间，另一个线程取走旧值，回调再补入新值。 */
+static void testChannelDrainRace(ptr pItem, ptr pContext)
+{
+	testchannelop* pOp = (testchannelop*)pContext;
+	testthread tThread = {0};
+
+	testRequire((uintptr_t)pItem == 1u, "drain consumed a replacement item");
+	testRequire(xrtChannelCount(pOp->Channel) == 1u, "drain callback could not query remaining item");
+	tThread.Proc = testChannelRecvWorker;
+	tThread.Data = pOp;
+	testThreadsStart(&tThread, 1);
+	testThreadsJoin(&tThread, 1);
+	testRequire(pOp->Result == XWAIT_OK && (uintptr_t)pOp->Item == 2u, "concurrent drain receive failed");
+	testRequire(xrtChannelTrySend(pOp->Channel, (ptr)(uintptr_t)3u) == XCHANNEL_OK, "drain refill failed");
+}
+
+
+
+static void testChannelDrainSnapshot(void)
+{
+	xchannel tChannel;
+	testchannelop tOp = {0};
+	ptr pItem = NULL;
+
+	tOp.Channel = &tChannel;
+	testRequire(xrtChannelInit(&tChannel, 2u), "drain race init failed");
+	/* 两次出队跨过计数回绕，差值仍应包含其他线程取走的旧值。 */
+	((xrt_channel_impl*)&tChannel)->NextGeneration = UINT64_MAX - 1u;
+	testRequire(xrtChannelTrySend(&tChannel, (ptr)(uintptr_t)1u) == XCHANNEL_OK &&
+		xrtChannelTrySend(&tChannel, (ptr)(uintptr_t)2u) == XCHANNEL_OK, "drain prefill failed");
+	testRequire(xrtChannelDrain(&tChannel, testChannelDrainRace, &tOp) == 1u, "drain snapshot count mismatch");
+	testRequire(xrtChannelTryRecv(&tChannel, &pItem) == XCHANNEL_OK && (uintptr_t)pItem == 3u,
+		"replacement missing after concurrent drain");
+	testRequire(xrtChannelUnit(&tChannel), "drain race unit failed");
+}
+
+
+
 /* 等待 Channel 进入指定读写等待者数量。 */
 static void testChannelAwaitWaiters(
 	xchannel* pChannel,
@@ -421,6 +459,7 @@ static void testChannelTimeout(void)
 int main(void)
 {
 	testChannelBufferedWait();
+	testChannelDrainSnapshot();
 	testChannelRendezvousWait();
 	testChannelStress(0u);
 	testChannelStress(1u);

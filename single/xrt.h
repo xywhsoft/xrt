@@ -135942,6 +135942,7 @@ xchannelresult __xrtChannelTryRecvLocked(
 		ptr* pHead = &pImpl->Items[pImpl->Head];
 
 		*pItem = *pHead;
+		++pImpl->NextGeneration; /* 有缓冲时记录全部出队，包括满环直接补位。 */
 		pImpl->Head = __xrtChannelNext(pImpl->Head, pImpl->Capacity);
 		#if defined(XRT_INTERNAL_CHANNEL_WAIT)
 			/* 满环的原队首正是释放出的队尾槽，只让已注册的发送者补位。 */
@@ -136706,53 +136707,24 @@ XRT_API size_t xrtChannelDrain(
 )
 {
 	xrt_channel_impl* pImpl = __xrtChannelLock(pChannel);
-	size_t iLimit;
-	size_t iDrained = 0;
+	uint64 iStart;
+	size_t iLimit, iDrained = 0;
 
-	if ( pImpl == NULL ) {
-		return 0;
-	}
-
-	/* 固定本次排空上限，回调新发送的值留给后续接收。 */
-	iLimit = pImpl->Capacity == 0 ?
-		(
-			((pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) != 0) ?
-				1u : 0u
-		) :
-		pImpl->Count;
-	while ( iDrained < iLimit ) {
+	if ( !pImpl ) return 0;
+	/* 有缓冲时按出队总数划定边界，回调期间其他接收者也会推进它。
+	 * 无缓冲时最多取走当前一个待交付值，不尝试匹配新发送者。 */
+	iStart = pImpl->NextGeneration;
+	iLimit = pImpl->Count + ((pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) != 0);
+	while ( pImpl->NextGeneration - iStart < iLimit ) {
 		ptr pItem;
-
-		if ( pImpl->Capacity == 0 ) {
-			if ( (pImpl->Flags & XRT_CHANNEL_FLAG_PENDING) == 0 ) {
-				break;
-			}
-			__xrtChannelTakePending(pImpl, &pItem);
-		} else {
-			if ( pImpl->Count == 0 ) {
-				break;
-			}
-			(void)__xrtChannelTryRecvLocked(pImpl, &pItem);
-		}
-
-		/* 用户代码绝不在 Channel 内部同步锁下执行。 */
+		if ( __xrtChannelTryRecvLocked(pImpl, &pItem) != XCHANNEL_OK ) break;
 		__xrtChannelUnlock(pImpl);
-		pImpl = NULL;
-		if ( pDrain != NULL ) {
-			pDrain(pItem, pContext);
-		}
-		iDrained++;
-		if ( iDrained == iLimit ) {
-			break;
-		}
+		if ( pDrain ) pDrain(pItem, pContext);
+		if ( ++iDrained == iLimit ) return iDrained;
 		pImpl = __xrtChannelLock(pChannel);
-		if ( pImpl == NULL ) {
-			return iDrained;
-		}
+		if ( !pImpl ) return iDrained;
 	}
-	if ( pImpl != NULL ) {
-		__xrtChannelUnlock(pImpl);
-	}
+	__xrtChannelUnlock(pImpl);
 	return iDrained;
 }
 
