@@ -2181,9 +2181,16 @@ cleanup:
     test_server_stop(&tServerCtx);
 }
 
+static bool test_signal_text(void *data, const xllm_event *event)
+{
+    if (event->eKind == XLLM_EVENT_TEXT_DELTA)
+        xrtAtomic32Store((xatomic32 *)data, 1u, XMEMORY_RELEASE);
+    return true;
+}
+
 static void test_stream_progress(void)
 {
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         test_server_ctx server = {0};
         CHECK(test_server_start(&server), "stream timeout server starts");
         if (server.pListener) {
@@ -2199,7 +2206,17 @@ static void test_stream_progress(void)
             if (i == 3) xllmRequestSetTimeout(&request, 650);
             xllmRequestAddTextMessage(&request, XLLM_ROLE_USER, "Ping");
             if (client) client->uTimeoutMs = 450;
-            xllm_call *call = client ? xllmClientStart(client, &request, NULL, &error) : NULL;
+            xatomic32 delivered;
+            xrtAtomic32Init(&delivered, 0u);
+            xllm_stream_callbacks callbacks = {&delivered, test_signal_text};
+            xllm_call *call = client ? xllmClientStart(client, &request, i == 4 ? &callbacks : NULL, &error) : NULL;
+            if (call && i == 4) {
+                for (int n = 0; n < 500 && !xrtAtomic32Load(&delivered, XMEMORY_ACQUIRE); ++n)
+                    xrtSleep(2);
+                CHECK(xrtAtomic32Load(&delivered, XMEMORY_ACQUIRE) && xllmCallCancel(call) &&
+                      xrtFutureWaitFor(xllmCallFuture(call), 2400) == XWAIT_OK,
+                      "cancel after a delta, wait for the socket abort before collecting the call");
+            }
             if (call && (i == 1 || i == 2))
                 CHECK(xrtFutureWaitFor(xllmCallFuture(call), 2400) == XWAIT_OK,
                       "watchdog runs without a waiting call");
@@ -2208,6 +2225,11 @@ static void test_stream_progress(void)
                 CHECK(result == XLLM_RESULT_OK && response && response->sContent &&
                       !strcmp(response->sContent, "xxxxxxxx"),
                       "decoded progress renews the stream without observers");
+            else if (i == 4)
+                CHECK(result == XLLM_RESULT_CANCELLED && error.eCode == XLLM_ERROR_CANCELLED &&
+                      !response && !xllmErrorRetryable(&error) &&
+                      !strcmp(error.tDiagnostics.sTransportError, "cancelled"),
+                      "a completed cancel abort cannot be reported as a stream interruption");
             else
                 CHECK(result == XLLM_RESULT_TIMEOUT && error.eCode == XLLM_ERROR_TIMEOUT,
                       "heartbeats cannot renew and caller deadlines remain absolute");

@@ -1226,6 +1226,18 @@ void xllm__transport_finish(xllm_call *pCall, xllm_transport_result eResult)
     {
         return;
     }
+    /* A cancel watch aborts the socket. The read can then report a generic
+     * transport failure (or EOF on a close-delimited stream) before the
+     * waiter sees cancellation. Publish a single outcome before resolving
+     * the future, without hiding a provider error or a completed reply. */
+    if ((eResult == XLLM_TRANSPORT_ERROR ||
+         (eResult == XLLM_TRANSPORT_OK && pCall->bSse && !pCall->bDone && !pCall->bDeferParse &&
+          !(pCall->pResponse && pCall->pResponse->sFinishReason))) &&
+        pCall->tError.eCode == XLLM_ERROR_NONE && xrtCancelRequested(pCall->pCancel))
+    {
+        eResult = XLLM_TRANSPORT_CANCELLED;
+        xllm__transport_fail(pCall, "cancel", eResult, "cancelled", NULL);
+    }
     pCall->ePhase = XLLM_ASYNC_DONE;
     pCall->eTransportResult = eResult;
     pCall->tHttpDiagnostics.uCompletedMs = xllm__clock_ms();
