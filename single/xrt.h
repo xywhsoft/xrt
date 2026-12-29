@@ -97828,6 +97828,9 @@ bool __xrtCancelQueueCheck(xcancel* pCancel)
 	for ( ; pCancel != NULL; pCancel = pCancel->Parent ) {
 		int32 iState;
 
+		/* 重查已标记的令牌时无需再写，取消前仍会使队列版本失效。 */
+		if ( __xrtCancelFlagLoad(&pCancel->Requested) < 0 ) continue;
+
 		#if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64)) && \
 			(defined(__x86_64__) || defined(__i386__))
 			__asm__ volatile ("lock; cmpxchgl %2, %1"
