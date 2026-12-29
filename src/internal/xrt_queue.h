@@ -174,11 +174,11 @@ static inline bool __xrtQueueSlotsValid(
 {
 	if (
 		(pSlots == NULL) ||
+		(((uintptr_t)pSlots & (sizeof(ptr) - 1u)) != 0) ||
+		((pAllocation != NULL) && (pAllocation != pSlots)) ||
 		!__xrtQueueCapacityValid(iCapacity, 2u) ||
 		(iCapacity > (SIZE_MAX / sizeof(xqueueslot))) ||
 		(iMask != (iCapacity - 1u)) ||
-		(((uintptr_t)pSlots & (sizeof(ptr) - 1u)) != 0) ||
-		((pAllocation != NULL) && (pAllocation != pSlots)) ||
 		!__xrtQueueStorageDisjoint(pQueue, iQueueSize, pSlots, iCapacity * sizeof(xqueueslot))
 	) {
 		__xrtErrorSetInvalidState();
