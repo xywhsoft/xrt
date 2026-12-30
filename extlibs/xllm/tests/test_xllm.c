@@ -3070,6 +3070,22 @@ static void test_exchange_boundary(void)
               "Responses preserves permanent refusals and identifies interrupted drafts without replay");
         xllmResponseDestroy(reply);
     }
+    const char *const tags[] = {"relay_fault","insufficient_quota","billing_error",
+        "auth_failed","invalid_request_error","content_filter","1313","permission_denied",
+        "rate_limit","cancelled","max_context_length","untrusted 502"};
+    for (size_t i=0; i<sizeof(tags)/sizeof(tags[0]); ++i) {
+        char body[512];
+        snprintf(body,sizeof(body),"data: {\"type\":\"response.output_text.delta\",\"delta\":\"part\"}\n\n"
+            "data: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"code\":\"%s\"}}\n\n",tags[i]);
+        fixture.calls=0;
+        fixture.body=body;
+        reply=NULL;
+        CHECK(xllmClientComplete(client,&request,NULL,&reply,&error)==XLLM_RESULT_ERROR &&
+              !reply && fixture.calls==1 && !xllmErrorRetryable(&error) &&
+              (!strcmp(error.tCause.sOperation,XLLM_SSE_SERVER_DRAFT))==(i==0),
+              "classify a typed server draft without authorizing ordinary reply replay");
+        xllmResponseDestroy(reply);
+    }
     xllmClientDestroy(client);
     const struct {
         xllm_provider provider;

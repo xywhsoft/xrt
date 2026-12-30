@@ -205,6 +205,8 @@ typedef enum xllm_error_stage {
 } xllm_error_stage;
 
 #define XLLM_ERROR_CAUSE_VERSION 1u
+/* Observed structured SSE server fault after text. Never grants replay. */
+#define XLLM_SSE_SERVER_DRAFT "sse_server_draft"
 
 /* Owned inline cause snapshot. It never stores request headers, bodies,
  * credentials, or xrt error data. Runtime kind/code are the numeric values
