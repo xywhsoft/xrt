@@ -1523,7 +1523,7 @@ bool xllmSessionBindRequest(xllm_session *Session, xllm_request *View,
         }
         xllm_session__apply_conditions(Session, Conditions);
     }
-    View->uStablePrefixStamp = (Session->uSessionNonce << 1) ^ Session->uRenderGeneration;
+    View->uStablePrefixStamp = xllm_session__prefix_stamp(Session);
     if (!xllmSessionGetStats(Session, &Stats) || Stats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW ||
         !Stats.uNextMaxOutputTokens)
     {
@@ -2369,6 +2369,15 @@ const xllm_session_entry *xllm_session__latest_user(const xllm_session *s)
             return (e->uFlags & XLLM_SESSION_ENTRY_PINNED) ? NULL : e;
     }
     return NULL;
+}
+
+/* A real user append supersedes the carried instruction. That append is
+ * not wire-prefix preserving, even when the ledger generation is unchanged. */
+uint64_t xllm_session__prefix_stamp(const xllm_session *s)
+{
+    const xllm_session_entry *user = s->sSummary ? xllm_session__latest_user(s) : NULL;
+    uint64_t stamp = (s->uSessionNonce << 1) ^ s->uRenderGeneration;
+    return user && user->uSequence <= s->uCompactedThrough ? stamp ^ (UINT64_C(1)<<63) : stamp;
 }
 
 const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session *pSession)

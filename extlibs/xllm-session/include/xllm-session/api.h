@@ -578,6 +578,9 @@ XRT_API bool xllmCompactionBuildRequest(const xllm_compaction*, const char* inst
 XRT_API const char* xllmCompactionPrompt(const xllm_compaction* pCompaction);
 XRT_API uint64_t xllmCompactionThroughSequence(const xllm_compaction* pCompaction);
 XRT_API uint64_t xllmCompactionEstimatedTokens(const xllm_compaction* pCompaction);
+/* Project the local suffix, protected user, tools and fixed messages before
+ * adding a new summary. UINT64_MAX for custom or reduced-tail fallback plans. */
+XRT_API uint64_t xllmCompactionRetainedTokens(const xllm_compaction* pCompaction);
 /* Repair missing structural headings without rewriting or dropping any of the
  * candidate's text. Reject empty/short/oversized candidates and reapply the
  * configured evaluator. Caller owns the returned malloc-compatible string. */

@@ -679,6 +679,9 @@ XRT_API bool xllmCompactionBuildRequest(const xllm_compaction*, const char* inst
 XRT_API const char* xllmCompactionPrompt(const xllm_compaction* pCompaction);
 XRT_API uint64_t xllmCompactionThroughSequence(const xllm_compaction* pCompaction);
 XRT_API uint64_t xllmCompactionEstimatedTokens(const xllm_compaction* pCompaction);
+/* Project the local suffix, protected user, tools and fixed messages before
+ * adding a new summary. UINT64_MAX for custom or reduced-tail fallback plans. */
+XRT_API uint64_t xllmCompactionRetainedTokens(const xllm_compaction* pCompaction);
 /* Repair missing structural headings without rewriting or dropping any of the
  * candidate's text. Reject empty/short/oversized candidates and reapply the
  * configured evaluator. Caller owns the returned malloc-compatible string. */
@@ -938,6 +941,7 @@ struct xllm_compaction
     uint64_t uBaseCompactedThrough;
     uint64_t uThroughSequence;
     uint64_t uEstimatedTokens;
+    uint64_t uRetainedTokens;
     uint64_t uUsagePromptTokens; /* meta-call usage recorded by the host */
     uint64_t uUsageOutputTokens;
     char *sPrompt;
@@ -994,6 +998,7 @@ size_t xllm_session__reference_index(const xllm_session *Session, uint64_t Seque
 void xllm_session__finish_snapshot_entries(xllm_session *pSession);
 uint64_t xllm_session__input_budget(const xllm_session *pSession);
 bool xllm_session__entry_is_active(const xllm_session *pSession, const xllm_session_entry *pEntry);
+uint64_t xllm_session__prefix_stamp(const xllm_session *);
 const xllm_session_entry *xllm_session__latest_user(const xllm_session *);
 const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session *pSession);
 bool xllm_session__entry_is_rendered(const xllm_session *pSession,
@@ -3035,7 +3040,7 @@ bool xllmSessionBindRequest(xllm_session *Session, xllm_request *View,
         }
         xllm_session__apply_conditions(Session, Conditions);
     }
-    View->uStablePrefixStamp = (Session->uSessionNonce << 1) ^ Session->uRenderGeneration;
+    View->uStablePrefixStamp = xllm_session__prefix_stamp(Session);
     if (!xllmSessionGetStats(Session, &Stats) || Stats.ePressure == XLLM_SESSION_PRESSURE_OVERFLOW ||
         !Stats.uNextMaxOutputTokens)
     {
@@ -3881,6 +3886,15 @@ const xllm_session_entry *xllm_session__latest_user(const xllm_session *s)
             return (e->uFlags & XLLM_SESSION_ENTRY_PINNED) ? NULL : e;
     }
     return NULL;
+}
+
+/* A real user append supersedes the carried instruction. That append is
+ * not wire-prefix preserving, even when the ledger generation is unchanged. */
+uint64_t xllm_session__prefix_stamp(const xllm_session *s)
+{
+    const xllm_session_entry *user = s->sSummary ? xllm_session__latest_user(s) : NULL;
+    uint64_t stamp = (s->uSessionNonce << 1) ^ s->uRenderGeneration;
+    return user && user->uSequence <= s->uCompactedThrough ? stamp ^ (UINT64_C(1)<<63) : stamp;
 }
 
 const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session *pSession)
@@ -5269,7 +5283,7 @@ static void xllm_session__compaction_no_prefix(xllm_error *pError)
  * in one walk after indexing the tool pairs. A source remains in the suffix
  * cost until its LAST reference crosses the cut, even across checkpoints. */
 static bool xllm_session__budget_plan(xllm_session *s, const xllm_session_stats *stats,
-    uint64_t budget, xllm_compaction_plan *plan, xllm_error *error)
+    uint64_t budget, xllm_compaction_plan *plan, uint64_t *projected, xllm_error *error)
 {
     size_t *limits = xllm_session__pair_limits(s, false);
     if (!limits) {
@@ -5327,6 +5341,7 @@ static bool xllm_session__budget_plan(xllm_session *s, const xllm_session_stats 
         return false;
     }
     plan->uThroughSequence = through;
+    if (bestRank >= 5u) *projected = best;
     return true;
 }
 
@@ -5343,7 +5358,7 @@ static xllm_compaction *xllm_session__prepare(xllm_session *pSession, bool bForc
     xllm_session_stats tStats;
     xllm_compaction *pCompaction = NULL;
     xllm_compaction_plan tPlan = {0};
-    uint64_t estimate=0;
+    uint64_t estimate=0, projected=UINT64_MAX;
     char *sCandidates = NULL;
     char *sPrompt = NULL;
     if (pError)
@@ -5399,7 +5414,7 @@ static xllm_compaction *xllm_session__prepare(xllm_session *pSession, bool bForc
     bool measured = prefix && (!pSession->pOps || !pSession->pOps->pPlan ||
                                pSession->pOps->pPlan == xllm_session__default_plan);
     if (measured) {
-        if (!xllm_session__budget_plan(pSession, &tStats, uBudget, &tPlan, pError))
+        if (!xllm_session__budget_plan(pSession, &tStats, uBudget, &tPlan, &projected, pError))
             return NULL;
     }
     else if (!xllm_session__ops_plan(pSession, pSession->uCompactedThrough, &tPlan, pError))
@@ -5613,6 +5628,7 @@ check_budget:
         tPlan.uPrefixThroughSequence != 0u ? tPlan.uPrefixThroughSequence : tPlan.uThroughSequence;
     pCompaction->sPrompt = sPrompt;
     pCompaction->uEstimatedTokens = estimate;
+    pCompaction->uRetainedTokens = projected;
     pCompaction->bPrefix = prefix;
     pCompaction->uBaseGeneration = pSession->uRenderGeneration;
     pCompaction->uBaseNext = pSession->uNextSequence;
@@ -5710,6 +5726,11 @@ uint64_t xllmCompactionThroughSequence(const xllm_compaction *pCompaction)
 uint64_t xllmCompactionEstimatedTokens(const xllm_compaction *pCompaction)
 {
     return pCompaction ? pCompaction->uEstimatedTokens : 0u;
+}
+
+uint64_t xllmCompactionRetainedTokens(const xllm_compaction *pCompaction)
+{
+    return pCompaction ? pCompaction->uRetainedTokens : UINT64_MAX;
 }
 
 bool xllmCompactionSetUsage(xllm_compaction *pCompaction, const xllm_usage *pUsage)
@@ -5858,17 +5879,24 @@ static bool xllm_session__commit_checkpoint(xllm_session *pSession, xllm_compact
         }
         /* Credit overestimation only on surviving entries present when the
          * provider reported usage. Charge new summary, tools and suffix in full. */
-        if (pSession->bFillExactValid && before.uActiveTokens > before.uDemandTokens) {
-            uint64_t retained = 0;
+        bool inherited = !pSession->bFillExactValid && pSession->uRetainedDiscount &&
+            pSession->uCalibratedWindow == pSession->uRenderGeneration;
+        if ((pSession->bFillExactValid || inherited) && before.uActiveTokens > before.uDemandTokens) {
+            uint64_t retained = 0, measured = 0;
             const xllm_session_entry *system = xllm_session__latest_pinned_system(&preview);
             for (size_t i=0;i<preview.iEntryCount;i++) {
                 const xllm_session_entry *e=&preview.pEntries[i];
-                if (e->uSequence <= pSession->uFillSequence &&
-                    xllm_session__entry_is_rendered(&preview,e,system))
+                if (e->uSequence > pSession->uFillSequence) break;
+                if (!xllm_session__entry_is_rendered(pSession,e,system)) continue;
+                measured += e->uEstimatedTokens;
+                if (xllm_session__entry_is_rendered(&preview,e,system))
                     retained += e->uEstimatedTokens;
             }
-            discount = (uint64_t)((long double)retained *
-                (before.uActiveTokens - before.uDemandTokens) / before.uActiveTokens);
+            /* A second segment can only retain a fraction of the previous
+             * credit. New messages and any newly carried source stay full cost. */
+            uint64_t basis = inherited ? measured : before.uActiveTokens;
+            if (basis) discount = (uint64_t)((long double)retained *
+                (before.uActiveTokens - before.uDemandTokens) / basis);
         }
         if (discount >= after.uActiveTokens) discount = 0;
         if (after.uActiveTokens >= before.uActiveTokens ||
@@ -6107,7 +6135,7 @@ static bool xllm_session__build_request_impl(const xllm_session *session, xllm_r
     if (view && request->iMessageCount)
     {
         request->pStablePrefixOwner = (void *)session;
-        request->uStablePrefixStamp = (session->uSessionNonce << 1) ^ session->uRenderGeneration;
+        request->uStablePrefixStamp = xllm_session__prefix_stamp(session);
         request->iStableMessages = request->iMessageCount;
     }
     return true;

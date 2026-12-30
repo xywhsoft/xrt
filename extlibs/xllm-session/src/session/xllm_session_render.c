@@ -126,7 +126,7 @@ static bool xllm_session__build_request_impl(const xllm_session *session, xllm_r
     if (view && request->iMessageCount)
     {
         request->pStablePrefixOwner = (void *)session;
-        request->uStablePrefixStamp = (session->uSessionNonce << 1) ^ session->uRenderGeneration;
+        request->uStablePrefixStamp = xllm_session__prefix_stamp(session);
         request->iStableMessages = request->iMessageCount;
     }
     return true;

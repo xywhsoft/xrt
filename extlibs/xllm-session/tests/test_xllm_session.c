@@ -2499,7 +2499,7 @@ static void test_budgeted_prefix_with_shared_source(void)
     SESSION_CHECK(ok,"50 complete batches with two distant references");
     xllm_compaction *plan=xllmSessionPreparePrefixCompaction(s,true,440000,&error);
     SESSION_CHECK(plan && xllmCompactionThroughSequence(plan)==87 &&
-        xllmCompactionEstimatedTokens(plan)<=440000,
+        xllmCompactionEstimatedTokens(plan)<=440000 && xllmCompactionRetainedTokens(plan)<80000,
         "maximize released tokens within the summary budget, not the first halved prefix");
     xllm_response answer={0};
     answer.eFinish=XLLM_FINISH_STOP;
@@ -2520,7 +2520,38 @@ static void test_budgeted_prefix_with_shared_source(void)
         if (m->eRole==XLLM_ROLE_USER && !strcmp(m->sContent,"original request")) ++users;
     }
     SESSION_CHECK(sources==1 && users==1,"carry one verified source and the live user instruction once");
+    uint64_t stamp=view.uStablePrefixStamp;
     xllmRequestUnit(&view);
+    xllmRequestInit(&view);
+    SESSION_CHECK(xllmSessionAddText(s,xllmSessionBeginTurn(s),XLLM_ROLE_USER,"updated instruction",0u) &&
+        xllmSessionBuildRequestView(s,&view,&error) && stamp!=view.uStablePrefixStamp,
+        "never reuse a serialized prefix containing a superseded instruction");
+    xllmRequestUnit(&view);
+    xllmSessionDestroy(s);
+
+    s=xllmSessionCreate(&cfg,&error);
+    for (int i=0; i<24; ++i) {
+        uint64_t turn=xllmSessionBeginTurn(s);
+        SESSION_CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,"chunk",0u) &&
+            xllmSessionAddText(s,turn,XLLM_ROLE_ASSISTANT,text,0u),"seed multi-segment input");
+    }
+    xllm_usage usage={0};
+    usage.uReported=XLLM_USAGE_INPUT|XLLM_USAGE_OUTPUT;
+    usage.uInputTokens=120000;
+    SESSION_CHECK(xllmSessionRecordUsage(s,&usage),"real usage overrules raw estimate");
+    uint64_t credit=UINT64_MAX;
+    for (int i=0; i<2; ++i) {
+        plan=xllmSessionPreparePrefixCompaction(s,true,75000,&error);
+        SESSION_CHECK(plan && xllmSessionCommitCompactResponse(s,plan,&answer,&error) &&
+            xllmSessionGetStats(s,&stats) && !stats.bFillExactValid &&
+            stats.uActiveTokens>stats.uDemandTokens && stats.uActiveTokens-stats.uDemandTokens<credit,
+            "only surviving measured history retains its proportional credit across segments");
+        credit=stats.uActiveTokens-stats.uDemandTokens;
+        xllmCompactionDestroy(plan);
+    }
+    SESSION_CHECK(xllmSessionAddText(s,xllmSessionBeginTurn(s),XLLM_ROLE_USER,text,0u) &&
+        xllmSessionGetStats(s,&stats) && stats.uActiveTokens-stats.uDemandTokens==credit,
+        "new input is never discounted");
     xllmSessionDestroy(s);
 }
 
