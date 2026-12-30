@@ -996,15 +996,19 @@ static void test_compaction_user_bridge(void)
     SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError),
                   "bridge request renders after compaction");
     SESSION_CHECK(
-        tRequest.iMessageCount == 4u && tRequest.pMessages[0].eRole == XLLM_ROLE_SYSTEM &&
-            tRequest.pMessages[1].eRole == XLLM_ROLE_USER &&
-            tRequest.pMessages[2].eRole == XLLM_ROLE_ASSISTANT &&
-            tRequest.pMessages[3].eRole == XLLM_ROLE_TOOL,
+        tRequest.iMessageCount == 5u &&
+        tRequest.pMessages[0].eRole == XLLM_ROLE_SYSTEM &&
+        tRequest.pMessages[1].eRole == XLLM_ROLE_USER &&
+        tRequest.pMessages[2].eRole == XLLM_ROLE_USER &&
+        !strcmp(tRequest.pMessages[2].sContent,"Implement the requested project.") &&
+        tRequest.pMessages[3].eRole == XLLM_ROLE_ASSISTANT &&
+        tRequest.pMessages[4].eRole == XLLM_ROLE_TOOL,
         "compaction summary bridges system to retained assistant/tool suffix as a user turn");
-    SESSION_CHECK(tRequest.iMessageCount == 4u && tRequest.pMessages[2].iToolCallCount == 1u &&
-                      tRequest.pMessages[3].sToolCallId &&
-                      strcmp(tRequest.pMessages[3].sToolCallId, "retained_call") == 0,
-                  "compaction bridge preserves retained tool-call pairing");
+    SESSION_CHECK(tRequest.iMessageCount == 5u &&
+        tRequest.pMessages[3].iToolCallCount == 1u &&
+        tRequest.pMessages[4].sToolCallId &&
+        strcmp(tRequest.pMessages[4].sToolCallId, "retained_call") == 0,
+        "compaction bridge preserves retained tool-call pairing");
     xllmRequestUnit(&tRequest);
     xllmSessionDestroy(pSession);
 }

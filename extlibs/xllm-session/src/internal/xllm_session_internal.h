@@ -211,6 +211,7 @@ size_t xllm_session__reference_index(const xllm_session *Session, uint64_t Seque
 void xllm_session__finish_snapshot_entries(xllm_session *pSession);
 uint64_t xllm_session__input_budget(const xllm_session *pSession);
 bool xllm_session__entry_is_active(const xllm_session *pSession, const xllm_session_entry *pEntry);
+const xllm_session_entry *xllm_session__latest_user(const xllm_session *);
 const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session *pSession);
 bool xllm_session__entry_is_rendered(const xllm_session *pSession,
                                     const xllm_session_entry *pEntry,

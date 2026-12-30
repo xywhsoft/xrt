@@ -93,6 +93,12 @@ static bool xllm_session__build_request_impl(const xllm_session *session, xllm_r
         if (pass && session->sSummary &&
             !(view ? xllmRequestAddMessageView(request, &session->tSummaryMessage)
                    : xllmRequestAddMessage(request, &session->tSummaryMessage))) goto oom;
+        if (pass && session->sSummary) {
+            const xllm_session_entry *user = xllm_session__latest_user(session);
+            if (user && user->uSequence <= session->uCompactedThrough &&
+                !(view ? xllmRequestAddMessageView(request, &user->tMessage) :
+                         xllmRequestAddMessage(request, &user->tMessage))) goto oom;
+        }
         for (size_t i = 0; i < session->iEntryCount; ++i)
         {
             const xllm_session_entry *entry = &session->pEntries[i];

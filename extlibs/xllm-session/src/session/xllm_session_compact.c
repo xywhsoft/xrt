@@ -821,6 +821,71 @@ static void xllm_session__compaction_no_prefix(xllm_error *pError)
                  "%s", XLLM_SESSION_COMPACTION_NO_PREFIX);
 }
 
+/* The prefix request contains the original messages. Score every legal cut
+ * in one walk after indexing the tool pairs. A source remains in the suffix
+ * cost until its LAST reference crosses the cut, even across checkpoints. */
+static bool xllm_session__budget_plan(xllm_session *s, const xllm_session_stats *stats,
+    uint64_t budget, xllm_compaction_plan *plan, xllm_error *error)
+{
+    size_t *limits = xllm_session__pair_limits(s, false);
+    if (!limits) {
+        xllm_session__error(error, XLLM_ERROR_PROTOCOL, "cannot index compaction tool pairs");
+        return false;
+    }
+    const xllm_session_entry *system = xllm_session__latest_pinned_system(s);
+    const xllm_session_entry *user = xllm_session__latest_user(s);
+    uint64_t fixed = xllmEstimateTextTokens(xllm_session__style(s)->sInstruction);
+    uint64_t summary = s->sSummary ? xllmEstimateMessageTokens(&s->tSummaryMessage) : 0;
+    uint64_t retained = stats->uActiveTokens - summary, tail = 0, input = 0;
+    uint64_t best = UINT64_MAX, through = 0;
+    unsigned bestRank = 0;
+    bool over = false;
+    fixed += summary;
+    if (user && user->uSequence <= s->uCompactedThrough) fixed += user->uEstimatedTokens;
+    for (size_t i = 0; i < s->iEntryCount; ++i) {
+        const xllm_session_entry *e = &s->pEntries[i];
+        if (!xllm_session__entry_is_rendered(s, e, system)) continue;
+        if (e->uFlags & XLLM_SESSION_ENTRY_PINNED) fixed += e->uEstimatedTokens;
+        else tail += e->uEstimatedTokens;
+    }
+    for (size_t i = 0; i < s->iEntryCount; ++i) {
+        const xllm_session_entry *e = &s->pEntries[i];
+        if (e->uSequence <= s->uCompactedThrough || (e->uFlags & XLLM_SESSION_ENTRY_PINNED)) continue;
+        input += xllm_session__render_cost(s, e);
+        tail -= e->uEstimatedTokens;
+        if (e != user) retained -= e->uEstimatedTokens;
+        if (e->pResultRef && e->pResultRef->uBaseSequence) {
+            size_t b = xllm_session__reference_index(s, e->pResultRef->uBaseSequence);
+            if (s->pEntries[b].iSourceLink == i+1u)
+                retained -= s->pEntries[b].uEstimatedTokens + 32u;
+        } else if (e->iSourceLink) {
+            retained += e->uEstimatedTokens + 32u;
+        }
+        if (!tail || limits[i] > i || e == user) continue;
+        bool whole = i+1u < s->iEntryCount && s->pEntries[i+1u].uTurn != e->uTurn;
+        if (e->tMessage.eRole == XLLM_ROLE_USER && !whole) continue;
+        if (fixed > budget || input > budget-fixed) { over = true; break; }
+        /* Respect the recent tail. Prefer whole turns once the projected
+         * request is below half the input budget; otherwise maximize relief. */
+        unsigned rank = (tail >= s->tConfig.uKeepRecentTokens ? 4u : 0u) + 1u;
+        if (retained <= stats->uInputBudgetTokens/2u && whole) ++rank;
+        if (rank > bestRank || (rank == bestRank && retained < best)) {
+            through = e->uSequence;
+            best = retained;
+            bestRank = rank;
+        }
+    }
+    free(limits);
+    if (!through) {
+        if (over) xllm_session__error(error, XLLM_ERROR_LIMIT,
+            "no complete compaction prefix fits the summary input budget");
+        else xllm_session__compaction_no_prefix(error);
+        return false;
+    }
+    plan->uThroughSequence = through;
+    return true;
+}
+
 xllm_compaction *xllmSessionPrepareCompaction(xllm_session *pSession, bool bForce,
                                               xllm_error *pError)
 {
@@ -885,7 +950,15 @@ static xllm_compaction *xllm_session__prepare(xllm_session *pSession, bool bForc
                             "compaction threshold has not been reached");
         return NULL;
     }
-    if (!xllm_session__ops_plan(pSession, pSession->uCompactedThrough, &tPlan, pError))
+    uint64_t uBudget = xllm_session__input_budget(pSession);
+    if (uPromptBudgetTokens && uPromptBudgetTokens < uBudget) uBudget = uPromptBudgetTokens;
+    bool measured = prefix && (!pSession->pOps || !pSession->pOps->pPlan ||
+                               pSession->pOps->pPlan == xllm_session__default_plan);
+    if (measured) {
+        if (!xllm_session__budget_plan(pSession, &tStats, uBudget, &tPlan, pError))
+            return NULL;
+    }
+    else if (!xllm_session__ops_plan(pSession, pSession->uCompactedThrough, &tPlan, pError))
     {
         /* A provider rejection can arrive below our estimated threshold. In
          * forced recovery the default keep-recent target is a preference, not
@@ -933,8 +1006,6 @@ static xllm_compaction *xllm_session__prepare(xllm_session *pSession, bool bForc
             return NULL;
         }
     }
-    uint64_t uBudget = xllm_session__input_budget(pSession);
-    if (uPromptBudgetTokens && uPromptBudgetTokens < uBudget) uBudget = uPromptBudgetTokens;
 retry_smaller_prefix:
     if (tPlan.uPrefixThroughSequence != 0u)
     {
@@ -954,7 +1025,7 @@ retry_smaller_prefix:
         uint64_t uEffectiveThrough = tPlan.uPrefixThroughSequence != 0u
                                          ? tPlan.uPrefixThroughSequence
                                          : tPlan.uThroughSequence;
-        if (!xllm_session__plan_pair_safe(pSession, uEffectiveThrough))
+        if (!measured && !xllm_session__plan_pair_safe(pSession, uEffectiveThrough))
         {
             xllm_session__error(pError, XLLM_ERROR_PROTOCOL,
                                 "compaction plan breaks or captures an unresolved tool-call pair");
@@ -975,6 +1046,8 @@ retry_smaller_prefix:
         }
         estimate=xllmEstimateTextTokens(sPrompt);
         if (pSession->sSummary) estimate+=xllmEstimateMessageTokens(&pSession->tSummaryMessage);
+        const xllm_session_entry *user=xllm_session__latest_user(pSession);
+        if (user && user->uSequence<=pSession->uCompactedThrough) estimate+=user->uEstimatedTokens;
         for (size_t i=0; i<pSession->iEntryCount; ++i) {
             const xllm_session_entry *entry=&pSession->pEntries[i];
             if ((entry->uSequence<=through || (entry->uFlags & XLLM_SESSION_ENTRY_PINNED)) &&

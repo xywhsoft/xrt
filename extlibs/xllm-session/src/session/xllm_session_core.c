@@ -2358,6 +2358,19 @@ bool xllm_session__entry_is_active(const xllm_session *pSession, const xllm_sess
     return pEntry->uSequence > pSession->uCompactedThrough;
 }
 
+/* Preserve the active instruction verbatim when a long tool loop is split.
+ * It remains a user message, including attachments, not part of a tool result.
+ * A later real user message supersedes this extra copy of the old instruction. */
+const xllm_session_entry *xllm_session__latest_user(const xllm_session *s)
+{
+    for (size_t i = s->iEntryCount; i; --i) {
+        const xllm_session_entry *e = &s->pEntries[i-1u];
+        if (e->tMessage.eRole == XLLM_ROLE_USER && !(e->uFlags & XLLM_SESSION_ENTRY_SYNTHETIC))
+            return (e->uFlags & XLLM_SESSION_ENTRY_PINNED) ? NULL : e;
+    }
+    return NULL;
+}
+
 const xllm_session_entry *xllm_session__latest_pinned_system(const xllm_session *pSession)
 {
     for (size_t i = pSession->iEntryCount; i > 0u; --i)
@@ -2522,6 +2535,9 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
     if (pSession->sSummary)
     {
         uSummaryTokens = xllmEstimateMessageTokens(&pSession->tSummaryMessage);
+        const xllm_session_entry *user = xllm_session__latest_user(pSession);
+        if (user && user->uSequence <= pSession->uCompactedThrough)
+            uSummaryTokens = xllm_session__sat_add_u64(uSummaryTokens, user->uEstimatedTokens);
     }
     pStats->uRequestConditions = pSession->tConditions.uFingerprint;
     pStats->uToolTokens = pSession->tConditions.uToolTokens;

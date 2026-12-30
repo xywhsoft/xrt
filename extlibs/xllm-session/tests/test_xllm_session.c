@@ -224,16 +224,18 @@ static void test_compaction_user_bridge(void)
 
     xllmRequestInit(&tRequest);
     SESSION_CHECK(xllmSessionBuildRequest(pSession, &tRequest, &tError), "bridge request renders after compaction");
-    SESSION_CHECK(tRequest.iMessageCount == 4u &&
+    SESSION_CHECK(tRequest.iMessageCount == 5u &&
         tRequest.pMessages[0].eRole == XLLM_ROLE_SYSTEM &&
         tRequest.pMessages[1].eRole == XLLM_ROLE_USER &&
-        tRequest.pMessages[2].eRole == XLLM_ROLE_ASSISTANT &&
-        tRequest.pMessages[3].eRole == XLLM_ROLE_TOOL,
+        tRequest.pMessages[2].eRole == XLLM_ROLE_USER &&
+        !strcmp(tRequest.pMessages[2].sContent,"Implement the requested project.") &&
+        tRequest.pMessages[3].eRole == XLLM_ROLE_ASSISTANT &&
+        tRequest.pMessages[4].eRole == XLLM_ROLE_TOOL,
         "compaction summary bridges system to retained assistant/tool suffix as a user turn");
-    SESSION_CHECK(tRequest.iMessageCount == 4u &&
-        tRequest.pMessages[2].iToolCallCount == 1u &&
-        tRequest.pMessages[3].sToolCallId &&
-        strcmp(tRequest.pMessages[3].sToolCallId, "retained_call") == 0,
+    SESSION_CHECK(tRequest.iMessageCount == 5u &&
+        tRequest.pMessages[3].iToolCallCount == 1u &&
+        tRequest.pMessages[4].sToolCallId &&
+        strcmp(tRequest.pMessages[4].sToolCallId, "retained_call") == 0,
         "compaction bridge preserves retained tool-call pairing");
     xllmRequestUnit(&tRequest);
     xllmSessionDestroy(pSession);
@@ -2460,6 +2462,68 @@ static void test_source_references(void)
     (void)xrtFileDelete(Journal);
 }
 
+static void test_budgeted_prefix_with_shared_source(void)
+{
+    xllm_session_config cfg;
+    xllmSessionConfigInit(&cfg);
+    cfg.uContextWindowTokens = cfg.uMaxInputTokens = 500000;
+    cfg.uSafetyReserveTokens = 15000;
+    cfg.uOutputReserveTokens = 32768;
+    cfg.uMaxOutputTokens = 128000;
+    cfg.eWindowMode = XLLM_WINDOW_SHARED_CONTEXT;
+    cfg.uKeepRecentTokens = 20000;
+    xllm_error error;
+    xllm_session *s = xllmSessionCreate(&cfg, &error);
+    char body[3949], text[35877];
+    memset(body, 'b', sizeof(body)-1); body[sizeof(body)-1]=0;
+    memset(text, 'x', sizeof(text)-1); text[sizeof(text)-1]=0;
+    uint64_t source = 0;
+    bool ok = s != NULL;
+    for (int i=1; i<=50 && ok; ++i) {
+        uint64_t turn=xllmSessionBeginTurn(s);
+        if (i==1) ok=xllmSessionAddText(s,turn,XLLM_ROLE_USER,"original request",0);
+        xllm_tool_call call={0};
+        xllm_response response={0};
+        char id[16];
+        snprintf(id,sizeof(id),"%04d",i);
+        call.sName="read"; call.sId=id; call.sArgumentsJson="{}";
+        response.sContent=text; response.pToolCalls=&call; response.iToolCallCount=1;
+        xllm_session_result_ref ref={0};
+        memset(ref.sSourceId,'a',64);
+        if (i==8) ref.uBodyBytes=sizeof(body)-1;
+        if (i>=49) ref.uBaseSequence=source;
+        ok=ok && xllmSessionAddAssistantResponse(s,turn,&response) &&
+            xllmSessionAddToolResult(s,turn,id,body,(i==8 || i>=49) ? &ref : NULL);
+        if (i==8) source=xllmSessionLastSequence(s);
+    }
+    SESSION_CHECK(ok,"50 complete batches with two distant references");
+    xllm_compaction *plan=xllmSessionPreparePrefixCompaction(s,true,440000,&error);
+    SESSION_CHECK(plan && xllmCompactionThroughSequence(plan)==87 &&
+        xllmCompactionEstimatedTokens(plan)<=440000,
+        "maximize released tokens within the summary budget, not the first halved prefix");
+    xllm_response answer={0};
+    answer.eFinish=XLLM_FINISH_STOP;
+    answer.sContent=(char*)test_pi_summary("Continue the work.");
+    xllm_session_stats stats;
+    SESSION_CHECK(plan && xllmSessionCommitCompactResponse(s,plan,&answer,&error) &&
+        xllmSessionGetStats(s,&stats) && stats.uDemandTokens<80000,
+        "the 500k window leaves room for the next steps");
+    xllmCompactionDestroy(plan);
+    xllm_request view;
+    xllmRequestInit(&view);
+    SESSION_CHECK(xllmSessionBuildRequestView(s,&view,&error),"render remaining history");
+    int sources=0,users=0;
+    for (size_t i=0;i<view.iMessageCount;++i) {
+        const xllm_message *m=&view.pMessages[i];
+        if (!m->sContent) continue;
+        if (m->eRole==XLLM_ROLE_TOOL && strstr(m->sContent,"[Earlier tool result,")) ++sources;
+        if (m->eRole==XLLM_ROLE_USER && !strcmp(m->sContent,"original request")) ++users;
+    }
+    SESSION_CHECK(sources==1 && users==1,"carry one verified source and the live user instruction once");
+    xllmRequestUnit(&view);
+    xllmSessionDestroy(s);
+}
+
 static void test_crossing_source(void)
 {
     const char *snapshot = "tests/tmp_carry.json", *journal = "tests/tmp_carry.log";
@@ -2591,6 +2655,7 @@ int main(void)
     test_request_binding();
     test_source_references();
     test_crossing_source();
+    test_budgeted_prefix_with_shared_source();
     if ( !xrtDirCreateAll("out/xllm-session-tests") ) { return 1; }
     printf("xllm-session v4 tests\n");
     test_tool_image_text();
