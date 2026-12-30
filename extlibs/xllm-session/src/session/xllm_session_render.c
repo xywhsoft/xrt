@@ -35,6 +35,39 @@ const char *xllm_session__summary_assets(const xllm_session *session)
     return start ? start + 3 + strlen(session->sSummary) : "";
 }
 
+/* The ledger retains the original source even after compaction. Reattach
+ * it once, on the first surviving reference, never as a new tool call or
+ * a privileged user/system message. Later differences still name this base.
+ * Selection depends only on the visible prefix, including on fork/rewind. */
+const xllm_session_entry *xllm_session__carried_source(const xllm_session *s,
+                                                        const xllm_session_entry *e)
+{
+    const xllm_session_result_ref *ref = e->pResultRef;
+    if (!ref || !ref->uBaseSequence || ref->uBaseSequence > s->uCompactedThrough ||
+        (e->iSourceLink && s->pEntries[e->iSourceLink - 1u].uSequence > s->uCompactedThrough))
+        return NULL;
+    /* Source identity, span and chronology were verified at append/load. */
+    return &s->pEntries[xllm_session__reference_index(s, ref->uBaseSequence)];
+}
+
+uint64_t xllm_session__render_cost(const xllm_session *s, const xllm_session_entry *e)
+{
+    const xllm_session_entry *base = xllm_session__carried_source(s, e);
+    /* Include the label, sequence number and delimiter conservatively. */
+    return e->uEstimatedTokens + (base ? base->uEstimatedTokens + 32u : 0u);
+}
+
+bool xllm_session__append_source(xllm_session_buf *out, const xllm_session_entry *base)
+{
+    return !base || (xllm_session__buf_cstr(out, "[Earlier tool result, sequence ") &&
+        xllm_session__buf_u64(out, base->uSequence) &&
+        xllm_session__buf_cstr(out, ", call ") &&
+        xllm_session__buf_cstr(out, base->tMessage.sToolCallId) &&
+        xllm_session__buf_cstr(out, "]\n") &&
+        xllm_session__buf_cstr(out, base->tMessage.sContent) &&
+        xllm_session__buf_cstr(out, "\n[Current tool result]\n"));
+}
+
 static bool xllm_session__build_request_impl(const xllm_session *session, xllm_request *request,
                                              bool view, uint64_t through, xllm_error *error)
 {
@@ -67,6 +100,19 @@ static bool xllm_session__build_request_impl(const xllm_session *session, xllm_r
             if (through && !pinned && entry->uSequence > through) continue;
             if (pinned != (pass == 0) || !xllm_session__entry_is_rendered(session, entry, system))
                 continue;
+            const xllm_session_entry *base = xllm_session__carried_source(session, entry);
+            if (base) {
+                xllm_session_buf text = {0};
+                xllm_message merged = entry->tMessage;
+                bool ok = xllm_session__append_source(&text, base) &&
+                          xllm_session__buf_cstr(&text, merged.sContent);
+                merged.sContent = text.pData;
+                /* This one message must be owned even in a borrowed view. */
+                if (ok) ok = xllmRequestAddMessage(request, &merged);
+                xllm_session__buf_unit(&text);
+                if (!ok) goto oom;
+                continue;
+            }
             if (!(view ? xllmRequestAddMessageView(request, &entry->tMessage)
                        : xllmRequestAddMessage(request, &entry->tMessage))) goto oom;
         }

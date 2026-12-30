@@ -16,10 +16,16 @@ typedef struct xllm_session_entry
     uint64_t uTurn;
     uint64_t uIssuedWindow;
     xllm_session_result_ref *pResultRef;
+    /* 1-based ledger index. A source links to its latest use, a use to
+     * its predecessor. Derived on append, never part of the snapshot ABI. */
+    size_t iSourceLink;
     uint64_t uEstimatedTokens;
     uint32_t uFlags;
     xllm_message tMessage;
 } xllm_session_entry;
+
+const xllm_session_entry *xllm_session__carried_source(const xllm_session *, const xllm_session_entry *);
+uint64_t xllm_session__render_cost(const xllm_session *, const xllm_session_entry *);
 
 typedef struct xllm_session_buf
 {
@@ -27,6 +33,7 @@ typedef struct xllm_session_buf
     size_t iLen;
     size_t iCap;
 } xllm_session_buf;
+bool xllm_session__append_source(xllm_session_buf *, const xllm_session_entry *);
 
 /* The operation enum is internal in production.  Test builds use it to arm
  * one deterministic storage failure without installing a production-global

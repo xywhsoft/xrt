@@ -928,7 +928,6 @@ xllm_session *xllm_session__load_snapshot(const char *sJson, size_t iJsonLen,
         }
         xllm_session_result_ref Ref;
         if (!xllm_session__load_reference(pEntry, &Ref) ||
-            (uSequence > uSavedCompacted && Ref.uBaseSequence && Ref.uBaseSequence <= uSavedCompacted) ||
             !xllm_session__append_message(pSession, uTurn, &tMessage, uFlags,
                                           bOrderedTurns && uTurn ? iFirstTurnEntry : 0u, false, NULL,
                                           (Ref.sSourceId[0] || Ref.iAssetCount || Ref.iDeliveryCount) ? &Ref : NULL))

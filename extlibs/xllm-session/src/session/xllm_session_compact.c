@@ -153,7 +153,7 @@ static int xllm_session__pair_compare(const void *a, const void *b)
     return strcmp(p->sId, q->sId);
 }
 
-static size_t *xllm_session__pair_limits(const xllm_session *pSession)
+static size_t *xllm_session__pair_limits(const xllm_session *pSession, bool keepSources)
 {
     size_t n = pSession->iEntryCount, count = 0u;
     xllm_session_pair_ref *refs = NULL;
@@ -183,7 +183,7 @@ static size_t *xllm_session__pair_limits(const xllm_session *pSession)
             size_t base = xllm_session__reference_index(pSession, e->pResultRef->uBaseSequence);
             if (base >= i)
                 goto invalid;
-            if (limits[base] < i)
+            if (keepSources && limits[base] < i)
                 limits[base] = i;
         }
         if (e->tMessage.eRole == XLLM_ROLE_ASSISTANT)
@@ -231,7 +231,7 @@ invalid:
 bool xllm_session__plan_pair_safe(const xllm_session *pSession, uint64_t uThrough)
 {
     if (!pSession) return false;
-    size_t *limits = xllm_session__pair_limits(pSession);
+    size_t *limits = xllm_session__pair_limits(pSession, false);
     if (!limits) return false;
     size_t i = pSession->iEntryCount;
     while (i && pSession->pEntries[i-1u].uSequence > uThrough) --i;
@@ -243,7 +243,7 @@ bool xllm_session__plan_pair_safe(const xllm_session *pSession, uint64_t uThroug
 static uint64_t xllm_session__pair_fix(const xllm_session *pSession, uint64_t uThrough,
                                        uint64_t uFloor)
 {
-    size_t *limits = xllm_session__pair_limits(pSession);
+    size_t *limits = xllm_session__pair_limits(pSession, true);
     if (!limits) return 0u;
     for (size_t i = pSession->iEntryCount; i && uThrough > uFloor; --i)
     {
@@ -290,7 +290,7 @@ uint64_t xllm_session__tail_cut(const xllm_session *pSession, uint64_t uKeepToke
         {
             break;
         }
-        uTotal += pEntry->uEstimatedTokens;
+        uTotal += xllm_session__render_cost(pSession, pEntry);
         k = i - 1u;
     }
     /* Snap the boundary forward to the first entry of its turn so the tail
@@ -363,7 +363,7 @@ static uint64_t xllm_session__split_prefix(const xllm_session *pSession, uint64_
         {
             break;
         }
-        uTurnTokens += pEntry->uEstimatedTokens;
+        uTurnTokens += xllm_session__render_cost(pSession, pEntry);
     }
     if (uTurnTokens <= uKeep || uKeep == 0u)
     {
@@ -377,7 +377,7 @@ static uint64_t xllm_session__split_prefix(const xllm_session *pSession, uint64_
         {
             continue;
         }
-        uSuffixTokens += pEntry->uEstimatedTokens;
+        uSuffixTokens += xllm_session__render_cost(pSession, pEntry);
         if (uSuffixTokens >= uKeep)
         {
             break;
@@ -390,7 +390,7 @@ static uint64_t xllm_session__split_prefix(const xllm_session *pSession, uint64_
     } /* prefix would be empty */
     /* Pi rule: the prefix ends on an assistant entry, never between a tool
      * call and its result (pair-completeness checked per candidate). */
-    size_t *limits = xllm_session__pair_limits(pSession);
+    size_t *limits = xllm_session__pair_limits(pSession, true);
     if (!limits) return 0u;
     uint64_t prefix = 0u;
     for (i = iSuffixStart - 1u; i > iFirst; --i)
@@ -555,6 +555,7 @@ char *xllm_session__serialize_candidates(const xllm_session *pSession, uint64_t 
                              xllm_session__buf_cstr(&tBuf, pEntry->tMessage.sToolCallId)
                        : true) &&
                   xllm_session__buf_cstr(&tBuf, "]: ") &&
+                  xllm_session__append_source(&tBuf, xllm_session__carried_source(pSession, pEntry)) &&
                   xllm_session__serialize_body(&tBuf, &pEntry->tMessage,
                                                 0u) &&
                   xllm_session__buf_cstr(&tBuf, "\n");
@@ -899,7 +900,7 @@ static xllm_compaction *xllm_session__prepare(xllm_session *pSession, bool bForc
         if ((bForce || tStats.ePressure>=XLLM_SESSION_PRESSURE_COMPACT) && bDefault)
         {
             tPlan.uThroughSequence=0u; tPlan.uPrefixThroughSequence=0u;
-            size_t *limits = xllm_session__pair_limits(pSession);
+            size_t *limits = xllm_session__pair_limits(pSession, false);
             if (!limits)
             {
                 xllm_session__error(pError, XLLM_ERROR_PROTOCOL, "cannot index compaction tool pairs");
@@ -978,7 +979,7 @@ retry_smaller_prefix:
             const xllm_session_entry *entry=&pSession->pEntries[i];
             if ((entry->uSequence<=through || (entry->uFlags & XLLM_SESSION_ENTRY_PINNED)) &&
                 xllm_session__entry_is_rendered(pSession,entry,system))
-                estimate+=entry->uEstimatedTokens;
+                estimate+=xllm_session__render_cost(pSession,entry);
         }
         goto check_budget;
     }
@@ -1052,13 +1053,15 @@ check_budget:
         uint64_t uThrough = tPlan.uPrefixThroughSequence ? tPlan.uPrefixThroughSequence : tPlan.uThroughSequence;
         uint64_t uFloor = pSession->uCompactedThrough;
         uint64_t uMid = uFloor + (uThrough - uFloor) / 2u, uSmaller = 0u;
-        size_t *limits = xllm_session__pair_limits(pSession);
+        size_t *limits = xllm_session__pair_limits(pSession, false);
         if (!limits)
         {
             xllm_session__error(pError, XLLM_ERROR_PROTOCOL, "cannot index compaction tool pairs");
             return NULL;
         }
-        /* Never split a tool pair or truncate a large user message to fit. */
+        /* Prefer intact sources in the normal tail walk. When the prefix
+         * exceeds budget, allow a retained reference to carry its source.
+         * Never split a tool pair or truncate a user message to fit. */
         for (size_t i = 0u; i < pSession->iEntryCount; ++i)
         {
             const xllm_session_entry *pEntry = &pSession->pEntries[i];

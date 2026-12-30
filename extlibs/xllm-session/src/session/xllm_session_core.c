@@ -1071,8 +1071,14 @@ void xllm_session__truncate_apply(xllm_session *pSession, uint64_t uThroughSeque
             ++iKeep;
         }
     }
-    for (i = iKeep; i < pSession->iEntryCount; ++i)
+    for (i = pSession->iEntryCount; i > iKeep; )
     {
+        const xllm_session_entry *removed = &pSession->pEntries[--i];
+        if (removed->pResultRef && removed->pResultRef->uBaseSequence) {
+            pSession->iEntryCount = i;
+            size_t base = xllm_session__reference_index(pSession, removed->pResultRef->uBaseSequence);
+            if (base < i) pSession->pEntries[base].iSourceLink = removed->iSourceLink;
+        }
         free(pSession->pEntries[i].pResultRef);
         xllmMessageUnit(&pSession->pEntries[i].tMessage);
         memset(&pSession->pEntries[i], 0, sizeof(pSession->pEntries[i]));
@@ -1851,6 +1857,11 @@ bool xllm_session__append_message(xllm_session *pSession, uint64_t uTurn,
         memset(pEntry, 0, sizeof(*pEntry));
         return false;
     }
+    if (Ref.uBaseSequence) {
+        size_t base = xllm_session__reference_index(pSession, Ref.uBaseSequence);
+        pEntry->iSourceLink = pSession->pEntries[base].iSourceLink;
+        pSession->pEntries[base].iSourceLink = pSession->iEntryCount + 1u;
+    }
     ++pSession->uNextSequence;
     ++pSession->iEntryCount;
     if (bUpdateState)
@@ -2520,7 +2531,7 @@ bool xllmSessionGetStats(const xllm_session *pSession, xllm_session_stats *pStat
     {
         if (xllm_session__entry_is_rendered(pSession, &pSession->pEntries[i], pLatestSystem))
         {
-            uActive = xllm_session__sat_add_u64(uActive, pSession->pEntries[i].uEstimatedTokens);
+            uActive = xllm_session__sat_add_u64(uActive, xllm_session__render_cost(pSession, &pSession->pEntries[i]));
         }
     }
     pStats->uCompactThresholdTokens =

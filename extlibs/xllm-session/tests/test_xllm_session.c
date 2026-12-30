@@ -2388,9 +2388,10 @@ static void test_source_references(void)
                   "source mismatch cannot refer to an unrelated result");
     Ref.sSourceId[0] = 'a';
     SESSION_CHECK(xllmSessionAddToolResult(Session, Turn, Call.sId, "same", &Ref) &&
-                  !xllm_session__plan_pair_safe(Session, Base) &&
+                  !xllm_session__plan_pair_safe(Session, Base - 1u) &&
+                  xllm_session__plan_pair_safe(Session, Base) &&
                   xllm_session__plan_pair_safe(Session, xllmSessionLastSequence(Session)),
-                  "compaction can remove both source and reference but cannot separate them");
+                  "compaction can carry a verified source but cannot split an invocation");
     Call.sId = "artifact";
     memset(Ref.sSourceId, 0, sizeof(Ref.sSourceId));
     Ref.uBaseSequence = 0;
@@ -2445,7 +2446,7 @@ static void test_source_references(void)
                   !strcmp(View.pMessage->sContent, "preview") &&
                   xllmSessionEntryAt(Fork, 3u, &View) && View.pResultRef &&
                   View.pResultRef->uBaseSequence == Base &&
-                  !xllm_session__plan_pair_safe(Fork, Base),
+                  xllm_session__plan_pair_safe(Fork, Base),
                   "snapshot, journal and independent fork preserve complete references");
     SESSION_CHECK(Fork && xllmSessionEntryAt(Fork, 6u, &View) && View.pResultRef &&
                   View.uFlags == XLLM_SESSION_ENTRY_SYNTHETIC &&
@@ -2457,6 +2458,63 @@ static void test_source_references(void)
     xllmSessionDestroy(Fork);
     (void)xrtFileDelete(Snapshot);
     (void)xrtFileDelete(Journal);
+}
+
+static void test_crossing_source(void)
+{
+    const char *snapshot = "tests/tmp_carry.json", *journal = "tests/tmp_carry.log";
+    xllm_session_config config;
+    xllmSessionConfigInit(&config);
+    config.uKeepRecentTokens = 1;
+    xllm_error error;
+    xllm_session *s = xllmSessionCreate(&config, &error);
+    xllm_session_result_ref ref = {0};
+    xllm_tool_call call = {0};
+    xllm_response output = {0};
+    call.sName = "read"; call.sArgumentsJson = "{}";
+    output.pToolCalls = &call; output.iToolCallCount = 1;
+    memset(ref.sSourceId, 'a', 64);
+    ref.uBodyBytes = 8;
+    (void)xrtFileDelete(journal);
+    (void)xrtFileDelete(snapshot);
+    SESSION_CHECK(s && xllmSessionEnableJournal(s, journal, &error), "attach source journal");
+    for (int i=0; i<3; ++i) {
+        uint64_t turn = xllmSessionBeginTurn(s);
+        call.sId = i == 0 ? "base" : i == 1 ? "first" : "next";
+        SESSION_CHECK(xllmSessionAddAssistantResponse(s,turn,&output) &&
+            xllmSessionAddToolResult(s,turn,call.sId,i ? "delta" : "original",&ref),
+            "source followed by two references");
+        ref.uBodyBytes = 0; ref.uBaseSequence = 2;
+    }
+    SESSION_CHECK(xllmSessionSave(s,snapshot,&error), "save uncompacted ledger");
+    xllm_compaction *plan = xllmSessionPreparePrefixCompaction(s,true,0,&error);
+    SESSION_CHECK(plan && xllmSessionCommitCompaction(s,plan,test_pi_summary("carry"),&error),
+                  "a reference spanning the entire history no longer blocks a prefix");
+    xllmCompactionDestroy(plan);
+    xllmSessionDestroy(s);
+    s=xllmSessionRecover(snapshot,journal,NULL,&error);
+    for (int i=0;i<3 && s;i++) {
+        xllm_request request;
+        xllmRequestInit(&request);
+        xllm_session_stats stats;
+        SESSION_CHECK(xllmSessionGetStats(s,&stats) && stats.uCompactedThroughSequence==4 &&
+            (i ? xllmSessionBuildRequest(s,&request,&error) : xllmSessionBuildRequestView(s,&request,&error)) &&
+            request.iMessageCount==3 && request.pMessages[2].eRole==XLLM_ROLE_TOOL &&
+            !strcmp(request.pMessages[2].sToolCallId,"next") &&
+            strstr(request.pMessages[2].sContent,"original") && strstr(request.pMessages[2].sContent,"delta"),
+            "journal, snapshot and fork reattach the original bytes in the tool role");
+        xllmRequestUnit(&request);
+        if (i==0) {
+            SESSION_CHECK(xllmSessionSave(s,snapshot,&error), "save carried reference");
+            xllmSessionDestroy(s); s=xllmSessionLoad(snapshot,&error);
+        } else if (i==1) {
+            xllm_session *fork=xllmSessionFork(s,&error);xllmSessionDestroy(s);s=fork;
+        }
+    }
+    SESSION_CHECK(s!=NULL, "carried source loads and forks");
+    xllmSessionDestroy(s);
+    (void)xrtFileDelete(snapshot);
+    (void)xrtFileDelete(journal);
 }
 
 static void test_request_binding(void)
@@ -2532,6 +2590,7 @@ int main(void)
 {
     test_request_binding();
     test_source_references();
+    test_crossing_source();
     if ( !xrtDirCreateAll("out/xllm-session-tests") ) { return 1; }
     printf("xllm-session v4 tests\n");
     test_tool_image_text();
