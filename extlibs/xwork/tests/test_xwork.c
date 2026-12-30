@@ -963,7 +963,7 @@ static void test_readonly_subagent(void)
 
 typedef struct restart_fixture {
     unsigned attempts;
-    bool always_interrupt, veto, renew, separated;
+    bool always_interrupt, veto, renew, separated, step_budget;
     unsigned unavailable, refused, failures;
     bool repeat_refusal;
     uint64_t estimated;
@@ -1036,6 +1036,7 @@ static void restart_failure(void *data, const xllm_error *error, bool exchanged,
     if (fixture->reconnect) failure->eMode = XWORK_MODEL_RETRY_RECONNECT;
     if (fixture->stream_limit) {
         failure->eMode = fixture->header_eof > 1 ? XWORK_MODEL_RETRY_HEADER_EOF : XWORK_MODEL_RETRY_STREAM;
+        if (fixture->step_budget) failure->eMode = XWORK_MODEL_RETRY_STREAM_STEP;
         failure->uStreamRetryLimit = fixture->stream_limit;
     }
 }
@@ -1107,14 +1108,15 @@ static bool restart_exchange(void *data, const xllm_exchange_request *request,
         strcpy(d->sTransportError, "unexpected_eof");
         return false;
     }
-    const char *body = fixture->attempts == 1 || fixture->always_interrupt
+    const char *body = fixture->attempts == 1 || fixture->always_interrupt ||
+        (fixture->separated && fixture->stream_limit && fixture->attempts == 3)
         ? "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"discarded draft\","
           "\"tool_calls\":[{\"index\":0,\"id\":\"unfinished\",\"type\":\"function\","
           "\"function\":{\"name\":\"write\",\"arguments\":\"{\"}}]}}]}\n\n"
         : "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"replacement\"},"
           "\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     reply->uHttpStatus = 200;
-    if (fixture->separated && (fixture->attempts == 1 || fixture->attempts == 3)) {
+    if (fixture->separated && !fixture->stream_limit && (fixture->attempts == 1 || fixture->attempts == 3)) {
         reply->uHttpStatus = 503;
         body = "{\"error\":{\"code\":\"server_error\"}}";
     } else if (fixture->separated && fixture->attempts == 2) {
@@ -1524,6 +1526,25 @@ static void test_stream_restart(void)
     xworkAgentDestroy(agent);
     xllmSessionDestroy(session);
     config.uModelRetries = 0;
+    for (unsigned step = 0; step < 2; ++step) {
+        restart_fixture saved = fixture;
+        memset(&fixture, 0, sizeof(fixture));
+        fixture.separated = true;
+        fixture.step_budget = step != 0;
+        fixture.stream_limit = 1;
+        config.pSession = xllmSessionCreate(&sc, &model_error);
+        agent = xworkAgentCreate(&config, &error);
+        CHECK(agent && xworkAgentRun(agent, "Reply once", &result, &error) ==
+              (step ? XWORK_RESULT_OK : XWORK_RESULT_ERROR) &&
+              !result.uModelRetries && result.uToolCalls == 1 &&
+              result.uStreamRetries == 1u+step && fixture.stream_retries == 1u+step &&
+              fixture.attempts == 3u+step && fixture.released == fixture.attempts,
+              "only step-scoped recovery replenishes after a committed tool round");
+        xworkRunResultUnit(&result);
+        xworkAgentDestroy(agent);
+        xllmSessionDestroy(config.pSession);
+        fixture = saved;
+    }
     for (unsigned mode = 0; mode < 3; ++mode) {
         restart_fixture saved = fixture;
         memset(&fixture, 0, sizeof(fixture));

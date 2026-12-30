@@ -965,7 +965,11 @@ typedef enum xwork_model_retry_mode {
     XWORK_MODEL_RETRY_ARGUMENTS,
     /* Explicitly allow a NEW, possibly billable generation after a complete
      * upload and EOF before any response byte. Uses the stream budget. */
-    XWORK_MODEL_RETRY_HEADER_EOF
+    XWORK_MODEL_RETRY_HEADER_EOF,
+    /* Same separate permissions, with the limit scoped to one generation.
+     * Hosts may impose a stricter durable streak spanning worker restarts. */
+    XWORK_MODEL_RETRY_STREAM_STEP,
+    XWORK_MODEL_RETRY_HEADER_EOF_STEP
 } xwork_model_retry_mode;
 
 /* Transport evidence only. The route must separately authorize replacement.
@@ -981,6 +985,26 @@ static inline bool xworkModelHeaderEof(const xllm_error* error)
         !d->uResponseStatus && !d->uResponseBodyBytes && !d->bModelDataDelivered &&
         !d->bIdempotencyKeyPresent && !strcmp(d->sTransportPhase, "headers") &&
         !strcmp(d->sTransportError, "unexpected_eof");
+}
+
+/* Explicit step-mode evidence. Neither predicate authorizes tool dispatch,
+ * ordinary transport replay, keyed resubmission or summary regeneration. */
+static inline bool xworkModelToolDraftFault(const xllm_error* error)
+{
+    return error && error->eCode == XLLM_ERROR_UPSTREAM &&
+        error->tDiagnostics.bOpenDraft && error->tDiagnostics.bModelDataDelivered &&
+        !error->tDiagnostics.bIdempotencyKeyPresent && error->tDiagnostics.uResponseStatus == 200 &&
+        !strcmp(error->tCause.sOperation, XLLM_SSE_TOOL_DRAFT);
+}
+
+static inline bool xworkModelIdleStream(const xllm_error* error)
+{
+    if (!error || error->eCode != XLLM_ERROR_TIMEOUT || error->sProviderCode[0] ||
+        error->sProviderType[0]) return false;
+    const xllm_diagnostics* d = &error->tDiagnostics;
+    return d->uResponseStatus == 200 && !d->bIdempotencyKeyPresent &&
+        !d->bModelDataDelivered && !d->uLastProgressKind && d->uRequestSentMs &&
+        !strcmp(d->sTransportPhase, "receive") && !strcmp(d->sTransportError, "deadline_exceeded");
 }
 
 typedef struct xwork_model_failure {
@@ -9733,13 +9757,15 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         }
     }
     /* Only an unfinished stream may opt into draft replacement. A caller
-     * deadline, a refused reply and a timeout before delivery stay terminal. */
+     * deadline, a refused reply and a timeout before headers stay terminal. */
+    bool idle = xworkModelIdleStream(pError);
     bool stalled = result == XLLM_RESULT_TIMEOUT && pError->eCode == XLLM_ERROR_TIMEOUT &&
-        protect && pError->tDiagnostics.bOpenDraft && !xwork__is_cancelled(pAgent) &&
+        protect && (pError->tDiagnostics.bOpenDraft || idle) && !xwork__is_cancelled(pAgent) &&
         !xllmDeadlineExpired(request.uDeadline) && (!request.pCancel || !xrtCancelRequested(request.pCancel));
     if ((result == XLLM_RESULT_ERROR || stalled) && !*ppResponse && route.OnFailure)
         route.OnFailure(route.pLease, pError, true, failure);
-    if (stalled && failure->eMode != XWORK_MODEL_RETRY_STREAM)
+    if (stalled && failure->eMode != XWORK_MODEL_RETRY_STREAM_STEP &&
+        (idle || failure->eMode != XWORK_MODEL_RETRY_STREAM))
         failure->eMode = XWORK_MODEL_RETRY_DENY;
     if (failure->eMode == XWORK_MODEL_RETRY_RECONNECT &&
         !xwork__bind_reconnect(bound, &route, kind == XWORK_MODEL_RECONNECT))
@@ -9774,7 +9800,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
     bool correction = initial == XWORK_MODEL_CORRECTION || initial == XWORK_MODEL_ARGUMENT_CORRECTION;
     if (repairArguments) *repairArguments = false;
     bool replaced = false;
-    uint32_t attempts = 0, checkpoints = 0, probes = 0, reconnects = 0;
+    uint32_t attempts = 0, checkpoints = 0, probes = 0, reconnects = 0, stepStreams = 0;
     /* The run counters are telemetry. Only consecutive retries of this
      * generation spend its ordinary allowance. */
     uint32_t consecutive = initial == XWORK_MODEL_CORRECTION ? 1u : 0u;
@@ -9820,8 +9846,11 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         bool exchanged = before != run->uModelCalls;
         if (exchanged && remaining && !--*remaining) return result;
         if (exchanged && attempts < UINT32_MAX) ++attempts;
+        bool stepStream = failure.eMode == XWORK_MODEL_RETRY_STREAM_STEP;
+        bool stepHeader = failure.eMode == XWORK_MODEL_RETRY_HEADER_EOF_STEP;
         bool stalled = result == XLLM_RESULT_TIMEOUT && error->eCode == XLLM_ERROR_TIMEOUT &&
-            error->tDiagnostics.bOpenDraft && failure.eMode == XWORK_MODEL_RETRY_STREAM;
+            ((error->tDiagnostics.bOpenDraft && (stepStream || failure.eMode == XWORK_MODEL_RETRY_STREAM)) ||
+             (stepStream && xworkModelIdleStream(error)));
         if ((result != XLLM_RESULT_ERROR && !stalled) || *reply || xwork__is_cancelled(agent) ||
             xllmErrorIsContextLimit(error)) return result;
         /* A correction changes the input. Return to the agent to checkpoint
@@ -9834,9 +9863,10 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         }
         bool renew = failure.eMode == XWORK_MODEL_RETRY_REACQUIRE;
         bool reconnect = failure.eMode == XWORK_MODEL_RETRY_RECONNECT;
-        bool headerEof = failure.eMode == XWORK_MODEL_RETRY_HEADER_EOF;
+        bool headerEof = stepHeader || failure.eMode == XWORK_MODEL_RETRY_HEADER_EOF;
         if (headerEof && !xworkModelHeaderEof(error)) return result;
-        bool stream = headerEof || failure.eMode == XWORK_MODEL_RETRY_STREAM;
+        bool stream = headerEof || stepStream || failure.eMode == XWORK_MODEL_RETRY_STREAM;
+        uint64_t usedStreams = stepStream || stepHeader ? stepStreams : run->uStreamRetries;
         if (reconnect) {
             /* Probe failures cost no exchanges. Bound actual retransmissions
              * in case the status endpoint works but the upload path is broken. */
@@ -9865,11 +9895,12 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
             error->tDiagnostics.uResponseStatus == 200 && !error->sProviderCode[0] &&
             !error->sProviderType[0] && !strcmp(error->tDiagnostics.sTransportPhase, "body") &&
             !strcmp(error->tDiagnostics.sTransportError, "http_protocol");
-        bool draft = headerEof || stalled || interruptedBody || error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
+        bool draft = headerEof || stalled || interruptedBody || (stepStream && xworkModelToolDraftFault(error)) ||
+            error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
             (error->eCode == XLLM_ERROR_NETWORK && error->tDiagnostics.bModelDataDelivered);
         if (!reconnect && !renew && !draft && !xllmErrorRetryable(error)) return result;
         if (stream) {
-            if (!draft || run->uStreamRetries >= failure.uStreamRetryLimit) return result;
+            if (!draft || usedStreams >= failure.uStreamRetryLimit) return result;
             kind = XWORK_MODEL_STREAM_RETRY;
         } else if (!reconnect && consecutive >= agent->uModelRetries) return result;
         uint64_t wait = error->tDiagnostics.uRetryAfterMs;
@@ -9878,7 +9909,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
             if (probes < 5u) ++probes;
             if (wait < backoff) wait = backoff;
         }
-        uint64_t retries = stream ? run->uStreamRetries : consecutive;
+        uint64_t retries = stream ? usedStreams : consecutive;
         if (!wait) wait = 100u << (retries < 5 ? retries : 5);
         if (wait < failure.uMinimumDelayMs) wait = failure.uMinimumDelayMs;
         if (wait > 60000u) return result;
@@ -9919,7 +9950,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
             event.iTextLength = sizeof("stream_restart") - 1;
             if (!xwork__emit(agent, &event)) return XLLM_RESULT_CANCELLED;
         }
-        if (stream) ++run->uStreamRetries;
+        if (stream) { ++stepStreams; ++run->uStreamRetries; }
         else if (!reconnect) { ++consecutive; ++run->uModelRetries; }
     }
 }
