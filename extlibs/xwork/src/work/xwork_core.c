@@ -2194,7 +2194,9 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         }
         bool renew = failure.eMode == XWORK_MODEL_RETRY_REACQUIRE;
         bool reconnect = failure.eMode == XWORK_MODEL_RETRY_RECONNECT;
-        bool stream = failure.eMode == XWORK_MODEL_RETRY_STREAM;
+        bool headerEof = failure.eMode == XWORK_MODEL_RETRY_HEADER_EOF;
+        if (headerEof && !xworkModelHeaderEof(error)) return result;
+        bool stream = headerEof || failure.eMode == XWORK_MODEL_RETRY_STREAM;
         if (reconnect) {
             /* Probe failures cost no exchanges. Bound actual retransmissions
              * in case the status endpoint works but the upload path is broken. */
@@ -2217,13 +2219,13 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         /* Only an unfinished draft can be replaced. No tool has been dispatched.
          * A refused, malformed or length-limited generation requires a decision. */
         /* A host may opt in to a new generation after HTTP success with a
-         * broken body before the first SSE event. Never retry an uncertain
-         * upload or bypass the caller's ordinary idempotency policy. */
+         * broken body before the first SSE event. A missing response requires
+         * its own opt-in above. Neither path permits a partial upload. */
         bool interruptedBody = stream && error->eCode == XLLM_ERROR_NETWORK &&
             error->tDiagnostics.uResponseStatus == 200 && !error->sProviderCode[0] &&
             !error->sProviderType[0] && !strcmp(error->tDiagnostics.sTransportPhase, "body") &&
             !strcmp(error->tDiagnostics.sTransportError, "http_protocol");
-        bool draft = stalled || interruptedBody || error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
+        bool draft = headerEof || stalled || interruptedBody || error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
             (error->eCode == XLLM_ERROR_NETWORK && error->tDiagnostics.bModelDataDelivered);
         if (!reconnect && !renew && !draft && !xllmErrorRetryable(error)) return result;
         if (stream) {

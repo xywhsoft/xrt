@@ -51,7 +51,11 @@ and provider limits. Its release callback settles the attempt exactly once.
 Both normal and summary requests use `xllmClientComplete` with one transport
 attempt, no client mutation hooks and a per-generation `uModelRetries` budget.
 Only an opted-in route can replace a stalled, unfinished stream within the
-remaining operation deadline. The run
+remaining operation deadline. A route may separately select
+`XWORK_MODEL_RETRY_HEADER_EOF` for a new, potentially billable generation.
+`xworkModelHeaderEof` requires a complete unkeyed upload followed by EOF
+before the first response byte. This consumes the same stream budget and
+does not change the transport retry policy. The run
 records logical turns, physical calls and retries separately. A retry discards
 an incomplete draft before a new attempt. Only a final validated response
 can produce tool execution. Use `xllm_client_config.OnExchange` for an offline

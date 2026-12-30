@@ -962,13 +962,31 @@ typedef enum xwork_model_retry_mode {
     XWORK_MODEL_RETRY_STREAM,
     /* Allow the agent one synthetic correction per run, independent of HTTP
      * retries. Only a pre-hook XLLM_ERROR_TOOL_ARGUMENTS can qualify. */
-    XWORK_MODEL_RETRY_ARGUMENTS
+    XWORK_MODEL_RETRY_ARGUMENTS,
+    /* Explicitly allow a NEW, possibly billable generation after a complete
+     * upload and EOF before any response byte. Uses the stream budget. */
+    XWORK_MODEL_RETRY_HEADER_EOF
 } xwork_model_retry_mode;
+
+/* Transport evidence only. The route must separately authorize replacement.
+ * Keep ordinary transport retries and keyed receipt recovery independent. */
+static inline bool xworkModelHeaderEof(const xllm_error* error)
+{
+    if (!error || error->eCode != XLLM_ERROR_NETWORK || error->iHttpStatus ||
+        error->tCause.eDomain != XLLM_ERROR_DOMAIN_TRANSPORT ||
+        error->tCause.eStage != XLLM_ERROR_STAGE_HTTP ||
+        error->sProviderCode[0] || error->sProviderType[0] || error->sRequestId[0]) return false;
+    const xllm_diagnostics* d = &error->tDiagnostics;
+    return d->uRequestBytes && d->uRequestSentMs && !d->uFirstByteMs && !d->uHeadersMs &&
+        !d->uResponseStatus && !d->uResponseBodyBytes && !d->bModelDataDelivered &&
+        !d->bIdempotencyKeyPresent && !strcmp(d->sTransportPhase, "headers") &&
+        !strcmp(d->sTransportError, "unexpected_eof");
+}
 
 typedef struct xwork_model_failure {
     xwork_model_retry_mode eMode;
     uint32_t uMinimumDelayMs; /* host cooldown, never shortens Retry-After */
-    uint32_t uStreamRetryLimit; /* absolute cap for XWORK_MODEL_RETRY_STREAM */
+    uint32_t uStreamRetryLimit; /* shared cap for stream and header EOF regeneration */
     char sCategory[64]; /* optional public diagnostic code, never raw provider text */
 } xwork_model_failure;
 
@@ -9802,7 +9820,9 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         }
         bool renew = failure.eMode == XWORK_MODEL_RETRY_REACQUIRE;
         bool reconnect = failure.eMode == XWORK_MODEL_RETRY_RECONNECT;
-        bool stream = failure.eMode == XWORK_MODEL_RETRY_STREAM;
+        bool headerEof = failure.eMode == XWORK_MODEL_RETRY_HEADER_EOF;
+        if (headerEof && !xworkModelHeaderEof(error)) return result;
+        bool stream = headerEof || failure.eMode == XWORK_MODEL_RETRY_STREAM;
         if (reconnect) {
             /* Probe failures cost no exchanges. Bound actual retransmissions
              * in case the status endpoint works but the upload path is broken. */
@@ -9825,13 +9845,13 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         /* Only an unfinished draft can be replaced. No tool has been dispatched.
          * A refused, malformed or length-limited generation requires a decision. */
         /* A host may opt in to a new generation after HTTP success with a
-         * broken body before the first SSE event. Never retry an uncertain
-         * upload or bypass the caller's ordinary idempotency policy. */
+         * broken body before the first SSE event. A missing response requires
+         * its own opt-in above. Neither path permits a partial upload. */
         bool interruptedBody = stream && error->eCode == XLLM_ERROR_NETWORK &&
             error->tDiagnostics.uResponseStatus == 200 && !error->sProviderCode[0] &&
             !error->sProviderType[0] && !strcmp(error->tDiagnostics.sTransportPhase, "body") &&
             !strcmp(error->tDiagnostics.sTransportError, "http_protocol");
-        bool draft = stalled || interruptedBody || error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
+        bool draft = headerEof || stalled || interruptedBody || error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
             (error->eCode == XLLM_ERROR_NETWORK && error->tDiagnostics.bModelDataDelivered);
         if (!reconnect && !renew && !draft && !xllmErrorRetryable(error)) return result;
         if (stream) {

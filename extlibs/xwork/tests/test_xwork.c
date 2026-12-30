@@ -970,7 +970,7 @@ typedef struct restart_fixture {
     bool reject;
     unsigned ready, released, retry, storage, waits, cooling, delay;
     unsigned reconnect, probes;
-    unsigned stream_limit, stream_retries;
+    unsigned stream_limit, stream_retries, header_eof;
 } restart_fixture;
 
 static bool restart_include(void *data, const char *name)
@@ -1035,7 +1035,7 @@ static void restart_failure(void *data, const xllm_error *error, bool exchanged,
     if (fixture->renew) failure->eMode = XWORK_MODEL_RETRY_REACQUIRE;
     if (fixture->reconnect) failure->eMode = XWORK_MODEL_RETRY_RECONNECT;
     if (fixture->stream_limit) {
-        failure->eMode = XWORK_MODEL_RETRY_STREAM;
+        failure->eMode = fixture->header_eof > 1 ? XWORK_MODEL_RETRY_HEADER_EOF : XWORK_MODEL_RETRY_STREAM;
         failure->uStreamRetryLimit = fixture->stream_limit;
     }
 }
@@ -1092,6 +1092,21 @@ static bool restart_exchange(void *data, const xllm_exchange_request *request,
           "wire reflects the leased model, sampling policy and filtered tools");
     CHECK(strstr(request->sBody, "Reply once") && !strstr(request->sBody, "discarded draft") &&
           request->uAttempt == 1u, "draft retry sends only committed input on a single transport attempt");
+    if (fixture->header_eof && (fixture->attempts == 1 || fixture->always_interrupt)) {
+        error->eCode = XLLM_ERROR_NETWORK;
+        error->tCause.eDomain = XLLM_ERROR_DOMAIN_TRANSPORT;
+        error->tCause.eStage = XLLM_ERROR_STAGE_HTTP;
+        xllm_diagnostics *d = &error->tDiagnostics;
+        d->uRequestBytes = request->iBodySize;
+        d->uRequestSentMs = fixture->header_eof == 3 ? 0 : 1;
+        d->uFirstByteMs = fixture->header_eof == 4 ? 2 : 0;
+        d->bIdempotencyKeyPresent = fixture->header_eof == 5;
+        if (fixture->header_eof == 6) error->iHttpStatus = 403;
+        if (fixture->header_eof == 7) error->tCause.eDomain = XLLM_ERROR_DOMAIN_RESOURCE;
+        strcpy(d->sTransportPhase, "headers");
+        strcpy(d->sTransportError, "unexpected_eof");
+        return false;
+    }
     const char *body = fixture->attempts == 1 || fixture->always_interrupt
         ? "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"discarded draft\","
           "\"tool_calls\":[{\"index\":0,\"id\":\"unfinished\",\"type\":\"function\","
@@ -1524,6 +1539,26 @@ static void test_stream_restart(void)
               fixture.stream_retries == result.uStreamRetries &&
               fixture.attempts == 1 + result.uStreamRetries,
               "only interrupted drafts can spend the independent stream budget");
+        xworkRunResultUnit(&result);
+        xworkAgentDestroy(agent);
+        xllmSessionDestroy(config.pSession);
+        fixture = saved;
+    }
+    for (unsigned mode = 1; mode <= 8; ++mode) {
+        restart_fixture saved = fixture;
+        memset(&fixture, 0, sizeof(fixture));
+        fixture.stream_limit = 1;
+        fixture.header_eof = mode;
+        fixture.always_interrupt = mode == 8;
+        config.pSession = xllmSessionCreate(&sc, &model_error);
+        agent = xworkAgentCreate(&config, &error);
+        unsigned replacements = mode == 2 || mode == 8;
+        CHECK(agent && xworkAgentRun(agent, "Reply once", &result, &error) ==
+              (mode == 2 ? XWORK_RESULT_OK : XWORK_RESULT_ERROR) &&
+              !result.uModelRetries && !result.uToolCalls &&
+              result.uStreamRetries == replacements && fixture.stream_retries == replacements &&
+              fixture.attempts == 1 + replacements && fixture.released == fixture.attempts,
+              "only opt-in header EOF after a complete unkeyed upload permits bounded replacement");
         xworkRunResultUnit(&result);
         xworkAgentDestroy(agent);
         xllmSessionDestroy(config.pSession);
