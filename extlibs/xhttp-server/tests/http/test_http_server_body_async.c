@@ -38,6 +38,7 @@ typedef struct test_http_server_body_async {
 	xatomic32 Closed;
 	xatomic32 BodyClosed;
 	xatomic32 Shutdown;
+	uint64 WorkerIndex;
 	xpromise* Promise;
 	xcancel* Cancel;
 	xerrkind ErrorKind;
@@ -292,6 +293,7 @@ static void testHttpServerBodyAsyncRequest(
 	xhttpreply* pReply = xrtHttpReplyCreate(200);
 
 	(void)pServer;
+	pState->WorkerIndex = xrtNetWorkerIndex(xrtHttpConnWorker(pConnection));
 	testRequire(
 		xrtHttpServerRequestTarget(pRequest).Size != 0,
 		"HTTP server async body target is empty"
@@ -590,9 +592,41 @@ static void testHttpServerBodyAsyncRequireError(
 
 
 /* 覆盖异步正文恢复、失败、超时和断线取消。 */
+/* 在所属 Worker 上完成第一代等待，但不提供数据，迫使 Reader 再次返回 AGAIN。 */
+static void testHttpServerBodyAsyncWakeAgain(xnetworker* pWorker, ptr pData)
+{
+	test_http_server_body_async* pState = (test_http_server_body_async*)pData;
+	xpromise* pFirst = pState->Promise;
+
+	testRequire(
+		xrtNetWorkerIndex(pWorker) == pState->WorkerIndex,
+		"HTTP body wake ran on the wrong worker"
+	);
+	pState->Promise = NULL;
+	xrtCancelDestroy(pState->Cancel);
+	pState->Cancel = NULL;
+	testRequire(
+		xrtPromiseResolve(pFirst, NULL),
+		"HTTP body first readiness signal failed"
+	);
+	xrtPromiseDestroy(pFirst);
+}
+
+
+
+/* 等第二次 Wait 返回并装好 Watch 后，再让生产线程完成它。 */
+static void testHttpServerBodyAsyncArmed(xnetworker* pWorker, ptr pData)
+{
+	(void)pWorker;
+	xrtAtomic32Store((xatomic32*)pData, 1, XMEMORY_RELEASE);
+}
+
+
+
 int main(void)
 {
 	test_http_server_body_async State;
+	xatomic32 Armed;
 	xnetengineconfig EngineConfig;
 	xhttpserverconfig ServerConfig;
 	xhttpserverevents Events;
@@ -613,6 +647,7 @@ int main(void)
 		&State.Scenario,
 		TEST_HTTP_BODY_ASYNC_DELAYED
 	);
+	xrtAtomic32Init(&Armed, 0);
 	xrtAtomic32Init(&State.Ready, 0);
 	xrtAtomic32Init(&State.Emitted, 0);
 	xrtAtomic32Init(&State.Nexts, 0);
@@ -693,6 +728,30 @@ int main(void)
 			XMEMORY_ACQUIRE
 		) == 1,
 		"HTTP server spun while body was not ready"
+	);
+	testRequire(
+		xrtNetEnginePost(
+			pEngine, State.WorkerIndex, testHttpServerBodyAsyncWakeAgain, &State
+		),
+		"HTTP body worker wake post failed"
+	);
+	testHttpServerBodyAsyncWait(
+		&State.Waits,
+		++iWait,
+		"HTTP body second readiness wait missing"
+	);
+	testRequire(
+		xrtNetEnginePost(
+			pEngine, State.WorkerIndex, testHttpServerBodyAsyncArmed, &Armed
+		),
+		"HTTP body watch barrier post failed"
+	);
+	testHttpServerBodyAsyncWait(
+		&Armed, 1, "HTTP body second watch was not armed"
+	);
+	testRequire(
+		xrtAtomic32Load(&State.Nexts, XMEMORY_ACQUIRE) == 2,
+		"HTTP body reader did not re-arm after AGAIN"
 	);
 	xrtAtomic32Store(
 		&State.Ready,
