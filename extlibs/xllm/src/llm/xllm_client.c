@@ -1169,8 +1169,10 @@ static uint64_t xllm__request_stamp(const xllm_client *Client, const xllm_reques
             !xllm__stamp_u64(&Hash, Client->bHasModelProfile) ||
             !xllm__stamp_u64(&Hash, Client->tModelProfile.uCapabilities) ||
             !xllm__stamp_text(&Hash, Client->sProfileId) ||
-            !xllm__stamp_u64(&Hash, Request->uMaxOutputTokens ?
-                             Request->uMaxOutputTokens : Client->uMaxOutputTokens))
+            /* A changing per-call output allowance does not retokenize
+             * the input. Keep the route default for existing checkpoints.
+             * The full request fingerprint below still covers the wire cap. */
+            !xllm__stamp_u64(&Hash, Client->uMaxOutputTokens))
             return 0;
     }
     else if (!xllm__stamp_text(&Hash, Request->sModel) ||

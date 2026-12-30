@@ -3142,6 +3142,11 @@ static void test_request_conditions(void)
           xllmClientRequestConditions(Client, &Request, &First, &Error) &&
           First.uToolTokens > 32u && First.uFingerprint, "route and ordered tools have a stable identity");
     uint64_t Stamp = xllmRequestFingerprint(&Request);
+    Request.uMaxOutputTokens = 124953u;
+    CHECK(xllmClientRequestConditions(Client, &Request, &Next, &Error) &&
+          Next.uFingerprint == First.uFingerprint && xllmRequestFingerprint(&Request) != Stamp,
+          "dynamic generation room preserves input usage but changes the full request");
+    Request.uMaxOutputTokens = 0;
     Headers[1].sValue = "id-B";
     Request.uDeadline = 117u;
     CHECK(xllmRequestAddTextMessage(&Request, XLLM_ROLE_USER, "suffix") &&
