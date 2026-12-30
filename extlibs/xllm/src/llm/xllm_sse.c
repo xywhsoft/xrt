@@ -35,6 +35,35 @@ bool xllm__sse_open_draft(const xllm_call *call)
 /* A nested code can veto a generic temporary type. Preserve both fields,
  * including numeric provider codes. Only the Responses error event permits
  * an untagged interruption. A regular JSON error never comes through here. */
+static bool xllm__sse_failure_wrapper(const xllm_call *call, xstrview code, xstrview type)
+{
+    if (!code.Size) return false;
+    if (xllm__view_is(type, "api_error") || xllm__view_is(type, "error")) return true;
+    /* Some Responses relays put a provider-specific class around an explicit
+     * internal failure. Limit this exception to a structural draft. Refusals,
+     * invalid requests and billing errors must never be reclassified. */
+    if (call->pDialect != xllm__dialect_responses() ||
+        call->eLastProgress != XLLM_PROGRESS_NONE ||
+        !xllm__view_is(code, "internal_server_error") || !type.Data || type.Size >= 96u)
+        return false;
+    static const char *const veto[] = {
+        "auth","permission","denied","forbid","request","invalid","unsupported","config",
+        "account","credential","key","token","quota","limit","rate","balance","billing",
+        "payment","credit","policy","safety","content","filter","refus","block","cancel",
+        "moderation","context","length","input","access","budget","subscription","exhaust"
+    };
+    char tag[96];
+    for (size_t i=0; i<type.Size; ++i) {
+        unsigned char c=(unsigned char)type.Data[i];
+        if (c < 33 || c >= 127) return false;
+        tag[i]=(char)(c>='A' && c<='Z' ? c+32 : c);
+    }
+    tag[type.Size]=0;
+    for (size_t i=0;i<sizeof(veto)/sizeof(veto[0]);++i)
+        if (strstr(tag,veto[i])) return false;
+    return true;
+}
+
 void xllm__sse_provider_error(xllm_call *call, xvalue *envelope, bool allowUntagged,
                               const char *message)
 {
@@ -62,7 +91,7 @@ void xllm__sse_provider_error(xllm_call *call, xvalue *envelope, bool allowUntag
 
     /* A wrapper is neutral only alongside a specific transient code.
      * A conflicting business type or unknown code must still veto replay. */
-    bool wrapper = code.Size && (xllm__view_is(type, "api_error") || xllm__view_is(type, "error"));
+    bool wrapper = xllm__sse_failure_wrapper(call, code, type);
     bool incomplete = xllm__sse_open_draft(call) &&
         (!nested || xrtValueType(nested) == XVALUE_OBJECT) &&
         (!raw || code.Data) && (!xllm__json_get(nested, "type") || type.Data) &&
