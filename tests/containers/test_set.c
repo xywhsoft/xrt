@@ -1,4 +1,61 @@
 #include "../test.h"
+#include "../test_thread.h"
+
+/* 外层查询的参数地址唯一，回调中启动的另一读者使用自己的键。 */
+typedef struct testsetreader {
+	xset Set;
+	int Key;
+	bool InEqual;
+} testsetreader;
+
+static int testSetReadWorker(ptr pData)
+{
+	xset* pSet = (xset*)pData;
+	int iKey = 41;
+	const int* pValue = (const int*)xrtSetGet(pSet, &iKey);
+	return pValue && *pValue == iKey && xrtSetHas(pSet, &iKey) && !xrtGetError() ? 0 : 1;
+}
+
+static void testSetOtherReader(testsetreader* pState)
+{
+	testthread Thread = {0};
+	Thread.Proc = testSetReadWorker;
+	Thread.Data = &pState->Set;
+	testThreadsStart(&Thread, 1);
+	testThreadsJoin(&Thread, 1);
+	testRequire(Thread.Result == 0, "custom set callback blocked an independent reader");
+}
+
+static uint64 testSetReadHash(const void* pItem, ptr pData)
+{
+	testsetreader* pState = (testsetreader*)pData;
+	if ( pItem == &pState->Key && !pState->InEqual ) testSetOtherReader(pState);
+	return 0;
+}
+
+static bool testSetReadEqual(const void* pLeft, const void* pRight, ptr pData)
+{
+	testsetreader* pState = (testsetreader*)pData;
+	if ( pLeft == &pState->Key && pState->InEqual ) testSetOtherReader(pState);
+	return *(const int*)pLeft == *(const int*)pRight;
+}
+
+static void testSetConcurrentReads(void)
+{
+	testsetreader State;
+	int iValue = 41;
+	State.Key = iValue;
+	State.InEqual = false;
+	testRequire(xrtSetInit(&State.Set, sizeof(iValue)) &&
+		xrtSetSetKeyPolicy(&State.Set, testSetReadHash, testSetReadEqual, &State) &&
+		xrtSetAdd(&State.Set, &iValue), "set reader setup");
+	testRequire(xrtSetHas(&State.Set, &State.Key), "concurrent set hash");
+	State.InEqual = true;
+	testRequire(xrtSetGet(&State.Set, &State.Key) != NULL, "concurrent set equal");
+	xrtSetUnit(&State.Set);
+}
+
+
 
 static void testCountNotification(const xerror* pError, ptr pUser)
 {
@@ -837,6 +894,7 @@ int main(void)
 	testSetPolicyAndOrder();
 	testSetLifecycle();
 	testSetCallbackReentry();
+	testSetConcurrentReads();
 	testSetCopyConsistency();
 	testSetAlgebra();
 	testSetMergeStability();

@@ -90,36 +90,22 @@ bool __xrtSetValid(const xset* pSet)
 		return false;
 	}
 	if (
-		((pSet->Flags & XRT_SET_FLAG_READY) == 0) ||
-		((pSet->Flags & ~XRT_SET_FLAGS) != 0) ||
+		((pSet->Flags & (XRT_SET_FLAG_READY | ~XRT_SET_FLAGS)) != XRT_SET_FLAG_READY) ||
 		((pSet->Flags & XRT_BUCKET_BOUNDS_FLAG) && pSet->BucketCount < XRT_BUCKET_BOUNDS_MIN) ||
 		(pSet->ItemSize == 0) ||
 		(pSet->ItemOffset < __xrtSetHeaderSize(pSet->Alignment)) ||
 		(pSet->Alignment == 0) ||
-		((pSet->Alignment & (pSet->Alignment - 1u)) != 0) ||
-		((pSet->ItemOffset & (pSet->Alignment - 1u)) != 0) ||
+		(((pSet->Alignment | pSet->ItemOffset) & (pSet->Alignment - 1u)) != 0) ||
 		(pSet->ItemSize > (SIZE_MAX - pSet->ItemOffset)) ||
 		(pSet->Hash == NULL) ||
 		(pSet->Equal == NULL) ||
 		(pSet->Copy == NULL) ||
 		(pSet->Version == 0) ||
-		((pSet->Hash == __xrtSetDefaultHash) !=
+		(pSet->Hash == __xrtSetDefaultHash ?
+			(pSet->Equal != __xrtSetDefaultEqual || pSet->KeyUserData != pSet) :
 			(pSet->Equal == __xrtSetDefaultEqual)) ||
-		(
-			(pSet->Hash == __xrtSetDefaultHash) &&
-			(pSet->KeyUserData != pSet)
-		) ||
-		(
-			(pSet->Copy == __xrtSetDefaultCopy) &&
-			(
-				(pSet->Drop != NULL) ||
-				(pSet->LifecycleUserData != pSet)
-			)
-		) ||
-		(
-			(pSet->Copy != __xrtSetDefaultCopy) &&
-			(pSet->Drop == NULL)
-		)
+		(pSet->Drop ? pSet->Copy == __xrtSetDefaultCopy :
+			(pSet->Copy != __xrtSetDefaultCopy || pSet->LifecycleUserData != pSet))
 	) {
 		__xrtErrorSetInvalidState();
 		return false;
@@ -146,10 +132,8 @@ bool __xrtSetValid(const xset* pSet)
 		return false;
 	}
 	if (
-		((pSet->Count == 0) &&
-			((pSet->First != NULL) || (pSet->Last != NULL))) ||
-		((pSet->Count != 0) &&
-			((pSet->First == NULL) || (pSet->Last == NULL)))
+		((pSet->Count == 0) != (pSet->First == NULL)) ||
+		((pSet->Count == 0) != (pSet->Last == NULL))
 	) {
 		__xrtErrorSetInvalidState();
 		return false;
@@ -160,8 +144,8 @@ bool __xrtSetValid(const xset* pSet)
 
 
 
-/* 检查集合是否允许查询或推进外置迭代器。 */
-bool __xrtSetCanRead(const xset* pSet)
+/* 检查公开布局及独占写回调。键回调重入由当前执行上下文判断。 */
+static inline bool __xrtSetReady(const xset* pSet)
 {
 	if ( !__xrtSetValid(pSet) ) {
 		return false;
@@ -172,6 +156,12 @@ bool __xrtSetCanRead(const xset* pSet)
 	}
 
 	return true;
+}
+
+bool __xrtSetCanRead(const xset* pSet)
+{
+	return __xrtSetReady(pSet) &&
+		(pSet->Hash == __xrtSetDefaultHash || __xrtKeyCanRead(pSet));
 }
 
 
@@ -192,62 +182,22 @@ bool __xrtSetCanMutate(xset* pSet)
 
 
 
-/* Key callbacks execute in a fresh error boundary. An ambient error is not a
- * callback failure; a newly reported error wins and the payload is discarded.
- * This also preserves the original failure through later rollback callbacks. */
-static bool __xrtSetKeyFinish(xerror* pPrior)
+/* 复制后的键校验属于独占写操作。任一回调失败都丢弃结果并保留原错误。 */
+static bool __xrtSetCopyValid(xset* pSet, const void* pItem, const void* pStored, uint64 iHash)
 {
-	if ( xrtGetError() != NULL ) {
+	xerror* pPrior = __xrtErrorCallbackBegin();
+	pSet->Flags |= XRT_SET_FLAG_BUSY;
+	uint64 iStoredHash = pSet->Hash(pStored, pSet->KeyUserData);
+	bool bEqual = !xrtGetError() && pSet->Equal(pItem, pStored, pSet->KeyUserData);
+	pSet->Flags &= ~XRT_SET_FLAG_BUSY;
+	if ( xrtGetError() ) {
 		xrtErrorFree(pPrior);
 		return false;
 	}
-	if ( pPrior != NULL ) __xrtErrorRestoreOwned(pPrior);
-	return true;
-}
-
-/* 调用自定义哈希器期间拒绝同一集合的 API 重入。 */
-static bool __xrtSetHashValue(xset* pSet, const void* pItem, uint64* pHash)
-{
-	uint64 iHash;
-	xerror* pPrior;
-
-	if ( pSet->Hash == __xrtSetDefaultHash ) {
-		*pHash = __xrtSetDefaultHash(pItem, pSet);
-		return true;
-	}
-	pPrior = xrtTakeError();
-	pSet->Flags |= XRT_SET_FLAG_BUSY;
-	iHash = pSet->Hash(pItem, pSet->KeyUserData);
-	pSet->Flags &= ~XRT_SET_FLAG_BUSY;
-	if ( !__xrtSetKeyFinish(pPrior) ) return false;
-	*pHash = iHash;
-	return true;
-}
-
-
-
-/* 调用自定义相等器期间拒绝同一集合的 API 重入。 */
-static bool __xrtSetItemsEqual(
-	xset* pSet,
-	const void* pLeft,
-	const void* pRight,
-	bool* pEqual
-)
-{
-	bool bEqual;
-	xerror* pPrior;
-
-	if ( pSet->Equal == __xrtSetDefaultEqual ) {
-		*pEqual = __xrtSetDefaultEqual(pLeft, pRight, pSet);
-		return true;
-	}
-	pPrior = xrtTakeError();
-	pSet->Flags |= XRT_SET_FLAG_BUSY;
-	bEqual = pSet->Equal(pLeft, pRight, pSet->KeyUserData);
-	pSet->Flags &= ~XRT_SET_FLAG_BUSY;
-	if ( !__xrtSetKeyFinish(pPrior) ) return false;
-	*pEqual = bEqual;
-	return true;
+	if ( pPrior ) __xrtErrorRestoreOwned(pPrior);
+	if ( iStoredHash == iHash && bEqual ) return true;
+	__xrtErrorSetInvalidState();
+	return false;
 }
 
 
@@ -275,20 +225,16 @@ static bool __xrtSetOwnsCoreRange(
 {
 	size_t iBucketBytes;
 
-	if ( !__xrtRangeValid(pMemory, iSize) ||
-		 __xrtRangesOverlap(pMemory, iSize, pSet, sizeof(xset)) ) {
-		return true;
-	}
+	uintptr_t iStart = (uintptr_t)pMemory;
+
+	if ( !iSize ) return false;
+	if ( !iStart || iSize > UINTPTR_MAX - iStart ) return true;
+	if ( iStart < (uintptr_t)pSet + sizeof(*pSet) && (uintptr_t)pSet < iStart + iSize ) return true;
+	if ( !pSet->Buckets ) return false;
 	iBucketBytes = pSet->BucketCount * sizeof(xsetentry*);
 	if ( pSet->Flags & XRT_BUCKET_BOUNDS_FLAG ) iBucketBytes += XRT_BUCKET_TAIL_SIZE;
-	return
-		(pSet->Buckets != NULL) &&
-		__xrtRangesOverlap(
-			pMemory,
-			iSize,
-			pSet->Buckets,
-			iBucketBytes
-		);
+	return (uintptr_t)pSet->Buckets < iStart + iSize &&
+		(iStart < (uintptr_t)pSet->Buckets || iStart - (uintptr_t)pSet->Buckets < iBucketBytes);
 }
 
 
@@ -553,14 +499,8 @@ static xsetentry* __xrtSetAllocEntry(
 		xrtFree(pAllocation);
 		return NULL;
 	}
-	uint64 iStoredHash = 0;
-	bool bEqual = false;
-	bool bValid = __xrtSetHashValue(pSet, pStored, &iStoredHash) &&
-		__xrtSetItemsEqual(pSet, pItem, pStored, &bEqual);
-	if ( !bValid || iStoredHash != iHash || !bEqual ) {
-		xerror* pFailure;
-		if ( bValid ) __xrtErrorSetInvalidState();
-		pFailure = xrtTakeError();
+	if ( !__xrtSetCopyValid(pSet, pItem, pStored, iHash) ) {
+		xerror* pFailure = xrtTakeError();
 		__xrtSetDropItem(pSet, pStored);
 		xrtFree(pAllocation);
 		__xrtErrorRestoreOwned(pFailure);
@@ -571,47 +511,41 @@ static xsetentry* __xrtSetAllocEntry(
 
 
 
-/* 计算哈希并在桶链中查找等价元素。 */
-static bool __xrtSetFind(
-	const xset* pSet,
-	const void* pItem,
-	xsetentry** ppEntry,
-	uint64* pHash,
-	xsetentry*** ppLink
+/* 哈希和同桶比较共用一次错误隔离，默认键不进入回调栈。 */
+static inline bool __xrtSetFind(
+	const xset* pSet, const void* pItem, xsetentry** ppEntry,
+	uint64* pHash, xsetentry*** ppLink
 )
 {
-	xset* pMutable = (xset*)pSet;
+	xrt_key_scope Scope;
+	bool bCustom = pSet->Hash != __xrtSetDefaultHash;
 	uint64 iHash;
-	xsetentry** pLink;
-	xsetentry* pEntry;
 
 	*ppEntry = NULL;
-	if ( ppLink != NULL ) {
-		*ppLink = NULL;
+	if ( !bCustom ) {
+		iHash = xrtHash64(pItem, pSet->ItemSize);
+	} else {
+		if ( !__xrtKeyBegin(&Scope, pSet) ) return false;
+		iHash = pSet->Hash(pItem, pSet->KeyUserData);
+		if ( xrtGetError() ) return __xrtKeyEnd(&Scope, false);
 	}
-	if ( !__xrtSetHashValue(pMutable, pItem, &iHash) ) return false;
-	if ( pHash != NULL ) *pHash = iHash;
-	if ( pSet->BucketCount == 0 ) {
-		return true;
-	}
-	pLink = &((xset*)pSet)->Buckets[(size_t)iHash & (pSet->BucketCount - 1u)];
-	pEntry = *pLink;
-	while ( pEntry != NULL ) {
-		if ( pEntry->Hash == iHash ) {
-			bool bEqual;
-			if ( !__xrtSetItemsEqual(pMutable, pItem,
-				__xrtSetItem(pSet, pEntry), &bEqual) ) return false;
+	if ( pHash ) *pHash = iHash;
+	if ( pSet->BucketCount ) {
+		xsetentry** pLink = &pSet->Buckets[(size_t)iHash & (pSet->BucketCount - 1u)];
+		for ( ; *pLink; pLink = &(*pLink)->BucketNext ) {
+			if ( (*pLink)->Hash != iHash ) continue;
+			const void* pStored = (cbytes)*pLink + pSet->ItemOffset;
+			bool bEqual = bCustom ? pSet->Equal(pItem, pStored, pSet->KeyUserData) :
+				memcmp(pItem, pStored, pSet->ItemSize) == 0;
+			if ( bCustom && xrtGetError() ) return __xrtKeyEnd(&Scope, false);
 			if ( bEqual ) {
-				if ( ppLink != NULL ) *ppLink = pLink;
-				*ppEntry = pEntry;
-				return true;
+				*ppEntry = *pLink;
+				if ( ppLink ) *ppLink = pLink;
+				break;
 			}
 		}
-		pLink = &pEntry->BucketNext;
-		pEntry = *pLink;
 	}
-
-	return true;
+	return !bCustom || __xrtKeyEnd(&Scope, true);
 }
 
 
@@ -1300,45 +1234,41 @@ XRT_API bool xrtSetAdd(xset* pSet, const void* pItem)
 
 
 
+/* 合法查询在进入键回调时一并检查重入。参数非法时仍优先报告重入。 */
+static inline bool __xrtSetQuery(const xset* pSet, const void* pItem, xsetentry** ppEntry)
+{
+	if ( !__xrtSetReady(pSet) ) return false;
+	if ( !pItem || __xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize) ) {
+		if ( pSet->Hash == __xrtSetDefaultHash || __xrtKeyCanRead(pSet) )
+			__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	return __xrtSetFind(pSet, pItem, ppEntry, NULL, NULL);
+}
+
 /* 返回集合内部的规范元素，缺失是正常结果。 */
 XRT_API const void* xrtSetGet(const xset* pSet, const void* pItem)
 {
 	xsetentry* pEntry;
-	if ( !__xrtSetCanRead(pSet) ) {
-		return NULL;
-	}
-	if (
-		(pItem == NULL) ||
-		__xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize)
-	) {
-		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-
-	if ( !__xrtSetFind(pSet, pItem, &pEntry, NULL, NULL) ) return NULL;
-	return __xrtSetItem(pSet, pEntry);
+	return __xrtSetQuery(pSet, pItem, &pEntry) ? __xrtSetItem(pSet, pEntry) : NULL;
 }
 
-
-
-/* 判断等价元素是否存在。 */
+/* 区分键回调失败和正常未命中。 */
 bool __xrtSetHasChecked(const xset* pSet, const void* pItem, bool* pPresent)
 {
 	xsetentry* pEntry;
-	if ( !__xrtSetCanRead(pSet) ) return false;
-	if ( pItem == NULL || pPresent == NULL ||
-		__xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize) ) {
-		__xrtErrorSetInvalidArgument(); return false;
+	if ( !pPresent ) {
+		if ( __xrtSetCanRead(pSet) ) __xrtErrorSetInvalidArgument();
+		return false;
 	}
-	if ( !__xrtSetFind(pSet, pItem, &pEntry, NULL, NULL) ) return false;
+	if ( !__xrtSetQuery(pSet, pItem, &pEntry) ) return false;
 	*pPresent = pEntry != NULL;
 	return true;
 }
 
 XRT_API bool xrtSetHas(const xset* pSet, const void* pItem)
 {
-	bool bPresent;
-	return __xrtSetHasChecked(pSet, pItem, &bPresent) && bPresent;
+	return xrtSetGet(pSet, pItem) != NULL;
 }
 
 

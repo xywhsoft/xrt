@@ -45,9 +45,68 @@ done:
 
 
 
+/* A 的哈希查询 B，B 可切换到独立上下文查询 A，切回后仍不得重入。 */
+static uint64 testNestedSetHash(const void* pItem, ptr pData)
+{
+	xset* pOther = *(xset**)pData;
+	if ( pOther ) (void)xrtSetHas(pOther, pItem);
+	return 0;
+}
+
+static uint64 testInnerSetHash(const void* pItem, ptr pData)
+{
+	xset* pOuter = *(xset**)pData;
+	(void)pItem;
+	if ( pOuter ) {
+		xrt_error_context Other = {0};
+		xrt_error_context* pPrev = __xrtErrorContextSwap(&Other);
+		bool bRead = xrtSetCount(pOuter) == 1 && !xrtGetError();
+		(void)__xrtErrorContextSwap(pPrev);
+		xrtErrorFree(Other.Error);
+		if ( !bRead ) xrtSetErrorKind(XERR_VALUE);
+		else (void)xrtSetCount(pOuter);
+	}
+	return 0;
+}
+
+static bool testNestedSetEqual(const void* pLeft, const void* pRight, ptr pData)
+{
+	(void)pData;
+	return *(const int*)pLeft == *(const int*)pRight;
+}
+
+static bool testSetKeyContexts(void)
+{
+	xset A, B;
+	xset* pOuter = NULL;
+	xset* pInner = NULL;
+	int iValue = 1;
+	if ( !xrtSetInit(&A, sizeof(int)) || !xrtSetInit(&B, sizeof(int)) ) return false;
+	bool bOk = xrtSetSetKeyPolicy(&A, testNestedSetHash, testNestedSetEqual, &pInner) &&
+		xrtSetSetKeyPolicy(&B, testInnerSetHash, testNestedSetEqual, &pOuter) &&
+		xrtSetAdd(&A, &iValue) && xrtSetAdd(&B, &iValue);
+#if defined(_WIN32) || defined(_WIN64)
+	/* 仅有键查询时，普通错误读取仍应跳过显式上下文的 TLS。 */
+	if ( __xrtErrorTlsLoadState() != XRT_ERROR_TLS_DEFAULT ) bOk = false;
+#endif
+	pInner = &B;
+	pOuter = &A;
+	xrtClearError();
+	bOk = bOk && !xrtSetHas(&A, &iValue) && xrtErrorKind(xrtGetError()) == XERR_STATE;
+	xrtClearError();
+	pOuter = NULL;
+	bOk = bOk && xrtSetHas(&A, &iValue) && !xrtGetError();
+	xrtSetUnit(&B);
+	xrtSetUnit(&A);
+	return bOk;
+}
+
+
+
 /* 单头文件必须独立提供集合插入顺序和集合运算。 */
 int main(void)
 {
+	if ( !testSetKeyContexts() ) return 11;
 #if XRT_BUCKET_TAKE_CACHE
 	if ( !testTakeCache() ) return 10;
 #endif

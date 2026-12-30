@@ -414,7 +414,7 @@ static inline size_t __xrtOutputCheckSize(
 /* 错误执行上下文由协程和任务调度器切换。 */
 typedef struct xrt_error_context {
 	xerror* Error;
-	const struct xrt_map_key_scope* MapKeys;
+	const struct xrt_key_scope* Keys;
 } xrt_error_context;
 
 
@@ -726,5 +726,22 @@ xrt_error_context* __xrtErrorContextCurrent(void);
 
 /* 为协程或任务切换错误执行上下文。 */
 xrt_error_context* __xrtErrorContextSwap(xrt_error_context* pContext);
+
+
+
+#if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET)
+/* 键回调栈跟随协程或任务，未绑定时归当前线程。 */
+typedef struct xrt_key_scope {
+	const void* Owner;
+	const struct xrt_key_scope* Previous;
+	xrt_error_context* Context;
+	xrt_error_context Saved;
+} xrt_key_scope;
+
+bool __xrtKeyCanRead(const void* pOwner);
+bool __xrtKeyBegin(xrt_key_scope* pScope, const void* pOwner);
+bool __xrtKeyEnd(xrt_key_scope* pScope, bool bOk);
+#endif
+
 
 #endif

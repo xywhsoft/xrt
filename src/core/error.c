@@ -438,13 +438,14 @@ static bool __xrtThreadErrorSet(ptr pPrevious, xerror* pError)
 
 
 /* 写入当前错误执行上下文。 */
-static void __xrtBoundErrorContextSet(int iState, xrt_error_context* pContext)
+static bool __xrtBoundErrorContextSet(int iState, xrt_error_context* pContext)
 {
 	(void)iState;
 #if defined(XRT_THREAD_LOCAL)
 	__xrtErrorTlsContext = pContext;
+	return true;
 #else
-	(void)pthread_setspecific(__xrtErrorTlsContext, pContext);
+	return pthread_setspecific(__xrtErrorTlsContext, pContext) == 0;
 #endif
 }
 
@@ -758,6 +759,109 @@ xrt_error_context* __xrtErrorContextCurrent(void)
 	return iState == XRT_ERROR_TLS_FAILED ? NULL : XRT_BOUND_ERROR_CONTEXT(iState);
 #endif
 }
+
+
+
+#if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET)
+/* 单独保存原生线程的回调栈，避免一次查询让整个进程的 xrtGetError 永久多查一次 TLS。 */
+#if defined(_WIN32) || defined(_WIN64)
+static xrt_local_slot __xrtKeySlot;
+#endif
+
+static inline bool __xrtKeyCheck(const void* pOwner, const xrt_key_scope* pTop)
+{
+	for ( const xrt_key_scope* p = pTop; p; p = p->Previous ) {
+		if ( p->Owner == pOwner ) {
+			__xrtErrorSetInvalidState();
+			return false;
+		}
+	}
+	return true;
+}
+
+bool __xrtKeyCanRead(const void* pOwner)
+{
+	xrt_error_context* pContext = __xrtErrorContextCurrent();
+	if ( pContext ) return __xrtKeyCheck(pOwner, pContext->Keys);
+#if defined(_WIN32) || defined(_WIN64)
+	if ( __xrtMemoryLoad(&__xrtKeySlot.InitState) == 2 )
+		return __xrtKeyCheck(pOwner, (const xrt_key_scope*)TlsGetValue(__xrtKeySlot.Index));
+#endif
+	return true;
+}
+
+/* 已绑定的协程和任务必须原地压栈，确保切换回来后仍能检查重入。 */
+bool __xrtKeyBegin(xrt_key_scope* pScope, const void* pOwner)
+{
+	int iState = __xrtErrorTlsGetState();
+	if ( iState == XRT_ERROR_TLS_FAILED ) return false;
+	xrt_error_context* pContext = XRT_BOUND_ERROR_CONTEXT(iState);
+	pScope->Context = pContext;
+	pScope->Owner = pOwner;
+	if ( pContext ) {
+		if ( pContext->Keys && !__xrtKeyCheck(pOwner, pContext->Keys) ) return false;
+		pScope->Previous = pContext->Keys;
+		pScope->Saved.Error = pContext->Error;
+		pContext->Error = NULL;
+		pContext->Keys = pScope;
+		return true;
+	}
+#if defined(_WIN32) || defined(_WIN64)
+	if ( __xrtMemoryLoad(&__xrtKeySlot.InitState) != 2 &&
+		!__xrtLocalSlotEnsure(&__xrtKeySlot, NULL, XRT_LOCAL_BORROWED, false) ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	const xrt_key_scope* pTop = (const xrt_key_scope*)TlsGetValue(__xrtKeySlot.Index);
+	if ( pTop && !__xrtKeyCheck(pOwner, pTop) ) return false;
+	if ( !TlsSetValue(__xrtKeySlot.Index, pScope) ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+	pScope->Previous = pTop;
+	/* 清除历史错误失败时不能调用回调。 */
+	ptr pOld = XRT_THREAD_ERROR_GET();
+	pScope->Saved.Error = XRT_THREAD_ERROR_VALUE(pOld);
+	if ( pOld && !__xrtThreadErrorSet(pOld, NULL) ) {
+		if ( !TlsSetValue(__xrtKeySlot.Index, (ptr)pTop) ) abort();
+		return false;
+	}
+#else
+	pScope->Previous = NULL;
+	pScope->Saved.Error = NULL;
+	/* 最外层未绑定，用本地上下文隔离错误和回调栈。 */
+	pScope->Context = &pScope->Saved;
+	pScope->Context->Keys = pScope;
+	if ( !__xrtBoundErrorContextSet(iState, pScope->Context) ) {
+		__xrtErrorSetInvalidState();
+		return false;
+	}
+#endif
+	return true;
+}
+
+/* 返回前必须弹栈，避免线程继续持有栈上的指针。失败时保留新错误且不重复通知。 */
+bool __xrtKeyEnd(xrt_key_scope* pScope, bool bOk)
+{
+	xrt_error_context* pContext = pScope->Context;
+#if defined(_WIN32) || defined(_WIN64)
+	if ( !pContext ) {
+		if ( !TlsSetValue(__xrtKeySlot.Index, (ptr)pScope->Previous) ) abort();
+		if ( !bOk ) xrtErrorFree(pScope->Saved.Error);
+		else if ( pScope->Saved.Error ) __xrtErrorRestoreOwned(pScope->Saved.Error);
+#else
+	if ( pContext == &pScope->Saved ) {
+		if ( !__xrtBoundErrorContextSet(XRT_ERROR_TLS_CONTEXT, NULL) ) abort();
+		if ( pContext->Error ) __xrtErrorRestoreOwned(pContext->Error);
+#endif
+	} else {
+		pContext->Keys = pScope->Previous;
+		if ( bOk ) pContext->Error = pScope->Saved.Error;
+		else xrtErrorFree(pScope->Saved.Error);
+	}
+	return bOk;
+}
+#endif
 
 
 
