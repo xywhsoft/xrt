@@ -132,6 +132,8 @@ static bool testSetOwnedCopy(ptr pTarget, const void* pSource, ptr pUserData)
 	testsetstate* pState = (testsetstate*)pUserData;
 	size_t iSize = strlen(pSourceValue->Text) + 1u;
 
+	testRequire(pTargetValue->Key == 0 && !pTargetValue->Text,
+		"custom set copy target was not zeroed");
 	pTargetValue->Text = (str)xrtMalloc(iSize);
 	if ( pTargetValue->Text == NULL ) {
 		return false;

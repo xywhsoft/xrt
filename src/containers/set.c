@@ -252,30 +252,6 @@ static bool __xrtSetItemsEqual(
 
 
 
-/* 调用自定义复制器期间拒绝同一集合的 API 重入。 */
-static bool __xrtSetCopyItem(
-	xset* pSet,
-	ptr pTarget,
-	const void* pSource
-)
-{
-	bool bCopied;
-
-	if ( pSet->Copy == __xrtSetDefaultCopy ) {
-		return __xrtSetDefaultCopy(pTarget, pSource, pSet);
-	}
-	pSet->Flags |= XRT_SET_FLAG_BUSY;
-	bCopied = pSet->Copy(
-		pTarget,
-		pSource,
-		pSet->LifecycleUserData
-	);
-	pSet->Flags &= ~XRT_SET_FLAG_BUSY;
-	return bCopied;
-}
-
-
-
 /* 调用元素释放器期间拒绝同一集合的全部 API 重入。 */
 static void __xrtSetDropItem(xset* pSet, ptr pItem)
 {
@@ -525,7 +501,7 @@ static bool __xrtSetPrepareInsert(
 
 /* 分配一个对齐条目并按生命周期复制器建立元素。 */
 static xsetentry* __xrtSetAllocEntry(
-	const xset* pSet,
+	xset* pSet,
 	const void* pItem,
 	uint64 iHash
 )
@@ -559,33 +535,37 @@ static xsetentry* __xrtSetAllocEntry(
 	iAddress = ((uintptr_t)pAllocation + iExtra) &
 		~((uintptr_t)pSet->Alignment - 1u);
 	pEntry = (xsetentry*)iAddress;
-	pEntry->BucketNext = NULL;
-	pEntry->OrderPrev = NULL;
-	pEntry->OrderNext = NULL;
+	pEntry->OrderNext = NULL; /* 合并的暂存链只读取此链接，其余链接在提交时写入。 */
 	if ( iExtra ) ((xrt_set_aligned_entry*)pEntry)->Allocation = pAllocation;
 	pEntry->Hash = iHash;
 	pStored = __xrtSetItem(pSet, pEntry);
+	if ( pSet->Copy == __xrtSetDefaultCopy ) {
+		memcpy(pStored, pItem, pSet->ItemSize);
+		return pEntry;
+	}
+
+	/* 只有自定义复制器需要已清零的目标槽。 */
 	memset(pStored, 0, pSet->ItemSize);
-	if ( !__xrtSetCopyItem((xset*)pSet, pStored, pItem) ) {
+	pSet->Flags |= XRT_SET_FLAG_BUSY;
+	bool bCopied = pSet->Copy(pStored, pItem, pSet->LifecycleUserData);
+	pSet->Flags &= ~XRT_SET_FLAG_BUSY;
+	if ( !bCopied ) {
 		xrtFree(pAllocation);
 		return NULL;
 	}
-	if ( pSet->Copy != __xrtSetDefaultCopy ) {
-		uint64 iStoredHash = 0;
-		bool bEqual = false;
-		bool bValid = __xrtSetHashValue((xset*)pSet, pStored, &iStoredHash) &&
-			__xrtSetItemsEqual((xset*)pSet, pItem, pStored, &bEqual);
-		if ( !bValid || iStoredHash != iHash || !bEqual ) {
-			xerror* pFailure;
-			if ( bValid ) __xrtErrorSetInvalidState();
-			pFailure = xrtTakeError();
-			__xrtSetDropItem((xset*)pSet, pStored);
-			xrtFree(pAllocation);
-			__xrtErrorRestoreOwned(pFailure);
-			return NULL;
-		}
+	uint64 iStoredHash = 0;
+	bool bEqual = false;
+	bool bValid = __xrtSetHashValue(pSet, pStored, &iStoredHash) &&
+		__xrtSetItemsEqual(pSet, pItem, pStored, &bEqual);
+	if ( !bValid || iStoredHash != iHash || !bEqual ) {
+		xerror* pFailure;
+		if ( bValid ) __xrtErrorSetInvalidState();
+		pFailure = xrtTakeError();
+		__xrtSetDropItem(pSet, pStored);
+		xrtFree(pAllocation);
+		__xrtErrorRestoreOwned(pFailure);
+		return NULL;
 	}
-
 	return pEntry;
 }
 
