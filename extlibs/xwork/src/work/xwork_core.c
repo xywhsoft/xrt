@@ -2216,7 +2216,14 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
                                    !error->tDiagnostics.uRetryAfterMs))) return result;
         /* Only an unfinished draft can be replaced. No tool has been dispatched.
          * A refused, malformed or length-limited generation requires a decision. */
-        bool draft = stalled || error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
+        /* A host may opt in to a new generation after HTTP success with a
+         * broken body before the first SSE event. Never retry an uncertain
+         * upload or bypass the caller's ordinary idempotency policy. */
+        bool interruptedBody = stream && error->eCode == XLLM_ERROR_NETWORK &&
+            error->tDiagnostics.uResponseStatus == 200 && !error->sProviderCode[0] &&
+            !error->sProviderType[0] && !strcmp(error->tDiagnostics.sTransportPhase, "body") &&
+            !strcmp(error->tDiagnostics.sTransportError, "http_protocol");
+        bool draft = stalled || interruptedBody || error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE ||
             (error->eCode == XLLM_ERROR_NETWORK && error->tDiagnostics.bModelDataDelivered);
         if (!reconnect && !renew && !draft && !xllmErrorRetryable(error)) return result;
         if (stream) {
