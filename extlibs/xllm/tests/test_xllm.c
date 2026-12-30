@@ -3084,6 +3084,21 @@ static void test_exchange_boundary(void)
               !reply && fixture.calls==1 && !xllmErrorRetryable(&error) &&
               (!strcmp(error.tCause.sOperation,XLLM_SSE_SERVER_DRAFT))==(i==0),
               "classify a typed server draft without authorizing ordinary reply replay");
+        snprintf(body,sizeof(body),"data: {\"type\":\"response.output_item.added\",\"output_index\":0,"
+            "\"item\":{\"type\":\"function_call\",\"id\":\"fn_a\",\"call_id\":\"c_a\","
+            "\"name\":\"read\",\"arguments\":\"\"}}\n\n"
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,"
+            "\"item_id\":\"fn_a\",\"delta\":\"{\"}\n\n"
+            "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"server_error\","
+            "\"code\":\"%s\"}}}\n\n",tags[i]);
+        fixture.calls=0;
+        fixture.body=body;
+        reply=NULL;
+        CHECK(xllmClientComplete(client,&request,NULL,&reply,&error)==XLLM_RESULT_ERROR &&
+              !reply && fixture.calls==1 && !xllmErrorRetryable(&error) && error.tDiagnostics.bOpenDraft &&
+              error.eCode==XLLM_ERROR_UPSTREAM &&
+              (!strcmp(error.tCause.sOperation,XLLM_SSE_TOOL_DRAFT))==(i==0),
+              "only nonbusiness Responses faults can mark a partial tool draft without replay");
         xllmResponseDestroy(reply);
     }
     xllmClientDestroy(client);

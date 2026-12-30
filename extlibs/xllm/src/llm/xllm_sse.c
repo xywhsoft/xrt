@@ -43,9 +43,12 @@ static bool xllm__sse_nonbusiness_tag(xstrview type)
         "payment","credit","policy","safety","content","filter","refus","block","cancel",
         "moderation","context","length","input","access","budget","subscription","exhaust",
         "fund","insufficien","reject","restrict","disabled","usage","exceed","suspend",
-        "too_many","too_large","entitlement","prohibit","denial","expired"
+        "too_many","too_large","entitlement","prohibit","denial","expired",
+        "unauthor","license","banned","abuse","security","unsafe","malformed","forbidden",
+        "not_found","not_allowed","not_supported","misuse"
     };
     char tag[96];
+    if (type.Size >= sizeof(tag)) return false;
     for (size_t i=0; i<type.Size; ++i) {
         unsigned char c=(unsigned char)type.Data[i];
         if (c < 33 || c >= 127) return false;
@@ -57,25 +60,13 @@ static bool xllm__sse_nonbusiness_tag(xstrview type)
     return true;
 }
 
-/* Keep the exact envelope check in the parser. A host may replace a private
- * text summary, never an ordinary reply, for an unrecognized server subtype.
- * Reject numeric business codes, malformed tags and ambiguous envelopes. */
-static bool xllm__sse_summary_fault(const xllm_call *call, xstrview code, xstrview type)
+/* Attest to the shape of an unfinished Responses draft. Only the caller
+ * knows whether it can discard the generation without repeating effects. */
+static bool xllm__sse_server_fault(const xllm_call *call, xstrview code, xstrview type)
 {
     if (call->pDialect != xllm__dialect_responses() || call->bCompactionTrigger ||
         !call->pResponse || !xllm__view_is(type,"server_error") ||
-        !code.Data || !code.Size || code.Size >= sizeof(call->tError.sProviderCode) ||
-        call->pResponse->iToolCallCount) return false;
-    /* Deferred decoding has no live progress clock. Check the assembled
-     * draft itself and reject any partially assembled tool call. */
-    bool text = false;
-    for (size_t i=0; i<call->pResponse->iBlockCount; ++i) {
-        if (call->pResponse->pBlocks[i].eKind == XLLM_BLOCK_TOOL_CALL) return false;
-        const char *part = call->pResponse->pBlocks[i].sText;
-        if (call->pResponse->pBlocks[i].eKind == XLLM_BLOCK_TEXT && part &&
-            part[strspn(part," \r\n\t")]) text = true;
-    }
-    if (!text) return false;
+        !code.Data || !code.Size || code.Size >= sizeof(call->tError.sProviderCode)) return false;
     if (xllm__view_is(code, "500") || xllm__view_is(code,"502") ||
         xllm__view_is(code, "503") || xllm__view_is(code,"504")) return true;
     if (!(code.Data[0]>='a' && code.Data[0]<='z') &&
@@ -138,8 +129,19 @@ void xllm__sse_provider_error(xllm_call *call, xvalue *envelope, bool allowUntag
         xllm__sse_interruption_tag(code) && (wrapper || xllm__sse_interruption_tag(type));
     xllm__error_set(error, incomplete ? XLLM_ERROR_INCOMPLETE_RESPONSE : XLLM_ERROR_UPSTREAM,
                     incomplete ? "provider interrupted an unfinished response stream" : message);
-    if (open && !incomplete && xllm__sse_summary_fault(call,code,type))
-        strcpy(error->tCause.sOperation, XLLM_SSE_SERVER_DRAFT);
+    if (open && !incomplete && xllm__sse_server_fault(call,code,type)) {
+        /* Deferred decoding has no live progress clock. Inspect the assembled
+         * blocks so mixed drafts never qualify as private text summaries. */
+        bool text = false, tool = call->pResponse->iToolCallCount != 0;
+        for (size_t i=0; i<call->pResponse->iBlockCount; ++i) {
+            const xllm_block *block = &call->pResponse->pBlocks[i];
+            if (block->eKind == XLLM_BLOCK_TOOL_CALL) tool = true;
+            if (block->eKind == XLLM_BLOCK_TEXT && block->sText &&
+                block->sText[strspn(block->sText," \r\n\t")]) text = true;
+        }
+        if (tool) strcpy(error->tCause.sOperation, XLLM_SSE_TOOL_DRAFT);
+        else if (text) strcpy(error->tCause.sOperation, XLLM_SSE_SERVER_DRAFT);
+    }
 }
 
 /* SSE framing: split the byte stream into lines, collect field values into
