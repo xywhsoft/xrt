@@ -44,80 +44,41 @@ bool __xrtCoSchedIsOwner(const xcosched* pSched)
 
 
 
-/* 将协程加入活跃链。 */
-static void __xrtCoActivePush(xcosched* pSched, xcoro* pCo)
+/* 协程先在活跃链，结束后保留的句柄转入完成链。 */
+static void __xrtCoOwnerPush(xrt_co_list* pList, xcoro* pCo)
 {
-	pCo->ActivePrevious = pSched->ActiveTail;
-	pCo->ActiveNext = NULL;
-	if ( pSched->ActiveTail != NULL ) {
-		pSched->ActiveTail->ActiveNext = pCo;
+	pCo->OwnerList = pList;
+	pCo->OwnerPrevious = pList->Tail;
+	pCo->OwnerNext = NULL;
+	if ( pList->Tail != NULL ) {
+		pList->Tail->OwnerNext = pCo;
 	} else {
-		pSched->ActiveHead = pCo;
+		pList->Head = pCo;
 	}
-	pSched->ActiveTail = pCo;
-	pCo->ActiveQueued = true;
+	pList->Tail = pCo;
 }
 
 
 
-/* 从活跃链移除协程。 */
-static void __xrtCoActiveRemove(xcosched* pSched, xcoro* pCo)
+/* 从当前归属链摘除，不影响独立的就绪和唤醒链接。 */
+static void __xrtCoOwnerRemove(xcoro* pCo)
 {
-	if ( !pCo->ActiveQueued ) {
-		return;
-	}
-	if ( pCo->ActivePrevious != NULL ) {
-		pCo->ActivePrevious->ActiveNext = pCo->ActiveNext;
+	xrt_co_list* pList = pCo->OwnerList;
+
+	if ( pList == NULL ) return;
+	if ( pCo->OwnerPrevious != NULL ) {
+		pCo->OwnerPrevious->OwnerNext = pCo->OwnerNext;
 	} else {
-		pSched->ActiveHead = pCo->ActiveNext;
+		pList->Head = pCo->OwnerNext;
 	}
-	if ( pCo->ActiveNext != NULL ) {
-		pCo->ActiveNext->ActivePrevious = pCo->ActivePrevious;
+	if ( pCo->OwnerNext != NULL ) {
+		pCo->OwnerNext->OwnerPrevious = pCo->OwnerPrevious;
 	} else {
-		pSched->ActiveTail = pCo->ActivePrevious;
+		pList->Tail = pCo->OwnerPrevious;
 	}
-	pCo->ActivePrevious = NULL;
-	pCo->ActiveNext = NULL;
-	pCo->ActiveQueued = false;
-}
-
-
-
-/* 将保留句柄的完成协程加入完成链。 */
-static void __xrtCoCompletePush(xcosched* pSched, xcoro* pCo)
-{
-	pCo->CompletePrevious = pSched->CompleteTail;
-	pCo->CompleteNext = NULL;
-	if ( pSched->CompleteTail != NULL ) {
-		pSched->CompleteTail->CompleteNext = pCo;
-	} else {
-		pSched->CompleteHead = pCo;
-	}
-	pSched->CompleteTail = pCo;
-	pCo->CompleteQueued = true;
-}
-
-
-
-/* 从完成链移除协程。 */
-static void __xrtCoCompleteRemove(xcosched* pSched, xcoro* pCo)
-{
-	if ( !pCo->CompleteQueued ) {
-		return;
-	}
-	if ( pCo->CompletePrevious != NULL ) {
-		pCo->CompletePrevious->CompleteNext = pCo->CompleteNext;
-	} else {
-		pSched->CompleteHead = pCo->CompleteNext;
-	}
-	if ( pCo->CompleteNext != NULL ) {
-		pCo->CompleteNext->CompletePrevious = pCo->CompletePrevious;
-	} else {
-		pSched->CompleteTail = pCo->CompletePrevious;
-	}
-	pCo->CompletePrevious = NULL;
-	pCo->CompleteNext = NULL;
-	pCo->CompleteQueued = false;
+	pCo->OwnerList = NULL;
+	pCo->OwnerPrevious = NULL;
+	pCo->OwnerNext = NULL;
 }
 
 
@@ -255,57 +216,34 @@ static bool __xrtCoTimerEnsure(xcosched* pSched, size_t iNeed)
 
 
 
-/* 交换定时器堆节点并同步反向索引。 */
-static void __xrtCoTimerSwap(xcosched* pSched, size_t iLeft, size_t iRight)
+/* 插入或补位时只沿一个方向移动相邻节点，最后一次写入待放置的协程。 */
+static void __xrtCoTimerPlace(xcosched* pSched, size_t iIndex, xcoro* pCo)
 {
-	xcoro* pSwap = pSched->Timers[iLeft];
+	xcoro** pHeap = pSched->Timers;
+	size_t iStart = iIndex;
 
-	pSched->Timers[iLeft] = pSched->Timers[iRight];
-	pSched->Timers[iRight] = pSwap;
-	pSched->Timers[iLeft]->TimerIndex = iLeft;
-	pSched->Timers[iRight]->TimerIndex = iRight;
-}
-
-
-
-/* 向上恢复定时器最小堆。 */
-static void __xrtCoTimerUp(xcosched* pSched, size_t iIndex)
-{
 	while ( iIndex != 0 ) {
 		size_t iParent = (iIndex - 1u) / 2u;
-
-		if ( pSched->Timers[iParent]->Deadline <= pSched->Timers[iIndex]->Deadline ) {
-			break;
-		}
-		__xrtCoTimerSwap(pSched, iParent, iIndex);
+		xcoro* pMove = pHeap[iParent];
+		if ( pMove->Deadline <= pCo->Deadline ) break;
+		pHeap[iIndex] = pMove;
+		pMove->TimerIndex = iIndex;
 		iIndex = iParent;
 	}
-}
-
-
-
-/* 向下恢复定时器最小堆。 */
-static void __xrtCoTimerDown(xcosched* pSched, size_t iIndex)
-{
-	for ( ;; ) {
-		size_t iLeft = (iIndex * 2u) + 1u;
-		size_t iRight = iLeft + 1u;
-		size_t iSmallest = iIndex;
-
-		if ( (iLeft < pSched->TimerCount) &&
-			 (pSched->Timers[iLeft]->Deadline < pSched->Timers[iSmallest]->Deadline) ) {
-			iSmallest = iLeft;
+	if ( iIndex == iStart ) {
+		while ( iIndex < pSched->TimerCount / 2u ) {
+			size_t iChild = iIndex * 2u + 1u;
+			if ( iChild + 1u < pSched->TimerCount &&
+				 pHeap[iChild + 1u]->Deadline < pHeap[iChild]->Deadline ) ++iChild;
+			xcoro* pMove = pHeap[iChild];
+			if ( pCo->Deadline <= pMove->Deadline ) break;
+			pHeap[iIndex] = pMove;
+			pMove->TimerIndex = iIndex;
+			iIndex = iChild;
 		}
-		if ( (iRight < pSched->TimerCount) &&
-			 (pSched->Timers[iRight]->Deadline < pSched->Timers[iSmallest]->Deadline) ) {
-			iSmallest = iRight;
-		}
-		if ( iSmallest == iIndex ) {
-			break;
-		}
-		__xrtCoTimerSwap(pSched, iIndex, iSmallest);
-		iIndex = iSmallest;
 	}
+	pHeap[iIndex] = pCo;
+	pCo->TimerIndex = iIndex;
 }
 
 
@@ -317,9 +255,8 @@ static void __xrtCoTimerAttach(xcosched* pSched, xcoro* pCo)
 		 (pCo->TimerIndex != SIZE_MAX) ) {
 		return;
 	}
-	pCo->TimerIndex = pSched->TimerCount;
-	pSched->Timers[pSched->TimerCount++] = pCo;
-	__xrtCoTimerUp(pSched, pCo->TimerIndex);
+	size_t iIndex = pSched->TimerCount++;
+	__xrtCoTimerPlace(pSched, iIndex, pCo);
 }
 
 
@@ -335,17 +272,8 @@ static void __xrtCoTimerRemove(xcosched* pSched, xcoro* pCo)
 	}
 	iLast = --pSched->TimerCount;
 	pCo->TimerIndex = SIZE_MAX;
-	if ( iIndex == iLast ) {
-		return;
-	}
-	pSched->Timers[iIndex] = pSched->Timers[iLast];
-	pSched->Timers[iIndex]->TimerIndex = iIndex;
-	if ( (iIndex != 0) &&
-		 (pSched->Timers[iIndex]->Deadline <
-		  pSched->Timers[(iIndex - 1u) / 2u]->Deadline) ) {
-		__xrtCoTimerUp(pSched, iIndex);
-	} else {
-		__xrtCoTimerDown(pSched, iIndex);
+	if ( iIndex != iLast ) {
+		__xrtCoTimerPlace(pSched, iIndex, pSched->Timers[iLast]);
 	}
 }
 
@@ -354,27 +282,20 @@ static void __xrtCoTimerRemove(xcosched* pSched, xcoro* pCo)
 /* 在已经持有投递锁时从唤醒链移除指定协程。 */
 static void __xrtCoPostRemoveLocked(xcosched* pSched, xcoro* pCo)
 {
-	xcoro* pPrevious = NULL;
-	xcoro* pCurrent;
-
-	for ( pCurrent = pSched->PostHead;
-		  pCurrent != NULL;
-		  pCurrent = pCurrent->PostNext ) {
-		if ( pCurrent == pCo ) {
-			if ( pPrevious != NULL ) {
-				pPrevious->PostNext = pCurrent->PostNext;
-			} else {
-				pSched->PostHead = pCurrent->PostNext;
-			}
-			if ( pSched->PostTail == pCurrent ) {
-				pSched->PostTail = pPrevious;
-			}
-			pCurrent->PostNext = NULL;
-			pCurrent->PostQueued = 0;
-			break;
-		}
-		pPrevious = pCurrent;
+	if ( !pCo->PostQueued ) return;
+	if ( pCo->PostPrevious != NULL ) {
+		pCo->PostPrevious->PostNext = pCo->PostNext;
+	} else {
+		pSched->PostHead = pCo->PostNext;
 	}
+	if ( pCo->PostNext != NULL ) {
+		pCo->PostNext->PostPrevious = pCo->PostPrevious;
+	} else {
+		pSched->PostTail = pCo->PostPrevious;
+	}
+	pCo->PostPrevious = NULL;
+	pCo->PostNext = NULL;
+	pCo->PostQueued = false;
 }
 
 
@@ -382,9 +303,8 @@ static void __xrtCoPostRemoveLocked(xcosched* pSched, xcoro* pCo)
 /* 在已经持有投递锁时把协程至多一次加入唤醒链。 */
 static void __xrtCoPostPushLocked(xcosched* pSched, xcoro* pCo)
 {
-	if ( pCo->PostQueued != 0 ) {
-		return;
-	}
+	if ( pCo->PostQueued ) return;
+	pCo->PostPrevious = pSched->PostTail;
 	pCo->PostNext = NULL;
 	if ( pSched->PostTail != NULL ) {
 		pSched->PostTail->PostNext = pCo;
@@ -392,7 +312,7 @@ static void __xrtCoPostPushLocked(xcosched* pSched, xcoro* pCo)
 		pSched->PostHead = pCo;
 	}
 	pSched->PostTail = pCo;
-	pCo->PostQueued = 1;
+	pCo->PostQueued = true;
 }
 
 
@@ -424,20 +344,10 @@ static bool __xrtCoTakeWaitWake(xcoro* pCo)
 	bool bPending;
 
 	(void)xrtMutexLock(&pSched->PostLock);
-	bPending =
-		(pCo->WakePending != 0) ||
-		__xrtCoResourceWakePending(pCo);
-	pCo->WakePending = 0;
-	if ( __xrtCoResourceWakePending(pCo) ) {
-		pCo->WaitTokenPending = 0;
-	}
-	if (
-		(pCo->PostQueued != 0) &&
-		(pCo->WakePending == 0) &&
-		!__xrtCoResourceWakePending(pCo)
-	) {
-		__xrtCoPostRemoveLocked(pSched, pCo);
-	}
+	bPending = pCo->WakePending || __xrtCoResourceWakePending(pCo);
+	pCo->WakePending = false;
+	pCo->WaitTokenPending = 0;
+	__xrtCoPostRemoveLocked(pSched, pCo);
 	(void)xrtMutexUnlock(&pSched->PostLock);
 	return bPending;
 }
@@ -559,11 +469,7 @@ void __xrtCoWaitClose(xrt_co_wait* pWait)
 			pCo->WaitTokenPending = 0;
 		}
 	}
-	if (
-		(pCo->PostQueued != 0) &&
-		(pCo->WakePending == 0) &&
-		!__xrtCoResourceWakePending(pCo)
-	) {
+	if ( !pCo->WakePending && !__xrtCoResourceWakePending(pCo) ) {
 		__xrtCoPostRemoveLocked(pSched, pCo);
 	}
 	(void)xrtMutexUnlock(&pSched->PostLock);
@@ -579,7 +485,7 @@ static void __xrtCoWaitFinish(xcoro* pCo, xwaitresult Result)
 	xcosched* pSched = pCo->Scheduler;
 
 	__xrtCoTimerRemove(pSched, pCo);
-	if ( pCo->WaitKind == XRT_CO_WAIT_JOIN ) {
+	if ( pCo->JoinTarget != NULL ) {
 		__xrtCoJoinRemove(pCo);
 	}
 	pCo->WaitKind = XRT_CO_WAIT_NONE;
@@ -594,14 +500,7 @@ static void __xrtCoWaitFinish(xcoro* pCo, xwaitresult Result)
 static void __xrtCoJoinWakeAll(xcoro* pTarget, xwaitresult Result)
 {
 	while ( pTarget->JoinHead != NULL ) {
-		xcoro* pWaiter = pTarget->JoinHead;
-
-		__xrtCoJoinRemove(pWaiter);
-		__xrtCoTimerRemove(pWaiter->Scheduler, pWaiter);
-		pWaiter->WaitKind = XRT_CO_WAIT_NONE;
-		pWaiter->Deadline = INFINITY;
-		pWaiter->WaitResult = Result;
-		__xrtCoReadyPush(pWaiter->Scheduler, pWaiter);
+		__xrtCoWaitFinish(pTarget->JoinHead, Result);
 	}
 }
 
@@ -645,7 +544,7 @@ static void __xrtCoSchedComplete(xcosched* pSched, xcoro* pCo)
 
 	__xrtCoReadyRemove(pSched, pCo);
 	__xrtCoTimerRemove(pSched, pCo);
-	__xrtCoActiveRemove(pSched, pCo);
+	__xrtCoOwnerRemove(pCo);
 	if ( pSched->Alive != 0 ) {
 		pSched->Alive--;
 	}
@@ -657,7 +556,7 @@ static void __xrtCoSchedComplete(xcosched* pSched, xcoro* pCo)
 		pCo->Scheduler = NULL;
 		__xrtCoFree(pCo);
 	} else {
-		__xrtCoCompletePush(pSched, pCo);
+		__xrtCoOwnerPush(&pSched->Complete, pCo);
 	}
 }
 
@@ -690,7 +589,7 @@ bool __xrtCoSchedWake(xcoro* pCo)
 		(void)xrtMutexUnlock(&pSched->PostLock);
 		return true;
 	}
-	pCo->WakePending = 1;
+	pCo->WakePending = true;
 	__xrtCoPostPushLocked(pSched, pCo);
 	(void)xrtCondSignal(&pSched->PostReady);
 	(void)xrtMutexUnlock(&pSched->PostLock);
@@ -707,19 +606,12 @@ static void __xrtCoSchedDrainPosts(xcosched* pSched)
 
 		(void)xrtMutexLock(&pSched->PostLock);
 		pCo = pSched->PostHead;
-		if ( pCo != NULL ) {
-			pSched->PostHead = pCo->PostNext;
-			if ( pSched->PostTail == pCo ) {
-				pSched->PostTail = NULL;
-			}
-			pCo->PostNext = NULL;
-			pCo->PostQueued = 0;
-		}
+		if ( pCo != NULL ) __xrtCoPostRemoveLocked(pSched, pCo);
+		/* 解锁后该节点可能立即重新入队，不能再改写它的投递链接。 */
 		(void)xrtMutexUnlock(&pSched->PostLock);
 		if ( pCo == NULL ) {
 			break;
 		}
-		pCo->PostNext = NULL;
 		if ( (pCo->Scheduler != pSched) ||
 			 (xrtCoState(pCo) == XCORO_DONE) ) {
 			continue;
@@ -734,41 +626,31 @@ static void __xrtCoSchedDrainPosts(xcosched* pSched)
 
 
 
-/* 从线程安全投递队列取出一个通用过程。 */
-static xrt_co_post* __xrtCoSchedWorkTake(xcosched* pSched)
+/* 同一把锁检查两个队列。回调也可能投递唤醒，执行后要重新检查。 */
+static bool __xrtCoSchedDispatch(xcosched* pSched)
 {
 	xrt_co_post* pPost;
+	bool bWorked;
+	bool bDrain;
 
 	(void)xrtMutexLock(&pSched->PostLock);
 	pPost = pSched->WorkHead;
-	if ( pPost != NULL ) {
+	bWorked = pPost != NULL;
+	bDrain = bWorked || pSched->PostHead != NULL;
+	if ( bWorked ) {
 		pSched->WorkHead = pPost->Next;
-		if ( pSched->WorkTail == pPost ) {
-			pSched->WorkTail = NULL;
-		}
-		pPost->Next = NULL;
+		if ( pSched->WorkHead == NULL ) pSched->WorkTail = NULL;
 		pSched->WorkCount--;
 	}
 	(void)xrtMutexUnlock(&pSched->PostLock);
-	return pPost;
-}
 
-
-
-/* 在所属线程执行一个通用投递，并在回调返回后释放受理的数据。 */
-static bool __xrtCoSchedWorkRun(xcosched* pSched)
-{
-	xrt_co_post* pPost = __xrtCoSchedWorkTake(pSched);
-
-	if ( pPost == NULL ) {
-		return false;
+	if ( bWorked ) {
+		pPost->Proc(pSched, pPost->Data);
+		if ( pPost->Destroy != NULL ) pPost->Destroy(pPost->Data);
+		xrtFree(pPost);
 	}
-	pPost->Proc(pSched, pPost->Data);
-	if ( pPost->Destroy != NULL ) {
-		pPost->Destroy(pPost->Data);
-	}
-	xrtFree(pPost);
-	return true;
+	if ( bDrain ) __xrtCoSchedDrainPosts(pSched);
+	return bWorked;
 }
 
 
@@ -795,7 +677,6 @@ static void __xrtCoSchedExpireTimers(xcosched* pSched)
 			(pSched->Timers[0]->Deadline <= iNow) ) {
 		xcoro* pCo = pSched->Timers[0];
 
-		__xrtCoTimerRemove(pSched, pCo);
 		if ( xrtCancelRequested(pCo->Cancel) ) {
 			(void)__xrtCoTakeWaitWake(pCo);
 			__xrtCoWaitFinish(pCo, XWAIT_CANCELLED);
@@ -904,10 +785,10 @@ XRT_API bool xrtCoSchedDestroy(xcosched* pSched)
 	}
 	pSched->Closed = true;
 	(void)xrtMutexUnlock(&pSched->PostLock);
-	while ( pSched->CompleteHead != NULL ) {
-		xcoro* pCo = pSched->CompleteHead;
+	while ( pSched->Complete.Head != NULL ) {
+		xcoro* pCo = pSched->Complete.Head;
 
-		__xrtCoCompleteRemove(pSched, pCo);
+		__xrtCoOwnerRemove(pCo);
 		pCo->Scheduler = NULL;
 		__xrtCoFree(pCo);
 	}
@@ -1057,7 +938,7 @@ static xcoro* __xrtCoSchedSpawn(
 	pCo->Detached = bDetached;
 	pCo->Deadline = INFINITY;
 	pCo->TimerIndex = SIZE_MAX;
-	__xrtCoActivePush(pSched, pCo);
+	__xrtCoOwnerPush(&pSched->Active, pCo);
 	__xrtCoReadyPush(pSched, pCo);
 	pSched->Alive++;
 	pCo->CancelWatch = xrtCancelWatch(
@@ -1067,7 +948,7 @@ static xcoro* __xrtCoSchedSpawn(
 	);
 	if ( pCo->CancelWatch == NULL ) {
 		__xrtCoReadyRemove(pSched, pCo);
-		__xrtCoActiveRemove(pSched, pCo);
+		__xrtCoOwnerRemove(pCo);
 		pSched->Alive--;
 		pCo->Scheduler = NULL;
 		__xrtCoFree(pCo);
@@ -1120,7 +1001,7 @@ XRT_API bool xrtCoSchedClose(xcosched* pSched)
 	pSched->Closed = true;
 	(void)xrtCondBroadcast(&pSched->PostReady);
 	(void)xrtMutexUnlock(&pSched->PostLock);
-	for ( pCo = pSched->ActiveHead; pCo != NULL; pCo = pCo->ActiveNext ) {
+	for ( pCo = pSched->Active.Head; pCo != NULL; pCo = pCo->OwnerNext ) {
 		(void)xrtCoCancel(pCo);
 	}
 	return true;
@@ -1149,11 +1030,9 @@ XRT_API xwaitresult __xrtCoSchedPollUntil(
 	for ( ;; ) {
 		xcoro* pCo;
 		double iWaitDeadline;
-		bool bWorked;
+		bool bWorked = __xrtCoSchedDispatch(pSched);
 
-		bWorked = __xrtCoSchedWorkRun(pSched);
-		__xrtCoSchedDrainPosts(pSched);
-		__xrtCoSchedExpireTimers(pSched);
+		if ( pSched->TimerCount != 0 ) __xrtCoSchedExpireTimers(pSched);
 		pCo = __xrtCoReadyPop(pSched);
 		if ( pCo != NULL ) {
 			if ( !xrtCoResume(pCo) ) {
@@ -1180,7 +1059,7 @@ XRT_API xwaitresult __xrtCoSchedPollUntil(
 			Result = XWAIT_CLOSED;
 			break;
 		}
-		if ( __xrtWaitExpired(iDeadline) ) {
+		if ( iDeadline == 0.0 || __xrtWaitExpired(iDeadline) ) {
 			Result = XWAIT_TIMEOUT;
 			break;
 		}
@@ -1199,7 +1078,7 @@ XRT_API xwaitresult __xrtCoSchedPollUntil(
 /* 非阻塞执行至多一个就绪协程。 */
 XRT_API xwaitresult xrtCoSchedStep(xcosched* pSched)
 {
-	return __xrtCoSchedPollUntil(pSched, xrtTimer());
+	return __xrtCoSchedPollUntil(pSched, 0.0);
 }
 
 
@@ -1210,7 +1089,7 @@ XRT_API xwaitresult xrtCoSchedPollFor(
 	int64 iTimeout
 )
 {
-	return __xrtCoSchedPollUntil(pSched, __xrtWaitAfter(iTimeout));
+	return __xrtCoSchedPollUntil(pSched, iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -1250,29 +1129,11 @@ XRT_API bool xrtCoWake(xcoro* pCo)
 
 
 
-/* 返回当前调度协程并验证执行上下文。 */
-static xcoro* __xrtCoWaitCurrent(void)
-{
-	xcoro* pCo = xrtCoCurrent();
-
-	if (
-		(pCo == NULL) ||
-		(pCo->Scheduler == NULL) ||
-		pCo->InCleanup ||
-		pCo->InFinalize
-	) {
-		__xrtErrorSetInvalidState();
-		return NULL;
-	}
-	return pCo;
-}
-
-
-
 /* 挂起当前协程到唤醒、取消或截止时间。 */
 XRT_API xwaitresult __xrtCoParkUntil(double iDeadline)
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
+	bool bPoll = iDeadline == 0.0;
+	if ( !bPoll && !__xrtWaitValid(iDeadline) ) return XWAIT_ERROR;
 
 	xcoro* pCo = __xrtCoWaitCurrent();
 
@@ -1285,7 +1146,7 @@ XRT_API xwaitresult __xrtCoParkUntil(double iDeadline)
 	if ( __xrtCoTakeWaitWake(pCo) ) {
 		return XWAIT_OK;
 	}
-	if ( __xrtWaitExpired(iDeadline) ) {
+	if ( bPoll || __xrtWaitExpired(iDeadline) ) {
 		return XWAIT_TIMEOUT;
 	}
 	pCo->WaitKind = XRT_CO_WAIT_PARK;
@@ -1332,7 +1193,7 @@ XRT_API xwaitresult xrtCoPark(void)
 /* 在相对期限内挂起当前调度协程。 */
 XRT_API xwaitresult xrtCoParkFor(int64 iTimeout)
 {
-	return __xrtCoParkUntil(__xrtWaitAfter(iTimeout));
+	return __xrtCoParkUntil(iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -1340,8 +1201,6 @@ XRT_API xwaitresult xrtCoParkFor(int64 iTimeout)
 /* 让当前调度协程睡眠到指定截止时间。 */
 XRT_API xwaitresult __xrtCoSleepUntil(double iDeadline)
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
-
 	xwaitresult Result = __xrtCoParkUntil(iDeadline);
 
 	return Result == XWAIT_TIMEOUT ? XWAIT_OK : Result;
@@ -1356,6 +1215,14 @@ XRT_API xwaitresult xrtCoSleep(int64 iTimeout)
 		return xrtCoYield();
 	}
 	return __xrtCoSleepUntil(__xrtWaitAfter(iTimeout));
+}
+
+
+
+/* 相对等待为零时仍检查取消和提前唤醒，但不让出执行权。 */
+XRT_API xwaitresult xrtCoSleepFor(int64 iTimeout)
+{
+	return __xrtCoSleepUntil(iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -1402,7 +1269,7 @@ XRT_API xwaitresult __xrtCoJoinUntil(
 	if ( xrtCancelRequested(pCurrent->Cancel) ) {
 		return XWAIT_CANCELLED;
 	}
-	if ( __xrtWaitExpired(iDeadline) ) {
+	if ( iDeadline == 0.0 || __xrtWaitExpired(iDeadline) ) {
 		return XWAIT_TIMEOUT;
 	}
 	pCurrent->WaitKind = XRT_CO_WAIT_JOIN;
@@ -1430,7 +1297,7 @@ XRT_API xwaitresult xrtCoJoin(xcoro* pCo)
 /* 在相对期限内等待同一调度器目标。 */
 XRT_API xwaitresult xrtCoJoinFor(xcoro* pCo, int64 iTimeout)
 {
-	return __xrtCoJoinUntil(pCo, __xrtWaitAfter(iTimeout));
+	return __xrtCoJoinUntil(pCo, iTimeout == 0 ? 0.0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -1451,14 +1318,13 @@ bool __xrtCoSchedDestroyCoroutine(xcoro* pCo)
 	__xrtCoPostRemove(pSched, pCo);
 	__xrtCoReadyRemove(pSched, pCo);
 	__xrtCoTimerRemove(pSched, pCo);
-	if ( pCo->ActiveQueued ) {
+	if ( pCo->OwnerList == &pSched->Active ) {
 		__xrtCoJoinWakeAll(pCo, XWAIT_CLOSED);
-		__xrtCoActiveRemove(pSched, pCo);
 		if ( pSched->Alive != 0 ) {
 			pSched->Alive--;
 		}
 	}
-	__xrtCoCompleteRemove(pSched, pCo);
+	__xrtCoOwnerRemove(pCo);
 	pCo->Scheduler = NULL;
 	if ( State == XCORO_READY ) {
 		__xrtCoFinishHost(pCo, XCORO_TERM_CANCELLED);
@@ -1467,11 +1333,4 @@ bool __xrtCoSchedDestroyCoroutine(xcoro* pCo)
 	return true;
 }
 
-#endif
-
-#if (defined(XRT_FEATURE_COROUTINE_SCHEDULER))
-XRT_API xwaitresult xrtCoSleepFor(int64 iTimeout)
-{
-    return __xrtCoSleepUntil(__xrtWaitAfter(iTimeout));
-}
 #endif

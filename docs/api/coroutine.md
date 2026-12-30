@@ -236,12 +236,12 @@ POSIX 手工栈切换在 AddressSanitizer 构建中使用官方 fiber switch 接
 - `xrtCoSpawn` 返回保留句柄。协程完成后仍可读取 `Term`、`Result` 和 `Error`，最后由 `xrtCoDestroy` 或调度器销毁。
 - `xrtCoGo` 创建分离协程，完成后自动回收，适合不需要结果的后台过程。
 - `xrtCoSchedPost` 从任意线程投递借用数据的短过程；`xrtCoSchedPostOwned` 在受理后接管数据，并在过程返回后恰好析构一次。失败时 Owned 数据仍归调用方。
-- `xrtCoPark`、`ParkFor`、`ParkUntil` 区分 `OK`、`TIMEOUT` 和 `CANCELLED`；提前 wake 会保留到下一次 park，不会丢失。
-- `xrtCoSleep` 和 `SleepUntil` 自然到期返回 `OK`，取消返回 `CANCELLED`。
-- `xrtCoJoin` 只接受同一调度器的保留句柄，支持多个等待者、deadline、取消和依赖环检测。
+- `xrtCoPark` 等待唤醒或取消。`xrtCoParkFor` 还可以指定毫秒超时。提前唤醒会保留到下一次挂起。
+- `xrtCoSleep` 和 `xrtCoSleepFor` 都接收相对毫秒数。自然到期或提前唤醒返回 `XWAIT_OK`，取消返回 `XWAIT_CANCELLED`。
+- `xrtCoJoin` 和 `xrtCoJoinFor` 只接受同一调度器的保留句柄，支持多个等待者、取消和依赖环检测。后者可指定毫秒超时。
 - `xrtCoSchedClose` 停止接收新协程和新投递，并协作取消全部活跃协程；关闭前已经受理的投递仍按 FIFO 顺序排空。
 
-投递过程运行在所属线程的普通调用栈中，不在协程内，不能调用 yield、park 或 await；它应只做创建协程、完成 Promise、更新短状态等不可阻塞操作。每次 `xrtCoSchedStep` 或 `Poll` 至多执行一个通用投递并恢复一个协程。没有活跃协程和待执行投递时返回 `XWAIT_CLOSED`，用户截止时间到达但仍有挂起协程时返回 `XWAIT_TIMEOUT`。
+投递过程运行在所属线程的普通调用栈中，不在协程内，不能调用 yield、park 或 await；它应只做创建协程、完成 Promise、更新短状态等不可阻塞操作。每次 `xrtCoSchedStep` 或 `xrtCoSchedPollFor` 至多执行一个通用投递并恢复一个协程。没有活跃协程和待执行投递时返回 `XWAIT_CLOSED`，等待超时且仍有挂起协程时返回 `XWAIT_TIMEOUT`。
 
 `xrtCoSchedRun` 会排空调用时已经受理的投递和由它们创建的协程。它不是永久驻留的事件循环：当活跃协程和投递同时归零时返回。销毁前必须停止其他线程访问；有尚未执行的投递时，`xrtCoSchedDestroy` 返回 `XERR_STATE`，不会静默丢弃回调或 Owned 数据。
 
@@ -256,7 +256,7 @@ POSIX 手工栈切换在 AddressSanitizer 构建中使用官方 fiber switch 接
 - `xrtCoEventInit` / `Unit` 使用调用方固定存储；`Create` / `Destroy` 是对应的堆对象易用层。
 - 自动复位事件每次 `Set` 按 FIFO 唤醒一个等待者；没有等待者时保存一个信号。
 - 手动复位事件每次 `Set` 唤醒全部等待者并保持信号态，直到 `Reset`。
-- `Await`、`TryAwait`、`AwaitFor` 和 `AwaitUntil` 分别返回 `OK`、`TIMEOUT`、`CANCELLED` 或 `ERROR`。
+- `xrtCoEventAwait` 挂起等待，`xrtCoEventTryAwait` 立即检查，`xrtCoEventAwaitFor` 按相对毫秒数限时等待。
 - 每次 Await 使用协程栈上的等待节点，不产生堆分配；跨线程 `Set` 通过调度器等待代际投递，不会丢失注册期间的信号。
 - `Unit` / `Destroy` 与其他操作不能并发。只要仍有 Await 尚未返回，即使它已经获得信号，释放也会以 `XERR_STATE` 失败并保持对象有效。
 
@@ -1475,7 +1475,10 @@ bool xrtCoWake(xcoro* pCo);
 [concurrency/coroutine_tour · Join/Park](../../examples/concurrency/coroutine_tour/main.c) · 唤醒挂起的 parker
 
 ```c
-(void)xrtCoWake(pParker);
+if ( !xrtCoWake(pJob->pTarget) ) {
+	pJob->iRetryResult = XWAIT_ERROR;
+	return NULL;
+}
 ```
 
 
@@ -1586,7 +1589,7 @@ xrtCoSleep(1)
 ```
 ### `xrtCoSleepFor`
 
-睡眠到绝对截止时间。
+按相对毫秒数睡眠，自然到期或提前唤醒返回 `XWAIT_OK`。
 
 ```c
 xwaitresult xrtCoSleepFor(int64 iTimeout);
@@ -1596,7 +1599,7 @@ xwaitresult xrtCoSleepFor(int64 iTimeout);
 
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
-| `iTimeout` | 输入 | 单调时钟 | 绝对截止时间 |
+| `iTimeout` | 输入 | 毫秒 | 睡眠时长 |
 
 #### 返回值
 
@@ -1839,10 +1842,15 @@ bool xrtCoEventDestroy(xcoevent* pEvent);
 [concurrency/coroutine_tour · 事件族](../../examples/concurrency/coroutine_tour/main.c) · 全部唤醒核对后销毁
 
 ```c
-if ( (pWaiter == NULL) || (pEvtDriver == NULL) ||
-	!xrtCoSchedRun(pSched) ||
-	(Evt.iWoken != 3) ||
+if ( (pWaiter == NULL) || (xrtCoSchedStep(pSched) != XWAIT_OK) ||
+	(Evt.iWoken != 1) || !xrtCoEventSet(pAuto) ||
+	(xrtCoSchedStep(pSched) != XWAIT_OK) ||
+	(Evt.iWoken != 2) || !xrtCoEventSet(pAuto) ||
+	!xrtCoSchedRun(pSched) || (Evt.iWoken != 3) ||
+	!xrtCoEventReset(pAuto) ||
 	!xrtCoEventDestroy(pAuto) ) {
+	goto Cleanup;
+}
 ```
 
 
@@ -1910,7 +1918,7 @@ bool xrtCoEventReset(xcoevent* pEvent);
 [concurrency/coroutine_tour · 事件族](../../examples/concurrency/coroutine_tour/main.c) · 双 Set 后清信号覆盖
 
 ```c
-(void)xrtCoEventReset(pJob->pAuto);  /* 清信号（覆盖点） */
+!xrtCoEventReset(pAuto) ||
 ```
 
 

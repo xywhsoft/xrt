@@ -133,6 +133,12 @@ int main(void)
 	memset(&tHandler, 0, sizeof(tHandler));
 	testRequire(xrtGetError() == NULL, "new thread must not have an error");
 	testErrorViews();
+	pTaken = xrtErrorCreate(XERR_VALUE, NULL, 9, NULL);
+	testRequire(pTaken && !*xrtErrorDomain(pTaken) && !*xrtErrorMessage(pTaken) &&
+		!*xrtErrorOperation(pTaken) && !*xrtErrorData(pTaken) && !*xrtErrorFile(pTaken) &&
+		!xrtErrorCause(pTaken) && !xrtErrorSystemCode(pTaken) &&
+		!xrtErrorLine(pTaken) && !xrtErrorColumn(pTaken), "missing error fields must be empty");
+	xrtErrorFree(pTaken);
 	pCause = xrtErrorCreate(XERR_TIMEOUT, "test.net", 7, "deadline reached");
 	testRequire(pCause != NULL, "cause creation failed");
 
@@ -191,6 +197,8 @@ int main(void)
 	}
 	xrtSetErrorKind(XERR_NONE);
 	testRequire(xrtGetError() == NULL, "NONE did not clear common error");
+	xrtSetErrorKind((xerrkind)-1);
+	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "negative error kind mismatch");
 	xrtSetErrorKind((xerrkind)INT32_MAX);
 	testRequire(
 		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT,
@@ -247,7 +255,14 @@ int main(void)
 	pTaken = xrtTakeError();
 	testRequire((pTaken != NULL) && (xrtGetError() == NULL), "take error ownership mismatch");
 	xrtErrorFree(pTaken);
+
+	tHandler.ReplaceError = false;
+	xrtSetErrorKind(XERR_AGAIN);
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(tHandler.Count == 3, "repeated static errors must each notify");
 	xrtSetErrorHandler(NULL, NULL);
+	xrtSetErrorKind(XERR_AGAIN);
+	testRequire(tHandler.Count == 3, "disabled handler must not be called");
 	xrtClearError();
 	memset(&tDesc, 0, sizeof(tDesc));
 	tDesc.Kind = XERR_NONE;

@@ -305,11 +305,14 @@ static void testMPSCBufferAndAlias(void)
 	);
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "external MPSC minimum capacity error mismatch");
 	xrtClearError();
+	memset(&tQueue, 0xaa, sizeof(tQueue));
 	testRequire(
 		!xrtMPSCQueueInitBuffer(&tQueue, pStorage, 3u),
 		"non-power-of-two external MPSC should fail"
 	);
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "external MPSC capacity error mismatch");
+	testRequire(tQueue.Slots == NULL && tQueue.Allocation == NULL && tQueue.Capacity == 0,
+		"invalid external MPSC init did not clear the queue");
 
 	/* 在一个自然对齐地址后偏移一字节，构造确定的不对齐槽环。 */
 	xrtClearError();

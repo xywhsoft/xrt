@@ -256,6 +256,7 @@ static void testTaskGroupCancel(void)
 	xpromise* pPromiseB = testTaskGroupPair(&pB);
 	xcancel* pCancelA = xrtFutureCancelToken(pA);
 	xcancel* pCancelB = xrtFutureCancelToken(pB);
+	xcancel* pGroupCancel = xrtTaskGroupCancelToken(pGroup);
 	xtaskgroupstats tStats;
 
 	testRequire((pGroup != NULL) && (pCancelA != NULL) &&
@@ -263,7 +264,9 @@ static void testTaskGroupCancel(void)
 	testRequire(xrtTaskGroupAdd(pGroup, pA) &&
 		xrtTaskGroupAdd(pGroup, pB), "task group cancel add failed");
 	pDone = xrtTaskGroupFuture(pGroup);
-	testRequire(xrtTaskGroupCancel(pGroup), "task group cancel failed");
+	testRequire(pGroupCancel && !xrtCancelRequested(pGroupCancel) &&
+		xrtTaskGroupCancel(pGroup) && !xrtTaskGroupCancel(pGroup),
+		"task group cancel must succeed exactly once");
 	testRequire(xrtCancelRequested(pCancelA) &&
 		xrtCancelRequested(pCancelB),
 		"task group cancel did not reach sources");
@@ -287,6 +290,8 @@ static void testTaskGroupCancel(void)
 	testTaskGroupPairDestroy(pPromiseA, pA);
 	testTaskGroupPairDestroy(pPromiseB, pB);
 	xrtTaskGroupDestroy(pGroup);
+	testRequire(xrtCancelRequested(pGroupCancel), "returned token lost group cancellation");
+	xrtCancelDestroy(pGroupCancel);
 }
 
 

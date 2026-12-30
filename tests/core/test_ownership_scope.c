@@ -79,6 +79,12 @@ static void admission(void)
 	testRequire(empty(&Freeze) && !xrtOwnershipScopeEnd(&Freeze), "double end refused"); xrtClearError();
 }
 
+static void wait_for_frozen_worker(testthread* thread, xatomic32* stage)
+{
+	while (xrtAtomic32Load(stage, XMEMORY_ACQUIRE) == 0) testThreadYield();
+	testThreadExpectBlocked(thread, 100);
+}
+
 /* The native worker is not wrapped in a language entry or root-registration
  * API. Its existing xrtValueWeakRefLock reaches the actual fenced strong CAS. */
 static void promotion(bool bRetire)
@@ -93,8 +99,7 @@ static void promotion(bool bRetire)
 	xrtAtomic32Init(&Work.Stage, 0); Thread.Proc = worker; Thread.Data = &Work;
 	testRequire(xrtOwnershipFreezeTryBegin(&Freeze), "freeze before native promotion");
 	testThreadsStart(&Thread, 1);
-	while (xrtAtomic32Load(&Work.Stage, XMEMORY_ACQUIRE) == 0) testThreadYield();
-	for (unsigned i = 0; i < 100; ++i) testThreadYield();
+	wait_for_frozen_worker(&Thread, &Work.Stage);
 	testRequire(xrtAtomic32Load(&Work.Stage, XMEMORY_ACQUIRE) == 1,
 		"weak promotion cannot cross an active freeze");
 	if (bRetire) { xrtValueRelease(pValue); pValue = NULL; }
@@ -143,6 +148,7 @@ static void concurrent_refs(void)
 }
 
 typedef struct admission_group {
+	xatomic32 Started;
 	xatomic32 Entered;
 	xatomic32 Continue;
 	xatomic32 Exited;
@@ -152,6 +158,7 @@ static int grouped_admission(ptr data)
 {
 	admission_member* member = data; admission_group* group = member->Group;
 	xrtownershipscope Mutation = {0};
+	xrtAtomic32FetchAdd(&group->Started, 1, XMEMORY_RELEASE);
 	testRequire(xrtOwnershipMutationBegin(&Mutation), "group mutation admission");
 	xrtAtomic32FetchAdd(&group->Entered, 1, XMEMORY_RELEASE);
 	while (xrtAtomic32Load(&group->Continue, XMEMORY_ACQUIRE) <= member->Index) testThreadYield();
@@ -164,12 +171,17 @@ static void colliding_admissions(void)
 	 * without accessing implementation state or registering native roots. */
 	admission_group Group; admission_member Members[65]; testthread Threads[65] = {0};
 	xrtownershipscope Freeze = {0};
+	xrtAtomic32Init(&Group.Started, 0);
 	xrtAtomic32Init(&Group.Entered, 0); xrtAtomic32Init(&Group.Continue, 0); xrtAtomic32Init(&Group.Exited, 0);
 	for (unsigned i = 0; i < 65; ++i) {
 		Members[i].Group = &Group; Members[i].Index = i;
 		Threads[i].Proc = grouped_admission; Threads[i].Data = &Members[i];
 	}
+	testRequire(xrtOwnershipFreezeTryBegin(&Freeze), "freeze before colliding admissions");
 	testThreadsStart(Threads, 65);
+	while (xrtAtomic32Load(&Group.Started, XMEMORY_ACQUIRE) != 65) testThreadYield();
+	testRequire(xrtAtomic32Load(&Group.Entered, XMEMORY_ACQUIRE) == 0, "workers crossed an active freeze");
+	testRequire(xrtOwnershipScopeEnd(&Freeze), "release all waiting lanes");
 	while (xrtAtomic32Load(&Group.Entered, XMEMORY_ACQUIRE) != 65) testThreadYield();
 	for (uint32 i = 0; i < 65; ++i) {
 		testRequire(!xrtOwnershipFreezeTryBegin(&Freeze) && empty(&Freeze), "every remaining reader excludes freeze");
@@ -312,8 +324,7 @@ static void container_transition(unsigned kind)
 	Thread.Proc = container_mutate; Thread.Data = &Work;
 	testRequire(xrtOwnershipFreezeTryBegin(&Freeze) && xrtOwnershipInspect(&Anchor, 1, NULL, 0, &BeforeGraph), "freeze container graph");
 	testThreadsStart(&Thread, 1);
-	while (xrtAtomic32Load(&Work.Stage, XMEMORY_ACQUIRE) == 0) testThreadYield();
-	for (unsigned i = 0; i < 100; ++i) testThreadYield();
+	wait_for_frozen_worker(&Thread, &Work.Stage);
 	testRequire(xrtAtomic32Load(&Work.Stage, XMEMORY_ACQUIRE) == 1 && xrtValueCount(Work.Target) == 1 &&
 		xrtOwnershipInspect(&Anchor, 1, NULL, 0, &During) && !memcmp(&BeforeGraph, &During, sizeof(During)),
 		"complete COW/field/merge/take transition waits outside frozen graph");

@@ -46,13 +46,14 @@ static void testCancelUnlink(void)
 
 /* 回调内注销用例保存已经返回给调用方的监听。 */
 typedef struct testcancelself {
+	xcancel* Cancel;
 	xcancelwatch* Watch[2];
 	int Count;
 } testcancelself;
 
 
 
-/* 第一个回调同时注销自身和待派发的另一个监听，不依赖链表顺序。 */
+/* 第一个回调注销自身与另一个监听，再释放调用方的令牌引用。 */
 static void testCancelSelfUnwatch(ptr pData)
 {
 	testcancelself* pState = (testcancelself*)pData;
@@ -61,6 +62,8 @@ static void testCancelSelfUnwatch(ptr pData)
 	for ( int i = 0; i < 2; ++i ) {
 		testRequire(xrtCancelUnwatchChecked(pState->Watch[i]), "self or peer unwatch refused");
 	}
+	testRequire(!xrtCancelRequest(pState->Cancel), "nested request succeeded");
+	xrtCancelDestroy(pState->Cancel);
 }
 
 
@@ -100,17 +103,7 @@ static void testCancelBlockingCallback(ptr pData)
 
 
 
-/* 在线程中请求取消。 */
-static int testCancelRequestWorker(ptr pData)
-{
-	testcancelrace* pState = (testcancelrace*)pData;
-
-	return xrtCancelRequest(pState->Cancel) ? 0 : 1;
-}
-
-
-
-/* 直接请求传入的取消令牌，供父子并发竞争测试使用。 */
+/* 在线程中直接请求传入的取消令牌。 */
 static int testCancelDirectRequest(ptr pData)
 {
 	return xrtCancelRequest((xcancel*)pData) ? 0 : 1;
@@ -194,13 +187,13 @@ static void testCancelSemantics(void)
 
 	pParent = xrtCancelCreate();
 	testRequire(pParent != NULL, "self unwatch cancel create failed");
+	tSelf.Cancel = pParent;
 	for ( int i = 0; i < 2; ++i ) {
 		tSelf.Watch[i] = xrtCancelWatch(pParent, testCancelSelfUnwatch, &tSelf);
 		testRequire(tSelf.Watch[i] != NULL, "self unwatch registration failed");
 	}
 	testRequire(xrtCancelRequest(pParent), "self unwatch request failed");
 	testRequire(tSelf.Count == 1, "self unwatch callback count mismatch");
-	xrtCancelDestroy(pParent);
 
 	pRootChild = xrtCancelChild(NULL);
 	testRequire(pRootChild != NULL, "null-parent child creation failed");
@@ -212,14 +205,14 @@ static void testCancelSemantics(void)
 
 
 
-/* 验证祖先与子令牌同时请求取消时同一监听仍只回调一次。 */
+/* 父子并发取消时，两个子令牌请求只能有一个成功，同一监听只回调一次。 */
 static void testCancelAncestorRace(void)
 {
 	for ( size_t i = 0; i < 128; i++ ) {
 		xcancel* pParent = xrtCancelCreate();
 		xcancel* pChild;
 		xcancelwatch* pWatch;
-		testthread arrThread[2];
+		testthread arrThread[3];
 		int iCount = 0;
 
 		testRequire(pParent != NULL, "cancel ancestor race parent create failed");
@@ -231,10 +224,12 @@ static void testCancelAncestorRace(void)
 		arrThread[0].Data = pParent;
 		arrThread[1].Proc = testCancelDirectRequest;
 		arrThread[1].Data = pChild;
-		testThreadsStart(arrThread, 2);
-		testThreadsJoin(arrThread, 2);
+		arrThread[2].Proc = testCancelDirectRequest;
+		arrThread[2].Data = pChild;
+		testThreadsStart(arrThread, 3);
+		testThreadsJoin(arrThread, 3);
 		testRequire(
-			(arrThread[0].Result == 0) && (arrThread[1].Result == 0),
+			arrThread[0].Result == 0 && arrThread[1].Result + arrThread[2].Result == 1,
 			"cancel ancestor race request failed"
 		);
 		testRequire(iCount == 1, "cancel ancestor race invoked callback more than once");
@@ -289,8 +284,8 @@ static void testCancelConcurrentUnwatch(void)
 	);
 	testRequire(tState.Watch != NULL, "cancel race watch failed");
 
-	tRequest.Proc = testCancelRequestWorker;
-	tRequest.Data = &tState;
+	tRequest.Proc = testCancelDirectRequest;
+	tRequest.Data = tState.Cancel;
 	testThreadsStart(&tRequest, 1);
 	testRequire(xrtMutexLock(&tState.Lock), "cancel race main lock failed");
 	while ( !tState.Started ) {

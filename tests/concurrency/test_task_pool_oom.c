@@ -119,6 +119,23 @@ int main(void)
 	tContext.Fail = true;
 	testRequire(xrtTaskPoolWaitForCancel(pPool, 0, pCancel) == XWAIT_OK,
 		"drained pool allocated a cancellation watch under OOM");
+
+	/* 关闭在创建作业之前就已确定，不能让分配失败掩盖拒绝原因。 */
+	uint64 iBefore = tContext.Allocations;
+	xtaskpoolstats tStats;
+	xrtClearError();
+	testRequire(!xrtTaskSubmit(pPool, testTaskOomRun, &iHits, &tArgs) &&
+		xrtErrorKind(xrtGetError()) == XERR_CLOSED, "closed submit allocated a job");
+	xrtClearError();
+	testRequire(!xrtTaskSubmitWait(pPool, testTaskOomRun, &iHits, &tArgs) &&
+		xrtErrorKind(xrtGetError()) == XERR_CLOSED, "closed wait submit allocated a job");
+	xrtClearError();
+	testRequire(!xrtTaskSubmitForCancel(pPool, testTaskOomRun, &iHits, &tArgs, 0, pCancel) &&
+		xrtErrorKind(xrtGetError()) == XERR_CLOSED, "closed submit lost priority");
+	testRequire(xrtTaskPoolGet(pPool, &tStats) && tStats.Rejected == 3 &&
+		!tStats.Submitted && !iHits && !iDestroyed && tContext.Allocations == iBefore,
+		"closed submission changed allocation, ownership or counts");
+
 	tContext.Fail = false;
 	xrtCancelDestroy(pCancel);
 	testRequire(xrtTaskPoolDestroy(pPool), "task OOM pool destroy failed");

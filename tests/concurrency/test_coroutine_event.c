@@ -61,6 +61,16 @@ static ptr testCoEventFastProc(ptr pData)
 	pFast->ManualSecond = xrtCoEventTryAwait(pFast->Manual);
 	testRequire(xrtCoEventReset(pFast->Manual), "manual event reset failed");
 	pFast->ManualReset = xrtCoEventTryAwait(pFast->Manual);
+	testRequire(xrtCoWake(xrtCoCurrent()) &&
+		xrtCoEventAwaitFor(pFast->Auto, 0) == XWAIT_TIMEOUT && xrtCoParkFor(0) == XWAIT_OK,
+		"event poll consumed a generic wake");
+	testRequire(xrtCoEventSet(pFast->Auto) && xrtCoEventAwaitFor(pFast->Auto, -2) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "invalid event timeout accepted");
+	xrtClearError();
+	testRequire(xrtCoEventAwaitFor(pFast->Auto, 0) == XWAIT_OK &&
+		xrtCoEventAwaitFor(pFast->Auto, 0) == XWAIT_TIMEOUT, "event poll lost or reused signal");
+	testRequire(xrtCoEventSet(pFast->Auto) && xrtCoCancel(xrtCoCurrent()) &&
+		xrtCoEventTryAwait(pFast->Auto) == XWAIT_CANCELLED, "event poll ignored cancellation");
 	return pFast;
 }
 

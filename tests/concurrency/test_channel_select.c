@@ -241,10 +241,15 @@ static void testChannelSelectOutputRanges(void)
 	/* 重复通道允许共享输出。未选槽保持不变。 */
 	arrCase[1].Output = &t.After;
 	xrtClearError();
-	tResult = xrtChannelSelectFor(arrCase, 3u, 0);
-	testRequire(tResult.Wait == XWAIT_OK && tResult.Index == 0 &&
-		tResult.Result == XCHANNEL_OK && t.Before == &t && t.After == &tIdle,
-		"disjoint outputs straddling channel storage were rejected");
+	/* 轮转覆盖两个重复的空通道 case，起点未就绪时必须改锁实际赢家。 */
+	for ( size_t i = 0; i < 3u; ++i ) {
+		if ( i ) testRequire(xrtChannelTrySend(&t.Channel, &t) == XCHANNEL_OK, "range refill failed");
+		t.Before = &tIdle;
+		tResult = xrtChannelSelectFor(arrCase, 3u, 0);
+		testRequire(tResult.Wait == XWAIT_OK && tResult.Index == 0 &&
+			tResult.Result == XCHANNEL_OK && t.Before == &t && t.After == &tIdle,
+			"disjoint outputs straddling channel storage were rejected");
+	}
 	testRequire(xrtChannelUnit(&t.Channel) && xrtChannelUnit(&tIdle), "range unit failed");
 
 	/* 单个发送 case 也不能将描述符本身用作消息环。 */

@@ -848,6 +848,9 @@ def main() -> int:
 
 	quality_failures: list[str] = []
 	# Compiler options and overlays are fixed for this invocation.
+	output_base = Path(os.environ.get("XRT_BUILD_OUT", str(ROOT / "out"))).resolve()
+	performance_dir = output_base / "performance" / compiler_family / arguments.arch
+	product_output = performance_dir if product == "xrt" else performance_dir / product
 	built: dict[tuple[str, str], Path] = {}
 	extension = ".exe" if sys.platform == "win32" else ""
 	for profile_value in profiles:
@@ -856,15 +859,7 @@ def main() -> int:
 			"benchmarks": {},
 		}
 		for benchmark in profile_value["benchmarks"]:
-			product_output = (
-				ROOT / "out" / "performance" / compiler_family /
-				arguments.arch
-			)
-			if product != "xrt":
-				product_output /= product
-			output = (
-				product_output / (benchmark["name"] + extension)
-			)
+			output = product_output / (benchmark["name"] + extension)
 			key = (benchmark["source"], benchmark["suite"])
 			previous = built.get(key)
 			if previous is None:
@@ -938,10 +933,7 @@ def main() -> int:
 			if product == "xrt"
 			else f"{product}-performance-report.json"
 		)
-		report_path = (
-			ROOT / "out" / "performance" / compiler_family /
-			arguments.arch / report_name
-		)
+		report_path = performance_dir / report_name
 	if not report_path.is_absolute():
 		report_path = ROOT / report_path
 	report_path.parent.mkdir(parents=True, exist_ok=True)

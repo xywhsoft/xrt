@@ -14,15 +14,17 @@ typedef struct xrt_future_waiter {
 	void (*Proc)(ptr pData);
 	void (*Release)(ptr pData);
 	ptr Data;
-	xfuture* NotifyFuture;
+	xfuture* Future; /* 从挂接到回调结束，记录归属，不增加引用。 */
+	struct xrt_future_waiter* Previous;
 	bool Linked;
 	bool Calling;
 	bool NotifyRelease;
 	/* Explicit opt-in: the resident callbacks coordinate their own graph
 	 * transitions and activity/refusal states. A trace alone does not prove it. */
-	bool Phased;
-	bool PublicWatch; /* Public completion callback, not a blocking waiter. */
-	uint8 Certified; /* 0=opaque/traced, 1=direct Data owner, 2=projected owner. */
+	uint8 Phased : 1;
+	uint8 PublicWatch : 1; /* Public completion callback, not a blocking waiter. */
+	uint8 Certified : 6; /* 0=opaque/traced, 1=direct Data owner, 2=projected owner. */
+	uint32 Magic;
 	/* Exact ownership released by Release(Data); NULL keeps old opaque nodes
 	 * fail-closed. Fits the existing 64-byte public Watch storage on x64. */
 	union {
@@ -38,10 +40,9 @@ typedef struct xrt_future_waiter {
 
 
 
-/* 公开固定存储在内部等待节点后保存初始化标记。 */
+/* 初始化标记与注册后不再变化的策略字段共用节点内的空间。 */
 typedef struct xrt_future_watch_impl {
 	xrt_future_waiter Waiter;
-	uint32 Magic;
 } xrt_future_watch_impl;
 
 
@@ -59,6 +60,13 @@ static inline xrt_future_watch_impl* __xrtFutureWatchImpl(
 {
 	return (xrt_future_watch_impl*)pWatch;
 }
+
+
+
+#if defined(XRT_FEATURE_FUTURE_COROUTINE)
+/* 仅 PENDING 结果向调用方移交一个等待期间的额外引用。 */
+xfuturewatchresult __xrtFutureRetainPending(xfuture* pFuture);
+#endif
 
 
 

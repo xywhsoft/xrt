@@ -10,11 +10,11 @@
  *   【固定指针栈 xrtPtrFixedStack】 Create / Destroy / Push / Pop / Get / Peek / Top / Space / Clear
  *   【块栈 xrtBlockStack】 Create / CreateLayout / Destroy / Init(经 InitLayout) /
  *     Add / Push / Pop / Get / Peek / Top / ConstGet / ConstPeek / ConstTop / Clear / Reserve / Trim
- * 模块宏：XRT_MODULE_STACK
+ * 默认演示动态栈（XRT_MODULE_STACK），其余四种栈按启用的模块展示。
  * 编译（单头形态，Windows）：
  *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c \
  *       examples/stack/tour/main.c -lws2_32 -liphlpapi
- * 预期输出：
+ * 启用全部五种栈时的预期输出：
  *   dyn: push3 pop=30 peek=20 top=20 get(0)=10 cleared=0
  *   fixed: space=4 add=ok top=20 peek=10 pop=20
  *   ptr: push2 pop=B top=A
@@ -89,6 +89,7 @@ int main(void)
 		printf("\n");
 	}
 
+#if defined(XRT_FEATURE_FIXED_STACK)
 	/* ---- 固定栈：Create/Add/Space/Get/Peek/Top/Clear ---- */
 	{
 		xfixedstack* pFixed = xrtFixedStackCreate(4u, sizeof(int));
@@ -128,7 +129,9 @@ int main(void)
 		xrtFixedStackDestroy(pFixed);
 		printf("\n");
 	}
+#endif
 
+#if defined(XRT_FEATURE_PTR_STACK)
 	/* ---- 指针栈 ---- */
 	{
 		xptrstack* pPtr = xrtPtrStackCreate();
@@ -159,13 +162,18 @@ int main(void)
 		xrtPtrStackDestroy(pPtr);
 		printf("\n");
 	}
+#endif
 
+#if defined(XRT_FEATURE_PTR_FIXED_STACK)
 	/* ---- 固定指针栈 ---- */
 	{
 		xptrfixedstack* pPtr = xrtPtrFixedStackCreate(4u);
 		static int A = 1;
 		ptr pValue;
 
+		if ( pPtr == NULL ) {
+			return 7;
+		}
 		(void)xrtPtrFixedStackPush(pPtr, (ptr)&A);
 		printf("ptrfixed: space=%zu", xrtPtrFixedStackSpace(pPtr));
 		if ( xrtPtrFixedStackPop(pPtr, &pValue) ) {
@@ -178,7 +186,9 @@ int main(void)
 		xrtPtrFixedStackDestroy(pPtr);
 		printf("\n");
 	}
+#endif
 
+#if defined(XRT_FEATURE_BLOCK_STACK)
 	/* ---- 块栈：堆创建 + 全接口 ---- */
 	{
 		xblockstack* pBlock = xrtBlockStackCreate(sizeof(int));
@@ -221,5 +231,6 @@ int main(void)
 		xrtBlockStackDestroy(pBlock);
 		printf("\n");
 	}
+#endif
 	return 0;
 }

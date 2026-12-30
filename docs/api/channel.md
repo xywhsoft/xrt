@@ -1072,7 +1072,7 @@ while ( xrtChannelRecv(pChannel, &pItem) == XWAIT_OK ) {
 
 ### `xrtChannelDrain`
 
-排空调用开始时已有的值；用户回调在 Channel 锁外执行。
+只排空调用开始时已有的值。回调在 Channel 锁外执行。若其他接收者同时取走旧值，本次排空不会用后来发送的值补足数量。
 
 ```c
 size_t xrtChannelDrain(

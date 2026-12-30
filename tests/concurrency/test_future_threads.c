@@ -39,20 +39,18 @@ typedef struct testfuturecancelbarrier {
 	xmutex Lock;
 	xcond Ready;
 	xpromise* Promise;
+	int Notified;
 	bool Entered;
 	bool Release;
 } testfuturecancelbarrier;
 
 
 
-/* 外部取消等待用显式同步点确认等待线程已经开始进入公开 API。 */
+/* 外部令牌只用于本次等待，便于确认监听已经登记。 */
 typedef struct testfuturewaitcancel {
-	xmutex Lock;
-	xcond Ready;
 	xfuture* Future;
 	xcancel* Cancel;
 	xwaitresult WaitResult;
-	bool Entered;
 } testfuturewaitcancel;
 
 
@@ -85,10 +83,22 @@ static int testFutureCancelProducer(ptr pData)
 
 
 
+/* 在令牌回调期间加入的 Future 监听也必须看到已发布的终态。 */
+static void testFutureCancelPublished(ptr pData)
+{
+	testfuturecancelbarrier* pBarrier = (testfuturecancelbarrier*)pData;
+
+	testRequire(xrtPromiseDone(pBarrier->Promise), "late watch ran before publication");
+	pBarrier->Notified++;
+}
+
+
+
 /* 验证取消通知完成前 Future 仍保持 Pending，且其他生产者不能抢占预留终态。 */
 static void testFutureCancelPublication(void)
 {
 	testfuturecancelbarrier tBarrier = { 0 };
+	xfuturewatch Late;
 	testthread tProducer = { 0 };
 	xcancelwatch* pWatch;
 	xcancel* pCancel;
@@ -126,6 +136,8 @@ static void testFutureCancelPublication(void)
 		"future cancel request was not visible during notification");
 	testRequire(xrtFutureState(pFuture) == XFUTURE_PENDING,
 		"future cancel terminal was published before cancellation notification");
+	testRequire(xrtFutureWatchInit(&Late, testFutureCancelPublished, NULL, &tBarrier) &&
+		xrtFutureWatchAdd(pFuture, &Late) == XFUTURE_WATCH_PENDING, "late watch registration failed");
 	xrtClearError();
 	testRequire(!xrtPromiseResolve(pPromise, NULL),
 		"future cancel reservation allowed another terminal writer");
@@ -137,7 +149,7 @@ static void testFutureCancelPublication(void)
 	(void)xrtCondBroadcast(&tBarrier.Ready);
 	(void)xrtMutexUnlock(&tBarrier.Lock);
 	testThreadsJoin(&tProducer, 1);
-	testRequire((tProducer.Result == 0) &&
+	testRequire((tProducer.Result == 0) && (tBarrier.Notified == 1) &&
 		(xrtFutureState(pFuture) == XFUTURE_CANCELLED),
 		"future cancel publication terminal mismatch");
 	xrtCancelUnwatch(pWatch);
@@ -152,16 +164,12 @@ static void testFutureCancelPublication(void)
 
 
 
-/* 记录进入点后等待 Future、截止时间与外部取消中的首个事件。 */
+/* 在线程中等待 Future 和外部取消中的首个事件。 */
 static int testFutureWaitCancelThread(ptr pData)
 {
 	testfuturewaitcancel* pContext =
 		(testfuturewaitcancel*)pData;
 
-	(void)xrtMutexLock(&pContext->Lock);
-	pContext->Entered = true;
-	(void)xrtCondBroadcast(&pContext->Ready);
-	(void)xrtMutexUnlock(&pContext->Lock);
 	pContext->WaitResult = __xrtFutureWaitUntilCancel(
 		pContext->Future,
 		INFINITY,
@@ -172,23 +180,16 @@ static int testFutureWaitCancelThread(ptr pData)
 
 
 
-/*
-	验证外部取消与 Future 终态按同一把 Future 锁线性化。
-	取消先发生时，随后发布的关闭终态不能改写当前等待者的结果。
-*/
+/* 注册后先取得 Future 锁的一方决定当前等待者的结果。 */
 static void testFutureWaitCancelFirstEvent(void)
 {
 	enum { TEST_ROUNDS = 64 };
 
-	for ( size_t i = 0; i < TEST_ROUNDS; i++ ) {
+	for ( size_t i = 0; i < 2 * TEST_ROUNDS; i++ ) {
 		testfuturewaitcancel Context = { 0 };
 		testthread Thread = { 0 };
 		xpromise* pPromise;
 
-		testRequire(xrtMutexInit(&Context.Lock),
-			"future external cancel lock init failed");
-		testRequire(xrtCondInit(&Context.Ready),
-			"future external cancel cond init failed");
 		pPromise = xrtPromiseCreate(&Context.Future, NULL);
 		Context.Cancel = xrtCancelCreate();
 		testRequire((pPromise != NULL) && (Context.Cancel != NULL),
@@ -196,29 +197,31 @@ static void testFutureWaitCancelFirstEvent(void)
 		Thread.Proc = testFutureWaitCancelThread;
 		Thread.Data = &Context;
 		testThreadsStart(&Thread, 1);
-		(void)xrtMutexLock(&Context.Lock);
-		while ( !Context.Entered ) {
-			(void)xrtCondWait(&Context.Ready, &Context.Lock);
+		/* V1 拒绝有监听的令牌。冻结期间观察到拒绝，才能确定等待者已经注册。 */
+		double iLimit = __xrtWaitAfter(5000);
+		for ( ;; ) {
+			xrtownershipscope Freeze = {0};
+			if ( xrtOwnershipFreezeTryBegin(&Freeze) ) {
+				bool bRegistered = !xrtCancelOwnershipAdapterV1(xrtCancelOwnership(Context.Cancel));
+				testRequire(xrtOwnershipScopeEnd(&Freeze), "wait observer freeze end failed");
+				if ( bRegistered ) break;
+			}
+			testRequire(!__xrtWaitExpired(iLimit), "future cancel watch was not registered");
+			xrtSleep(1);
 		}
-		(void)xrtMutexUnlock(&Context.Lock);
-		xrtSleep(1);
-		testRequire(xrtCancelRequest(Context.Cancel),
-			"future external cancellation request failed");
-		testRequire(xrtPromiseClose(pPromise),
-			"future close after external cancellation failed");
+		bool bCancelFirst = (i % 2 == 0);
+		if ( bCancelFirst ) testRequire(xrtCancelRequest(Context.Cancel), "first cancellation failed");
+		testRequire(xrtPromiseClose(pPromise), "future close failed");
+		if ( !bCancelFirst ) testRequire(xrtCancelRequest(Context.Cancel), "late cancellation failed");
 		testThreadsJoin(&Thread, 1);
-		testRequire((Thread.Result == 0) &&
-			(Context.WaitResult == XWAIT_CANCELLED),
-			"future external cancellation lost to a later terminal");
+		testRequire(Thread.Result == 0 &&
+			Context.WaitResult == (bCancelFirst ? XWAIT_CANCELLED : XWAIT_OK),
+			"future external wait lost the first event");
 		testRequire(xrtFutureState(Context.Future) == XFUTURE_CLOSED,
 			"future terminal state changed by an external wait cancellation");
 		xrtCancelDestroy(Context.Cancel);
 		xrtPromiseDestroy(pPromise);
 		xrtFutureDestroy(Context.Future);
-		testRequire(xrtCondUnit(&Context.Ready),
-			"future external cancel cond unit failed");
-		testRequire(xrtMutexUnit(&Context.Lock),
-			"future external cancel lock unit failed");
 	}
 	{
 		xfuture* pFuture;

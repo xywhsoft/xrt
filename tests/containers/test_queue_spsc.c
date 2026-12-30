@@ -265,11 +265,14 @@ static void testSPSCBufferAndAlias(void)
 	testRequire(pStorage[0] == NULL, "SPSC unit changed external buffer unexpectedly");
 
 	xrtClearError();
+	memset(&tQueue, 0xaa, sizeof(tQueue));
 	testRequire(
 		!xrtSPSCQueueInitBuffer(&tQueue, pStorage, 3u),
 		"non-power-of-two external SPSC should fail"
 	);
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "external SPSC capacity error mismatch");
+	testRequire(tQueue.Items == NULL && tQueue.Allocation == NULL && tQueue.Capacity == 0,
+		"invalid external SPSC init did not clear the queue");
 
 	xrtClearError();
 	testRequire(

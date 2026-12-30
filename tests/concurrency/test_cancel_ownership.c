@@ -173,6 +173,10 @@ static void retirement(bool watch_first, bool restore)
         testRequire(xrtOwnershipFreezeTryBegin(&freeze), "clear freeze");
         for (unsigned i = 0; i < 3; ++i) adapters[i]->Clear(refs[i].Data, &token);
         end(&freeze);
+        /* The plan still pins the cleared parent. A rejected child must release its own allocation. */
+        testRequire(!xrtCancelChild((xcancel*)refs[2].Data) && xrtErrorKind(xrtGetError()) == XERR_ARGUMENT,
+            "child accepted a cleared parent");
+        xrtClearError();
         xerror* previous = testErrorRestoreBegin();
         for (unsigned j = 0; j < 3; ++j) {
             unsigned i = watch_first ? j : 2 - j;
@@ -213,6 +217,10 @@ static void invalid_admission(void)
     const xcancelwatchownershipv1* policies[1] = {&policy};
     const xrtownershippreparationv1* prepare;
     xrtMemDebugSnapshot(&before); token = xrtCancelCreate(); value = make_owned(&events);
+    testRequire(token && xrtMemDebugFailAfter(0), "arm child allocation failure");
+    testRequire(!xrtCancelChild(token) && xrtMemDebugFailTriggered() && xrtErrorKind(xrtGetError()) == XERR_MEMORY,
+        "child allocation failure lost its error");
+    xrtMemDebugFailClear(); xrtClearError();
     for (unsigned i = 0; i < 7; ++i) {
         xcancelwatchownershipv1 bad = policy; xrtownershipops bad_ops = owned_ops;
         if (i == 0) bad.size = 0;

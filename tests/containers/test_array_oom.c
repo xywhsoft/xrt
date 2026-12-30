@@ -134,12 +134,14 @@ int main(void)
 		!xrtArrayInsert(&tAlias, 1, xrtArrayGet(&tAlias, 0), 1),
 		"self insert should fail when required growth allocation fails"
 	);
+	testRequire(!xrtArrayAppend(&tAlias, pLarge, 2) &&
+		xrtErrorKind(xrtGetError()) == XERR_MEMORY, "external append should fail under OOM");
 	testRequire(
 		(tAlias.Data == pData) &&
 		(tAlias.Count == iCapacity) &&
 		(tAlias.Capacity == iCapacity) &&
 		(tAlias.Data[0] == 0x3c),
-		"growing self insert OOM changed visible state"
+		"failed growth changed visible state"
 	);
 	tState.Fail = false;
 	xrtArrayUnit(&tAlias);

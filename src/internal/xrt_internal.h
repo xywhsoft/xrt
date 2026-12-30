@@ -414,7 +414,7 @@ static inline size_t __xrtOutputCheckSize(
 /* 错误执行上下文由协程和任务调度器切换。 */
 typedef struct xrt_error_context {
 	xerror* Error;
-	const struct xrt_map_key_scope* MapKeys;
+	const struct xrt_key_scope* Keys;
 } xrt_error_context;
 
 
@@ -466,6 +466,10 @@ static inline void __xrtSpinUnlock(xrt_spinlock* pLock)
 		(void)pthread_mutex_unlock(&pLock->Mutex);
 	#elif defined(_MSC_VER)
 		(void)_InterlockedExchange((volatile long*)&pLock->Value, 0);
+	#elif defined(__TINYC__) && (defined(__x86_64__) || defined(__i386__))
+		/* x86 自然对齐的 32 位写入提供 release 顺序，屏障避免编译器跨越解锁重排。 */
+		__asm__ volatile ("" ::: "memory");
+		pLock->Value = 0;
 	#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
 		(void)InterlockedExchange((volatile LONG*)&pLock->Value, 0);
 	#else
@@ -550,16 +554,13 @@ static inline int32 __xrtMemoryLoad(const volatile int32* pState)
 
 
 /* 冻结尝试不排队，普通加锁也只在首次尝试失败时退避。 */
-static inline bool __xrtSpinTryLock(xrt_spinlock* pLock)
-{
-	#if defined(XRT_INTERNAL_SPIN_PTHREAD)
-		return pthread_mutex_trylock(&pLock->Mutex) == 0;
-	#else
-		return __xrtAtomicRefCompareExchange(&pLock->Value, 1, 0) == 0;
-	#endif
-}
-
-
+#if defined(XRT_INTERNAL_SPIN_PTHREAD)
+	#define __xrtSpinTryLock(pLock) (pthread_mutex_trylock(&(pLock)->Mutex) == 0)
+#elif defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64))
+	#define __xrtSpinTryLock(pLock) (InterlockedCompareExchange((volatile LONG*)&(pLock)->Value, 1, 0) == 0)
+#else
+	#define __xrtSpinTryLock(pLock) (__xrtAtomicRefCompareExchange(&(pLock)->Value, 1, 0) == 0)
+#endif
 
 /* 竞争路径只保留一份，避免在每个调用点展开退避循环。 */
 #if !defined(XRT_INTERNAL_SPIN_PTHREAD)
@@ -653,7 +654,7 @@ void __xrtErrorSetOwned(xerror* pError);
 
 
 
-/* 静默交换当前错误所有权，不通知处理器也不改变引用计数。 */
+/* 静默交换引用。成功返回旧引用，失败退回传入引用，均由调用方接管。 */
 xerror* __xrtErrorSwapOwned(xerror* pError);
 
 /* 静默恢复已经报告过的错误，接管引用并释放被替换的错误。 */
@@ -725,5 +726,22 @@ xrt_error_context* __xrtErrorContextCurrent(void);
 
 /* 为协程或任务切换错误执行上下文。 */
 xrt_error_context* __xrtErrorContextSwap(xrt_error_context* pContext);
+
+
+
+#if defined(XRT_FEATURE_MAP) || defined(XRT_FEATURE_SET)
+/* 键回调栈跟随协程或任务，未绑定时归当前线程。 */
+typedef struct xrt_key_scope {
+	const void* Owner;
+	const struct xrt_key_scope* Previous;
+	xrt_error_context* Context;
+	xrt_error_context Saved;
+} xrt_key_scope;
+
+bool __xrtKeyCanRead(const void* pOwner);
+bool __xrtKeyBegin(xrt_key_scope* pScope, const void* pOwner);
+bool __xrtKeyEnd(xrt_key_scope* pScope, bool bOk);
+#endif
+
 
 #endif

@@ -27,7 +27,9 @@ static int testOnceWorker(ptr pData)
 {
 	testoncecontext* pContext = (testoncecontext*)pData;
 
-	return xrtOnce(&pContext->Once, testOnceInitialize, pContext) ? 0 : 1;
+	/* 成功返回的每个线程都应立即看到初始化结果。 */
+	return xrtOnce(&pContext->Once, testOnceInitialize, pContext) &&
+		pContext->Count == 1 ? 0 : 1;
 }
 
 

@@ -70,6 +70,9 @@ bool __xrtCancelQueueCheck(xcancel* pCancel)
 	for ( ; pCancel != NULL; pCancel = pCancel->Parent ) {
 		int32 iState;
 
+		/* 重查已标记的令牌时无需再写，取消前仍会使队列版本失效。 */
+		if ( __xrtCancelFlagLoad(&pCancel->Requested) < 0 ) continue;
+
 		#if defined(__TINYC__) && (defined(_WIN32) || defined(_WIN64)) && \
 			(defined(__x86_64__) || defined(__i386__))
 			__asm__ volatile ("lock; cmpxchgl %2, %1"
@@ -378,33 +381,8 @@ XRT_API xcancel* xrtCancelCreate(void)
 
 
 
-/* 创建一个继承不可变父链的子取消令牌。 */
-static xcancel* __xrtOwnershipBody_CancelChild(xcancel* pParent)
-{
-	xcancel* pCancel = xrtCancelCreate();
-
-	if ( pCancel == NULL ) {
-		return NULL;
-	}
-	if ( pParent != NULL ) {
-		pCancel->Parent = xrtCancelRef(pParent);
-		if ( pCancel->Parent == NULL ) {
-			xrtCancelDestroy(pCancel);
-			return NULL;
-		}
-	}
-	return pCancel;
-}
-
-XRT_API xcancel* xrtCancelChild(xcancel* pParent)
-{
-	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtOwnershipBody_CancelChild(pParent));
-}
-
-
-
 /* 增加取消令牌引用。 */
-static xcancel* __xrtOwnershipBody_CancelRef(xcancel* pCancel)
+xcancel* __xrtCancelRefInScope(xcancel* pCancel)
 {
 	if ( (pCancel == NULL) || pCancel->OwnershipCleared || (xrtRefRetain(&pCancel->RefCount) < 0) ) {
 		__xrtErrorSetInvalidArgument();
@@ -415,7 +393,31 @@ static xcancel* __xrtOwnershipBody_CancelRef(xcancel* pCancel)
 
 XRT_API xcancel* xrtCancelRef(xcancel* pCancel)
 {
-	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtOwnershipBody_CancelRef(pCancel));
+	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtCancelRefInScope(pCancel));
+}
+
+
+
+/* 创建子令牌和保留父引用共用外层所有权保护。 */
+xcancel* __xrtCancelChildInScope(xcancel* pParent)
+{
+	xcancel* pCancel = __xrtOwnershipBody_CancelCreate();
+
+	if ( pCancel && pParent ) {
+		pCancel->Parent = __xrtCancelRefInScope(pParent);
+		if ( !pCancel->Parent ) {
+			__xrtOwnershipBody_CancelDestroy(pCancel);
+			return NULL;
+		}
+	}
+	return pCancel;
+}
+
+
+
+XRT_API xcancel* xrtCancelChild(xcancel* pParent)
+{
+	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtCancelChildInScope(pParent));
 }
 
 
@@ -444,6 +446,7 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 {
 	xcancelnode* pList;
 	xcancelnode* pNode;
+	bool bFirst = false;
 	xrtownershipscope Mutation = {0};
 
 	if ( pCancel == NULL ) {
@@ -455,17 +458,19 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 		__xrtErrorSetInvalidState(); return false;
 	}
+	/* 已发布的本地请求不会复位，首次请求仍须在锁内复查。 */
+	if ( __xrtCancelFlagLoad(&pCancel->Requested) > 0 ) goto Finish;
 	(void)xrtMutexLock(&pCancel->Lock);
-	if ( __xrtCancelFlagLoad(&pCancel->Requested) > 0 ) {
-		(void)xrtMutexUnlock(&pCancel->Lock);
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		return false;
-	}
-	if (xrtRefRetain(&pCancel->RefCount) < 0) abort();
-	__xrtCancelPublish(pCancel);
+	bFirst = __xrtCancelFlagLoad(&pCancel->Requested) <= 0;
+	if ( bFirst ) __xrtCancelPublish(pCancel);
 	pList = pCancel->WatchHead;
-	/* 无监听时直接在当前作用域归还请求引用。 */
-	if ( pList == NULL ) goto Finish;
+	if ( !bFirst || !pList ) {
+		(void)xrtMutexUnlock(&pCancel->Lock);
+		goto Finish;
+	}
+
+	/* 只有锁外派发回调时才需要额外保活令牌。 */
+	if (xrtRefRetain(&pCancel->RefCount) < 0) abort();
 	++pCancel->ActiveRequests;
 	pCancel->WatchHead = NULL;
 	for ( pNode = pList; pNode != NULL; pNode = pNode->Next ) {
@@ -476,23 +481,22 @@ XRT_API bool xrtCancelRequest(xcancel* pCancel)
 		(void)xrtMutexUnlock(&pNode->Watch->Lock);
 	}
 	(void)xrtMutexUnlock(&pCancel->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 
-	while ( pList != NULL ) {
-		if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+	/* 首项复用请求的变更范围。每次派发都会结束它，下一项或收尾前再进入。 */
+	do {
 		pNode = pList;
 		pList = pNode->Next;
 		pNode->Next = NULL;
 		__xrtCancelWatchDeliver(pNode->Watch, false, &Mutation);
-	}
-	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+		if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+	} while ( pList );
 	(void)xrtMutexLock(&pCancel->Lock);
 	--pCancel->ActiveRequests;
-Finish:
 	(void)xrtMutexUnlock(&pCancel->Lock);
 	__xrtOwnershipBody_CancelDestroy(pCancel);
+Finish:
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	return true;
+	return bFirst;
 }
 
 
@@ -527,7 +531,7 @@ static xcancelwatch* __xrtOwnershipBody_CancelWatch(
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pCancel = __xrtOwnershipBody_CancelRef(pCancel);
+	pCancel = __xrtCancelRefInScope(pCancel);
 	if ( pCancel == NULL ) {
 		return NULL;
 	}

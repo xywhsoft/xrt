@@ -36,6 +36,34 @@ static ptr testFutureAwaitProc(ptr pData)
 
 
 
+/* 终结过程中已完成的 Future 也不能绕过 Await 上下文检查。 */
+static void testFutureAwaitFinal(xcoroterm Term, ptr pResult, const xerror* pError, ptr pData)
+{
+	testRequire(Term == XCORO_TERM_RETURNED && pResult && !pError, "future await exit failed");
+	testRequire(xrtFutureDone((xfuture*)pData) && xrtFutureAwait((xfuture*)pData) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE, "finalizer awaited ready future");
+	xrtClearError();
+}
+
+
+
+/* 轮询不能把提前唤醒当成 Future 完成，也不能让它泄漏给下一次 park。 */
+static ptr testFuturePollProc(ptr pData)
+{
+	testfutureawait* pContext = (testfutureawait*)pData;
+	xfuture* pFuture = pContext->Future;
+
+	testRequire(xrtCoWake(xrtCoCurrent()) && xrtFutureAwaitFor(pFuture, 0) == XWAIT_TIMEOUT &&
+		xrtCoParkFor(0) == XWAIT_TIMEOUT, "pending future poll mishandled early wake");
+	testRequire(xrtCoCancel(xrtCoCurrent()) && xrtFutureAwaitFor(pFuture, 0) == XWAIT_CANCELLED,
+		"pending future poll ignored cancellation");
+	testRequire(xrtPromiseResolve(pContext->Promise, pContext) &&
+		xrtFutureAwaitFor(pFuture, 0) == XWAIT_OK, "completed future lost priority");
+	return pData;
+}
+
+
+
 /* 外部线程完成 Promise，覆盖跨线程 Future 到协程的唤醒链。 */
 static int testFutureAwaitProducer(ptr pData)
 {
@@ -75,6 +103,7 @@ static ptr testFutureAwaitCancelProc(ptr pData)
 /* 验证完成、超时、取消与跨线程唤醒不会阻塞调度线程。 */
 int main(void)
 {
+	xcoroargs tArgs = {0};
 	testfutureawait tCross;
 	testfutureawait tTimeout;
 	testfutureawait tCancel;
@@ -100,7 +129,9 @@ int main(void)
 	testRequire(tCross.Promise != NULL, "cross-thread future pair create failed");
 	tCross.Timeout = XRT_WAIT_FOREVER;
 	tCross.Value = &iValue;
-	pCross = xrtCoSpawn(pSched, testFutureAwaitProc, &tCross, NULL);
+	tArgs.Finalize = testFutureAwaitFinal;
+	tArgs.FinalizeData = tCross.Future;
+	pCross = xrtCoSpawn(pSched, testFutureAwaitProc, &tCross, &tArgs);
 	testRequire(pCross != NULL, "cross-thread future await spawn failed");
 	tProducer.Proc = testFutureAwaitProducer;
 	tProducer.Data = &tCross;
@@ -124,6 +155,15 @@ int main(void)
 	testRequire(xrtPromiseResolve(tTimeout.Promise, &iValue),
 		"future resolve after await timeout failed");
 	testRequire(xrtCoDestroy(pTimeout), "timeout await coroutine destroy failed");
+	xrtPromiseDestroy(tTimeout.Promise);
+	xrtFutureDestroy(tTimeout.Future);
+
+	tTimeout.Promise = xrtPromiseCreate(&tTimeout.Future, NULL);
+	testRequire(tTimeout.Promise != NULL, "poll future pair create failed");
+	pTimeout = xrtCoSpawn(pSched, testFuturePollProc, &tTimeout, NULL);
+	testRequire(pTimeout && xrtCoSchedStep(pSched) == XWAIT_OK &&
+		xrtCoResult(pTimeout) == &tTimeout && xrtCoDestroy(pTimeout),
+		"future poll yielded unexpectedly");
 	xrtPromiseDestroy(tTimeout.Promise);
 	xrtFutureDestroy(tTimeout.Future);
 

@@ -191,7 +191,7 @@ static bool __xrtFutureOwnershipTrace(const void* pData, xrtownershipvisitor pVi
 	/* Locks alone cannot stabilize the transitive graph. This entire traversal
 	 * uses the caller's quiescent point, exactly like Value/callable views. */
 	for (const xrt_future_waiter* pWaiter = pFuture->Waiters; pWaiter != NULL; pWaiter = pWaiter->Next) {
-		if (!pWaiter->Linked || pWaiter->Calling) return false;
+		if (!pWaiter->Linked || pWaiter->Calling || pWaiter->Future != pFuture || pWaiter->Previous != pLast) return false;
 		if (pWaiter->Certified == 1) {
 			const xfuturewatchownershipv1* pPolicy = pWaiter->OwnershipPolicy;
 			if (pPolicy == NULL || pPolicy->size != sizeof(*pPolicy) || pPolicy->Ops == NULL ||
@@ -399,7 +399,8 @@ static const xrtownershipadapterv1* __xrtFutureAdapterQuery(xrtownershipref Refe
 	const xrt_future_waiter* pLast = NULL;
 	for (const xrt_future_waiter* pWaiter = pFuture->Waiters; pWaiter != NULL; pWaiter = pWaiter->Next) {
 		bool bKnown = false;
-		if (!pWaiter->Certified || !pWaiter->Phased || !pWaiter->Linked || pWaiter->Calling || pWaiter->Data == NULL) return NULL;
+		if (!pWaiter->Linked || pWaiter->Calling || pWaiter->Future != pFuture || pWaiter->Previous != pLast) return NULL;
+		if (!pWaiter->Certified || !pWaiter->Phased || pWaiter->Data == NULL) return NULL;
 		if (pWaiter->Certified == 1) {
 			for (size_t i = 0; i < iWatchPolicyCount; ++i)
 				if (pWatchPolicies[i] != NULL && pWaiter->OwnershipPolicy == pWatchPolicies[i]) { bKnown = true; break; }
@@ -660,20 +661,23 @@ static void __xrtFutureRelease(xfuture* pFuture)
 
 
 
-static void __xrtFutureInvoke(void (*pProc)(ptr), ptr pData, bool bPhased)
+/* 普通回调复用当前变更范围，显式分阶段的回调自行协调，须在退出后执行。 */
+static void __xrtFutureReleaseAndEnd(
+	xrtownershipscope* pMutation, void (*pRelease)(ptr), ptr pData, bool bPhased
+)
 {
-	xrtownershipscope Mutation = {0};
-	if (pProc == NULL) return;
-	if (!bPhased && !xrtOwnershipMutationBegin(&Mutation)) abort();
-	pProc(pData);
-	if (!bPhased && !xrtOwnershipScopeEnd(&Mutation)) abort();
+	if ( bPhased && !xrtOwnershipScopeEnd(pMutation) ) abort();
+	if ( pRelease ) pRelease(pData);
+	if ( !bPhased && !xrtOwnershipScopeEnd(pMutation) ) abort();
 }
+
+
 
 /* 执行一个完成通知，并在回调返回后发布节点可移除状态。 */
 static void __xrtFutureNotifyOne(xrt_future_waiter* pWaiter)
 {
 	xrtownershipscope Mutation = {0};
-	xfuture* pFuture = pWaiter->NotifyFuture;
+	xfuture* pFuture = pWaiter->Future;
 	void (*pRelease)(ptr pData) = pWaiter->Release;
 	ptr pData = pWaiter->Data;
 	bool bReleaseFuture = pWaiter->NotifyRelease;
@@ -681,19 +685,16 @@ static void __xrtFutureNotifyOne(xrt_future_waiter* pWaiter)
 
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
 	pWaiter->Next = NULL;
-	pWaiter->NotifyFuture = NULL;
 	pWaiter->NotifyRelease = false;
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	__xrtFutureInvoke(pWaiter->Proc, pData, bPhased);
-	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
+	if ( bPhased && !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	pWaiter->Proc(pData);
+	if ( bPhased && !xrtOwnershipMutationBegin(&Mutation) ) abort();
 	(void)xrtMutexLock(&pFuture->Lock);
+	pWaiter->Future = NULL;
 	pWaiter->Calling = false;
 	(void)xrtCondBroadcast(&pFuture->Ready);
 	(void)xrtMutexUnlock(&pFuture->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if ( pRelease != NULL ) {
-		__xrtFutureInvoke(pRelease, pData, bPhased);
-	}
+	__xrtFutureReleaseAndEnd(&Mutation, pRelease, pData, bPhased);
 	if ( bReleaseFuture ) {
 		xrtFutureDestroy(pFuture);
 	}
@@ -710,9 +711,6 @@ static void __xrtFutureNotify(
 	xrt_future_notify_context tContext;
 	xrt_future_notify_context* pContext = __xrtFutureNotifyContextGet();
 
-	if ( pHead == NULL ) {
-		return;
-	}
 	if ( pContext != NULL ) {
 		if ( pContext->Tail != NULL ) {
 			pContext->Tail->Next = pHead;
@@ -748,58 +746,6 @@ static void __xrtFutureNotify(
 
 
 
-/* 在持锁状态下发布唯一终态，并摘取全部等待节点。 */
-static void __xrtFuturePublishLocked(
-	xfuture* pFuture,
-	xfuturestate State,
-	ptr pValue,
-	xfuturefreeproc pDestroy,
-	ptr pDestroyData,
-	xfuture* pOwner,
-	xerror* pError,
-	xrt_future_waiter** ppWaiter,
-	xrt_future_waiter** ppWaiterTail,
-	xrtownershipref* pProducer,
-	const xfutureproducerownershipv1** ppProducerPolicy,
-	xfutureownershiptrace pTrace,
-	const xfuturepayloadownershipv1* pPolicy
-)
-{
-	xrt_future_waiter* pWaiterTail = NULL;
-
-	pFuture->State = State;
-	pFuture->Completing = false;
-	pFuture->Value = pValue;
-	pFuture->Destroy = pDestroy;
-	pFuture->DestroyData = pDestroyData;
-	pFuture->OwnershipTrace = pTrace;
-	pFuture->OwnershipPolicy = pPolicy;
-	pFuture->Owner = pOwner;
-	pFuture->Error = pError;
-	*pProducer = pFuture->Producer; *ppProducerPolicy = pFuture->ProducerPolicy;
-	pFuture->Producer = (xrtownershipref){0}; pFuture->ProducerPolicy = NULL;
-	pFuture->ProducerCancellation = NULL;
-	*ppWaiter = pFuture->Waiters;
-	pFuture->Waiters = NULL;
-	pFuture->WaitersTail = NULL;
-	for ( xrt_future_waiter* pCurrent = *ppWaiter;
-		pCurrent != NULL; pCurrent = pCurrent->Next ) {
-		pCurrent->Linked = false;
-		pCurrent->Calling = true;
-		pCurrent->NotifyFuture = pFuture;
-		pCurrent->NotifyRelease = false;
-		pWaiterTail = pCurrent;
-	}
-	if ( pWaiterTail != NULL ) {
-		pWaiterTail->NotifyRelease = true;
-		(void)xrtFutureRef(pFuture);
-	}
-	*ppWaiterTail = pWaiterTail;
-	(void)xrtCondBroadcast(&pFuture->Ready);
-}
-
-
-
 /* 把 Pending 原子转换为唯一终态，并按成功与失败保存结果。 */
 static bool __xrtFutureCompleteTraced(
 	xfuture* pFuture,
@@ -815,83 +761,74 @@ static bool __xrtFutureCompleteTraced(
 	const xfuturepayloadownershipv1* pPolicy
 )
 {
-	bool bCompleted = false;
-	bool bReserved = false;
 	xrtownershipscope Mutation = {0};
-	xrt_future_waiter* pWaiter = NULL;
-	xrt_future_waiter* pWaiterTail = NULL;
-	xrtownershipref Producer = {0};
-	const xfutureproducerownershipv1* pProducerPolicy = NULL;
+	xrt_future_waiter* pWaiter;
+	xrt_future_waiter* pWaiterTail;
+	xrtownershipref Producer;
+	const xfutureproducerownershipv1* pProducerPolicy;
 
 	if ( pFuture == NULL ) {
-		if ( bReportDuplicate ) {
-			__xrtErrorSetInvalidArgument();
-		}
+		if ( bReportDuplicate ) __xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
-	if ( !xrtMutexLock(&pFuture->Lock) ) {
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		return false;
-	}
-	if ( (pFuture->State == XFUTURE_PENDING) && !pFuture->Completing && !pFuture->OwnershipCleared ) {
-		if ( bRequestCancel ) {
-			pFuture->Completing = true;
-			bReserved = true;
-		} else {
-			__xrtFuturePublishLocked(
-				pFuture,
-				State,
-				pValue,
-				pDestroy,
-				pDestroyData,
-				pOwner,
-				pError,
-				&pWaiter,
-				&pWaiterTail,
-				&Producer, &pProducerPolicy,
-				pTrace, pPolicy
-			);
-			bCompleted = true;
-		}
-	}
-	(void)xrtMutexUnlock(&pFuture->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-
-	if ( bReserved ) {
-		(void)xrtCancelRequest(pFuture->Cancel);
-		if (!xrtOwnershipMutationBegin(&Mutation)) abort();
-		if ( !xrtMutexLock(&pFuture->Lock) ) {
-			if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-			return false;
-		}
-		__xrtFuturePublishLocked(
-			pFuture,
-			State,
-			pValue,
-			pDestroy,
-			pDestroyData,
-			pOwner,
-			pError,
-			&pWaiter,
-			&pWaiterTail,
-			&Producer, &pProducerPolicy,
-			pTrace, pPolicy
-		);
-		bCompleted = true;
+	if ( !xrtOwnershipMutationBegin(&Mutation) ) return false;
+	if ( !xrtMutexLock(&pFuture->Lock) ) goto LockError;
+	if ( pFuture->State != XFUTURE_PENDING || pFuture->Completing || pFuture->OwnershipCleared ) {
 		(void)xrtMutexUnlock(&pFuture->Lock);
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
+		if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+		if ( bReportDuplicate ) __xrtErrorSetInvalidState();
+		return false;
 	}
-	if ( bCompleted ) {
-		__xrtFutureProducerDrop(Producer, pProducerPolicy);
-		__xrtFutureNotify(pWaiter, pWaiterTail);
-	} else if ( bReportDuplicate ) {
-		__xrtErrorSetInvalidState();
+
+	/* 取消与关闭先保留完成权，在锁外通知令牌，再与其他结果共用发布路径。 */
+	if ( bRequestCancel ) {
+		pFuture->Completing = true;
+		(void)xrtMutexUnlock(&pFuture->Lock);
+		if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+		(void)xrtCancelRequest(pFuture->Cancel);
+		if ( !xrtOwnershipMutationBegin(&Mutation) ) abort();
+		if ( !xrtMutexLock(&pFuture->Lock) ) goto LockError;
 	}
-	return bCompleted;
+
+	pFuture->State = State;
+	pFuture->Completing = false;
+	pFuture->Value = pValue;
+	pFuture->Destroy = pDestroy;
+	pFuture->DestroyData = pDestroyData;
+	pFuture->OwnershipTrace = pTrace;
+	pFuture->OwnershipPolicy = pPolicy;
+	pFuture->Owner = pOwner;
+	pFuture->Error = pError;
+	Producer = pFuture->Producer;
+	pProducerPolicy = pFuture->ProducerPolicy;
+	pFuture->Producer = (xrtownershipref){0};
+	pFuture->ProducerPolicy = NULL;
+	pFuture->ProducerCancellation = NULL;
+
+	/* 锁内摘下整批等待者。末项负责在锁外通知结束后归还公共引用。 */
+	pWaiter = pFuture->Waiters;
+	pWaiterTail = pFuture->WaitersTail;
+	pFuture->Waiters = NULL;
+	pFuture->WaitersTail = NULL;
+	for ( xrt_future_waiter* pCurrent = pWaiter; pCurrent; pCurrent = pCurrent->Next ) {
+		pCurrent->Linked = false;
+		pCurrent->Calling = true;
+		pCurrent->Previous = NULL;
+		pCurrent->NotifyRelease = pCurrent == pWaiterTail;
+	}
+	if ( pWaiter ) (void)xrtFutureRef(pFuture);
+	(void)xrtCondBroadcast(&pFuture->Ready);
+	(void)xrtMutexUnlock(&pFuture->Lock);
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+
+	__xrtFutureProducerDrop(Producer, pProducerPolicy);
+	if ( pWaiter ) __xrtFutureNotify(pWaiter, pWaiterTail);
+	return true;
+
+LockError:
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	return false;
 }
-
-
 
 static bool __xrtFutureComplete(xfuture* pFuture, xfuturestate State, ptr pValue,
 	xfuturefreeproc pDestroy, ptr pDestroyData, xfuture* pOwner, xerror* pError,
@@ -901,7 +838,7 @@ static bool __xrtFutureComplete(xfuture* pFuture, xfuturestate State, ptr pValue
 		pOwner, pError, bRequestCancel, bReportDuplicate, NULL, NULL);
 }
 
-static bool __xrtOwnershipBody_PromiseResolveOwnedTraced(xpromise* pPromise, ptr pValue,
+XRT_API bool xrtPromiseResolveOwnedTraced(xpromise* pPromise, ptr pValue,
 	xfuturefreeproc pDestroy, ptr pDestroyData, xfutureownershiptrace pTrace)
 {
 	if (pPromise == NULL || pDestroy == NULL || pTrace == NULL) {
@@ -920,12 +857,6 @@ XRT_API bool xrtPromiseResolveOwnedPolicyV1(xpromise* pPromise, ptr pValue,
 	}
 	return __xrtFutureCompleteTraced(pPromise->Future, XFUTURE_RESOLVED, pValue,
 		pPolicy->Drop, NULL, NULL, NULL, false, true, pPolicy->Trace, pPolicy);
-}
-
-XRT_API bool xrtPromiseResolveOwnedTraced(xpromise* pPromise, ptr pValue,
-	xfuturefreeproc pDestroy, ptr pDestroyData, xfutureownershiptrace pTrace)
-{
-	return __xrtOwnershipBody_PromiseResolveOwnedTraced(pPromise, pValue, pDestroy, pDestroyData, pTrace);
 }
 
 /* 可取消等待在 Future 锁下记录终态竞争结果。 */
@@ -971,6 +902,8 @@ static bool __xrtOwnershipBody_FutureWaiterAdd(xfuture* pFuture, xrt_future_wait
 		return false;
 	}
 	if ( pFuture->State == XFUTURE_PENDING ) {
+		pWaiter->Future = pFuture;
+		pWaiter->Previous = pFuture->WaitersTail;
 		pWaiter->Next = NULL;
 		pWaiter->Linked = true;
 		if ( pFuture->WaitersTail != NULL ) {
@@ -992,113 +925,61 @@ bool __xrtFutureWaiterAdd(xfuture* pFuture, xrt_future_waiter* pWaiter)
 
 
 
-/* 摘除尚未进入完成批次的等待节点，但不等待已经开始的回调。 */
-static bool __xrtOwnershipBody_FutureWaiterDetach(xfuture* pFuture, xrt_future_waiter* pWaiter)
+/* 未发布时在原 Future 锁内摘链。发布后只有同步移除需要等待通知结束。 */
+static bool __xrtFutureWaiterUnlink(xfuture* pFuture, xrt_future_waiter* pWaiter, bool bWait)
 {
 	xrtownershipscope Mutation = {0};
-	xrt_future_waiter** ppWaiter;
-	xrt_future_waiter* pPrevious = NULL;
 	void (*pRelease)(ptr pData) = NULL;
 	ptr pData = NULL;
+	bool bPhased = false;
 	bool bDetached = false;
-	bool bPhased = false;
 
-	if ( (pFuture == NULL) || (pWaiter == NULL) ) {
+	if ( !pFuture || !pWaiter || !xrtOwnershipMutationBegin(&Mutation) ) return false;
+	if ( !xrtMutexLock(&pFuture->Lock) ) {
+		if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
 		return false;
 	}
-	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
-	if ( !xrtMutexLock(&pFuture->Lock) ) {
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		return false;
-	}
-	if ( pWaiter->Linked ) {
-		ppWaiter = &pFuture->Waiters;
-		while ( (*ppWaiter != NULL) && (*ppWaiter != pWaiter) ) {
-			pPrevious = *ppWaiter;
-			ppWaiter = &(*ppWaiter)->Next;
-		}
-		if ( *ppWaiter == pWaiter ) {
-			*ppWaiter = pWaiter->Next;
-			if ( pFuture->WaitersTail == pWaiter ) {
-				pFuture->WaitersTail = pPrevious;
-			}
-			pWaiter->Next = NULL;
-			pWaiter->Linked = false;
-			pRelease = pWaiter->Release;
-			pData = pWaiter->Data;
-			bPhased = pWaiter->Phased;
-			bDetached = true;
-		}
-	}
-	(void)xrtMutexUnlock(&pFuture->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if ( pRelease != NULL ) {
-		__xrtFutureInvoke(pRelease, pData, bPhased);
-	}
-	return bDetached;
-}
-
-bool __xrtFutureWaiterDetach(xfuture* pFuture, xrt_future_waiter* pWaiter)
-{
-	return __xrtOwnershipBody_FutureWaiterDetach(pFuture, pWaiter);
-}
-
-
-
-/* 从等待链移除仍然挂接的内部节点。 */
-static void __xrtOwnershipBody_FutureWaiterRemove(xfuture* pFuture, xrt_future_waiter* pWaiter)
-{
-	xrtownershipscope Mutation = {0};
-	xrt_future_waiter** ppWaiter;
-	xrt_future_waiter* pPrevious = NULL;
-	void (*pRelease)(ptr pData) = NULL;
-	ptr pData = NULL;
-	bool bPhased = false;
-
-	if ( (pFuture == NULL) || (pWaiter == NULL) ) {
-		return;
-	}
-	if (!xrtOwnershipMutationBegin(&Mutation)) return;
-	if ( !xrtMutexLock(&pFuture->Lock) ) {
-		if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-		return;
-	}
-	if ( pWaiter->Linked ) {
-		ppWaiter = &pFuture->Waiters;
-		while ( (*ppWaiter != NULL) && (*ppWaiter != pWaiter) ) {
-			pPrevious = *ppWaiter;
-			ppWaiter = &(*ppWaiter)->Next;
-		}
-		if ( *ppWaiter == pWaiter ) {
-			*ppWaiter = pWaiter->Next;
-			if ( pFuture->WaitersTail == pWaiter ) {
-				pFuture->WaitersTail = pPrevious;
-			}
-		}
+	if ( pWaiter->Future == pFuture && pWaiter->Linked ) {
+		if ( pWaiter->Previous ) pWaiter->Previous->Next = pWaiter->Next;
+		else pFuture->Waiters = pWaiter->Next;
+		if ( pWaiter->Next ) pWaiter->Next->Previous = pWaiter->Previous;
+		else pFuture->WaitersTail = pWaiter->Previous;
+		pWaiter->Previous = NULL;
 		pWaiter->Next = NULL;
+		pWaiter->Future = NULL;
 		pWaiter->Linked = false;
 		pRelease = pWaiter->Release;
 		pData = pWaiter->Data;
 		bPhased = pWaiter->Phased;
+		bDetached = true;
 	}
-	/* No graph mutation is needed to wait for the already detached callback.
-	 * End admission before reacquiring the condition lock, so callback writes
-	 * can enter their own mutation even while a graph inspector is active. */
+	bWait = bWait && pWaiter->Future == pFuture && pWaiter->Calling;
 	(void)xrtMutexUnlock(&pFuture->Lock);
-	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
-	if (!xrtMutexLock(&pFuture->Lock)) abort();
-	while ( pWaiter->Calling ) {
-		(void)xrtCondWait(&pFuture->Ready, &pFuture->Lock);
+	__xrtFutureReleaseAndEnd(&Mutation, pRelease, pData, bPhased);
+
+	/* 等待前退出变更范围，让并发回调能进入自己的变更范围并完成通知。 */
+	if ( bWait ) {
+		if ( !xrtMutexLock(&pFuture->Lock) ) abort();
+		while ( pWaiter->Calling ) {
+			(void)xrtCondWait(&pFuture->Ready, &pFuture->Lock);
+		}
+		(void)xrtMutexUnlock(&pFuture->Lock);
 	}
-	(void)xrtMutexUnlock(&pFuture->Lock);
-	if ( pRelease != NULL ) {
-		__xrtFutureInvoke(pRelease, pData, bPhased);
-	}
+	return bDetached;
 }
+
+
+
+bool __xrtFutureWaiterDetach(xfuture* pFuture, xrt_future_waiter* pWaiter)
+{
+	return __xrtFutureWaiterUnlink(pFuture, pWaiter, false);
+}
+
+
 
 void __xrtFutureWaiterRemove(xfuture* pFuture, xrt_future_waiter* pWaiter)
 {
-	__xrtOwnershipBody_FutureWaiterRemove(pFuture, pWaiter);
+	(void)__xrtFutureWaiterUnlink(pFuture, pWaiter, true);
 }
 
 
@@ -1124,7 +1005,7 @@ static bool __xrtOwnershipBody_FutureWatchInit(
 	pImpl->Waiter.Proc = pNotify;
 	pImpl->Waiter.Release = pRelease;
 	pImpl->Waiter.Data = pData;
-	pImpl->Magic = XRT_FUTURE_WATCH_MAGIC;
+	pImpl->Waiter.Magic = XRT_FUTURE_WATCH_MAGIC;
 	return true;
 }
 
@@ -1147,7 +1028,7 @@ static bool __xrtOwnershipBody_FutureWatchInitTraced(xfuturewatch* pWatch,
 	if (pRelease == NULL || pTrace == NULL) {
 		__xrtErrorSetInvalidArgument(); return false;
 	}
-	if (!xrtFutureWatchInit(pWatch, pNotify, pRelease, pData)) return false;
+	if (!__xrtOwnershipBody_FutureWatchInit(pWatch, pNotify, pRelease, pData)) return false;
 	__xrtFutureWatchImpl(pWatch)->Waiter.OwnershipTrace = pTrace;
 	return true;
 }
@@ -1163,7 +1044,7 @@ static bool __xrtFutureWatchInitPhased(xfuturewatch* pWatch,
 	xfuturewatchproc pNotify, xfuturewatchreleaseproc pRelease, ptr pData,
 	xrtownershiptrace pTrace)
 {
-	if (!xrtFutureWatchInitTraced(pWatch, pNotify, pRelease, pData, pTrace)) return false;
+	if (!__xrtOwnershipBody_FutureWatchInitTraced(pWatch, pNotify, pRelease, pData, pTrace)) return false;
 	__xrtFutureWatchImpl(pWatch)->Waiter.Phased = true;
 	return true;
 }
@@ -1228,13 +1109,13 @@ static xfuturewatchresult __xrtOwnershipBody_FutureWatchAdd(
 		return XFUTURE_WATCH_ERROR;
 	}
 	pImpl = __xrtFutureWatchImpl(pWatch);
-	if ( (pImpl->Magic != XRT_FUTURE_WATCH_MAGIC) ||
+	if ( (pImpl->Waiter.Magic != XRT_FUTURE_WATCH_MAGIC) ||
 		(pImpl->Waiter.Proc == NULL) ) {
 		__xrtErrorSetInvalidState();
 		return XFUTURE_WATCH_ERROR;
 	}
 	pPrevious = __xrtErrorSwapOwned(NULL);
-	bAdded = __xrtFutureWaiterAdd(pFuture, &pImpl->Waiter);
+	bAdded = __xrtOwnershipBody_FutureWaiterAdd(pFuture, &pImpl->Waiter);
 	pCurrent = __xrtErrorSwapOwned(pPrevious);
 	if ( bAdded ) {
 		return XFUTURE_WATCH_PENDING;
@@ -1257,7 +1138,7 @@ XRT_API xfuturewatchresult xrtFutureWatchAdd(
 
 
 /* 摘除尚未开始回调的 Future Watch。 */
-static bool __xrtOwnershipBody_FutureWatchDetach(
+XRT_API bool xrtFutureWatchDetach(
 	xfuture* pFuture,
 	xfuturewatch* pWatch
 )
@@ -1270,25 +1151,17 @@ static bool __xrtOwnershipBody_FutureWatchDetach(
 		return false;
 	}
 	pImpl = __xrtFutureWatchImpl(pWatch);
-	if ( pImpl->Magic != XRT_FUTURE_WATCH_MAGIC ) {
+	if ( pImpl->Waiter.Magic != XRT_FUTURE_WATCH_MAGIC ) {
 		__xrtErrorSetInvalidState();
 		return false;
 	}
 	return __xrtFutureWaiterDetach(pFuture, &pImpl->Waiter);
 }
 
-XRT_API bool xrtFutureWatchDetach(
-	xfuture* pFuture,
-	xfuturewatch* pWatch
-)
-{
-	return __xrtOwnershipBody_FutureWatchDetach(pFuture, pWatch);
-}
-
 
 
 /* 移除 Future Watch，并与并发中的通知回调汇合。 */
-static void __xrtOwnershipBody_FutureWatchRemove(
+XRT_API void xrtFutureWatchRemove(
 	xfuture* pFuture,
 	xfuturewatch* pWatch
 )
@@ -1301,19 +1174,11 @@ static void __xrtOwnershipBody_FutureWatchRemove(
 		return;
 	}
 	pImpl = __xrtFutureWatchImpl(pWatch);
-	if ( pImpl->Magic != XRT_FUTURE_WATCH_MAGIC ) {
+	if ( pImpl->Waiter.Magic != XRT_FUTURE_WATCH_MAGIC ) {
 		__xrtErrorSetInvalidState();
 		return;
 	}
 	__xrtFutureWaiterRemove(pFuture, &pImpl->Waiter);
-}
-
-XRT_API void xrtFutureWatchRemove(
-	xfuture* pFuture,
-	xfuturewatch* pWatch
-)
-{
-	__xrtOwnershipBody_FutureWatchRemove(pFuture, pWatch);
 }
 
 
@@ -1345,7 +1210,7 @@ static xpromise* __xrtOwnershipBody_PromiseCreate(xfuture** ppFuture, xcancel* p
 		xrtFree(pFuture);
 		return NULL;
 	}
-	pFuture->Cancel = xrtCancelChild(pParentCancel);
+	pFuture->Cancel = __xrtCancelChildInScope(pParentCancel);
 	if ( pFuture->Cancel == NULL ) {
 		(void)xrtCondUnit(&pFuture->Ready);
 		(void)xrtMutexUnit(&pFuture->Lock);
@@ -1394,7 +1259,7 @@ XRT_API xpromise* xrtPromiseRef(xpromise* pPromise)
 
 
 /* 释放 Promise，并在最后一个生产端离开时关闭未完成结果。 */
-static void __xrtOwnershipBody_PromiseDestroy(xpromise* pPromise)
+XRT_API void xrtPromiseDestroy(xpromise* pPromise)
 {
 	xrtownershipscope Mutation = {0};
 	xfuture* pFuture;
@@ -1427,11 +1292,6 @@ static void __xrtOwnershipBody_PromiseDestroy(xpromise* pPromise)
 	__xrtFutureRelease(pFuture);
 }
 
-XRT_API void xrtPromiseDestroy(xpromise* pPromise)
-{
-	__xrtOwnershipBody_PromiseDestroy(pPromise);
-}
-
 
 
 /* 增加 Future 消费端引用。 */
@@ -1455,15 +1315,39 @@ XRT_API xfuture* xrtFutureRef(xfuture* pFuture)
 
 
 
-/* 释放 Future 消费端引用。 */
-static void __xrtOwnershipBody_FutureDestroy(xfuture* pFuture)
+#if defined(XRT_FEATURE_FUTURE_COROUTINE)
+/* 同一变更范围内检查终态和引用有效性，仅为未完成的 Future 增加等待引用。 */
+xfuturewatchresult __xrtFutureRetainPending(xfuture* pFuture)
 {
-	__xrtFutureRelease(pFuture);
-}
+	xrtownershipscope Mutation = {0};
+	xfuturewatchresult Result = XFUTURE_WATCH_ERROR;
+	size_t iCount;
 
+	if ( !xrtOwnershipMutationBegin(&Mutation) ) return Result;
+	if ( !pFuture ) {
+		__xrtErrorSetInvalidArgument();
+	} else if ( xrtMutexLock(&pFuture->Lock) ) {
+		bool bPending = pFuture->State == XFUTURE_PENDING;
+		(void)xrtMutexUnlock(&pFuture->Lock);
+		if ( bPending ) {
+			if ( __xrtOwnershipBody_FutureRef(pFuture) ) Result = XFUTURE_WATCH_PENDING;
+		} else if ( __xrtFutureOwnershipCount(pFuture, &iCount) && iCount < INT32_MAX ) {
+			Result = XFUTURE_WATCH_READY;
+		} else {
+			__xrtErrorSetInvalidState();
+		}
+	}
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	return Result;
+}
+#endif
+
+
+
+/* 释放 Future 消费端引用。 */
 XRT_API void xrtFutureDestroy(xfuture* pFuture)
 {
-	__xrtOwnershipBody_FutureDestroy(pFuture);
+	__xrtFutureRelease(pFuture);
 }
 
 
@@ -1615,7 +1499,7 @@ XRT_API bool xrtFutureCancel(xfuture* pFuture)
 		Producer = pFuture->Producer; pPolicy = pFuture->ProducerPolicy;
 	}
 	pCancel = pFuture->State == XFUTURE_PENDING && !pFuture->OwnershipCleared ?
-		xrtCancelRef(pFuture->Cancel) : NULL;
+		__xrtCancelRefInScope(pFuture->Cancel) : NULL;
 	(void)xrtMutexUnlock(&pFuture->Lock);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	bRequested = pCancel != NULL && xrtCancelRequest(pCancel);
@@ -1633,7 +1517,7 @@ static xcancel* __xrtOwnershipBody_FutureCancelToken(const xfuture* pFuture)
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	return xrtCancelRef(pFuture->Cancel);
+	return __xrtCancelRefInScope(pFuture->Cancel);
 }
 
 XRT_API xcancel* xrtFutureCancelToken(const xfuture* pFuture)
@@ -1644,18 +1528,10 @@ XRT_API xcancel* xrtFutureCancelToken(const xfuture* pFuture)
 
 
 /* 返回 Promise 取消令牌的新增引用。 */
-static xcancel* __xrtOwnershipBody_PromiseCancelToken(const xpromise* pPromise)
-{
-	if ( pPromise == NULL || pPromise->Future->OwnershipCleared ) {
-		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-	return xrtCancelRef(pPromise->Future->Cancel);
-}
-
 XRT_API xcancel* xrtPromiseCancelToken(const xpromise* pPromise)
 {
-	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL, __xrtOwnershipBody_PromiseCancelToken(pPromise));
+	XRT_OWNERSHIP_MUTATION_RETURN(xcancel*, NULL,
+		__xrtOwnershipBody_FutureCancelToken(pPromise ? pPromise->Future : NULL));
 }
 
 
@@ -1691,31 +1567,37 @@ XRT_API xwaitresult __xrtFutureWaitUntilCancel(
 	xcancel* pCancel
 )
 {
-	xrt_future_cancel_wait CancelWait;
+	xrtownershipscope Mutation = {0};
+	xrt_future_cancel_wait CancelWait = {pFuture, false};
 	xcancelwatch* pWatch = NULL;
 	xwaitresult Result = XWAIT_ERROR;
+	size_t iCount;
 
-	if ( !__xrtWaitValid(iDeadline) || !xrtFutureRef(pFuture) ) return XWAIT_ERROR;
-	if ( !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
-	CancelWait.Cancelled = false;
+	if ( !__xrtWaitValid(iDeadline) || !xrtOwnershipMutationBegin(&Mutation) ) return XWAIT_ERROR;
+	if ( !pFuture ) {
+		__xrtErrorSetInvalidArgument();
+	} else if ( !__xrtFutureOwnershipCount(pFuture, &iCount) || iCount == INT32_MAX ) {
+		__xrtErrorSetInvalidState();
+	} else if ( xrtMutexLock(&pFuture->Lock) ) {
+		/* 首次检查先看终态，再看外部取消和期限，只有阻塞才增加引用。 */
+		if ( pFuture->State != XFUTURE_PENDING ) Result = XWAIT_OK;
+		else if ( pCancel && xrtCancelRequested(pCancel) ) Result = XWAIT_CANCELLED;
+		else if ( iDeadline == 0.0 || __xrtWaitExpired(iDeadline) ) Result = XWAIT_TIMEOUT;
+		else if ( __xrtOwnershipBody_FutureRef(pFuture) ) goto Wait;
+		(void)xrtMutexUnlock(&pFuture->Lock);
+	}
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	return Result;
+
+Wait:
+	if ( !xrtOwnershipScopeEnd(&Mutation) ) abort();
+	if ( pCancel ) {
+		/* 注册可能同步回调，须在锁外进行，随后重检两个终态。 */
+		(void)xrtMutexUnlock(&pFuture->Lock);
+		pWatch = xrtCancelWatch(pCancel, __xrtFutureWaitCancelled, &CancelWait);
+		if ( !pWatch || !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
+	}
 	while ( pFuture->State == XFUTURE_PENDING && !CancelWait.Cancelled ) {
-		if ( pCancel && !pWatch && xrtCancelRequested(pCancel) ) {
-			Result = XWAIT_CANCELLED;
-			break;
-		}
-		/* 注册前检查到期，注册后的剩余时间由条件等待统一计算。 */
-		if ( iDeadline == 0.0 || (!pWatch && __xrtWaitExpired(iDeadline)) ) {
-			Result = XWAIT_TIMEOUT;
-			break;
-		}
-		if ( pCancel && !pWatch ) {
-			/* 注册可同步回调。锁外装配后，重新检查终态和本次等待的取消标记。 */
-			(void)xrtMutexUnlock(&pFuture->Lock);
-			CancelWait.Future = pFuture;
-			pWatch = xrtCancelWatch(pCancel, __xrtFutureWaitCancelled, &CancelWait);
-			if ( !pWatch || !xrtMutexLock(&pFuture->Lock) ) goto Cleanup;
-			continue;
-		}
 		Result = __xrtCondWaitUntil(&pFuture->Ready, &pFuture->Lock, iDeadline);
 		if ( Result != XWAIT_OK ) break;
 	}
@@ -1732,7 +1614,7 @@ Cleanup:
 
 
 /* 以借用值完成 Promise。 */
-static bool __xrtOwnershipBody_PromiseResolve(xpromise* pPromise, ptr pValue)
+XRT_API bool xrtPromiseResolve(xpromise* pPromise, ptr pValue)
 {
 	if ( pPromise == NULL ) {
 		__xrtErrorSetInvalidArgument();
@@ -1751,15 +1633,10 @@ static bool __xrtOwnershipBody_PromiseResolve(xpromise* pPromise, ptr pValue)
 	);
 }
 
-XRT_API bool xrtPromiseResolve(xpromise* pPromise, ptr pValue)
-{
-	return __xrtOwnershipBody_PromiseResolve(pPromise, pValue);
-}
-
 
 
 /* 以转移所有权的值完成 Promise。 */
-static bool __xrtOwnershipBody_PromiseResolveOwned(
+XRT_API bool xrtPromiseResolveOwned(
 	xpromise* pPromise,
 	ptr pValue,
 	xfuturefreeproc pDestroy,
@@ -1783,20 +1660,10 @@ static bool __xrtOwnershipBody_PromiseResolveOwned(
 	);
 }
 
-XRT_API bool xrtPromiseResolveOwned(
-	xpromise* pPromise,
-	ptr pValue,
-	xfuturefreeproc pDestroy,
-	ptr pDestroyData
-)
-{
-	return __xrtOwnershipBody_PromiseResolveOwned(pPromise, pValue, pDestroy, pDestroyData);
-}
-
 
 
 /* 以增加引用的结构化错误完成 Promise。 */
-static bool __xrtOwnershipBody_PromiseReject(xpromise* pPromise, const xerror* pError)
+XRT_API bool xrtPromiseReject(xpromise* pPromise, const xerror* pError)
 {
 	xerror* pHeldError;
 	bool bCompleted;
@@ -1826,15 +1693,10 @@ static bool __xrtOwnershipBody_PromiseReject(xpromise* pPromise, const xerror* p
 	return bCompleted;
 }
 
-XRT_API bool xrtPromiseReject(xpromise* pPromise, const xerror* pError)
-{
-	return __xrtOwnershipBody_PromiseReject(pPromise, pError);
-}
-
 
 
 /* 把源终态透传到 Promise，并在成功值借用期间保留源 Future。 */
-static bool __xrtOwnershipBody_PromiseForward(xpromise* pPromise, xfuture* pSource)
+XRT_API bool xrtPromiseForward(xpromise* pPromise, xfuture* pSource)
 {
 	xfutureresult tResult;
 	bool bCompleted;
@@ -1883,23 +1745,16 @@ static bool __xrtOwnershipBody_PromiseForward(xpromise* pPromise, xfuture* pSour
 	return bCompleted;
 }
 
-XRT_API bool xrtPromiseForward(xpromise* pPromise, xfuture* pSource)
-{
-	return __xrtOwnershipBody_PromiseForward(pPromise, pSource);
-}
-
 
 
 /* 完成取消终态并同步发出协作取消请求。 */
-static bool __xrtOwnershipBody_PromiseCancel(xpromise* pPromise)
+XRT_API bool xrtPromiseCancel(xpromise* pPromise)
 {
-	bool bCompleted;
-
 	if ( pPromise == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	bCompleted = __xrtFutureComplete(
+	return __xrtFutureComplete(
 		pPromise->Future,
 		XFUTURE_CANCELLED,
 		NULL,
@@ -1910,26 +1765,18 @@ static bool __xrtOwnershipBody_PromiseCancel(xpromise* pPromise)
 		true,
 		true
 	);
-	return bCompleted;
-}
-
-XRT_API bool xrtPromiseCancel(xpromise* pPromise)
-{
-	return __xrtOwnershipBody_PromiseCancel(pPromise);
 }
 
 
 
 /* 完成关闭终态并同步发出协作取消请求。 */
-static bool __xrtOwnershipBody_PromiseClose(xpromise* pPromise)
+XRT_API bool xrtPromiseClose(xpromise* pPromise)
 {
-	bool bCompleted;
-
 	if ( pPromise == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	bCompleted = __xrtFutureComplete(
+	return __xrtFutureComplete(
 		pPromise->Future,
 		XFUTURE_CLOSED,
 		NULL,
@@ -1940,12 +1787,6 @@ static bool __xrtOwnershipBody_PromiseClose(xpromise* pPromise)
 		true,
 		true
 	);
-	return bCompleted;
-}
-
-XRT_API bool xrtPromiseClose(xpromise* pPromise)
-{
-	return __xrtOwnershipBody_PromiseClose(pPromise);
 }
 
 

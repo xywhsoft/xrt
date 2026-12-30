@@ -27,7 +27,7 @@ XRT_API size_t xrtQueueCapacity(size_t iMinimum)
 
 
 
-/* 清空队列对象并验证调用方提供的环形存储。 */
+/* 验证外部环，失败时清零队列对象。成功时由初始化函数清零。 */
 bool __xrtQueuePrepareBuffer(
 	void* pQueue,
 	size_t iQueueSize,
@@ -41,24 +41,23 @@ bool __xrtQueuePrepareBuffer(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	memset(pQueue, 0, iQueueSize);
 	if (
-		(pStorage == NULL) ||
-		!__xrtQueueCapacityValid(iCapacity, iMinimum) ||
-		(((uintptr_t)pStorage & (sizeof(ptr) - 1u)) != 0)
+		pStorage != NULL &&
+		__xrtQueueCapacityValid(iCapacity, iMinimum) &&
+		((uintptr_t)pStorage & (sizeof(ptr) - 1u)) == 0
 	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
+		if ( iCapacity > (SIZE_MAX / iItemSize) ) {
+			memset(pQueue, 0, iQueueSize);
+			__xrtErrorSetSizeOverflow();
+			return false;
+		}
+		if ( __xrtQueueStorageDisjoint(pQueue, iQueueSize, pStorage, iCapacity * iItemSize) ) {
+			return true;
+		}
 	}
-	if ( iCapacity > (SIZE_MAX / iItemSize) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	if ( !__xrtQueueStorageDisjoint(pQueue, iQueueSize, pStorage, iCapacity * iItemSize) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	return true;
+	memset(pQueue, 0, iQueueSize);
+	__xrtErrorSetInvalidArgument();
+	return false;
 }
 
 
@@ -98,33 +97,6 @@ xqueueslot* __xrtQueueSlotsAllocate(size_t iCapacity)
 		return NULL;
 	}
 	return (xqueueslot*)xrtMalloc(iCapacity * sizeof(xqueueslot));
-}
-
-
-
-/* 调用方已确认队列非空。统一验证槽环布局和所有权，失败时报告状态错误。 */
-bool __xrtQueueSlotsValid(
-	const void* pQueue,
-	size_t iQueueSize,
-	const xqueueslot* pSlots,
-	ptr pAllocation,
-	size_t iCapacity,
-	size_t iMask
-)
-{
-	if (
-		(pSlots == NULL) ||
-		!__xrtQueueCapacityValid(iCapacity, 2u) ||
-		(iCapacity > (SIZE_MAX / sizeof(xqueueslot))) ||
-		(iMask != (iCapacity - 1u)) ||
-		(((uintptr_t)pSlots & (sizeof(ptr) - 1u)) != 0) ||
-		((pAllocation != NULL) && (pAllocation != pSlots)) ||
-		!__xrtQueueStorageDisjoint(pQueue, iQueueSize, pSlots, iCapacity * sizeof(xqueueslot))
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	return true;
 }
 
 
@@ -249,22 +221,6 @@ xqueuebatchresult __xrtQueueSequencePushBatch(
 		}
 		__xrtAtomicPause();
 	}
-}
-
-
-
-/* 按 32 位回绕计算游标差。并发查询以容量为限，独占重置保留完整差值。 */
-size_t __xrtQueueSequenceCount(
-	const xqueuecursor32* pHead,
-	const xqueuecursor32* pTail,
-	size_t iLimit
-)
-{
-	uint32 iHead = __xrtAtomic32LoadValue(&pHead->Position.Value, XMEMORY_ACQUIRE);
-	uint32 iTail = __xrtAtomic32LoadValue(&pTail->Position.Value, XMEMORY_ACQUIRE);
-	size_t iCount = (uint32)(iTail - iHead);
-
-	return iCount < iLimit ? iCount : iLimit;
 }
 
 #endif

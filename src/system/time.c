@@ -1,4 +1,5 @@
 #include "../internal/xrt_time.h"
+#include "../internal/xrt_memory.h"
 #include <xrt/detail/wait.h>
 #include <math.h>
 
@@ -513,21 +514,16 @@ typedef VOID (WINAPI* __xrt_precise_filetime_fn)(LPFILETIME);
 static void __xrtTimeSystemFileTime(FILETIME* pFileTime)
 {
 	static __xrt_precise_filetime_fn pPrecise = NULL;
-	static volatile LONG iState = 0;
-	LONG iCurrent = InterlockedCompareExchange(&iState, 1, 0);
+	static volatile int32 iState = 0;
 
-	if ( iCurrent == 0 ) {
+	if ( __xrtMemoryInitBegin(&iState) == 0 ) {
 		HMODULE hKernel = GetModuleHandleA("kernel32.dll");
 
 		if ( hKernel != NULL ) {
 			pPrecise = (__xrt_precise_filetime_fn)(uintptr_t)
 				GetProcAddress(hKernel, "GetSystemTimePreciseAsFileTime");
 		}
-		InterlockedExchange(&iState, 2);
-	} else {
-		while ( InterlockedCompareExchange(&iState, 0, 0) == 1 ) {
-			Sleep(0);
-		}
+		__xrtMemoryPublish(&iState, 2);
 	}
 	if ( pPrecise != NULL ) {
 		pPrecise(pFileTime);
@@ -542,18 +538,13 @@ static void __xrtTimeSystemFileTime(FILETIME* pFileTime)
 static uint64 __xrtTimeQpcFrequency(void)
 {
 	static LARGE_INTEGER tFrequency;
-	static volatile LONG iState = 0;
-	LONG iCurrent = InterlockedCompareExchange(&iState, 1, 0);
+	static volatile int32 iState = 0;
 
-	if ( iCurrent == 0 ) {
+	if ( __xrtMemoryInitBegin(&iState) == 0 ) {
 		if ( !QueryPerformanceFrequency(&tFrequency) || (tFrequency.QuadPart <= 0) ) {
 			tFrequency.QuadPart = 0;
 		}
-		InterlockedExchange(&iState, 2);
-	} else {
-		while ( InterlockedCompareExchange(&iState, 0, 0) == 1 ) {
-			Sleep(0);
-		}
+		__xrtMemoryPublish(&iState, 2);
 	}
 	return (uint64)tFrequency.QuadPart;
 }

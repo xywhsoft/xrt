@@ -157,7 +157,7 @@ XRT_API xwaitresult xrtCondWait(xcond* pCond, xmutex* pMutex)
 /* 在相对毫秒数内等待通知。 */
 XRT_API xwaitresult xrtCondWaitFor(xcond* pCond, xmutex* pMutex, int64 iTimeout)
 {
-	return __xrtCondWaitUntil(pCond, pMutex, __xrtWaitAfter(iTimeout));
+	return __xrtCondWaitUntil(pCond, pMutex, iTimeout == 0 ? 0 : __xrtWaitAfter(iTimeout));
 }
 
 
@@ -169,7 +169,7 @@ XRT_API xwaitresult __xrtCondWaitUntil(
 	double iDeadline
 )
 {
-    if ( !__xrtWaitValid(iDeadline) ) { return XWAIT_ERROR; }
+	if ( !__xrtWaitValid(iDeadline) ) return XWAIT_ERROR;
 
 	xrt_cond_impl* pCondImpl = __xrtCondRequire(pCond);
 	xrt_mutex_impl* pMutexImpl = __xrtCondMutexRequire(pMutex);
@@ -177,6 +177,7 @@ XRT_API xwaitresult __xrtCondWaitUntil(
 	if ( (pCondImpl == NULL) || (pMutexImpl == NULL) ) {
 		return XWAIT_ERROR;
 	}
+	if ( iDeadline == 0 ) return XWAIT_TIMEOUT;
 	#if defined(_WIN32) || defined(_WIN64)
 		for (;;) {
 			int64 iRemaining = __xrtWaitRemaining(iDeadline);

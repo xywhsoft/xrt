@@ -33,8 +33,8 @@ typedef struct test_error_fiber {
     const xerror* Error;
 } test_error_fiber;
 
-static const xerror* ReentryError;
-static BOOL ReenterOnFree, Reentered;
+static const xerror *ReentryError, *ExpectedError;
+static BOOL ReenterOnFree, Reentered, RejectOnExit;
 
 static void* testAlloc(void* pContext, size_t iSize)
 {
@@ -53,6 +53,7 @@ static void testFree(void* pContext, void* pMemory)
     (void)pContext;
     if (ReenterOnFree) {
         ReenterOnFree = FALSE;
+        testRequire(xrtGetError() == ExpectedError, "allocator sees only the live diagnostic");
         xrtSetError(ReentryError);
         testRequire(xrtGetError() == ReentryError, "allocator reentry publishes its own error");
         Reentered = TRUE;
@@ -77,6 +78,15 @@ static DWORD WINAPI testThread(void* pData)
 
     xrtSetError(pError);
     testRequire(xrtGetError() == pError, "thread owns its diagnostic");
+    return 0;
+}
+
+static DWORD WINAPI testExit(void* pData)
+{
+    xrtSetErrorTake(pData);
+    testRequire(xrtGetError() == pData, "exit owns the last reference");
+    ReenterOnFree = TRUE;
+    RejectWrite = RejectOnExit;
     return 0;
 }
 
@@ -111,6 +121,14 @@ int main(void)
     pError = xrtErrorCreate(XERR_RANGE, "default.slot", 1, "slot owner");
     testRequire(pError != NULL, "create test diagnostic");
     testNoDefaultLookup();
+    xrtSetErrorKind(XERR_AGAIN);
+    iBefore = WriteCount;
+    xrtSetErrorKind(XERR_AGAIN);
+    testRequire(WriteCount == iBefore && xrtErrorKind(xrtGetError()) == XERR_AGAIN,
+        "repeated static error skips the OS write");
+    xrtClearError();
+    testNoDefaultLookup();
+
     RejectWrite = TRUE;
     testRequire(!xrtTrySwapErrorTake(pError, &pOld) && pOld == NULL, "first write fails");
     RejectWrite = FALSE;
@@ -118,6 +136,11 @@ int main(void)
 
     xrtSetError(pError);
     testRequire(xrtGetError() == pError, "nonempty default slot is visible");
+    iBefore = WriteCount;
+    xrtSetError(pError);
+    xrtSetErrorTake(xrtErrorRef(pError));
+    testRequire(WriteCount == iBefore && xrtGetError() == pError && pError->RefCount == 2,
+        "repeated owned errors exchange references without rewriting the slot");
     RejectWrite = TRUE;
     testRequire(!xrtTrySwapErrorTake(NULL, &pOld) && pOld == NULL &&
         xrtGetError() == pError, "failed clear keeps the slot visible");
@@ -137,7 +160,11 @@ int main(void)
     SwitchToFiber(pOther);
     iBefore = ReadCount;
     testRequire(!xrtGetError() && ReadCount == iBefore + 1, "remote nonempty slot requires an isolated lookup");
+    xrtSetError(pError);
     DeleteFiber(pOther);
+    testRequire(xrtGetError() == pError && pError->RefCount == 2,
+        "retiring a shared error leaves the current fiber's reference intact");
+    xrtClearError();
     testNoDefaultLookup();
     testRequire(ConvertFiberToThread(), "restore main thread");
 
@@ -190,12 +217,29 @@ int main(void)
     xrtSetError(pError);
     ReentryError = xrtErrorCreate(XERR_RANGE, "default.slot", 3, "allocator reentry");
     testRequire(ReentryError != NULL, "create allocator callback diagnostic");
+    ExpectedError = pError;
     ReenterOnFree = TRUE;
     DeleteFiber(pOther);
     testRequire(Reentered && xrtGetError() == ReentryError, "teardown preserves the reentrant error");
     xrtClearError();
-    xrtErrorFree((xerror*)ReentryError);
     testRequire(ConvertFiberToThread(), "restore after allocator reentry");
+    testNoDefaultLookup();
+
+    ExpectedError = NULL;
+    for (int i = 0; i < 2; ++i) {
+        Reentered = FALSE;
+        RejectOnExit = i != 0;
+        pAbandoned = xrtErrorCreate(XERR_RANGE, "default.slot", 4, sMessage);
+        testRequire(pAbandoned != NULL, "create thread exit diagnostic");
+        hThread = CreateThread(NULL, 0, testExit, pAbandoned, 0, NULL);
+        testRequire(hThread && WaitForSingleObject(hThread, 10000) == WAIT_OBJECT_0,
+            "exit while the allocator publishes another error");
+        CloseHandle(hThread);
+        RejectWrite = FALSE;
+        testRequire(Reentered && ReentryError->RefCount == 1, "release the exit callback's reference");
+        testNoDefaultLookup();
+    }
+    xrtErrorFree((xerror*)ReentryError);
     xrtErrorFree(pError);
 #else
     testRequire(xrtGetError() == NULL, "initial diagnostic is empty");

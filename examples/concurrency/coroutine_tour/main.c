@@ -1,30 +1,22 @@
 /*
- * 范例：concurrency/coroutine_tour —— 协程全接口（调度/生命周期/事件）
+ * 范例：concurrency/coroutine_tour —— 协程示例（调度/生命周期/事件）
  * ----------------------------------------------------------------
  * 演示 API：
- *   【调度器】  xrtCoSchedCreateLimit（显式投递上限）/
- *              SchedCurrent / SchedPostOwned（接管式投递+恰好一次析构）/
- *              SchedStep（单步执行）/ SchedPollFor / SchedPollUntil /
- *              SchedAlive
- *   【生命周期】 xrtCoCurrent / State / Term / Error / CancelToken /
- *              Stopping / Backend / SleepUntil
- *   【Join/Park】 xrtCoJoinFor / JoinUntil / ParkFor / ParkUntil / Wake
- *   【事件】    xrtCoEventCreate / Destroy / Reset / TryAwait /
- *              EventAwaitFor / EventAwaitUntil（自动复位 FIFO 唤醒）
- * 模块宏：XRT_MODULE_COROUTINE
- * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/concurrency/coroutine_tour/main.c -lws2_32 -liphlpapi
+ *   【调度器】CreateLimit、Post、PostOwned、Step、PollFor、Alive
+ *   【生命周期】Current、State、Term、Error、CancelToken、Stopping、Backend、SleepFor
+ *   【等待】JoinFor、ParkFor、Wake
+ *   【事件】Create、Destroy、Set、Reset、TryAwait、AwaitFor、Await
+ * 模块宏：XRT_MODULE_COROUTINE_EVENT
+ * 编译（仓库根目录，Windows 单头版）：
+ *   gcc -O1 -DXRT_MODULE_COROUTINE_EVENT -DXRT_IMPLEMENTATION -I single examples/concurrency/coroutine_tour/main.c -o coroutine_tour.exe
  * 预期输出：
- *   coroutine: step-mode poll=1/1 alive=0
+ *   coroutine: step-mode poll=ok/closed alive=0
  *   coroutine: lifecycle term=1 backend=fiber-win
- *   coroutine: join for=1 until=0 park-for=0 park-until=1
- *   coroutine: events try/for/until = 3 woken=3
+ *   coroutine: join first=1 retry=0 park-wake=0 park-timeout=1
+ *   coroutine: events try/for/await = 3 woken=3
  *   coroutine: post-owned destroyed=1
  *
- * 调度器支持单步驱动（Step 跑一段、Poll 带超时）；
- *   Join/Park/事件等待都在协程内挂起，主线程只负责
- *   运行调度器并核对结果结构里的记录。
+ * 主线程按步骤驱动事件，协程挂起等待时由调度器运行其他协程。
  */
 
 #include <stdio.h>
@@ -32,11 +24,11 @@
 #include <string.h>
 #include <xrt.h>
 
-#define EXAMPLE_SHORT_MS	INT64_C(100)
-#define EXAMPLE_LONG_MS	UINT64_C(3000000)
+#define EXAMPLE_SHORT_MS	INT64_C(1)
+#define EXAMPLE_LONG_MS	INT64_C(5000)
 
 /* PostOwned 析构计数。 */
-static volatile int g_Destroyed = 0;
+static int g_Destroyed = 0;
 
 static void examplePostDestroy(ptr pData)
 {
@@ -50,7 +42,7 @@ static void examplePostProc(xcosched* pSched, ptr pData)
 	(void)pData;
 }
 
-/* ---- 生命周期协程：在协程内做自省，SleepUntil 后返回。 */
+/* ---- 生命周期协程：在协程内做自省，SleepFor 后返回。 */
 typedef struct examplelife {
 	const char* sBackend;
 	int iRunning;
@@ -73,64 +65,46 @@ static ptr exampleCoLife(ptr pData)
 	return (ptr)1;
 }
 
-/* ---- Join 目标：睡一小会儿再返回。 */
-static ptr exampleCoSleeper(ptr pData)
-{
-	(void)pData;
-	(void)xrtCoSleep(EXAMPLE_SHORT_MS);
-	return (ptr)2;
-}
-
-/* ---- Join 协程：先短超时（TIMEOUT），再长 Until（OK）。 */
+/* 先等待挂起的目标，超时后唤醒它，再等待它返回。 */
 typedef struct examplejoin {
 	xcoro* pTarget;
-	volatile int iForResult;
-	volatile int iUntilResult;
+	int iForResult;
+	int iRetryResult;
 } examplejoin;
 
 static ptr exampleCoJoiner(ptr pData)
 {
 	examplejoin* pJob = (examplejoin*)pData;
 
-	/* 目标在睡：短窗口必然 TIMEOUT。 */
 	pJob->iForResult = (int)xrtCoJoinFor(pJob->pTarget,
-		INT64_C(1));
-	/* 目标很快完成：长截止必然 OK。 */
-	pJob->iUntilResult = (int)xrtCoJoinFor(pJob->pTarget,EXAMPLE_LONG_MS);
+		EXAMPLE_SHORT_MS);
+	if ( !xrtCoWake(pJob->pTarget) ) {
+		pJob->iRetryResult = XWAIT_ERROR;
+		return NULL;
+	}
+	pJob->iRetryResult = (int)xrtCoJoinFor(pJob->pTarget, EXAMPLE_LONG_MS);
 	return NULL;
 }
 
-/* ---- Park 协程：ParkFor 被唤醒；ParkUntil 到期。 */
+/* 两次挂起，只有第一次会被 Join 协程唤醒。 */
 typedef struct exampleparkjob {
-	volatile int iForResult;
-	volatile int iUntilResult;
+	int iForResult;
+	int iRetryResult;
 } exampleparkjob;
 
 static ptr exampleCoParker(ptr pData)
 {
 	exampleparkjob* pJob = (exampleparkjob*)pData;
 
-	/* 长超时 Park，由唤醒协程 Wake。 */
 	pJob->iForResult = (int)xrtCoParkFor(EXAMPLE_LONG_MS);
-	/* 已过期截止：立即 TIMEOUT（无人唤醒）。 */
-	pJob->iUntilResult = (int)xrtCoParkFor(INT64_C(1));
+	pJob->iRetryResult = (int)xrtCoParkFor(EXAMPLE_SHORT_MS);
 	return NULL;
 }
 
-/* ---- 唤醒协程：稍等 Parker 挂起后 Wake。 */
-static ptr exampleCoWaker(ptr pData)
-{
-	xcoro* pParker = (xcoro*)pData;
-
-	(void)xrtCoSleep(EXAMPLE_SHORT_MS);
-	(void)xrtCoWake(pParker);
-	return NULL;
-}
-
-/* ---- 事件族：等待者依次走 Try/AwaitFor/AwaitUntil。 */
+/* 自动复位事件先消费预置信号，再分别等待两次 Set。 */
 typedef struct exampleevt {
 	xcoevent* pAuto;
-	volatile int iWoken;
+	int iWoken;
 } exampleevt;
 
 static ptr exampleCoWaiter(ptr pData)
@@ -144,30 +118,9 @@ static ptr exampleCoWaiter(ptr pData)
 		XWAIT_OK ) {
 		pJob->iWoken = pJob->iWoken + 1;
 	}
-	if ( xrtCoEventAwaitFor(pJob->pAuto,EXAMPLE_LONG_MS) == XWAIT_OK ) {
+	if ( xrtCoEventAwait(pJob->pAuto) == XWAIT_OK ) {
 		pJob->iWoken = pJob->iWoken + 1;
 	}
-	return NULL;
-}
-
-/* 事件驱动协程：让出若干轮后在两个等待点各 Set 一次。 */
-static ptr exampleCoEvtDriver(ptr pData)
-{
-	exampleevt* pJob = (exampleevt*)pData;
-	int i;
-
-	for ( i = 0; i < 50; ++i ) {
-		(void)xrtCoYield();
-	}
-	(void)xrtCoEventSet(pJob->pAuto);  /* 唤醒 AwaitFor */
-	for ( i = 0; i < 50; ++i ) {
-		(void)xrtCoYield();
-	}
-	(void)xrtCoEventSet(pJob->pAuto);  /* 唤醒 AwaitUntil */
-	for ( i = 0; i < 50; ++i ) {
-		(void)xrtCoYield();
-	}
-	(void)xrtCoEventReset(pJob->pAuto);  /* 清信号（覆盖点） */
 	return NULL;
 }
 
@@ -176,12 +129,9 @@ int main(void)
 	xcosched* pStep = NULL;
 	xcosched* pSched = NULL;
 	xcoro* pLife = NULL;
-	xcoro* pSleeper = NULL;
 	xcoro* pJoiner = NULL;
 	xcoro* pParker = NULL;
-	xcoro* pWaker = NULL;
 	xcoro* pWaiter = NULL;
-	xcoro* pEvtDriver = NULL;
 	xcoevent* pAuto = NULL;
 	examplelife Life;
 	examplejoin Join;
@@ -194,7 +144,7 @@ int main(void)
 	memset(&Park, 0, sizeof(Park));
 	memset(&Evt, 0, sizeof(Evt));
 
-	/* ---- 单步调度：CreateLimit/Step/PollFor/PollUntil/Alive ---- */
+	/* ---- 单步调度：CreateLimit/Step/PollFor/Alive ---- */
 	pStep = xrtCoSchedCreateLimit(16u);
 	if ( (pStep == NULL) ||
 		!xrtCoSchedPost(pStep, examplePostProc, NULL) ||
@@ -203,14 +153,12 @@ int main(void)
 		!xrtCoSchedPost(pStep, examplePostProc, NULL) ||
 		(xrtCoSchedPollFor(pStep, EXAMPLE_LONG_MS) !=
 			XWAIT_OK) ||
-		!xrtCoSchedPost(pStep, examplePostProc, NULL) ||
-		(xrtCoSchedPollFor(pStep,EXAMPLE_LONG_MS) !=
-			XWAIT_OK) ||
+		(xrtCoSchedPollFor(pStep, 0) != XWAIT_CLOSED) ||
 		!xrtCoSchedDestroy(pStep) ) {
 		goto Cleanup;
 	}
 	pStep = NULL;
-	printf("coroutine: step-mode poll=1/1 alive=0\n");
+	printf("coroutine: step-mode poll=ok/closed alive=0\n");
 
 	/* ---- 生命周期：协程内自省 + 主线程终态核对 ---- */
 	pSched = xrtCoSchedCreate();
@@ -236,37 +184,28 @@ int main(void)
 	xrtCoDestroy(pLife);
 	pLife = NULL;
 
-	/* ---- Join/Park/Wake：三条协程同场 ---- */
-	pSleeper = xrtCoSpawn(pSched, exampleCoSleeper, NULL, NULL);
-	Join.pTarget = pSleeper;
-	pJoiner = xrtCoSpawn(pSched, exampleCoJoiner, &Join, NULL);
+	/* 目标先挂起，Join 超时后才会发出 Wake。 */
 	pParker = xrtCoSpawn(pSched, exampleCoParker, &Park, NULL);
-	pWaker = xrtCoSpawn(pSched, exampleCoWaker, pParker, NULL);
-	if ( (pSleeper == NULL) || (pJoiner == NULL) ||
-		(pParker == NULL) || (pWaker == NULL) ||
-		!xrtCoSchedRun(pSched) ) {
+	if ( pParker == NULL ) goto Cleanup;
+	Join.pTarget = pParker;
+	pJoiner = xrtCoSpawn(pSched, exampleCoJoiner, &Join, NULL);
+	if ( (pJoiner == NULL) || !xrtCoSchedRun(pSched) ) {
 		goto Cleanup;
 	}
-	/* JoinFor 短窗 TIMEOUT=1；JoinUntil OK=0；
-	 * ParkFor 被唤醒 OK=0；ParkUntil 过期 TIMEOUT=1。 */
 	if ( (Join.iForResult != XWAIT_TIMEOUT) ||
-		(Join.iUntilResult != XWAIT_OK) ||
+		(Join.iRetryResult != XWAIT_OK) ||
 		(Park.iForResult != XWAIT_OK) ||
-		(Park.iUntilResult != XWAIT_TIMEOUT) ) {
+		(Park.iRetryResult != XWAIT_TIMEOUT) ) {
 		goto Cleanup;
 	}
-	printf("coroutine: join for=%d until=%d park-for=%d"
-		" park-until=%d\n",
-		Join.iForResult, Join.iUntilResult, Park.iForResult,
-		Park.iUntilResult);
-	xrtCoDestroy(pSleeper);
-	pSleeper = NULL;
+	printf("coroutine: join first=%d retry=%d park-wake=%d"
+		" park-timeout=%d\n",
+		Join.iForResult, Join.iRetryResult, Park.iForResult,
+		Park.iRetryResult);
 	xrtCoDestroy(pJoiner);
 	pJoiner = NULL;
 	xrtCoDestroy(pParker);
 	pParker = NULL;
-	xrtCoDestroy(pWaker);
-	pWaker = NULL;
 
 	/* ---- 事件族：预置位 Try 消费 + 双 Set + Reset ---- */
 	pAuto = xrtCoEventCreate(false, false);
@@ -275,21 +214,21 @@ int main(void)
 	}
 	Evt.pAuto = pAuto;
 	pWaiter = xrtCoSpawn(pSched, exampleCoWaiter, &Evt, NULL);
-	pEvtDriver = xrtCoSpawn(pSched, exampleCoEvtDriver, &Evt,
-		NULL);
-	if ( (pWaiter == NULL) || (pEvtDriver == NULL) ||
-		!xrtCoSchedRun(pSched) ||
-		(Evt.iWoken != 3) ||
+	/* 每一步都让等待者消费一次信号，防止连续 Set 被合并。 */
+	if ( (pWaiter == NULL) || (xrtCoSchedStep(pSched) != XWAIT_OK) ||
+		(Evt.iWoken != 1) || !xrtCoEventSet(pAuto) ||
+		(xrtCoSchedStep(pSched) != XWAIT_OK) ||
+		(Evt.iWoken != 2) || !xrtCoEventSet(pAuto) ||
+		!xrtCoSchedRun(pSched) || (Evt.iWoken != 3) ||
+		!xrtCoEventReset(pAuto) ||
 		!xrtCoEventDestroy(pAuto) ) {
 		goto Cleanup;
 	}
 	pAuto = NULL;
-	printf("coroutine: events try/for/until = 3 woken=%d\n",
+	printf("coroutine: events try/for/await = 3 woken=%d\n",
 		Evt.iWoken);
 	xrtCoDestroy(pWaiter);
 	pWaiter = NULL;
-	xrtCoDestroy(pEvtDriver);
-	pEvtDriver = NULL;
 
 	/* ---- PostOwned：受理后析构恰好一次 ---- */
 	g_Destroyed = 0;
@@ -304,12 +243,9 @@ int main(void)
 
 Cleanup:
 	xrtCoDestroy(pLife);
-	xrtCoDestroy(pSleeper);
 	xrtCoDestroy(pJoiner);
 	xrtCoDestroy(pParker);
-	xrtCoDestroy(pWaker);
 	xrtCoDestroy(pWaiter);
-	xrtCoDestroy(pEvtDriver);
 	if ( pAuto != NULL ) {
 		(void)xrtCoEventDestroy(pAuto);
 	}

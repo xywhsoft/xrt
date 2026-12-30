@@ -35,6 +35,7 @@
 - `Remove` 要求删除区间完整有效，不会静默截断到数组末尾。
 - 排序使用 C `qsort`（不稳定），相等元素的原顺序不保证。
 - 复制族（`Append`/`Insert`/`Set`）允许来源指向数组自身活动元素区（含跨插入位点），实现按移动后的偏移复制、不建临时副本。
+- 当复制来源是数组结构自身的字段（如 `Count`、`Capacity`）时，`Push`、`Append` 和 `Insert` 复制调用前的值。
 
 `tests/containers/test_container_external_sync.c` 使用一把外部 `xmutex`，让主线程和三个工作线程共同更新同一个 Array、Map、IntMap、AVLTree 和固定池。该门禁验证显式同步路径能够替代旧版容器内置的 owner/shared 分支。
 

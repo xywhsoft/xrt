@@ -180,16 +180,53 @@ static ptr testCoWaitTokenProc(ptr pData)
 
 
 
+/* 清理和终结过程即使遇到就绪的 case 也不得提交收发。 */
+static void testChannelExitAwait(ptr pData)
+{
+	xchannel* pChannel = (xchannel*)pData;
+	ptr pItem = NULL;
+	xchannelcase tCase = xrtChannelCaseRecv(pChannel, &pItem);
+
+	testRequire(xrtChannelRecvAwaitFor(pChannel, &pItem, 0) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE && !pItem, "exit received an item");
+	xrtClearError();
+	testRequire(xrtChannelSendAwait(pChannel, NULL) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE, "exit sent an item");
+	xrtClearError();
+	testRequire(xrtChannelSelectAwait(&tCase, 1).Wait == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE && !pItem, "exit selected a case");
+	xrtClearError();
+}
+
+
+
+static ptr testChannelExitProc(ptr pData)
+{
+	testRequire(xrtCoDefer(testChannelExitAwait, pData) != NULL, "exit cleanup registration");
+	return pData;
+}
+
+
+
+static void testChannelExitFinal(xcoroterm Term, ptr pResult, const xerror* pError, ptr pData)
+{
+	testRequire(Term == XCORO_TERM_RETURNED && pResult == pData && !pError, "exit cleanup error");
+	testChannelExitAwait(pData);
+}
+
+
+
 /* 验证有缓冲快速路径、关闭和非协程调用边界。 */
 static void testChannelAwaitBasic(xcosched* pSched)
 {
 	testchannelawait tContext;
 	xchannel tChannel;
 	xcoro* pCo;
+	xcoroargs tArgs = {0};
 	ptr pOutside = (ptr)(uintptr_t)91u;
 
 	testRequire(
-		xrtChannelInit(&tChannel, 1u),
+		xrtChannelInit(&tChannel, 2u),
 		"channel await basic init failed"
 	);
 	testRequire(
@@ -199,6 +236,11 @@ static void testChannelAwaitBasic(xcosched* pSched)
 		) == XCHANNEL_OK,
 		"channel await basic setup failed"
 	);
+	tArgs.Finalize = testChannelExitFinal;
+	tArgs.FinalizeData = &tChannel;
+	pCo = xrtCoSpawn(pSched, testChannelExitProc, &tChannel, &tArgs);
+	testRequire(pCo && xrtCoSchedRun(pSched) && xrtCoDestroy(pCo) &&
+		xrtChannelCount(&tChannel) == 1, "exit changed ready channel");
 	memset(&tContext, 0, sizeof(tContext));
 	tContext.Channel = &tChannel;
 	tContext.Timeout = XRT_WAIT_FOREVER;

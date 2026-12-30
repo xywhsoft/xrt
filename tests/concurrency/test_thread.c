@@ -33,7 +33,11 @@ static int32 testThreadStopWorker(ptr pData)
 static int32 testThreadSelfWait(ptr pData)
 {
 	(void)pData;
-	return xrtThreadWait(xrtThreadCurrent()) == XWAIT_ERROR ? 23 : -1;
+	xthread* pSelf = xrtThreadCurrent();
+	if ( xrtThreadWaitFor(pSelf, 0) != XWAIT_ERROR ||
+		xrtErrorKind(xrtGetError()) != XERR_STATE ) return -1;
+	xrtClearError();
+	return xrtThreadWait(pSelf) == XWAIT_ERROR ? 23 : -1;
 }
 
 
@@ -118,6 +122,7 @@ int main(void)
 	pThread = xrtThreadCreate(testThreadStopWorker, &iWorkerId, 0);
 	testRequire(pThread != NULL, "thread create failed");
 	testRequire(xrtThreadState(pThread) == XTHREAD_RUNNING, "new thread state mismatch");
+	testRequire(!xrtThreadStopRequested(pThread), "new thread already reported a stop request");
 	testRequire(xrtThreadExitCode(pThread) == 0, "running thread returned an exit code");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "running exit code error mismatch");
 	xrtClearError();

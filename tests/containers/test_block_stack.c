@@ -148,6 +148,24 @@ static void testBlockStackLayout(void)
 
 
 
+/* 扩容压栈时，栈结构和块索引的字段都应保留复制前的值。 */
+static void testBlockStackFieldSource(void)
+{
+	xblockstack tStack;
+
+	testRequire(xrtBlockStackInitLayout(&tStack, sizeof(size_t), sizeof(size_t), 1),
+		"block stack field source init failed");
+	for ( size_t i = 0; i < 12; i++ ) {
+		const size_t* pSource = (i & 1u) ? &tStack.Blocks.Count : &tStack.Capacity;
+
+		testRequire(xrtBlockStackPush(&tStack, pSource), "push field failed");
+		testRequire(*(size_t*)xrtBlockStackTop(&tStack) == i, "push copied updated field");
+	}
+	xrtBlockStackUnit(&tStack);
+}
+
+
+
 /* 验证空栈、空来源和公开摘要损坏均被安全拒绝。 */
 static void testBlockStackBoundaries(void)
 {
@@ -190,6 +208,7 @@ int main(void)
 {
 	testBlockStackBasic();
 	testBlockStackLayout();
+	testBlockStackFieldSource();
 	testBlockStackBoundaries();
 	printf("[PASS] block_stack\n");
 	return 0;

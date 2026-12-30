@@ -595,6 +595,28 @@ static void testCoroutineSchedulerBasic(void)
 
 
 
+/* 零毫秒不让出，也不能绕过参数检查、取消或提前唤醒。 */
+static ptr testCoSchedPollProc(ptr pData)
+{
+	xcoro* pSelf = xrtCoCurrent();
+	xcoro* pTarget = (xcoro*)pData;
+
+	testRequire(xrtCoJoinFor(pTarget, 0) == XWAIT_TIMEOUT, "pending join poll succeeded");
+	testRequire(xrtCoWake(pSelf), "poll early wake failed");
+	testRequire(xrtCoSleepFor(-2) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "invalid sleep accepted");
+	xrtClearError();
+	testRequire(xrtCoParkFor(0) == XWAIT_OK && xrtCoParkFor(0) == XWAIT_TIMEOUT,
+		"poll did not consume exactly one wake");
+	testRequire(xrtCoSleepFor(0) == XWAIT_OK, "immediate sleep failed");
+	testRequire(xrtCoCancel(pSelf) && xrtCoSleepFor(0) == XWAIT_CANCELLED &&
+		xrtCoParkFor(0) == XWAIT_CANCELLED && xrtCoJoinFor(pTarget, 0) == XWAIT_CANCELLED,
+		"poll ignored cancellation");
+	return pData;
+}
+
+
+
 /* 验证提前唤醒、跨线程唤醒和取消 park。 */
 static void testCoroutineSchedulerWake(void)
 {
@@ -626,6 +648,11 @@ static void testCoroutineSchedulerWake(void)
 	testRequire(pCross != NULL, "cross wake spawn failed");
 	testRequire(xrtCoSchedStep(pSched) == XWAIT_OK, "cross wake entry step failed");
 	testRequire(tCross.Entered == 1, "cross wake coroutine did not enter");
+	testRequire(xrtCoSchedPollFor(pSched, 0) == XWAIT_TIMEOUT, "idle scheduler poll failed");
+	xcoro* pPoll = xrtCoSpawn(pSched, testCoSchedPollProc, pCross, NULL);
+	testRequire(pPoll && xrtCoSchedPollFor(pSched, 0) == XWAIT_OK &&
+		xrtCoResult(pPoll) == pCross && xrtCoDestroy(pPoll), "zero wait yielded unexpectedly");
+
 	tWake.Co = pCross;
 	tThread.Proc = testCoSchedWakeThread;
 	tThread.Data = &tWake;
@@ -646,6 +673,36 @@ static void testCoroutineSchedulerWake(void)
 		"handled park cancellation did not return normally");
 	testRequire(xrtCoDestroy(pCancel), "cancel park coroutine destroy failed");
 	testRequire(xrtCoSchedDestroy(pSched), "wake scheduler destroy failed");
+}
+
+
+
+/* 提前唤醒一组 READY 协程，再从队首、队中、队尾撤销，最后复用队尾。 */
+static void testCoroutineSchedulerUnlink(void)
+{
+	xcosched* pSched = xrtCoSchedCreate();
+	testcoschedpark State[7] = {0};
+	xcoro* Co[7];
+	const int Remaining[] = {1, 2, 4, 6};
+
+	testRequire(pSched != NULL, "unlink scheduler create failed");
+	for ( int i = 0; i < 7; ++i ) {
+		Co[i] = xrtCoSpawn(pSched, testCoSchedParkProc, &State[i], NULL);
+		testRequire(Co[i] != NULL, "unlink spawn failed");
+		if ( i != 6 ) testRequire(xrtCoWake(Co[i]), "unlink early wake failed");
+	}
+	testRequire(xrtCoDestroy(Co[0]) && xrtCoDestroy(Co[3]) && xrtCoDestroy(Co[5]),
+		"queued coroutine removal failed");
+	testRequire(xrtCoWake(Co[6]) && xrtCoWake(Co[2]), "tail append or duplicate wake failed");
+	for ( int i = 0; i < 4; ++i ) {
+		int k = Remaining[i];
+		testRequire(xrtCoSchedStep(pSched) == XWAIT_OK &&
+			xrtCoResult(Co[k]) == &State[k] && State[k].Result == XWAIT_OK,
+			"surviving wake or ready order lost");
+	}
+	testRequire(xrtCoSchedAlive(pSched) == 0 && xrtCoDestroy(Co[2]) &&
+		xrtCoDestroy(Co[6]) && xrtCoDestroy(Co[1]), "completed handle removal failed");
+	testRequire(xrtCoSchedDestroy(pSched), "remaining completed handle cleanup failed");
 }
 
 
@@ -846,6 +903,7 @@ int main(void)
 	testCoroutineSchedulerBounded();
 	testCoroutineSchedulerBasic();
 	testCoroutineSchedulerWake();
+	testCoroutineSchedulerUnlink();
 	testCoroutineSchedulerStress();
 	testCoroutineSchedulerJoin();
 	testCoroutineSchedulerLifecycle();

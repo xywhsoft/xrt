@@ -7408,8 +7408,7 @@
 				"tests/single/test_single_coroutine.c"
 			],
 			"examples": [
-				"examples/concurrency/coroutine/main.c",
-				"examples/concurrency/coroutine_tour/main.c"
+				"examples/concurrency/coroutine/main.c"
 			],
 			"benchmarks": [
 				"dev/bench/bench_common.h",
@@ -7474,7 +7473,8 @@
 				"tests/single/test_single_coroutine_event.c"
 			],
 			"examples": [
-				"examples/concurrency/coroutine_event/main.c"
+				"examples/concurrency/coroutine_event/main.c",
+				"examples/concurrency/coroutine_tour/main.c"
 			],
 			"docs": [
 				"docs/api/coroutine.md"

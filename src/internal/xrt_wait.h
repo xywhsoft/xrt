@@ -43,6 +43,7 @@ static inline xwaitresult __xrtWaitAddSeconds(struct timespec* pTime, double Sec
 static inline xwaitresult __xrtWaitPosixDeadline(double Deadline, bool Monotonic,
     struct timespec* pTime, void (*Report)(cstr, int, cstr))
 {
+    if ( Deadline == 0 ) return XWAIT_TIMEOUT;
     double Now = xrtTimer();
     if ( !isfinite(Now) ) return XWAIT_ERROR;
     if ( Now >= Deadline ) return XWAIT_TIMEOUT;

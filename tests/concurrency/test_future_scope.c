@@ -109,7 +109,7 @@ static void frozen_transition(unsigned kind)
     testRequire(xrtOwnershipFreezeTryBegin(&Freeze) && xrtOwnershipInspect(&anchor,1,NULL,0,&Graph),"freeze known future graph");
     testThreadsStart(&Thread,1);
     while(xrtAtomic32Load(&Work.Stage,XMEMORY_ACQUIRE)==0) testThreadYield();
-    for(unsigned i=0;i<2000;++i) testThreadYield();
+    testThreadExpectBlocked(&Thread, 2000);
     testRequire(xrtAtomic32Load(&Work.Stage,XMEMORY_ACQUIRE)==1,"entire native Future/Promise/watch transition waits outside freeze");
     testRequire(xrtFutureState(Work.Future)==XFUTURE_PENDING &&
         xrtOwnershipInspect(&anchor,1,NULL,0,&During) && !memcmp(&Graph,&During,sizeof(Graph)),
@@ -279,9 +279,33 @@ static void pending_wait_does_not_freeze_domain(void)
     testRequire(admitted && Thread.Result==0,"pending wait owns a real root without monopolizing mutation admission");
     xrtPromiseDestroy(promise); xrtFutureDestroy(Work.Future); balance(&Before);
 }
+/* 显式分阶段的通知和释放都必须在 Future 的变更范围之外执行。 */
+static void phased_callback(ptr data)
+{
+    xrtownershipscope freeze={0};
+    testRequire(xrtOwnershipFreezeTryBegin(&freeze), "phased watch callback held mutation");
+    testRequire(xrtOwnershipScopeEnd(&freeze), "phased watch freeze end");
+    ++*(unsigned*)data;
+}
+
+static void phased_watch(void)
+{
+    xfuturewatch watch[3]; unsigned calls[3]={0};
+    xfuture* future; xpromise* promise=xrtPromiseCreate(&future,NULL);
+    testRequire(promise!=NULL,"phased watch pair");
+    for(unsigned i=0;i<3;++i)
+        testRequire(xrtFutureWatchInitPhased(&watch[i],phased_callback,phased_callback,&calls[i],no_edges) &&
+            xrtFutureWatchAdd(future,&watch[i])==XFUTURE_WATCH_PENDING,"phased watch registration");
+    xrtFutureWatchRemove(future,&watch[1]);
+    testRequire(xrtFutureWatchDetach(future,&watch[2]) && xrtPromiseResolve(promise,NULL) &&
+        calls[0]==2 && calls[1]==1 && calls[2]==1,"phased watch release counts");
+    xrtPromiseDestroy(promise); xrtFutureDestroy(future);
+}
+
 int main(void)
 {
     testRequire(xrtMemDebugEnable(true),"memory accounting");
+    phased_watch();
     for(unsigned round=0;round<10;++round) {
         for(unsigned kind=0;kind<10;++kind) frozen_transition(kind);
         for(unsigned kind=0;kind<13;++kind) in_flight_callback(kind);

@@ -6,7 +6,18 @@
 /* 单头文件协程过程等待已经完成的 Future。 */
 static ptr testSingleFutureAwait(ptr pData)
 {
-	return xrtFutureAwait((xfuture*)pData) == XWAIT_OK ? pData : NULL;
+	xfuture* pFuture = (xfuture*)pData;
+	int32 iRefs = pFuture->RefCount;
+	xwaitresult Result;
+
+	/* 快速路径仍拒绝饱和计数，且不能消耗提前唤醒。 */
+	pFuture->RefCount = INT32_MAX;
+	Result = xrtFutureAwaitFor(pFuture, 0);
+	pFuture->RefCount = iRefs;
+	if ( Result != XWAIT_ERROR || xrtErrorKind(xrtGetError()) != XERR_STATE ) return NULL;
+	xrtClearError();
+	return xrtCoWake(xrtCoCurrent()) && xrtFutureAwait(pFuture) == XWAIT_OK &&
+		xrtCoParkFor(0) == XWAIT_OK && pFuture->RefCount == iRefs ? pData : NULL;
 }
 
 

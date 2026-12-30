@@ -77,7 +77,12 @@ int main(void)
 		"unowned condition wait error mismatch"
 	);
 	xrtClearError();
+	testRequire(xrtCondWaitFor(&tState.Cond, &tState.Mutex, 0) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE, "zero timeout skipped mutex ownership check");
+	xrtClearError();
 	testRequire(xrtMutexLock(&tState.Mutex), "condition timeout lock failed");
+	testRequire(xrtCondWaitFor(&tState.Cond, &tState.Mutex, 0) == XWAIT_TIMEOUT &&
+		!xrtGetError(), "condition zero timeout mismatch");
 	testRequire(
 		xrtCondWaitFor(&tState.Cond, &tState.Mutex, INT64_C(10)) == XWAIT_TIMEOUT,
 		"condition timeout result mismatch"

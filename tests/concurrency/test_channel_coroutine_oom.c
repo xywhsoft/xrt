@@ -79,6 +79,16 @@ static ptr testChannelAwaitOomProc(ptr pData)
 			&pContext->Outputs[i]
 		);
 	}
+	/* 九个 case 的轮询不注册节点，空接收保留输出和独立唤醒。 */
+	ptr pItem = pContext;
+	testRequire(xrtCoWake(xrtCoCurrent()) &&
+		xrtChannelSelectAwaitFor(arrCase, 9u, 0).Wait == XWAIT_TIMEOUT &&
+		xrtChannelRecvAwaitFor(pContext->Ready, &pItem, 0) == XWAIT_TIMEOUT &&
+		pItem == pContext && xrtCoParkFor(0) == XWAIT_OK, "empty poll changed output or wake");
+	testRequire(xrtChannelSendAwaitFor(pContext->Ready, NULL, 0) == XWAIT_OK &&
+		xrtChannelSendAwaitFor(pContext->Ready, pContext, 0) == XWAIT_TIMEOUT &&
+		xrtChannelRecvAwaitFor(pContext->Ready, &pItem, 0) == XWAIT_OK && !pItem,
+		"buffered poll lost or replaced the null item");
 	pContext->InlineResult = xrtChannelSelectAwaitFor(
 		arrCase,
 		8u,

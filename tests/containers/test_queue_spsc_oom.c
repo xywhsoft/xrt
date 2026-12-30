@@ -59,8 +59,10 @@ int main(void)
 	ptr pStorage[4];
 
 	testRequire(xrtSetAllocator(&tAllocator), "failed to install SPSC OOM allocator");
+	memset(&tQueue, 0xaa, sizeof(tQueue));
 	testRequire(!xrtSPSCQueueInit(&tQueue, 8u), "SPSC init should fail under OOM");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_MEMORY, "SPSC init OOM error mismatch");
+	testRequire(tQueue.Items == NULL, "failed SPSC init did not preserve zero state");
 
 	/* 外部缓冲初始化在运行期不接触分配器。 */
 	tState.Calls = 0;

@@ -10,8 +10,7 @@
 - `bench_create_destroy.c`
   - measures `create/destroy` and `create/resume/destroy` lifecycle cost
 - `bench_timer_churn.c`
-  - measures scheduler timer insert/remove + immediate wake churn on the same
-    monotonic clock base used by the coroutine runtime
+  - measures already-expired waits and round-robin wakes of scheduled timers separately
 - `bench_sched_post.c`
   - measures cross-thread `xrtCoSchedPost()` enqueue, wake and callback throughput
 
@@ -24,7 +23,10 @@ python tools/measure_performance.py --profiles coroutine --check --baseline <同
 
 ## Notes
 
-- `bench_timer_churn.c` 使用 零毫秒相对等待 覆盖即时定时器插入、摘除和恢复。
+- `coroutine_timers_per_sec` 保留零毫秒等待的吞吐口径。此时截止时间已经到达，协程直接返回。
+- `coroutine_timed_wakes_per_sec` 先挂起最多 64 个协程，再计时轮流唤醒、恢复和重新挂起的过程。
+  每次等待设置 60 秒期限，实际超时视为失败。计时不含初始创建和挂起，包含最后一轮完成。
+  使用新指标进行回归比较前，需在目标机器上用相同版本的基准程序重新采集基线。
 - `bench_sched_post.c` 测量 scheduler post，不代表 Channel 或 Future 的消息吞吐。
 - Before treating any result as a baseline, rerun with larger iteration counts and
   pin down CPU/power-management noise on the target machine.

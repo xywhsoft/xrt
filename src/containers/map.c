@@ -128,35 +128,6 @@ bool __xrtMapValid(const xmap* pMap)
 
 
 
-/* 只读查询不能写共享映射。回调栈跟随协程或任务，未绑定时归当前线程。 */
-typedef struct xrt_map_key_scope {
-	const xmap* Map;
-	const struct xrt_map_key_scope* Previous;
-} xrt_map_key_scope;
-
-
-
-static const xrt_map_key_scope** __xrtMapKeyStack(xrt_error_context* pLocal)
-{
-	xrt_error_context* pContext = __xrtErrorContextCurrent();
-
-	if ( pContext != NULL ) return &pContext->MapKeys;
-#if defined(XRT_THREAD_LOCAL)
-	static XRT_THREAD_LOCAL const xrt_map_key_scope* pTop;
-
-	(void)pLocal;
-	return &pTop;
-#else
-	/* TinyCC 没有编译器 TLS，仅在最外层回调期间临时借用现有绑定槽。 */
-	if ( pLocal == NULL ) return NULL;
-	memset(pLocal, 0, sizeof(*pLocal));
-	(void)__xrtErrorContextSwap(pLocal);
-	return __xrtErrorContextCurrent() == pLocal ? &pLocal->MapKeys : NULL;
-#endif
-}
-
-
-
 static bool __xrtMapCustomKeys(const xmap* pMap)
 {
 	return pMap->Hash != __xrtMapDefaultHash || pMap->Equal != __xrtMapDefaultEqual;
@@ -174,19 +145,7 @@ bool __xrtMapCanRead(const xmap* pMap)
 		__xrtErrorSetInvalidState();
 		return false;
 	}
-	if ( __xrtMapCustomKeys(pMap) ) {
-		const xrt_map_key_scope** ppTop = __xrtMapKeyStack(NULL);
-		const xrt_map_key_scope* pScope = ppTop != NULL ? *ppTop : NULL;
-
-		for ( ; pScope != NULL; pScope = pScope->Previous ) {
-			if ( pScope->Map == pMap ) {
-				__xrtErrorSetInvalidState();
-				return false;
-			}
-		}
-	}
-
-	return true;
+	return !__xrtMapCustomKeys(pMap) || __xrtKeyCanRead(pMap);
 }
 
 
@@ -631,37 +590,15 @@ static inline bool __xrtMapLookup(
 	xmapentry*** ppLink
 )
 {
-	xrt_error_context Local;
-	xrt_map_key_scope Scope;
-	const xrt_map_key_scope** ppTop;
-	xerror* pPrior;
-	bool bOk;
+	xrt_key_scope Scope;
 
 	*ppEntry = NULL;
 	if ( (pMap->BucketCount == 0) && (pHash == NULL) ) return true;
 	if ( !__xrtMapCustomKeys(pMap) ) {
 		return __xrtMapProbe(pMap, Key, ppEntry, pHash, ppLink, false);
 	}
-	ppTop = __xrtMapKeyStack(&Local);
-	if ( ppTop == NULL ) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	Scope.Map = pMap;
-	Scope.Previous = *ppTop;
-	*ppTop = &Scope;
-	pPrior = __xrtErrorCallbackBegin();
-	bOk = __xrtMapProbe(pMap, Key, ppEntry, pHash, ppLink, true);
-	*ppTop = Scope.Previous;
-#if !defined(XRT_THREAD_LOCAL)
-	if ( ppTop == &Local.MapKeys ) {
-		(void)__xrtErrorContextSwap(NULL);
-		if ( Local.Error != NULL ) __xrtErrorRestoreOwned(Local.Error);
-	}
-#endif
-	if ( !bOk ) xrtErrorFree(pPrior);
-	else if ( pPrior != NULL ) __xrtErrorRestoreOwned(pPrior);
-	return bOk;
+	if ( !__xrtKeyBegin(&Scope, pMap) ) return false;
+	return __xrtKeyEnd(&Scope, __xrtMapProbe(pMap, Key, ppEntry, pHash, ppLink, true));
 }
 
 

@@ -119,11 +119,14 @@ static void testTaskRepeatedFull(testtaskcancel* pContext)
 	xtaskpool* pPool = xrtTaskPoolCreate(&tConfig);
 	xcancel* pRoot = xrtCancelCreate();
 	xcancel* pChild = xrtCancelChild(pRoot);
+	xcancel* pStopped = xrtCancelCreate();
+	xtaskpoolstats tStats;
 	xfuture* arrJobs[Limit + 3];
 	xfuture* pRunning;
 	int i;
 
-	testRequire(pPool && pRoot && pChild, "repeated full setup failed");
+	testRequire(pPool && pRoot && pChild && pStopped && xrtCancelRequest(pStopped),
+		"repeated full setup failed");
 	pContext->Released = false;
 	pContext->Hits = pContext->Destroyed = 0;
 	tArgs.Destroy = testTaskCancelDestroy;
@@ -146,6 +149,13 @@ static void testTaskRepeatedFull(testtaskcancel* pContext)
 				xrtErrorKind(xrtGetError()) == XERR_AGAIN, "repeated full rejection failed");
 			xrtClearError();
 		}
+		testRequire(!xrtTaskSubmitFor(pPool, testTaskCancelQueued, pContext, &tArgs, 0) &&
+			xrtErrorKind(xrtGetError()) == XERR_TIMEOUT, "full submit timeout mismatch");
+		xrtClearError();
+		testRequire(!xrtTaskSubmitForCancel(pPool, testTaskCancelQueued, pContext, &tArgs,
+			5000, pStopped) && xrtErrorKind(xrtGetError()) == XERR_CANCELLED,
+			"full submit cancellation mismatch");
+		xrtClearError();
 		#if defined(XRT_FEATURE_MEMORY_DEBUG)
 			testRequire(!xrtMemDebugFailTriggered(), "full rejection allocated a job");
 			xrtMemDebugFailClear();
@@ -157,6 +167,9 @@ static void testTaskRepeatedFull(testtaskcancel* pContext)
 		arrJobs[Limit + i] = xrtTaskSubmitFor(pPool, testTaskCancelQueued, pContext, &tArgs, 0);
 		testRequire(arrJobs[Limit + i] != NULL, "full queue did not reclaim immediately");
 	}
+	testRequire(xrtTaskPoolGet(pPool, &tStats) && tStats.Rejected == 12,
+		"full queue rejection count mismatch");
+	xrtCancelDestroy(pStopped);
 	testRequire(xrtFutureState(arrJobs[Limit - 1]) == XFUTURE_CANCELLED &&
 		xrtFutureState(arrJobs[0]) == XFUTURE_CANCELLED &&
 		xrtFutureState(arrJobs[Limit / 2]) == XFUTURE_CANCELLED && pContext->Destroyed == 3,
@@ -227,6 +240,13 @@ static void testTaskCancelReentrant(testtaskcancel* pContext)
 	testRequire(testTaskWaitStarted(pContext, Count) && xrtTaskPoolCancel(pPool) &&
 		xrtTaskPoolGet(pPool, &tStats) && tStats.Running == Count && !tStats.Completed &&
 		xrtTaskPoolWaitFor(pPool, 0) == XWAIT_TIMEOUT, "cancelled workers drained too soon");
+	xcancel* pStopped = xrtFutureCancelToken(arrJobs[0]);
+	testRequire(pStopped && xrtTaskPoolWaitForCancel(pPool, 0, pStopped) == XWAIT_CANCELLED,
+		"busy pool poll lost cancellation");
+	xrtCancelDestroy(pStopped);
+	testRequire(xrtTaskPoolWaitFor(pPool, -2) == XWAIT_ERROR &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "invalid drain timeout accepted");
+	xrtClearError();
 	for ( int i = 0; i < Count; i++ ) {
 		testRequire(xrtCancelTriggered(arrWatch[i]), "running task missed cancellation");
 		xrtCancelUnwatch(arrWatch[i]);
@@ -266,6 +286,9 @@ int main(void)
 	tArgs.DestroyData = &tContext;
 	pPool = xrtTaskPoolCreate(&tConfig);
 	testRequire(pPool != NULL, "bounded task pool create failed");
+	testRequire(!xrtTaskSubmitFor(pPool, testTaskCancelQueued, &tContext, &tArgs, -2) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "invalid submission timeout accepted");
+	xrtClearError();
 	pRunning = xrtTaskSubmit(pPool, testTaskCancelRunning, &tContext, &tArgs);
 	testRequire(pRunning != NULL, "running task submit failed");
 	testRequire(testTaskWaitStarted(&tContext, 1), "running task did not start");

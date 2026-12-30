@@ -236,6 +236,46 @@ static void testFutureWatch(void)
 
 
 
+/* 传错 Future 不得拆散原链或提前释放。覆盖两端、中间及跨 Future 复用。 */
+static void testFutureWatchList(void)
+{
+	xfuture* A;
+	xfuture* B;
+	xpromise* pA = xrtPromiseCreate(&A, NULL);
+	xpromise* pB = xrtPromiseCreate(&B, NULL);
+	xfuturewatch Watch[7];
+	test_future_watch_state State[7] = {0};
+
+	testRequire(pA && pB, "watch list creation failed");
+	for ( int i = 0; i < 7; ++i ) {
+		testRequire(xrtFutureWatchInit(&Watch[i], testFutureWatchNotify,
+			testFutureWatchRelease, &State[i]) &&
+			xrtFutureWatchAdd(i == 6 ? B : A, &Watch[i]) == XFUTURE_WATCH_PENDING,
+			"watch list registration failed");
+	}
+	testRequire(!xrtFutureWatchDetach(B, &Watch[2]), "detached from wrong future");
+	xrtFutureWatchRemove(B, &Watch[2]);
+	testRequire(State[2].Released == 0, "wrong future released a live watch");
+
+	xrtFutureWatchRemove(A, &Watch[0]);
+	testRequire(xrtFutureWatchDetach(A, &Watch[3]) && xrtFutureWatchDetach(A, &Watch[5]),
+		"middle or tail removal failed");
+	testRequire(xrtFutureWatchAdd(B, &Watch[5]) == XFUTURE_WATCH_PENDING,
+		"detached watch reuse failed");
+	testRequire(xrtPromiseResolve(pA, NULL) && xrtPromiseResolve(pB, NULL),
+		"watch list completion failed");
+	for ( int i = 0; i < 7; ++i ) {
+		testRequire(State[i].Notified == (i != 0 && i != 3) &&
+			State[i].Released == (i == 5 ? 2 : 1), "watch notification or release count mismatch");
+	}
+	xrtPromiseDestroy(pA);
+	xrtPromiseDestroy(pB);
+	xrtFutureDestroy(A);
+	xrtFutureDestroy(B);
+}
+
+
+
 /* 验证创建、结果、所有权、错误、取消、关闭和生产端引用。 */
 int main(void)
 {
@@ -407,6 +447,7 @@ int main(void)
 	xrtFutureDestroy(pFuture);
 
 	testFutureWatch();
+	testFutureWatchList();
 	testFutureForward();
 
 	printf("[PASS] future\n");

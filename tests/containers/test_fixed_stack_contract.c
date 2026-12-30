@@ -9,6 +9,11 @@ static void testFixedStackInitContract(void)
 		xfixedstack Alignment;
 		unsigned char Storage[sizeof(xfixedstack) + 16u];
 	} tMemory;
+	struct {
+		unsigned char Storage[16];
+		xfixedstack Stack;
+	} tPair;
+	size_t iPrefix = (size_t)((bytes)&tPair.Stack - (bytes)&tPair);
 	xfixedstack tStack;
 	int iValue = 1;
 
@@ -65,6 +70,27 @@ static void testFixedStackInitContract(void)
 		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT,
 		"fixed stack partial metadata alias error mismatch"
 	);
+
+	/* 即使只有尾部余量重叠，也不得写入栈结构。相邻且不重叠则可用。 */
+	tPair.Stack.Count = 7;
+	xrtClearError();
+	testRequire(
+		!xrtFixedStackInit(&tPair.Stack, &tPair, iPrefix + 1u, iPrefix) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && tPair.Stack.Count == 7,
+		"fixed stack accepted overlapping buffer tail"
+	);
+	xrtClearError();
+	testRequire(
+		!xrtFixedStackInit(&tStack, (ptr)(UINTPTR_MAX - 16u), 17u, 16u) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT,
+		"fixed stack accepted wrapping buffer tail"
+	);
+	testRequire(
+		xrtFixedStackInit(&tPair.Stack, &tPair, iPrefix, iPrefix - 1u) &&
+		tPair.Stack.Capacity == 1 && tPair.Stack.Count == 0,
+		"fixed stack rejected adjacent buffer with trailing bytes"
+	);
+	xrtFixedStackUnit(&tPair.Stack);
 }
 
 
@@ -188,6 +214,14 @@ static void testFixedStackOperationContract(void)
 		(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT),
 		"fixed stack unaligned source changed state"
 	);
+
+	/* 输入和输出的地址范围都必须完整可表示。 */
+	xrtClearError();
+	testRequire(!xrtFixedStackPush(&tStack, (ptr)UINTPTR_MAX) && tStack.Count == iCount &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "fixed stack accepted wrapping source");
+	xrtClearError();
+	testRequire(!xrtFixedStackPop(&tStack, (ptr)UINTPTR_MAX) && tStack.Count == iCount &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "fixed stack accepted wrapping output");
 
 	/* Pop 输出不得覆盖固定栈的活动区或保留容量。 */
 	xrtClearError();

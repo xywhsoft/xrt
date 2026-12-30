@@ -31,6 +31,9 @@ int main(void)
 	testRequire(xrtEventSet(&tEvent), "auto event set failed");
 	testRequire(xrtEventTryWait(&tEvent) == XWAIT_OK, "auto event first wait failed");
 	testRequire(xrtEventTryWait(&tEvent) == XWAIT_TIMEOUT, "auto event did not reset");
+	testRequire(xrtEventSet(&tEvent) && xrtEventWaitFor(&tEvent, 0) == XWAIT_OK &&
+		xrtEventWaitFor(&tEvent, 0) == XWAIT_TIMEOUT && !xrtGetError(),
+		"zero timeout did not consume exactly one auto event signal");
 	memset(arrThreads, 0, sizeof(arrThreads));
 	for ( size_t i = 0; i < 2; i++ ) {
 		arrThreads[i].Proc = testEventWaiter;
