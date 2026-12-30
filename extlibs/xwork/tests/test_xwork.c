@@ -2907,7 +2907,7 @@ static void test_host_recovery(void)
 typedef struct context_recovery_mock {
     unsigned normal, summaries, status;
     uint64_t largest_summary, smallest_summary, last_rejected;
-    bool reject_normal, reject_summary;
+    bool reject_normal, reject_summary, segments, fail_second;
 } context_recovery_mock;
 
 static xllm_result context_recovery_complete(void *data, const xllm_request *request,
@@ -2923,11 +2923,19 @@ static xllm_result context_recovery_complete(void *data, const xllm_request *req
         if(tokens>mock->largest_summary)mock->largest_summary=tokens;
         if(!mock->smallest_summary||tokens<mock->smallest_summary)mock->smallest_summary=tokens;
         CHECK(tokens+xllmEstimateToolTokens(request)<=13876u,"complete summary respects input budget with tool definitions");
+        if(mock->segments) {
+            if(mock->fail_second && mock->summaries==2u) {
+                xllmErrorInit(error);
+                error->eCode=XLLM_ERROR_INCOMPLETE_RESPONSE;
+                return XLLM_RESULT_ERROR;
+            }
+            return style_summary_complete(NULL,request,callbacks,response,error);
+        }
         if(tokens<=2500u && !mock->reject_summary) return style_summary_complete(NULL,request,callbacks,response,error);
         CHECK(!mock->last_rejected || tokens<mock->last_rejected,"each rejected summary is rebuilt with a strictly smaller input");
         mock->last_rejected=tokens;
     }
-    else if(++mock->normal>1u && !mock->reject_normal)
+    else if((++mock->normal>1u || mock->segments) && !mock->reject_normal)
     { *response=mock_response("Completed after safe context recovery.",0u);return *response?XLLM_RESULT_OK:XLLM_RESULT_ERROR; }
     xllmErrorInit(error);error->eCode=XLLM_ERROR_UPSTREAM;error->iHttpStatus=mock->status;
     snprintf(error->sProviderCode,sizeof(error->sProviderCode),"%s",mock->status==413?"request_too_large":"1261");
@@ -3014,6 +3022,33 @@ static void test_async_checkpoint(void)
             run.uCompactions==1-reject,"summary and read overlap, preserve one result on success and rejection");
         xworkRunResultUnit(&run);xworkAgentDestroy(agent);xllmSessionDestroy(s);
         xrtMutexDestroy(f.lock);
+    }
+}
+
+static void test_segmented_prefix_target(void)
+{
+    for(unsigned mode=0;mode<3;++mode) {
+        xllm_session_config c;xllmSessionConfigInit(&c);
+        c.uContextWindowTokens=c.uMaxInputTokens=15000u;
+        c.uOutputReserveTokens=c.uMaxOutputTokens=c.uSummaryMaxTokens=1024u;
+        c.uSafetyReserveTokens=100u;c.uKeepRecentTokens=1000u;
+        xllm_error me;
+        xllm_session *s=xllmSessionCreate(&c,&me);
+        char history[2501];memset(history,'x',2500);history[2500]=0;
+        for(int i=0;i<(mode==2?13:17);++i) {
+            uint64_t turn=xllmSessionBeginTurn(s);
+            CHECK(xllmSessionAddText(s,turn,XLLM_ROLE_USER,history,0u) &&
+                xllmSessionAddText(s,turn,XLLM_ROLE_ASSISTANT,history,0u),"seed segment");
+        }
+        context_recovery_mock mock={0};mock.segments=true;mock.fail_second=mode==1;
+        xwork_agent_config a;xworkAgentConfigInit(&a);
+        a.pSession=s;a.sModel="mock-model";a.sWorkspaceRoot=".";a.uModelRetries=0;
+        a.OnAcquireModel=acquire_context_recovery_complete;a.pModelUserData=&mock;a.bAutoSaveSession=false;
+        xwork_error e;xwork_agent *agent=xworkAgentCreate(&a,&e);xwork_run_result run={0};
+        xwork_result result=agent?xworkAgentRun(agent,"Continue.",&run,&e):XWORK_RESULT_ERROR;
+        CHECK(result==XWORK_RESULT_OK && mock.normal==1 && mock.summaries==(mode==2?1u:2u) && run.uCompactions==(mode?1u:2u),
+            "continue above half budget, skip a small tail, survive a failed optional segment");
+        xworkRunResultUnit(&run);xworkAgentDestroy(agent);xllmSessionDestroy(s);
     }
 }
 
@@ -3305,6 +3340,7 @@ int main(int argc, char** argv)
     g_sSelfPath = argc > 0 ? argv[0] : NULL;
     printf("xwork agent tests\n");
     test_host_recovery();
+    test_segmented_prefix_target();
     test_context_rejection_recovery();
     test_portable_skill();
     test_skill_catalog();

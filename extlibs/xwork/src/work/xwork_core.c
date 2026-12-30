@@ -1855,7 +1855,7 @@ static bool xwork__bind_reconnect(xwork_reconnect *bound, const xwork_model_rout
     return true;
 }
 
-static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, bool firstExchange,
+static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *run, uint32_t attempts, uint32_t remaining,
                                   xwork_model_attempt_kind kind, bool correction, xwork_model_purpose purpose,
                                   const xllm_request *pRequest,
                                   const xllm_stream_callbacks *pCallbacks,
@@ -2016,7 +2016,7 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
             *admission = xwork__model_admit(&route, &request, &stats, 0, pError);
             if (*admission != XWORK_MODEL_ADMIT) goto release;
         }
-        if (firstExchange)
+        if (!attempts)
         {
             char Fingerprint[17];
             xwork_event Event = {0};
@@ -2092,6 +2092,20 @@ static xllm_result xwork__model_attempt(xwork_agent *pAgent, xwork_run_result *r
         strcpy(pError->sProviderCode, "repeated_output");
         strcpy(pError->sMessage, "the model repeated the same output continuously");
     }
+    /* A private summary has no dispatched tools or published draft. Only
+     * the parser can attest to a structured, unfinished text server fault.
+     * Leave keyed requests, native checkpoints and normal replies alone. */
+    if (purpose == XWORK_MODEL_SUMMARY && !batch && result == XLLM_RESULT_ERROR && !*ppResponse) {
+        pError->tDiagnostics.uAttemptCount = attempts+1u;
+        if (!request.bCompactionTrigger && pError->eCode == XLLM_ERROR_UPSTREAM &&
+            pError->tDiagnostics.bOpenDraft && !pError->tDiagnostics.bIdempotencyKeyPresent &&
+            !strcmp(pError->tCause.sOperation,XLLM_SSE_SERVER_DRAFT))
+            pError->eCode = XLLM_ERROR_INCOMPLETE_RESPONSE;
+        if (pError->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE) {
+            failure->uMinimumDelayMs = 1000u << (attempts < 2u ? attempts : 2u);
+            if (remaining == 1u) failure->eMode = XWORK_MODEL_RETRY_DENY;
+        }
+    }
     /* Only an unfinished stream may opt into draft replacement. A caller
      * deadline, a refused reply and a timeout before delivery stay terminal. */
     bool stalled = result == XLLM_RESULT_TIMEOUT && pError->eCode == XLLM_ERROR_TIMEOUT &&
@@ -2152,7 +2166,7 @@ xllm_result xwork__model_complete(xwork_agent *agent, xwork_run_result *run, uin
         uint64_t before = run->uModelCalls;
         xwork_model_failure failure = {0};
         xwork_model_admission admission = XWORK_MODEL_REFUSE;
-        xllm_result result = xwork__model_attempt(agent, run, attempts == 0, kind, correction,
+        xllm_result result = xwork__model_attempt(agent, run, attempts, remaining ? *remaining : 0, kind, correction,
                                                   purpose, request, callbacks, reply, error, &failure, &admission, batch, &bound);
         if (batch) return result; /* background work never waits for recovery */
         if (admission == XWORK_MODEL_STORAGE_UNAVAILABLE && result == XLLM_RESULT_ERROR)
