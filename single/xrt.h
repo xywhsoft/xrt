@@ -50535,8 +50535,54 @@ bool __xrtPoolFreeObject(xpool* pPool, ptr pObject, xpoolpage* pPage);
 
 
 
-/* 同步固定池和全部现有页的访问保护状态。 */
-void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting);
+/* 访问期间只能改标记，活动位图保持不变。按页、槽顺序调用两种访问器之一。 */
+static inline bool __xrtPoolVisitPages(
+	const xpool* pPool,
+	xpoolvisitor pObjectVisitor,
+	bool (*pBlockVisitor)(ptr, size_t, size_t, ptr),
+	ptr pUserData,
+	size_t* pVisited
+)
+{
+	for ( const xpoolpage* pPage = pPool->Pages; pPage; pPage = pPage->Next ) {
+		size_t iLimit = pPage->NextIndex;
+		if ( !(pPage->Flags & XRT_POOL_PAGE_FLAG_READY) ||
+			 pPage->Capacity > XRT_POOL_PAGE_CAPACITY || iLimit > pPage->Capacity ) continue;
+		for ( size_t i = 0; i < iLimit; i += 64u ) {
+			uint64 iBits = pPage->Used[i / 64u];
+#if defined(__GNUC__) || defined(__clang__)
+			while ( iBits ) {
+				size_t j = i + __builtin_ctzll(iBits);
+				iBits &= iBits - 1u;
+#else
+			for ( size_t j = i; iBits; ++j, iBits >>= 1 ) {
+				if ( !(iBits & 1u) ) continue;
+#endif
+				if ( j >= iLimit ) break;
+				ptr pObject = pPage->Memory + j * pPage->Stride;
+				size_t iIndex = (*pVisited)++;
+				if ( pObjectVisitor ) {
+					if ( !pObjectVisitor(pObject, iIndex, pUserData) ) return false;
+				} else if ( !pBlockVisitor(pObject, pPool->ItemSize, pPool->Alignment, pUserData) ) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+
+
+/* 两种池均有连续的全局页索引，逐页设置保护时无需追踪链表。 */
+static inline void __xrtPoolProtectPages(xpoolpage* const* pPages, size_t iCount, bool bVisiting)
+{
+	if ( bVisiting ) {
+		for ( size_t i = 0; i < iCount; ++i ) pPages[i]->Flags |= XRT_POOL_PAGE_FLAG_VISITING;
+	} else {
+		for ( size_t i = 0; i < iCount; ++i ) pPages[i]->Flags &= ~XRT_POOL_PAGE_FLAG_VISITING;
+	}
+}
 
 #endif
 
@@ -106991,27 +107037,6 @@ static size_t __xrtPoolCollect(xpool* pPool, size_t (*pCollect)(xpoolpage*), cst
 
 
 
-/* 同步固定池和全部现有页的访问保护状态。 */
-void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting)
-{
-	xpoolpage* pPage;
-
-	if ( bVisiting ) {
-		pPool->Flags |= XRT_POOL_FLAG_VISITING;
-	} else {
-		pPool->Flags &= ~XRT_POOL_FLAG_VISITING;
-	}
-	for ( pPage = pPool->Pages; pPage != NULL; pPage = pPage->Next ) {
-		if ( bVisiting ) {
-			pPage->Flags |= XRT_POOL_PAGE_FLAG_VISITING;
-		} else {
-			pPage->Flags &= ~XRT_POOL_PAGE_FLAG_VISITING;
-		}
-	}
-}
-
-
-
 /* 通过有序地址区间索引查找指针所属页。 */
 xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const void* pMemory, size_t* pPosition)
 {
@@ -107481,11 +107506,10 @@ XRT_API void xrtPoolGet(const xpool* pPool, xpoolinfo* pInfo)
 
 
 
-/* 访问当前活动对象，并阻止回调改变池的分配集合。 */
-XRT_API size_t xrtPoolVisit(xpool* pPool, xpoolvisitor pVisitor, ptr pUserData)
+/* 常规遍历统一校验参数，并保护全部页直到回调结束。 */
+static size_t __xrtPoolVisitAll(xpool* pPool, xpoolvisitor pVisitor, ptr pUserData)
 {
 	size_t iVisited = 0;
-	xpoolpage* pPage;
 
 	if (
 		(pPool == NULL) ||
@@ -107504,28 +107528,31 @@ XRT_API size_t xrtPoolVisit(xpool* pPool, xpoolvisitor pVisitor, ptr pUserData)
 		);
 		return 0;
 	}
-	__xrtPoolSetVisiting(pPool, true);
-	for ( pPage = pPool->Pages; pPage != NULL; pPage = pPage->Next ) {
-		for ( size_t i = 0; i < pPage->NextIndex; i++ ) {
-			ptr pObject = xrtPoolPageGet(pPage, i);
-
-			if ( pObject == NULL ) {
-				continue;
-			}
-			if ( !pVisitor(
-				pObject,
-				iVisited,
-				pUserData
-			) ) {
-				iVisited++;
-				__xrtPoolSetVisiting(pPool, false);
-				return iVisited;
-			}
-			iVisited++;
-		}
-	}
-	__xrtPoolSetVisiting(pPool, false);
+	if ( !pPool->LiveCount ) return 0;
+	pPool->Flags |= XRT_POOL_FLAG_VISITING;
+	__xrtPoolProtectPages(pPool->Index, pPool->PageCount, true);
+	(void)__xrtPoolVisitPages(pPool, pVisitor, NULL, pUserData, &iVisited);
+	__xrtPoolProtectPages(pPool->Index, pPool->PageCount, false);
+	pPool->Flags &= ~XRT_POOL_FLAG_VISITING;
 	return iVisited;
+}
+
+
+
+/* 普通池只有一页且仅用过首槽时，唯一活动对象就在页首。 */
+XRT_API size_t xrtPoolVisit(xpool* pPool, xpoolvisitor pVisitor, ptr pUserData)
+{
+	if ( pPool && pVisitor && pPool->Flags == XRT_POOL_FLAG_READY &&
+		 pPool->PageCount == 1 && pPool->LiveCount == 1 && pPool->Pages->NextIndex == 1 ) {
+		xpoolpage* pPage = pPool->Pages;
+		pPool->Flags |= XRT_POOL_FLAG_VISITING;
+		pPage->Flags |= XRT_POOL_PAGE_FLAG_VISITING;
+		(void)pVisitor(pPage->Memory, 0, pUserData);
+		pPage->Flags &= ~XRT_POOL_PAGE_FLAG_VISITING;
+		pPool->Flags &= ~XRT_POOL_FLAG_VISITING;
+		return 1;
+	}
+	return __xrtPoolVisitAll(pPool, pVisitor, pUserData);
 }
 
 #endif
@@ -297829,8 +297856,11 @@ static void __xrtMemPoolSetVisiting(xmempool* pPool, bool bVisiting)
 		pPool->Flags &= ~XRT_MEMPOOL_FLAG_VISITING;
 	}
 	for ( size_t i = 0; i < pPool->ClassCount; i++ ) {
-		__xrtPoolSetVisiting(&pPool->Buckets[i].Pool, bVisiting);
+		xpool* pClass = &pPool->Buckets[i].Pool;
+		if ( bVisiting ) pClass->Flags |= XRT_POOL_FLAG_VISITING;
+		else pClass->Flags &= ~XRT_POOL_FLAG_VISITING;
 	}
+	__xrtPoolProtectPages(pPool->Pages, pPool->PageCount, bVisiting);
 }
 
 
@@ -298676,51 +298706,25 @@ XRT_API size_t xrtMemPoolVisit(
 		);
 		return 0;
 	}
+	if ( !pPool->LiveCount ) return 0;
 	__xrtMemPoolSetVisiting(pPool, true);
-
 	/* 小块按尺寸类和页顺序访问。 */
 	for ( size_t i = 0; i < pPool->ClassCount; i++ ) {
 		const xpool* pClass = &pPool->Buckets[i].Pool;
-
-		for ( xpoolpage* pPage = pClass->Pages; pPage != NULL; pPage = pPage->Next ) {
-			for ( size_t j = 0; j < pPage->NextIndex; j++ ) {
-				ptr pMemory = xrtPoolPageGet(pPage, j);
-
-				if ( pMemory == NULL ) {
-					continue;
-				}
-				iVisited++;
-				if ( !pVisitor(
-					pMemory,
-					pClass->ItemSize,
-					pClass->Alignment,
-					pUserData
-				) ) {
-					__xrtMemPoolSetVisiting(pPool, false);
-					return iVisited;
-				}
-			}
-		}
+		if ( !pClass->LiveCount ) continue;
+		if ( !__xrtPoolVisitPages(pClass, NULL, pVisitor, pUserData, &iVisited) ) goto done;
+		if ( iVisited == pPool->LiveCount - pPool->LargeCount ) break;
 	}
-
 	/* 大块直接从登记表访问，不暴露内部表位置。 */
-	for ( size_t i = 0; i < pPool->LargeCapacity; i++ ) {
-		const xmempoollarge* pEntry = &pPool->Large[i];
-
-		if ( pEntry->State != XRT_MEMPOOL_LARGE_USED ) {
-			continue;
-		}
-		iVisited++;
-		if ( !pVisitor(
-			pEntry->User,
-			pEntry->Size,
-			pEntry->Alignment,
-			pUserData
-		) ) {
-			__xrtMemPoolSetVisiting(pPool, false);
-			return iVisited;
+	if ( pPool->LargeCount ) {
+		const xmempoollarge* pEnd = pPool->Large + pPool->LargeCapacity;
+		for ( const xmempoollarge* pEntry = pPool->Large; pEntry < pEnd; pEntry++ ) {
+			if ( pEntry->State != XRT_MEMPOOL_LARGE_USED ) continue;
+			iVisited++;
+			if ( !pVisitor(pEntry->User, pEntry->Size, pEntry->Alignment, pUserData) ) break;
 		}
 	}
+done:
 	__xrtMemPoolSetVisiting(pPool, false);
 	return iVisited;
 }

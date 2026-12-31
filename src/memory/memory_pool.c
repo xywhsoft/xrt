@@ -72,8 +72,11 @@ static void __xrtMemPoolSetVisiting(xmempool* pPool, bool bVisiting)
 		pPool->Flags &= ~XRT_MEMPOOL_FLAG_VISITING;
 	}
 	for ( size_t i = 0; i < pPool->ClassCount; i++ ) {
-		__xrtPoolSetVisiting(&pPool->Buckets[i].Pool, bVisiting);
+		xpool* pClass = &pPool->Buckets[i].Pool;
+		if ( bVisiting ) pClass->Flags |= XRT_POOL_FLAG_VISITING;
+		else pClass->Flags &= ~XRT_POOL_FLAG_VISITING;
 	}
+	__xrtPoolProtectPages(pPool->Pages, pPool->PageCount, bVisiting);
 }
 
 
@@ -919,51 +922,25 @@ XRT_API size_t xrtMemPoolVisit(
 		);
 		return 0;
 	}
+	if ( !pPool->LiveCount ) return 0;
 	__xrtMemPoolSetVisiting(pPool, true);
-
 	/* 小块按尺寸类和页顺序访问。 */
 	for ( size_t i = 0; i < pPool->ClassCount; i++ ) {
 		const xpool* pClass = &pPool->Buckets[i].Pool;
-
-		for ( xpoolpage* pPage = pClass->Pages; pPage != NULL; pPage = pPage->Next ) {
-			for ( size_t j = 0; j < pPage->NextIndex; j++ ) {
-				ptr pMemory = xrtPoolPageGet(pPage, j);
-
-				if ( pMemory == NULL ) {
-					continue;
-				}
-				iVisited++;
-				if ( !pVisitor(
-					pMemory,
-					pClass->ItemSize,
-					pClass->Alignment,
-					pUserData
-				) ) {
-					__xrtMemPoolSetVisiting(pPool, false);
-					return iVisited;
-				}
-			}
-		}
+		if ( !pClass->LiveCount ) continue;
+		if ( !__xrtPoolVisitPages(pClass, NULL, pVisitor, pUserData, &iVisited) ) goto done;
+		if ( iVisited == pPool->LiveCount - pPool->LargeCount ) break;
 	}
-
 	/* 大块直接从登记表访问，不暴露内部表位置。 */
-	for ( size_t i = 0; i < pPool->LargeCapacity; i++ ) {
-		const xmempoollarge* pEntry = &pPool->Large[i];
-
-		if ( pEntry->State != XRT_MEMPOOL_LARGE_USED ) {
-			continue;
-		}
-		iVisited++;
-		if ( !pVisitor(
-			pEntry->User,
-			pEntry->Size,
-			pEntry->Alignment,
-			pUserData
-		) ) {
-			__xrtMemPoolSetVisiting(pPool, false);
-			return iVisited;
+	if ( pPool->LargeCount ) {
+		const xmempoollarge* pEnd = pPool->Large + pPool->LargeCapacity;
+		for ( const xmempoollarge* pEntry = pPool->Large; pEntry < pEnd; pEntry++ ) {
+			if ( pEntry->State != XRT_MEMPOOL_LARGE_USED ) continue;
+			iVisited++;
+			if ( !pVisitor(pEntry->User, pEntry->Size, pEntry->Alignment, pUserData) ) break;
 		}
 	}
+done:
 	__xrtMemPoolSetVisiting(pPool, false);
 	return iVisited;
 }

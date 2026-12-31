@@ -80,8 +80,54 @@ bool __xrtPoolFreeObject(xpool* pPool, ptr pObject, xpoolpage* pPage);
 
 
 
-/* 同步固定池和全部现有页的访问保护状态。 */
-void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting);
+/* 访问期间只能改标记，活动位图保持不变。按页、槽顺序调用两种访问器之一。 */
+static inline bool __xrtPoolVisitPages(
+	const xpool* pPool,
+	xpoolvisitor pObjectVisitor,
+	bool (*pBlockVisitor)(ptr, size_t, size_t, ptr),
+	ptr pUserData,
+	size_t* pVisited
+)
+{
+	for ( const xpoolpage* pPage = pPool->Pages; pPage; pPage = pPage->Next ) {
+		size_t iLimit = pPage->NextIndex;
+		if ( !(pPage->Flags & XRT_POOL_PAGE_FLAG_READY) ||
+			 pPage->Capacity > XRT_POOL_PAGE_CAPACITY || iLimit > pPage->Capacity ) continue;
+		for ( size_t i = 0; i < iLimit; i += 64u ) {
+			uint64 iBits = pPage->Used[i / 64u];
+#if defined(__GNUC__) || defined(__clang__)
+			while ( iBits ) {
+				size_t j = i + __builtin_ctzll(iBits);
+				iBits &= iBits - 1u;
+#else
+			for ( size_t j = i; iBits; ++j, iBits >>= 1 ) {
+				if ( !(iBits & 1u) ) continue;
+#endif
+				if ( j >= iLimit ) break;
+				ptr pObject = pPage->Memory + j * pPage->Stride;
+				size_t iIndex = (*pVisited)++;
+				if ( pObjectVisitor ) {
+					if ( !pObjectVisitor(pObject, iIndex, pUserData) ) return false;
+				} else if ( !pBlockVisitor(pObject, pPool->ItemSize, pPool->Alignment, pUserData) ) {
+					return false;
+				}
+			}
+		}
+	}
+	return true;
+}
+
+
+
+/* 两种池均有连续的全局页索引，逐页设置保护时无需追踪链表。 */
+static inline void __xrtPoolProtectPages(xpoolpage* const* pPages, size_t iCount, bool bVisiting)
+{
+	if ( bVisiting ) {
+		for ( size_t i = 0; i < iCount; ++i ) pPages[i]->Flags |= XRT_POOL_PAGE_FLAG_VISITING;
+	} else {
+		for ( size_t i = 0; i < iCount; ++i ) pPages[i]->Flags &= ~XRT_POOL_PAGE_FLAG_VISITING;
+	}
+}
 
 #endif
 

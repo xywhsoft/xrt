@@ -79,6 +79,41 @@ static bool testPoolVisitMutation(ptr pObject, size_t iIndex, ptr pUserData)
 
 
 
+/* 最新页在先，页内按槽号递增，空洞不占访问序号。 */
+static const size_t VisitOrder[] = { 130, 194, 259, 0, 63, 64, 129 };
+
+static bool testSparseVisit(ptr pObject, size_t iIndex, ptr pUserData)
+{
+	testRequire(iIndex < sizeof(VisitOrder) / sizeof(VisitOrder[0]) &&
+		*(size_t*)pObject == VisitOrder[iIndex], "sparse visit order");
+	testRequire(xrtPoolMark((xpool*)pUserData, pObject), "sparse visit mark");
+	return iIndex < 5;
+}
+
+
+
+/* 跨页提前停止后，标记仍然有效且可以立即回收。 */
+static void testSparsePages(void)
+{
+	xpool Pool;
+	size_t* Values[260];
+	testRequire(xrtPoolInitLayout(&Pool, sizeof(size_t), 16, 130), "visit layout");
+	for ( size_t i = 0; i < 260; i++ ) {
+		Values[i] = (size_t*)xrtPoolAlloc(&Pool);
+		testRequire(Values[i] != NULL, "visit fixture");
+		*Values[i] = i;
+	}
+	for ( size_t i = 0; i < sizeof(VisitOrder) / sizeof(VisitOrder[0]); i++ ) {
+		testRequire(xrtPoolMark(&Pool, Values[VisitOrder[i]]), "visit fixture mark");
+	}
+	testRequire(xrtPoolSweep(&Pool) == 253, "visit sparse setup");
+	testRequire(xrtPoolVisit(&Pool, testSparseVisit, &Pool) == 6, "visit stop count");
+	testRequire(xrtPoolFreeMarked(&Pool) == 6 && xrtPoolOwns(&Pool, Values[129]), "visit cleanup");
+	xrtPoolUnit(&Pool);
+}
+
+
+
 /* 单槽页每次释放即移除，置换次序覆盖索引头、中间和尾部。 */
 static void testPoolPageIndex(void)
 {
@@ -158,6 +193,7 @@ int main(void)
 
 	testPoolPageIndex();
 	testPoolBatchTrim();
+	testSparsePages();
 	testRequire(xrtPoolInitAligned(&tPool, 24, 32), "fixed pool init failed");
 	for ( size_t i = 0; i < 600; i++ ) {
 		arrObject[i] = xrtPoolAlloc(&tPool);
