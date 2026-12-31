@@ -1053,9 +1053,27 @@ static void testMapBounds(void)
 
 
 
+/* 查找必须先读取调用方的键，再写入可能与它重叠的新增标记。 */
+static void testMapNewFlag(void)
+{
+	xmap Map;
+	testmapinitstate State = { 0 };
+	bool Key = true;
+	xbytesview View = { (cbytes)&Key, sizeof(Key) };
+	testRequire(xrtMapInit(&Map, sizeof(int)), "flag alias map init");
+	ptr pValue = xrtMapGetOrAdd(&Map, View, &Key);
+	testRequire(pValue && Key && xrtMapHas(&Map, View), "insert must copy original key");
+	testRequire(xrtMapGetOrInit(&Map, View, testMapInitValue, &State, &Key) == pValue &&
+		!Key && !State.Calls && xrtMapCount(&Map) == 1, "lookup must read original key");
+	xrtMapUnit(&Map);
+}
+
+
+
 /* 运行字节键映射全部合同测试。 */
 int main(void)
 {
+	testMapNewFlag();
 	testMapBounds();
 	testMapBasic();
 	testMapGetOrInit();

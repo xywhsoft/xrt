@@ -110212,7 +110212,7 @@ static xmapentry* __xrtMapInsertEntry(
 
 
 
-/* 调用方已校验输入并清除新增标记，只有缺失键才需要创建和初始化。 */
+/* 新增标记可能与调用方的键共用存储，查找和复制完成后再写出。 */
 static inline ptr __xrtMapGetOrCreate(
 	xmap* pMap,
 	xbytesview Key,
@@ -110222,13 +110222,10 @@ static inline ptr __xrtMapGetOrCreate(
 )
 {
 	xmapentry* pEntry;
-	uint64 iHash;
-
-	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return NULL;
-	if ( pEntry == NULL ) {
-		pEntry = __xrtMapInsertEntry(pMap, Key, iHash, NULL, pInit, pUserData);
-		if ( pEntry != NULL && pNew != NULL ) *pNew = true;
-	}
+	uint64 iHash = 0;
+	bool bInsert = __xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) && !pEntry;
+	if ( bInsert ) pEntry = __xrtMapInsertEntry(pMap, Key, iHash, NULL, pInit, pUserData);
+	if ( pNew ) *pNew = bInsert && pEntry != NULL;
 	return __xrtMapValue(pMap, pEntry);
 }
 
@@ -110621,10 +110618,8 @@ XRT_API size_t xrtMapCapacity(const xmap* pMap)
 /* 返回已有值槽，或复制键并原地创建、清零一个新值槽。 */
 XRT_API ptr xrtMapGetOrAdd(xmap* pMap, xbytesview Key, bool* pNew)
 {
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
 	if ( !__xrtMapCanMutate(pMap) || !__xrtMapKeyValid(Key) ) {
+		if ( pNew ) *pNew = false;
 		return NULL;
 	}
 	return __xrtMapGetOrCreate(pMap, Key, NULL, NULL, pNew);
@@ -110641,9 +110636,6 @@ XRT_API ptr xrtMapGetOrInit(
 	bool* pNew
 )
 {
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
 	if (
 		!__xrtMapCanMutate(pMap) ||
 		!__xrtMapKeyValid(Key) ||
@@ -110652,6 +110644,7 @@ XRT_API ptr xrtMapGetOrInit(
 		if ( pInit == NULL ) {
 			__xrtErrorSetInvalidArgument();
 		}
+		if ( pNew ) *pNew = false;
 		return NULL;
 	}
 	return __xrtMapGetOrCreate(pMap, Key, pInit, pUserData, pNew);
@@ -112241,31 +112234,22 @@ XRT_API const void* xrtSetGetOrAdd(
 )
 {
 	xsetentry** pNewBuckets;
-	xsetentry* pEntry;
+	xsetentry* pEntry = NULL;
 	uint64 iHash;
 	size_t iNewBucketCount;
+	bool bNew = false;
 
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
-	if ( !__xrtSetCanMutate(pSet) ) {
-		return NULL;
-	}
+	if ( !__xrtSetCanMutate(pSet) ) goto done;
 	if ( __xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize) ) {
 		__xrtErrorSetInvalidArgument();
-		return NULL;
+		goto done;
 	}
-	if ( !__xrtSetFind(pSet, pItem, &pEntry, &iHash, NULL) ) return NULL;
-	if ( pEntry != NULL ) {
-		return __xrtSetItem(pSet, pEntry);
-	}
-	if ( !__xrtSetPrepareInsert(pSet, &pNewBuckets, &iNewBucketCount) ) {
-		return NULL;
-	}
+	if ( !__xrtSetFind(pSet, pItem, &pEntry, &iHash, NULL) || pEntry ) goto done;
+	if ( !__xrtSetPrepareInsert(pSet, &pNewBuckets, &iNewBucketCount) ) goto done;
 	pEntry = __xrtSetAllocEntry(pSet, pItem, iHash);
 	if ( pEntry == NULL ) {
 		xrtFree(pNewBuckets);
-		return NULL;
+		goto done;
 	}
 	if ( pNewBuckets != NULL ) {
 		__xrtSetRehash(pSet, pNewBuckets, iNewBucketCount);
@@ -112275,10 +112259,10 @@ XRT_API const void* xrtSetGetOrAdd(
 		pSet->Threshold = __xrtSetThreshold(iNewBucketCount);
 	}
 	__xrtSetLink(pSet, pEntry);
-	if ( pNew != NULL ) {
-		*pNew = true;
-	}
-
+	bNew = true;
+done:
+	/* 新增标记可能位于输入元素中，复制前不得改写。 */
+	if ( pNew ) *pNew = bNew;
 	return __xrtSetItem(pSet, pEntry);
 }
 

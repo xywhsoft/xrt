@@ -649,11 +649,9 @@ XRT_API ptr xrtTypedDictGetOrAdd(
 {
 	ptr pValue;
 
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
 	if ( !__xrtTypedDictCanMutate(pDict, "get-or-add") ||
 		 !__xrtTypedDictKeyValid(Key, "get-or-add") ) {
+		if ( pNew ) *pNew = false;
 		return NULL;
 	}
 	pValue = xrtMapGetOrInit(

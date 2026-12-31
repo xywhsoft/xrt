@@ -23869,11 +23869,9 @@ XRT_API const void* xrtTypedSetGetOrAdd(
 {
 	const void* pStored;
 
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
 	if ( !__xrtTypedSetCanMutate(pSet, "get-or-add") ||
 		 !__xrtTypedSetSourceValid(pSet, pItem, "get-or-add") ) {
+		if ( pNew ) *pNew = false;
 		return NULL;
 	}
 	pStored = xrtSetGetOrAdd(&pSet->Storage, pItem, pNew);
@@ -25101,11 +25099,9 @@ XRT_API ptr xrtTypedDictGetOrAdd(
 {
 	ptr pValue;
 
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
 	if ( !__xrtTypedDictCanMutate(pDict, "get-or-add") ||
 		 !__xrtTypedDictKeyValid(Key, "get-or-add") ) {
+		if ( pNew ) *pNew = false;
 		return NULL;
 	}
 	pValue = xrtMapGetOrInit(

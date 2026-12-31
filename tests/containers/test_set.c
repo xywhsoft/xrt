@@ -898,9 +898,25 @@ static void testSetBounds(void)
 
 
 
+/* 查找必须先读取调用方的键，再写入可能与它重叠的新增标记。 */
+static void testSetNewFlag(void)
+{
+	xset Set;
+	bool Key = true;
+	testRequire(xrtSetInit(&Set, sizeof(Key)), "flag alias set init");
+	const bool* pItem = (const bool*)xrtSetGetOrAdd(&Set, &Key, &Key);
+	testRequire(pItem && *pItem && Key, "insert must copy original element");
+	testRequire(xrtSetGetOrAdd(&Set, &Key, &Key) == pItem && !Key &&
+		xrtSetCount(&Set) == 1, "lookup must read original element");
+	xrtSetUnit(&Set);
+}
+
+
+
 /* 运行通用集合的全部契约测试。 */
 int main(void)
 {
+	testSetNewFlag();
 	testSetBounds();
 	testSetBasic();
 	testSetPolicyAndOrder();

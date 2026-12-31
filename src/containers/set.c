@@ -1162,31 +1162,22 @@ XRT_API const void* xrtSetGetOrAdd(
 )
 {
 	xsetentry** pNewBuckets;
-	xsetentry* pEntry;
+	xsetentry* pEntry = NULL;
 	uint64 iHash;
 	size_t iNewBucketCount;
+	bool bNew = false;
 
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
-	if ( !__xrtSetCanMutate(pSet) ) {
-		return NULL;
-	}
+	if ( !__xrtSetCanMutate(pSet) ) goto done;
 	if ( __xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize) ) {
 		__xrtErrorSetInvalidArgument();
-		return NULL;
+		goto done;
 	}
-	if ( !__xrtSetFind(pSet, pItem, &pEntry, &iHash, NULL) ) return NULL;
-	if ( pEntry != NULL ) {
-		return __xrtSetItem(pSet, pEntry);
-	}
-	if ( !__xrtSetPrepareInsert(pSet, &pNewBuckets, &iNewBucketCount) ) {
-		return NULL;
-	}
+	if ( !__xrtSetFind(pSet, pItem, &pEntry, &iHash, NULL) || pEntry ) goto done;
+	if ( !__xrtSetPrepareInsert(pSet, &pNewBuckets, &iNewBucketCount) ) goto done;
 	pEntry = __xrtSetAllocEntry(pSet, pItem, iHash);
 	if ( pEntry == NULL ) {
 		xrtFree(pNewBuckets);
-		return NULL;
+		goto done;
 	}
 	if ( pNewBuckets != NULL ) {
 		__xrtSetRehash(pSet, pNewBuckets, iNewBucketCount);
@@ -1196,10 +1187,10 @@ XRT_API const void* xrtSetGetOrAdd(
 		pSet->Threshold = __xrtSetThreshold(iNewBucketCount);
 	}
 	__xrtSetLink(pSet, pEntry);
-	if ( pNew != NULL ) {
-		*pNew = true;
-	}
-
+	bNew = true;
+done:
+	/* 新增标记可能位于输入元素中，复制前不得改写。 */
+	if ( pNew ) *pNew = bNew;
 	return __xrtSetItem(pSet, pEntry);
 }
 

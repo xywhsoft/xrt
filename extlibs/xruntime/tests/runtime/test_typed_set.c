@@ -192,9 +192,23 @@ static void testTypedSetIteratorInvalidation(void)
 
 
 
+/* 查找必须先读取调用方的键，再写入可能与它重叠的新增标记。 */
+static void testTypedSetNewFlag(void)
+{
+	xtypedset Set;
+	bool Key = true;
+	testRequire(xrtTypedSetInit(&Set, xrtTypeBool()), "typed flag alias set init");
+	const bool* pItem = (const bool*)xrtTypedSetGetOrAdd(&Set, &Key, &Key);
+	testRequire(pItem && *pItem && Key, "typed set must copy original element");
+	xrtTypedSetUnit(&Set);
+}
+
+
+
 /* 运行类型集合常规测试。 */
 int main(void)
 {
+	testTypedSetNewFlag();
 	testTypedSetBasic();
 	testTypedSetComposition();
 	testTypedSetIteratorInvalidation();

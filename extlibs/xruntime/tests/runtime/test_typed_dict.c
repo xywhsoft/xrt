@@ -190,9 +190,25 @@ static void testTypedDictMoveSet(void)
 
 
 
+/* 查找必须先读取调用方的键，再写入可能与它重叠的新增标记。 */
+static void testTypedDictNewFlag(void)
+{
+	xtypeddict Dict;
+	bool Key = true;
+	xstrview View = { (cstr)&Key, sizeof(Key) };
+	testRequire(xrtTypedDictInit(&Dict, xrtTypeInt64()), "typed flag alias dictionary init");
+	ptr pValue = xrtTypedDictGetOrAdd(&Dict, View, &Key);
+	testRequire(pValue && Key && xrtTypedDictGet(&Dict, View) == pValue,
+		"typed dictionary must copy original key");
+	xrtTypedDictUnit(&Dict);
+}
+
+
+
 /* 运行类型字典常规测试。 */
 int main(void)
 {
+	testTypedDictNewFlag();
 	testTypedDictBasic();
 	testTypedDictComposition();
 	testTypedDictMoveSet();

@@ -651,11 +651,9 @@ XRT_API const void* xrtTypedSetGetOrAdd(
 {
 	const void* pStored;
 
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
 	if ( !__xrtTypedSetCanMutate(pSet, "get-or-add") ||
 		 !__xrtTypedSetSourceValid(pSet, pItem, "get-or-add") ) {
+		if ( pNew ) *pNew = false;
 		return NULL;
 	}
 	pStored = xrtSetGetOrAdd(&pSet->Storage, pItem, pNew);
