@@ -1,56 +1,11 @@
 #include "../internal/xrt_http.h"
+#include "../internal/xrt_net_buffer.h"
 
 #include <xrt/http1_net.h>
 
 
 
 #if defined(XRT_FEATURE_HTTP1_NET)
-
-/* 在块链中定位首个 HTTP 空行，只扫描协议 Header 上限附近的字节。 */
-static size_t __xrtHttp1NetHeadEnd(
-	const xnetbuf* pBuffer,
-	size_t iLimit
-)
-{
-	static const uint8 End[] = { '\r', '\n', '\r', '\n' };
-	size_t iAvailable = xrtNetBufSize(pBuffer);
-	size_t iScan = iAvailable;
-	size_t iOffset = 0;
-
-	if ( iLimit <= (SIZE_MAX - sizeof(End)) ) {
-		size_t iBound = iLimit + sizeof(End);
-
-		if ( iScan > iBound ) {
-			iScan = iBound;
-		}
-	}
-	while ( iOffset < iScan ) {
-		size_t iLine = xrtNetBufFind(
-			pBuffer,
-			(uint8)'\n',
-			iOffset
-		);
-		uint8 Found[sizeof(End)];
-
-		if ( (iLine == XRT_NPOS) || (iLine >= iScan) ) {
-			break;
-		}
-		if ( (iLine >= 3u) &&
-			(xrtNetBufPeek(
-				pBuffer,
-				iLine - 3u,
-				Found,
-				sizeof(Found)
-			) == sizeof(Found)) &&
-			(memcmp(Found, End, sizeof(End)) == 0) ) {
-			return iLine + 1u;
-		}
-		iOffset = iLine + 1u;
-	}
-	return XRT_NPOS;
-}
-
-
 
 /* 共享请求和响应的按需连续化路径。 */
 xhttp1status __xrtHttp1NetParse(
@@ -91,7 +46,12 @@ xhttp1status __xrtHttp1NetParse(
 		memcpy(&Limits, pInputLimits, sizeof(Limits));
 	}
 	iAvailable = xrtNetBufSize(pBuffer);
-	iHead = __xrtHttp1NetHeadEnd(pBuffer, Limits.MaxHead);
+	/* 保留上限附近完整的分隔符，让解析器按原规则报告超限。 */
+	size_t iScan = iAvailable;
+	if ( (iScan > Limits.MaxHead) && (iScan - Limits.MaxHead > 4u) ) {
+		iScan = Limits.MaxHead + 4u;
+	}
+	iHead = __xrtNetBufFindDoubleCrlf(pBuffer, 0, iScan);
 	if ( iHead != XRT_NPOS ) {
 		iPullup = iHead;
 	} else if ( iAvailable > Limits.MaxHead ) {

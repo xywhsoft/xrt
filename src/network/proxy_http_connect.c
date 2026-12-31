@@ -415,71 +415,6 @@ static bool __xrtNetProxyHttpRequest(
 
 
 
-/*
-	从上次检查位置寻找 Header 空行。
-	返回一表示找到，零表示等待，负一表示已经设置限额错误。
-*/
-static int __xrtNetProxyHttpFindHead(
-	xnetproxyhandshake* pHandshake,
-	xnetbuf* pInput,
-	size_t* pHeadBytes
-)
-{
-	static const uint8 End[] = { '\r', '\n', '\r', '\n' };
-	size_t iSize = xrtNetBufSize(pInput);
-	size_t iPosition = pHandshake->ScanOffset;
-
-	if ( iPosition > iSize ) {
-		iPosition = 0;
-	}
-	for ( ;; ) {
-		uint8 Candidate[4];
-		size_t iFound = xrtNetBufFind(
-			pInput, (uint8)'\r', iPosition
-		);
-
-		if ( iFound == XRT_NPOS ) {
-			pHandshake->ScanOffset = iSize;
-			break;
-		}
-		if ( (iFound + sizeof(Candidate)) > iSize ) {
-			pHandshake->ScanOffset = iFound;
-			break;
-		}
-		(void)xrtNetBufPeek(
-			pInput, iFound, Candidate, sizeof(Candidate)
-		);
-		if ( memcmp(Candidate, End, sizeof(End)) == 0 ) {
-			*pHeadBytes = iFound + sizeof(End);
-			if ( *pHeadBytes > pHandshake->ReceiveLimit ) {
-				(void)__xrtNetProxyHandshakeFail(
-					pHandshake, XERR_RANGE, XNET_ERROR_PROXY_LIMIT,
-					"read-http-connect",
-					"HTTP CONNECT response Header exceeds the receive limit"
-				);
-				return -1;
-			}
-			return 1;
-		}
-		iPosition = iFound + 1u;
-		pHandshake->ScanOffset = iPosition;
-		if ( iPosition >= pHandshake->ReceiveLimit ) {
-			break;
-		}
-	}
-	if ( iSize > pHandshake->ReceiveLimit ) {
-		(void)__xrtNetProxyHandshakeFail(
-			pHandshake, XERR_RANGE, XNET_ERROR_PROXY_LIMIT,
-			"read-http-connect",
-			"HTTP CONNECT response Header exceeds the receive limit"
-		);
-		return -1;
-	}
-	return 0;
-}
-
-
-
 /* 生成标准 HTTP/1.1 CONNECT 请求并进入响应阶段。 */
 bool __xrtNetProxyHttpStart(xnetproxyhandshake* pHandshake)
 {
@@ -512,15 +447,25 @@ xnetproxyhandshakestate __xrtNetProxyHttpStep(
 		xhttp1errorinfo ParseError;
 		xhttp1head Head;
 		xhttp1status Status;
+		size_t iSize = xrtNetBufSize(pInput);
+		size_t iOffset = pHandshake->ScanOffset;
 		size_t iHeadBytes;
-		int iFound = __xrtNetProxyHttpFindHead(
-			pHandshake, pInput, &iHeadBytes
-		);
 
-		if ( iFound < 0 ) {
-			return pHandshake->State;
+		/* 上次输入的末三字节可能是跨批次分隔符的开头。 */
+		if ( iOffset == iSize ) {
+			return XNET_PROXY_HANDSHAKE_READ;
 		}
-		if ( iFound == 0 ) {
+		iOffset = (iOffset > 3u && iOffset <= iSize) ? iOffset - 3u : 0;
+		iHeadBytes = __xrtNetBufFindDoubleCrlf(pInput, iOffset, pHandshake->ReceiveLimit);
+		if ( iHeadBytes == XRT_NPOS ) {
+			if ( iSize > pHandshake->ReceiveLimit ) {
+				return __xrtNetProxyHandshakeFail(
+					pHandshake, XERR_RANGE, XNET_ERROR_PROXY_LIMIT,
+					"read-http-connect",
+					"HTTP CONNECT response Header exceeds the receive limit"
+				);
+			}
+			pHandshake->ScanOffset = iSize;
 			return XNET_PROXY_HANDSHAKE_READ;
 		}
 		if ( !xrtNetBufPullup(pInput, iHeadBytes, &Span) ) {

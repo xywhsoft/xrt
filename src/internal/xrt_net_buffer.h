@@ -115,6 +115,55 @@ static inline size_t __xrtNetBlockReadable(const xnetblock* pBlock)
 
 
 
+/* 在 [iOffset, iLimit) 内找首个连续的 CRLF 对，返回分隔符之后的绝对偏移。 */
+static inline size_t __xrtNetBufFindDoubleCrlf(
+	const xnetbuf* pBuffer, size_t iOffset, size_t iLimit
+)
+{
+	size_t iPosition = iOffset;
+	size_t iPrevious = 0;
+	bool bCR = false;
+
+	for ( const xnetblock* pBlock = pBuffer->Head;
+		(pBlock != NULL) && (iPosition < iLimit); pBlock = pBlock->Next ) {
+		if ( pBlock->Class == XRT_NET_BLOCK_FILE ) {
+			break;
+		}
+		size_t iSize = __xrtNetBlockReadable(pBlock);
+		if ( iOffset >= iSize ) {
+			iOffset -= iSize;
+			continue;
+		}
+		cbytes pData = __xrtNetBlockData(pBlock) + pBlock->Begin + iOffset;
+		iSize -= iOffset;
+		iOffset = 0;
+		if ( iSize > iLimit - iPosition ) {
+			iSize = iLimit - iPosition;
+		}
+		size_t i = 0;
+		while ( i < iSize ) {
+			cbytes pLF = (cbytes)memchr(pData + i, '\n', iSize - i);
+			if ( pLF == NULL ) {
+				break;
+			}
+			i = (size_t)(pLF - pData);
+			if ( i ? pData[i - 1] == '\r' : bCR ) {
+				size_t iEnd = iPosition + i + 1;
+				if ( iPrevious && (iEnd - iPrevious == 2) ) {
+					return iEnd;
+				}
+				iPrevious = iEnd;
+			}
+			i++;
+		}
+		bCR = pData[iSize - 1] == '\r';
+		iPosition += iSize;
+	}
+	return XRT_NPOS;
+}
+
+
+
 /* 验证缓冲池尺寸类和缓存预算，供拥有缓冲池的上层模块复用。 */
 bool __xrtNetBufPoolConfigValid(const xnetbufpoolconfig* pConfig);
 

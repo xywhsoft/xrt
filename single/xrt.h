@@ -49134,6 +49134,55 @@ static inline size_t __xrtNetBlockReadable(const xnetblock* pBlock)
 
 
 
+/* 在 [iOffset, iLimit) 内找首个连续的 CRLF 对，返回分隔符之后的绝对偏移。 */
+static inline size_t __xrtNetBufFindDoubleCrlf(
+	const xnetbuf* pBuffer, size_t iOffset, size_t iLimit
+)
+{
+	size_t iPosition = iOffset;
+	size_t iPrevious = 0;
+	bool bCR = false;
+
+	for ( const xnetblock* pBlock = pBuffer->Head;
+		(pBlock != NULL) && (iPosition < iLimit); pBlock = pBlock->Next ) {
+		if ( pBlock->Class == XRT_NET_BLOCK_FILE ) {
+			break;
+		}
+		size_t iSize = __xrtNetBlockReadable(pBlock);
+		if ( iOffset >= iSize ) {
+			iOffset -= iSize;
+			continue;
+		}
+		cbytes pData = __xrtNetBlockData(pBlock) + pBlock->Begin + iOffset;
+		iSize -= iOffset;
+		iOffset = 0;
+		if ( iSize > iLimit - iPosition ) {
+			iSize = iLimit - iPosition;
+		}
+		size_t i = 0;
+		while ( i < iSize ) {
+			cbytes pLF = (cbytes)memchr(pData + i, '\n', iSize - i);
+			if ( pLF == NULL ) {
+				break;
+			}
+			i = (size_t)(pLF - pData);
+			if ( i ? pData[i - 1] == '\r' : bCR ) {
+				size_t iEnd = iPosition + i + 1;
+				if ( iPrevious && (iEnd - iPrevious == 2) ) {
+					return iEnd;
+				}
+				iPrevious = iEnd;
+			}
+			i++;
+		}
+		bCR = pData[iSize - 1] == '\r';
+		iPosition += iSize;
+	}
+	return XRT_NPOS;
+}
+
+
+
 /* 验证缓冲池尺寸类和缓存预算，供拥有缓冲池的上层模块复用。 */
 bool __xrtNetBufPoolConfigValid(const xnetbufpoolconfig* pConfig);
 
@@ -230408,52 +230457,6 @@ bool __xrtWsUpgradeClientDeflate(
 
 #if defined(XRT_FEATURE_HTTP1_NET)
 
-/* 在块链中定位首个 HTTP 空行，只扫描协议 Header 上限附近的字节。 */
-static size_t __xrtHttp1NetHeadEnd(
-	const xnetbuf* pBuffer,
-	size_t iLimit
-)
-{
-	static const uint8 End[] = { '\r', '\n', '\r', '\n' };
-	size_t iAvailable = xrtNetBufSize(pBuffer);
-	size_t iScan = iAvailable;
-	size_t iOffset = 0;
-
-	if ( iLimit <= (SIZE_MAX - sizeof(End)) ) {
-		size_t iBound = iLimit + sizeof(End);
-
-		if ( iScan > iBound ) {
-			iScan = iBound;
-		}
-	}
-	while ( iOffset < iScan ) {
-		size_t iLine = xrtNetBufFind(
-			pBuffer,
-			(uint8)'\n',
-			iOffset
-		);
-		uint8 Found[sizeof(End)];
-
-		if ( (iLine == XRT_NPOS) || (iLine >= iScan) ) {
-			break;
-		}
-		if ( (iLine >= 3u) &&
-			(xrtNetBufPeek(
-				pBuffer,
-				iLine - 3u,
-				Found,
-				sizeof(Found)
-			) == sizeof(Found)) &&
-			(memcmp(Found, End, sizeof(End)) == 0) ) {
-			return iLine + 1u;
-		}
-		iOffset = iLine + 1u;
-	}
-	return XRT_NPOS;
-}
-
-
-
 /* 共享请求和响应的按需连续化路径。 */
 xhttp1status __xrtHttp1NetParse(
 	const xnetbuf* pBuffer,
@@ -230493,7 +230496,12 @@ xhttp1status __xrtHttp1NetParse(
 		memcpy(&Limits, pInputLimits, sizeof(Limits));
 	}
 	iAvailable = xrtNetBufSize(pBuffer);
-	iHead = __xrtHttp1NetHeadEnd(pBuffer, Limits.MaxHead);
+	/* 保留上限附近完整的分隔符，让解析器按原规则报告超限。 */
+	size_t iScan = iAvailable;
+	if ( (iScan > Limits.MaxHead) && (iScan - Limits.MaxHead > 4u) ) {
+		iScan = Limits.MaxHead + 4u;
+	}
+	iHead = __xrtNetBufFindDoubleCrlf(pBuffer, 0, iScan);
 	if ( iHead != XRT_NPOS ) {
 		iPullup = iHead;
 	} else if ( iAvailable > Limits.MaxHead ) {
@@ -255440,71 +255448,6 @@ static bool __xrtNetProxyHttpRequest(
 
 
 
-/*
-	从上次检查位置寻找 Header 空行。
-	返回一表示找到，零表示等待，负一表示已经设置限额错误。
-*/
-static int __xrtNetProxyHttpFindHead(
-	xnetproxyhandshake* pHandshake,
-	xnetbuf* pInput,
-	size_t* pHeadBytes
-)
-{
-	static const uint8 End[] = { '\r', '\n', '\r', '\n' };
-	size_t iSize = xrtNetBufSize(pInput);
-	size_t iPosition = pHandshake->ScanOffset;
-
-	if ( iPosition > iSize ) {
-		iPosition = 0;
-	}
-	for ( ;; ) {
-		uint8 Candidate[4];
-		size_t iFound = xrtNetBufFind(
-			pInput, (uint8)'\r', iPosition
-		);
-
-		if ( iFound == XRT_NPOS ) {
-			pHandshake->ScanOffset = iSize;
-			break;
-		}
-		if ( (iFound + sizeof(Candidate)) > iSize ) {
-			pHandshake->ScanOffset = iFound;
-			break;
-		}
-		(void)xrtNetBufPeek(
-			pInput, iFound, Candidate, sizeof(Candidate)
-		);
-		if ( memcmp(Candidate, End, sizeof(End)) == 0 ) {
-			*pHeadBytes = iFound + sizeof(End);
-			if ( *pHeadBytes > pHandshake->ReceiveLimit ) {
-				(void)__xrtNetProxyHandshakeFail(
-					pHandshake, XERR_RANGE, XNET_ERROR_PROXY_LIMIT,
-					"read-http-connect",
-					"HTTP CONNECT response Header exceeds the receive limit"
-				);
-				return -1;
-			}
-			return 1;
-		}
-		iPosition = iFound + 1u;
-		pHandshake->ScanOffset = iPosition;
-		if ( iPosition >= pHandshake->ReceiveLimit ) {
-			break;
-		}
-	}
-	if ( iSize > pHandshake->ReceiveLimit ) {
-		(void)__xrtNetProxyHandshakeFail(
-			pHandshake, XERR_RANGE, XNET_ERROR_PROXY_LIMIT,
-			"read-http-connect",
-			"HTTP CONNECT response Header exceeds the receive limit"
-		);
-		return -1;
-	}
-	return 0;
-}
-
-
-
 /* 生成标准 HTTP/1.1 CONNECT 请求并进入响应阶段。 */
 bool __xrtNetProxyHttpStart(xnetproxyhandshake* pHandshake)
 {
@@ -255537,15 +255480,25 @@ xnetproxyhandshakestate __xrtNetProxyHttpStep(
 		xhttp1errorinfo ParseError;
 		xhttp1head Head;
 		xhttp1status Status;
+		size_t iSize = xrtNetBufSize(pInput);
+		size_t iOffset = pHandshake->ScanOffset;
 		size_t iHeadBytes;
-		int iFound = __xrtNetProxyHttpFindHead(
-			pHandshake, pInput, &iHeadBytes
-		);
 
-		if ( iFound < 0 ) {
-			return pHandshake->State;
+		/* 上次输入的末三字节可能是跨批次分隔符的开头。 */
+		if ( iOffset == iSize ) {
+			return XNET_PROXY_HANDSHAKE_READ;
 		}
-		if ( iFound == 0 ) {
+		iOffset = (iOffset > 3u && iOffset <= iSize) ? iOffset - 3u : 0;
+		iHeadBytes = __xrtNetBufFindDoubleCrlf(pInput, iOffset, pHandshake->ReceiveLimit);
+		if ( iHeadBytes == XRT_NPOS ) {
+			if ( iSize > pHandshake->ReceiveLimit ) {
+				return __xrtNetProxyHandshakeFail(
+					pHandshake, XERR_RANGE, XNET_ERROR_PROXY_LIMIT,
+					"read-http-connect",
+					"HTTP CONNECT response Header exceeds the receive limit"
+				);
+			}
+			pHandshake->ScanOffset = iSize;
 			return XNET_PROXY_HANDSHAKE_READ;
 		}
 		if ( !xrtNetBufPullup(pInput, iHeadBytes, &Span) ) {
