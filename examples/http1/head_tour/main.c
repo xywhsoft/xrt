@@ -12,10 +12,9 @@
  *                 xrtHttp1MessageBodyView（免解分帧借用正文）
  *   【Trailer】   xrtHttp1BodyTrailers（FIELDS 后重绑描述符）
  *                 xrtHttp1TrailersParse（独立 trailer 区解析）
- * 模块宏：XRT_MODULE_HTTP1
+ * 模块宏：XRT_MODULE_HTTP1_MESSAGE
  * 编译（单头形态，Windows）：
- *   gcc -O1 -DXRT_MODULE_ALL -I single -include xrt.h impl.c ${BS}
- *       examples/http1/head_tour/main.c -lws2_32 -liphlpapi
+ *   gcc -O1 -DXRT_MODULE_HTTP1_MESSAGE -DXRT_IMPLEMENTATION -I single examples/http1/head_tour/main.c -o head_tour.exe
  * 预期输出：
  *   http1: limits + target valid +/- ok
  *   http1: field lookup + transfer-coding iteration ok

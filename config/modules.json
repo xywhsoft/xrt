@@ -3141,8 +3141,7 @@
 				"tests/single/test_single_http1.c"
 			],
 			"examples": [
-				"examples/http/http1/main.c",
-				"examples/http1/head_tour/main.c"
+				"examples/http/http1/main.c"
 			],
 			"docs": [
 				"docs/api/http.md"
@@ -3260,7 +3259,8 @@
 				"tests/single/test_single_http1_message.c"
 			],
 			"examples": [
-				"examples/http/http1_message/main.c"
+				"examples/http/http1_message/main.c",
+				"examples/http1/head_tour/main.c"
 			],
 			"docs": [
 				"docs/api/http.md"
