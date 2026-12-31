@@ -96,15 +96,6 @@ typedef struct xslotmap {
 `Storage.Count` 是已经建立代际历史的槽跨度，可能大于活动 `Count`。
 公开结构支持栈上和嵌入式生命周期，不表示调用方可以修改其不变量。
 
-| 字段 | 类型 | 语义 |
-|---|---|---|
-| `Storage` | `xarray` | 槽存储（内联+外部） |
-| `Count` | `size_t` | 活动句柄数 |
-| `Version` | `uint64` | 结构版本号（代际） |
-| `FreeSlot` | `uint32` | 空闲链头 |
-| `Reserved` | `uint32` | 保留字段，必须保持为零 |
-
-
 ### `xslotmapiter`
 
 ```c
@@ -121,7 +112,7 @@ typedef struct xslotmapiter {
 |---|---|---|
 | `Map` | `const xslotmap*` | 目标槽表借用 |
 | `Next` | `size_t` | 下一扫描槽位 |
-| `Version` | `uint64` | 启动时代际 |
+| `Version` | `uint64` | 启动时的结构版本 |
 
 
 ## 句柄诊断
@@ -144,7 +135,7 @@ uint32 xrtSlotIndex(xslot Slot)
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
-| `>= 0` | 零基槽索引 | — |
+| `0 .. UINT32_MAX - 1` | 零基槽索引 | — |
 | `XRT_SLOT_INDEX_INVALID` | 无效句柄 | — |
 
 #### 错误
@@ -178,7 +169,7 @@ uint32 xrtSlotGeneration(xslot Slot)
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
-| `>= 0` | 句柄代际 | — |
+| `1 .. UINT32_MAX` | 句柄代际 | — |
 | `0` | 无效句柄 | — |
 
 #### 错误
@@ -459,11 +450,12 @@ ptr xrtSlotMapGet(const xslotmap* pMap, xslot Slot)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | 非空 | 槽内指针 | — |
-| `NULL` | 句柄陈旧或不存在 | 不设错误 |
+| `NULL` | 句柄陈旧或不存在 | `XERR_RANGE` |
 
 #### 错误
 
-- 陈旧句柄返回 `NULL` 且不设置错误；句柄为空 `XERR_ARGUMENT`
+- `XERR_ARGUMENT` — 槽表指针为空
+- `XERR_RANGE` — 句柄无效或陈旧
 
 #### 范例
 
@@ -530,12 +522,12 @@ bool xrtSlotMapSet(xslotmap* pMap, xslot Slot, ptr pValue)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `true` | 已替换 | — |
-| `false` | 句柄陈旧或参数非法 | 不设错误 / `XERR_ARGUMENT` |
+| `false` | 句柄陈旧或参数非法 | `XERR_RANGE` / `XERR_ARGUMENT` |
 
 #### 错误
 
 - `XERR_ARGUMENT` — 指针为空或参数非法
-- 陈旧句柄返回 `false` 且不设置错误
+- `XERR_RANGE` — 句柄无效或陈旧
 
 #### 范例
 
@@ -567,12 +559,12 @@ bool xrtSlotMapRemove(xslotmap* pMap, xslot Slot, ptr* pValue)
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `true` | 已删除 | — |
-| `false` | 句柄陈旧 | 不设错误 |
+| `false` | 句柄陈旧 | `XERR_RANGE` |
 
 #### 错误
 
 - `XERR_ARGUMENT` — 指针为空或参数非法
-- 陈旧句柄返回 `false` 且不设置错误
+- `XERR_RANGE` — 句柄无效或陈旧
 - `XERR_STATE` — 计数与槽状态不一致（内部损坏）
 
 #### 范例

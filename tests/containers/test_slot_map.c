@@ -38,6 +38,15 @@ static void testSlotGenerationRetirement(void)
 	testRequire(xrtSlotIndex(Next) == 1, "retired slot index was reused");
 	testRequire(!xrtSlotMapContains(&tMap, Maximum), "retired maximum handle became valid");
 	testRequire(!xrtSlotMapContains(&tMap, Initial), "retired initial handle became valid");
+
+	/* Clear 同样要退役最大代际，不能复活已经退役的槽。 */
+	pEntry = (xslotentry*)tMap.Storage.Data;
+	pEntry[1].Generation = XRT_SLOT_GENERATION_MAX;
+	xrtSlotMapClear(&tMap);
+	testRequire(!pEntry[1].Generation && tMap.FreeSlot == XRT_SLOT_INDEX_INVALID,
+		"clear recycled a retired slot");
+	testRequire(xrtSlotIndex(xrtSlotMapInsert(&tMap, &iFirst)) == 2,
+		"insert reused a slot retired by clear");
 	xrtSlotMapUnit(&tMap);
 }
 
@@ -63,6 +72,10 @@ int main(void)
 
 	testRequire(xrtSlotIndex(XRT_SLOT_INVALID) == XRT_SLOT_INDEX_INVALID, "invalid slot index mismatch");
 	testRequire(xrtSlotGeneration(XRT_SLOT_INVALID) == 0, "invalid slot generation mismatch");
+	testRequire(xrtSlotIndex(1) == XRT_SLOT_INDEX_INVALID && !xrtSlotGeneration(1),
+		"accepted zero generation");
+	testRequire(xrtSlotIndex((xslot)1 << 32u) == XRT_SLOT_INDEX_INVALID &&
+		!xrtSlotGeneration((xslot)1 << 32u), "accepted zero encoded index");
 	testRequire(xrtSlotMapInit(&tMap), "slot map init failed");
 	testRequire(xrtSlotMapReserve(&tMap, 4), "slot map reserve failed");
 	testRequire((tMap.Count == 0) && (tMap.Storage.Count == 0), "slot map initial state mismatch");
@@ -98,7 +111,16 @@ int main(void)
 		xrtSlotGeneration(SlotD) == (xrtSlotGeneration(SlotB) + 1u),
 		"reused slot generation mismatch"
 	);
-	testRequire(!xrtSlotMapContains(&tMap, SlotB), "stale handle matched reused slot");
+	xrtClearError();
+	testRequire(!xrtSlotMapContains(&tMap, SlotB) && !xrtGetError(),
+		"contains rejected a stale handle with an error");
+	testRequire(!xrtSlotMapSet(&tMap, SlotB, &pValues[0]) &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE, "stale set error mismatch");
+	xrtClearError();
+	testRequire(!xrtSlotMapRemove(&tMap, SlotB, &pRemoved) &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE, "stale remove error mismatch");
+	testRequire(pRemoved == &pValues[3] && xrtSlotMapGet(&tMap, SlotD) == &pValues[4],
+		"stale operation changed output or replacement");
 
 	/* 替换指针不改变槽结构，因此不会使正在进行的迭代失效。 */
 	testRequire(xrtSlotMapIterBegin(&tMap, &tIterator), "slot iterator begin failed");
