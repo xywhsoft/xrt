@@ -26,77 +26,44 @@ static xslot __xrtSlotPack(uint32 iIndex, uint32 iGeneration)
 
 
 
-/* 解码公开句柄，零值和保留的零代际永远无效。 */
-static bool __xrtSlotDecode(xslot Slot, uint32* pIndex, uint32* pGeneration)
+/* 校验空闲链头或其后继，避免复用后仍指向刚占用的槽。 */
+static inline bool __xrtSlotMapFreeValid(const xslotmap* pMap, uint32 iIndex)
 {
-	uint32 iEncodedIndex = (uint32)Slot;
-	uint32 iGeneration = (uint32)(Slot >> 32u);
+	const xslotentry* pEntry;
 
-	if ( (iEncodedIndex == 0) || (iGeneration == 0) ) {
-		return false;
-	}
-	if ( pIndex != NULL ) {
-		*pIndex = iEncodedIndex - 1u;
-	}
-	if ( pGeneration != NULL ) {
-		*pGeneration = iGeneration;
-	}
-	return true;
+	if ( iIndex >= pMap->Storage.Count ) return false;
+
+	pEntry = (const xslotentry*)pMap->Storage.Data + iIndex;
+	return (pEntry->Value == NULL) && (pEntry->Generation != 0) &&
+		(pEntry->NextFree != iIndex) && (pEntry->NextFree != pMap->FreeSlot);
 }
 
 
 
-/* 返回指定内部索引的槽记录。 */
-static xslotentry* __xrtSlotMapEntry(xslotmap* pMap, uint32 iIndex)
-{
-	return (xslotentry*)pMap->Storage.Data + iIndex;
-}
-
-
-
-/* 返回指定内部索引的只读槽记录。 */
-static const xslotentry* __xrtSlotMapConstEntry(
-	const xslotmap* pMap,
-	uint32 iIndex
-)
-{
-	return (const xslotentry*)pMap->Storage.Data + iIndex;
-}
-
-
-
-/* 检查公开槽表状态和空闲链表头是否自洽。 */
+/* 槽数组只使用默认对齐，分配起点就是数据起点。 */
 static bool __xrtSlotMapValid(const xslotmap* pMap)
 {
-	const xslotentry* pFree;
+	const xarray* pStorage;
 
 	if ( pMap == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( !__xrtArrayValid(&pMap->Storage) ) {
-		return false;
-	}
+	pStorage = &pMap->Storage;
 	if (
-		(pMap->Storage.ItemSize != sizeof(xslotentry)) ||
-		(pMap->Storage.Count > UINT32_MAX) ||
-		(pMap->Count > pMap->Storage.Count) ||
-		(pMap->Version == 0) ||
-		(pMap->Reserved != 0) ||
-		(
-			(pMap->FreeSlot != XRT_SLOT_INDEX_INVALID) &&
-			((size_t)pMap->FreeSlot >= pMap->Storage.Count)
-		)
+		(pStorage->ItemSize != sizeof(xslotentry)) ||
+		(pStorage->Alignment != XRT_ARRAY_ALIGNMENT_DEFAULT) ||
+		(pStorage->Data != pStorage->Allocation) ||
+		((uintptr_t)pStorage->Data & (XRT_ARRAY_ALIGNMENT_DEFAULT - 1u)) ||
+		((pStorage->Data == NULL) != (pStorage->Capacity == 0)) ||
+		(pStorage->Capacity > (UINTPTR_MAX - (uintptr_t)pStorage->Data) / sizeof(xslotentry)) ||
+		(pStorage->Count > pStorage->Capacity) ||
+		(pStorage->Count > UINT32_MAX) ||
+		(pMap->Count > pStorage->Count) ||
+		(pMap->Version == 0) || (pMap->Reserved != 0) ||
+		(pMap->FreeSlot != XRT_SLOT_INDEX_INVALID &&
+			!__xrtSlotMapFreeValid(pMap, pMap->FreeSlot))
 	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
-	if ( pMap->FreeSlot == XRT_SLOT_INDEX_INVALID ) {
-		return true;
-	}
-
-	pFree = __xrtSlotMapConstEntry(pMap, pMap->FreeSlot);
-	if ( (pFree->Value != NULL) || (pFree->Generation == 0) ) {
 		__xrtErrorSetInvalidState();
 		return false;
 	}
@@ -105,37 +72,25 @@ static bool __xrtSlotMapValid(const xslotmap* pMap)
 
 
 
-/* 查找句柄对应的活动槽，可选报告陈旧句柄错误。 */
+/* 编码索引为零时无符号减一得到 UINT32_MAX，必定超出槽跨度。 */
 static xslotentry* __xrtSlotMapFind(
 	const xslotmap* pMap,
 	xslot Slot,
 	bool bReport
 )
 {
-	const xslotentry* pEntry;
-	uint32 iIndex;
-	uint32 iGeneration;
+	uint32 iIndex = (uint32)Slot - 1u;
+	uint32 iGeneration = (uint32)(Slot >> 32u);
 
-	if (
-		!__xrtSlotDecode(Slot, &iIndex, &iGeneration) ||
-		((size_t)iIndex >= pMap->Storage.Count)
-	) {
-		if ( bReport ) {
-			__xrtErrorSetRange();
+	if ( (iGeneration != 0) && (iIndex < pMap->Storage.Count) ) {
+		xslotentry* pEntry = (xslotentry*)pMap->Storage.Data + iIndex;
+
+		if ( (pEntry->Value != NULL) && (pEntry->Generation == iGeneration) ) {
+			return pEntry;
 		}
-		return NULL;
 	}
-	pEntry = __xrtSlotMapConstEntry(pMap, iIndex);
-	if (
-		(pEntry->Value == NULL) ||
-		(pEntry->Generation != iGeneration)
-	) {
-		if ( bReport ) {
-			__xrtErrorSetRange();
-		}
-		return NULL;
-	}
-	return (xslotentry*)pEntry;
+	if ( bReport ) __xrtErrorSetRange();
+	return NULL;
 }
 
 
@@ -143,10 +98,7 @@ static xslotentry* __xrtSlotMapFind(
 /* 返回句柄中的零基槽索引。 */
 XRT_API uint32 xrtSlotIndex(xslot Slot)
 {
-	uint32 iIndex;
-
-	return __xrtSlotDecode(Slot, &iIndex, NULL) ?
-		iIndex : XRT_SLOT_INDEX_INVALID;
+	return (Slot >> 32u) ? (uint32)Slot - 1u : XRT_SLOT_INDEX_INVALID;
 }
 
 
@@ -154,10 +106,7 @@ XRT_API uint32 xrtSlotIndex(xslot Slot)
 /* 返回句柄中的非零代际。 */
 XRT_API uint32 xrtSlotGeneration(xslot Slot)
 {
-	uint32 iGeneration;
-
-	return __xrtSlotDecode(Slot, NULL, &iGeneration) ?
-		iGeneration : 0;
+	return (uint32)Slot ? (uint32)(Slot >> 32u) : 0;
 }
 
 
@@ -227,35 +176,28 @@ XRT_API void xrtSlotMapDestroy(xslotmap* pMap)
 /* 清空活动槽、推进代际并重建空闲链表。 */
 XRT_API void xrtSlotMapClear(xslotmap* pMap)
 {
-	bool bChanged = false;
+	xslotentry* pEntries;
+	uint32 iFree = XRT_SLOT_INDEX_INVALID;
 
 	if ( !__xrtSlotMapValid(pMap) ) {
 		return;
 	}
 
-	pMap->FreeSlot = XRT_SLOT_INDEX_INVALID;
-	for ( size_t i = pMap->Storage.Count; i != 0; i-- ) {
-		uint32 iIndex = (uint32)(i - 1u);
-		xslotentry* pEntry = __xrtSlotMapEntry(pMap, iIndex);
+	pEntries = (xslotentry*)pMap->Storage.Data;
+	for ( uint32 i = (uint32)pMap->Storage.Count; i != 0; ) {
+		xslotentry* pEntry = &pEntries[--i];
 
-		if ( pEntry->Value != NULL ) {
-			bChanged = true;
-			pEntry->Value = NULL;
-			if ( pEntry->Generation == XRT_SLOT_GENERATION_MAX ) {
-				pEntry->Generation = 0;
-			} else {
-				pEntry->Generation++;
-			}
+		/* 仅活动槽推进代际，回零的槽永久退役。 */
+		pEntry->Generation += (pEntry->Value != NULL);
+		pEntry->Value = NULL;
+		if ( pEntry->Generation != 0 ) {
+			pEntry->NextFree = iFree;
+			iFree = i;
 		}
-		if ( pEntry->Generation == 0 ) {
-			pEntry->NextFree = XRT_SLOT_INDEX_INVALID;
-			continue;
-		}
-		pEntry->NextFree = pMap->FreeSlot;
-		pMap->FreeSlot = iIndex;
 	}
-	pMap->Count = 0;
-	if ( bChanged ) {
+	pMap->FreeSlot = iFree;
+	if ( pMap->Count != 0 ) {
+		pMap->Count = 0;
 		__xrtSlotMapVersion(pMap);
 	}
 }
@@ -281,7 +223,6 @@ XRT_API bool xrtSlotMapReserve(xslotmap* pMap, size_t iCapacity)
 /* 插入非空指针，优先以常数时间复用最近释放的槽。 */
 XRT_API xslot xrtSlotMapInsert(xslotmap* pMap, ptr pValue)
 {
-	const xslotentry* pNext;
 	xslotentry* pEntry;
 	uint32 iIndex;
 
@@ -295,17 +236,11 @@ XRT_API xslot xrtSlotMapInsert(xslotmap* pMap, ptr pValue)
 
 	if ( pMap->FreeSlot != XRT_SLOT_INDEX_INVALID ) {
 		iIndex = pMap->FreeSlot;
-		pEntry = __xrtSlotMapEntry(pMap, iIndex);
-		if ( pEntry->NextFree != XRT_SLOT_INDEX_INVALID ) {
-			if ( (size_t)pEntry->NextFree >= pMap->Storage.Count ) {
-				__xrtErrorSetInvalidState();
-				return XRT_SLOT_INVALID;
-			}
-			pNext = __xrtSlotMapConstEntry(pMap, pEntry->NextFree);
-			if ( (pNext->Value != NULL) || (pNext->Generation == 0) ) {
-				__xrtErrorSetInvalidState();
-				return XRT_SLOT_INVALID;
-			}
+		pEntry = (xslotentry*)pMap->Storage.Data + iIndex;
+		if ( pEntry->NextFree != XRT_SLOT_INDEX_INVALID &&
+			!__xrtSlotMapFreeValid(pMap, pEntry->NextFree) ) {
+			__xrtErrorSetInvalidState();
+			return XRT_SLOT_INVALID;
 		}
 		pMap->FreeSlot = pEntry->NextFree;
 	} else {
@@ -379,30 +314,47 @@ XRT_API bool xrtSlotMapSet(xslotmap* pMap, xslot Slot, ptr pValue)
 
 
 
+/* 输出写入前排除槽表自身和整个预留区，避免破坏结构或空闲链。 */
+static inline bool __xrtSlotMapOutputValid(
+	const xslotmap* pMap,
+	const xslotmapiter* pIterator,
+	const void* pOut,
+	size_t iSize
+)
+{
+	uintptr_t iStart = (uintptr_t)pOut;
+	uintptr_t iEnd = iStart + iSize;
+
+	if ( !pOut || iEnd < iStart ) goto invalid;
+	if ( pIterator && iStart < (uintptr_t)pIterator + sizeof(*pIterator) &&
+		iEnd > (uintptr_t)pIterator ) goto invalid;
+	if ( pMap ) {
+		uintptr_t iData = (uintptr_t)pMap->Storage.Data;
+
+		if ( iStart < (uintptr_t)pMap + sizeof(*pMap) && iEnd > (uintptr_t)pMap ) goto invalid;
+		if ( iStart < iData + pMap->Storage.Capacity * sizeof(xslotentry) &&
+			iEnd > iData ) goto invalid;
+	}
+	return true;
+
+invalid:
+	__xrtErrorSetInvalidArgument();
+	return false;
+}
+
+
+
 /* 删除有效槽并让旧句柄永久失效。 */
 XRT_API bool xrtSlotMapRemove(xslotmap* pMap, xslot Slot, ptr* pValue)
 {
 	xslotentry* pEntry;
 	ptr pRemoved;
-	uint32 iIndex;
-	size_t iStorageBytes;
 
 	if ( !__xrtSlotMapValid(pMap) ) {
 		return false;
 	}
-	if ( pValue != NULL ) {
-		iStorageBytes = pMap->Storage.Capacity * pMap->Storage.ItemSize;
-		if (
-			__xrtRangesOverlap(
-				pValue,
-				sizeof(ptr),
-				pMap->Storage.Data,
-				iStorageBytes
-			)
-		) {
-			__xrtErrorSetInvalidArgument();
-			return false;
-		}
+	if ( pValue != NULL && !__xrtSlotMapOutputValid(pMap, NULL, pValue, sizeof(*pValue)) ) {
+		return false;
 	}
 	pEntry = __xrtSlotMapFind(pMap, Slot, true);
 	if ( pEntry == NULL ) {
@@ -413,16 +365,15 @@ XRT_API bool xrtSlotMapRemove(xslotmap* pMap, xslot Slot, ptr* pValue)
 		return false;
 	}
 
-	iIndex = xrtSlotIndex(Slot);
 	pRemoved = pEntry->Value;
 	pEntry->Value = NULL;
-	if ( pEntry->Generation == XRT_SLOT_GENERATION_MAX ) {
-		pEntry->Generation = 0;
+	/* 无符号代际耗尽后变为零，该槽永久退出空闲链。 */
+	pEntry->Generation++;
+	if ( pEntry->Generation == 0 ) {
 		pEntry->NextFree = XRT_SLOT_INDEX_INVALID;
 	} else {
-		pEntry->Generation++;
 		pEntry->NextFree = pMap->FreeSlot;
-		pMap->FreeSlot = iIndex;
+		pMap->FreeSlot = (uint32)Slot - 1u;
 	}
 	pMap->Count--;
 	__xrtSlotMapVersion(pMap);
@@ -437,13 +388,11 @@ XRT_API bool xrtSlotMapRemove(xslotmap* pMap, xslot Slot, ptr* pValue)
 /* 启动按槽索引递增的外置迭代器。 */
 XRT_API bool xrtSlotMapIterBegin(const xslotmap* pMap, xslotmapiter* pIterator)
 {
-	if ( pIterator != NULL ) {
-		memset(pIterator, 0, sizeof(xslotmapiter));
+	if ( !__xrtSlotMapOutputValid(pMap, NULL, pIterator, sizeof(*pIterator)) ) {
+		return false;
 	}
-	if ( (pIterator == NULL) || !__xrtSlotMapValid(pMap) ) {
-		if ( pIterator == NULL ) {
-			__xrtErrorSetInvalidArgument();
-		}
+	memset(pIterator, 0, sizeof(*pIterator));
+	if ( !__xrtSlotMapValid(pMap) ) {
 		return false;
 	}
 
@@ -457,45 +406,35 @@ XRT_API bool xrtSlotMapIterBegin(const xslotmap* pMap, xslotmapiter* pIterator)
 /* 返回下一个活动指针和与其匹配的稳定句柄。 */
 XRT_API ptr xrtSlotMapIterNext(xslotmapiter* pIterator, xslot* pSlot)
 {
-	const xslotentry* pEntry;
+	const xslotmap* pMap = pIterator != NULL ? pIterator->Map : NULL;
 
-	if ( pSlot != NULL ) {
-		*pSlot = XRT_SLOT_INVALID;
+	if ( pSlot != NULL &&
+		!__xrtSlotMapOutputValid(pMap, pIterator, pSlot, sizeof(*pSlot)) ) {
+		return NULL;
 	}
 	if ( pIterator == NULL ) {
 		__xrtErrorSetInvalidArgument();
-		return NULL;
-	}
-	if ( pIterator->Map == NULL ) {
-		return NULL;
-	}
-	if (
-		!__xrtSlotMapValid(pIterator->Map) ||
-		(pIterator->Version != pIterator->Map->Version)
-	) {
-		if ( pIterator->Version != pIterator->Map->Version ) {
+	} else if ( pMap != NULL ) {
+		if ( pIterator->Version != pMap->Version ) {
 			__xrtErrorSetInvalidState();
+		} else if ( __xrtSlotMapValid(pMap) && pMap->Count != 0 ) {
+			const xslotentry* pEntries = (const xslotentry*)pMap->Storage.Data;
+			size_t i = pIterator->Next;
+
+			/* 只在命中活动槽后写回游标。 */
+			while ( i < pMap->Storage.Count && !pEntries[i].Value ) i++;
+			if ( i < pMap->Storage.Count ) {
+				pIterator->Next = i + 1u;
+				if ( pSlot != NULL ) {
+					*pSlot = __xrtSlotPack((uint32)i, pEntries[i].Generation);
+				}
+				return pEntries[i].Value;
+			}
 		}
 		pIterator->Map = NULL;
 		pIterator->Next = 0;
-		return NULL;
 	}
-
-	while ( pIterator->Next < pIterator->Map->Storage.Count ) {
-		uint32 iIndex = (uint32)pIterator->Next++;
-
-		pEntry = __xrtSlotMapConstEntry(pIterator->Map, iIndex);
-		if ( pEntry->Value == NULL ) {
-			continue;
-		}
-		if ( pSlot != NULL ) {
-			*pSlot = __xrtSlotPack(iIndex, pEntry->Generation);
-		}
-		return pEntry->Value;
-	}
-
-	pIterator->Map = NULL;
-	pIterator->Next = 0;
+	if ( pSlot != NULL ) *pSlot = XRT_SLOT_INVALID;
 	return NULL;
 }
 

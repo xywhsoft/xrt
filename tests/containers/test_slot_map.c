@@ -52,6 +52,38 @@ static void testSlotGenerationRetirement(void)
 
 
 
+/* 损坏的空闲链不能让刚分配的槽继续留在链上。 */
+static void testSlotFreeCycle(void)
+{
+	xslotmap tMap;
+	xslotentry* pEntries;
+	xslot First, Second;
+	uint64 iVersion;
+	int iValue = 1;
+
+	testRequire(xrtSlotMapInit(&tMap), "cycle map init failed");
+	First = xrtSlotMapInsert(&tMap, &iValue);
+	Second = xrtSlotMapInsert(&tMap, &iValue);
+	testRequire(xrtSlotMapRemove(&tMap, Second, NULL) &&
+		xrtSlotMapRemove(&tMap, First, NULL), "cycle setup failed");
+	pEntries = (xslotentry*)tMap.Storage.Data;
+	iVersion = tMap.Version;
+	for ( uint32 i = 0; i < 2; i++ ) {
+		pEntries[i].NextFree = 0;
+		xrtClearError();
+		testRequire(xrtSlotMapInsert(&tMap, &iValue) == XRT_SLOT_INVALID &&
+			xrtErrorKind(xrtGetError()) == XERR_STATE, "accepted free list cycle");
+		testRequire(tMap.Version == iVersion && !tMap.Count && !tMap.FreeSlot &&
+			!pEntries[0].Value && !pEntries[1].Value, "failed insert changed map");
+		pEntries[i].NextFree = i ? XRT_SLOT_INDEX_INVALID : 1;
+	}
+	testRequire(xrtSlotIndex(xrtSlotMapInsert(&tMap, &iValue)) == 0,
+		"insert after free list repair failed");
+	xrtSlotMapUnit(&tMap);
+}
+
+
+
 /* 验证代际句柄、常数时间槽复用和外置迭代器合同。 */
 int main(void)
 {
@@ -150,7 +182,29 @@ int main(void)
 		"internal remove output alias should fail"
 	);
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "remove alias error mismatch");
+	xrtClearError();
+	testRequire(!xrtSlotMapRemove(&tMap, SlotA, &tMap.Storage.Allocation) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "remove overwrote allocation");
 	testRequire(xrtSlotMapContains(&tMap, SlotA), "remove alias changed slot state");
+
+	/* 失败的迭代输出不得清零版本、覆盖存储或消耗当前位置。 */
+	xrtClearError();
+	testRequire(!xrtSlotMapIterBegin(&tMap, (xslotmapiter*)tMap.Storage.Data) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "iterator overwrote storage");
+	testRequire(xrtSlotMapIterBegin(&tMap, &tIterator), "alias iterator begin failed");
+	xrtClearError();
+	testRequire(!xrtSlotMapIterNext(&tIterator, &tMap.Version) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "output overwrote map version");
+	xrtClearError();
+	testRequire(!xrtSlotMapIterNext(&tIterator, &tIterator.Version) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "output overwrote iterator version");
+	xrtClearError();
+	testRequire(!xrtSlotMapIterNext(&tIterator, (xslot*)tMap.Storage.Data) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "output overwrote slot storage");
+	testRequire(xrtSlotMapReserve(&tMap, tMap.Storage.Capacity + 1u), "iterator reserve failed");
+	testRequire(xrtSlotMapIterNext(&tIterator, &IterSlot) == &pValues[0] && IterSlot == SlotA,
+		"alias rejection or reserve changed iteration");
+	xrtSlotMapIterEnd(&tIterator);
 	testRequire(xrtSlotMapRemove(&tMap, SlotA, NULL), "slot remove without output failed");
 
 	/* 空值没有活动槽语义，避免 Get 的空值与陈旧句柄产生歧义。 */
@@ -206,6 +260,7 @@ int main(void)
 	);
 	xrtSlotMapDestroy(pCreated);
 	testSlotGenerationRetirement();
+	testSlotFreeCycle();
 	printf("[PASS] slot_map\n");
 	return 0;
 }

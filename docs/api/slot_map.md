@@ -552,18 +552,18 @@ bool xrtSlotMapRemove(xslotmap* pMap, xslot Slot, ptr* pValue)
 |---|---|---|---|
 | `pMap` | 输入/输出 | 非空 | 目标槽表 |
 | `Slot` | 输入 | — | 有效槽句柄 |
-| `pValue` | 输出 | 允许空；不得与槽表存储重叠 | 接收原指针 |
+| `pValue` | 输出 | 可为空，不能与槽表结构或其预留存储重叠 | 接收原指针 |
 
 #### 返回值
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
 | `true` | 已删除 | — |
-| `false` | 句柄陈旧 | `XERR_RANGE` |
+| `false` | 句柄陈旧或输出非法 | `XERR_RANGE` / `XERR_ARGUMENT` |
 
 #### 错误
 
-- `XERR_ARGUMENT` — 指针为空或参数非法
+- `XERR_ARGUMENT` — 槽表指针为空或输出范围非法
 - `XERR_RANGE` — 句柄无效或陈旧
 - `XERR_STATE` — 计数与槽状态不一致（内部损坏）
 
@@ -585,7 +585,9 @@ void xrtSlotMapIterEnd(xslotmapiter* pIterator);
 ```
 
 迭代按零基槽索引递增，跳过空闲和退役槽。`IterNext` 返回非空对象指针，
-`pSlot` 可选；遍历结束返回 `NULL` 且不设置新错误。
+`pSlot` 可选。遍历结束返回 `NULL`，将有效输出置为 `XRT_SLOT_INVALID`，不设置新错误。
+迭代器和句柄输出不得与槽表结构或其预留存储重叠，句柄输出也不得覆盖迭代器。
+发现重叠时设置 `XERR_ARGUMENT`，不修改槽表、迭代器或输出。
 
 开始迭代后执行 `Insert`、`Remove` 或非空 `Clear`，下一次 `IterNext` 返回
 `NULL` 并设置 `XERR_STATE`。`Set` 和 `Reserve` 不改变槽结构，允许继续迭代。
@@ -603,7 +605,7 @@ bool xrtSlotMapIterBegin(const xslotmap* pMap, xslotmapiter* pIterator)
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pMap` | 输入 | 非空 | 目标槽表 |
-| `pIterator` | 输出 | 非空 | 接收迭代器 |
+| `pIterator` | 输出 | 非空且独立于槽表及其存储 | 接收迭代器 |
 
 #### 返回值
 
@@ -638,18 +640,20 @@ ptr xrtSlotMapIterNext(xslotmapiter* pIterator, xslot* pSlot)
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pIterator` | 输入/输出 | 已启动 | 目标迭代器 |
-| `pSlot` | 输出 | 允许空 | 接收匹配句柄 |
+| `pSlot` | 输出 | 可为空，不能与槽表、其存储或迭代器重叠 | 接收匹配句柄 |
 
 #### 返回值
 
 | 返回 | 含义 | 失败时状态 |
 |---|---|---|
-| 非空 | 活动指针借用；遍历结束为 `NULL` | — |
-| `NULL` | 遍历结束或迭代器失效 | `XERR_STATE` |
+| 非空 | 活动指针借用 | — |
+| `NULL` | 正常结束 | 不设错误 |
+| `NULL` | 参数非法或迭代器失效 | `XERR_ARGUMENT` / `XERR_STATE` |
 
 #### 错误
 
-- `XERR_STATE` — 槽表结构在迭代期间被修改；遍历结束返回 `NULL` 不设错
+- `XERR_ARGUMENT` — 迭代器指针为空或输出范围非法
+- `XERR_STATE` — 槽表结构在迭代期间被修改
 
 #### 范例
 
