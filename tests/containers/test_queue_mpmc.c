@@ -112,12 +112,22 @@ static void testMPMCBasic(void)
 	for ( uintptr_t i = 0; i < 122u; i++ ) {
 		testRequire(xrtMPMCQueueTryPush(pCreated, (ptr)i) == XQUEUE_OK, "MPMC discard fill");
 	}
+
+	/* 模拟第二个槽已被预留但尚未发布。即使后续槽位已就绪，也只能丢弃第一个空指针。 */
+	pCreated->Slots[1].Sequence.Value = 1u;
+	xrtClearError();
+	testRequire(xrtMPMCQueueDrain(pCreated, NULL, NULL) == 1u, "MPMC discard crossed unpublished slot");
+	testRequire(
+		!xrtGetError() && pCreated->Slots[1].Item == (ptr)(uintptr_t)1u,
+		"MPMC reserved slot changed"
+	);
+	pCreated->Slots[1].Sequence.Value = 2u;
 	xrtMPMCQueueClose(pCreated);
 
 	/* 部分成功后继续检查下一槽，报告损坏，修复后能从原位置接着排空。 */
 	pCreated->Slots[45].Sequence.Value += (uint32)pCreated->Capacity;
 	xrtClearError();
-	testRequire(xrtMPMCQueueDrain(pCreated, NULL, NULL) == 45u, "MPMC discard prefix");
+	testRequire(xrtMPMCQueueDrain(pCreated, NULL, NULL) == 44u, "MPMC discard prefix");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_STATE, "MPMC discard slot error");
 	pCreated->Slots[45].Sequence.Value -= (uint32)pCreated->Capacity;
 	xrtClearError();
