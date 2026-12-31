@@ -298042,40 +298042,32 @@ static bool __xrtMemPoolPageReserve(xmempool* pPool, size_t iNeed)
 
 
 
-/* 比较两个页的用户区基址，供全局索引批量重建使用。 */
+/* 与各尺寸类的索引保持相同的页地址顺序。 */
 static int __xrtMemPoolPageCompare(const void* pLeft, const void* pRight)
 {
-	const xpoolpage* pLeftPage = *(xpoolpage* const*)pLeft;
-	const xpoolpage* pRightPage = *(xpoolpage* const*)pRight;
-	uintptr_t iLeft = (uintptr_t)pLeftPage->Memory;
-	uintptr_t iRight = (uintptr_t)pRightPage->Memory;
-
+	uintptr_t iLeft = (uintptr_t)*(xpoolpage* const*)pLeft;
+	uintptr_t iRight = (uintptr_t)*(xpoolpage* const*)pRight;
 	return (iLeft > iRight) - (iLeft < iRight);
 }
 
 
 
-/* 在页回收后从所有尺寸类重建全局地址索引。 */
+/* 直接拼接各尺寸类的有序索引，只有相邻区间逆序时才需要排序。 */
 static void __xrtMemPoolPageRebuild(xmempool* pPool)
 {
 	size_t iCount = 0;
+	bool bSort = false;
 
 	for ( size_t i = 0; i < pPool->ClassCount; i++ ) {
-		xpool* pClass = &pPool->Buckets[i].Pool;
-
-		for ( xpoolpage* pPage = pClass->Pages; pPage != NULL; pPage = pPage->Next ) {
-			pPool->Pages[iCount] = pPage;
-			iCount++;
+		const xpool* pClass = &pPool->Buckets[i].Pool;
+		if ( !pClass->PageCount ) continue;
+		if ( iCount && (uintptr_t)pPool->Pages[iCount - 1] > (uintptr_t)pClass->Index[0] ) {
+			bSort = true;
 		}
+		memcpy(pPool->Pages + iCount, pClass->Index, pClass->PageCount * sizeof(xpoolpage*));
+		iCount += pClass->PageCount;
 	}
-	if ( iCount > 1 ) {
-		qsort(
-			pPool->Pages,
-			iCount,
-			sizeof(xpoolpage*),
-			__xrtMemPoolPageCompare
-		);
-	}
+	if ( bSort ) qsort(pPool->Pages, iCount, sizeof(xpoolpage*), __xrtMemPoolPageCompare);
 	pPool->PageCount = iCount;
 }
 
@@ -298525,44 +298517,58 @@ XRT_API bool xrtMemPoolMark(xmempool* pPool, ptr pMemory)
 
 
 
-/* 释放全部未标记块，并清除幸存块标记。 */
-XRT_API size_t xrtMemPoolSweep(xmempool* pPool)
+/* 回收只可能减少页数，页数不变时全局索引仍然有效。 */
+static size_t __xrtMemPoolCollectSmall(xmempool* pPool, size_t (*pCollect)(xpool*))
 {
 	size_t iFreed = 0;
-	size_t iSmallFreed = 0;
+	size_t iPages = 0;
 
-	if ( !__xrtMemPoolCanMutate(pPool, "memory.sweep") ) {
-		return 0;
-	}
 	for ( size_t i = 0; i < pPool->ClassCount; i++ ) {
 		xpool* pClass = &pPool->Buckets[i].Pool;
-		size_t iClassFreed = xrtPoolSweep(pClass);
-
-		iSmallFreed += iClassFreed;
-		iFreed += iClassFreed;
-		pPool->LiveBytes -= iClassFreed * pClass->ItemSize;
+		if ( !pClass->PageCount ) continue;
+		size_t iCount = pCollect(pClass);
+		iPages += pClass->PageCount;
+		iFreed += iCount;
+		pPool->LiveBytes -= iCount * pClass->ItemSize;
 	}
-	__xrtMemPoolPageRebuild(pPool);
-	for ( size_t i = 0; i < pPool->LargeCapacity; i++ ) {
-		xmempoollarge* pEntry = &pPool->Large[i];
+	if ( iPages != pPool->PageCount ) __xrtMemPoolPageRebuild(pPool);
+	return iFreed;
+}
 
-		if ( pEntry->State != XRT_MEMPOOL_LARGE_USED ) {
-			continue;
-		}
-		if ( pEntry->Marked != 0 ) {
-			pEntry->Marked = 0;
-		} else {
-			__xrtMemPoolLargeRelease(pPool, pEntry);
-			iFreed++;
-		}
-	}
+
+
+/* 大块释放时已逐项扣减计数，小块在最后统一结算。 */
+static size_t __xrtMemPoolCollectEnd(xmempool* pPool, size_t iSmallFreed, size_t iLargeBefore)
+{
 	pPool->LiveCount -= iSmallFreed;
 	pPool->FreeCount += iSmallFreed;
-	if ( (pPool->LargeCount == 0) && (pPool->LargeDeleted != 0) ) {
+	if ( !pPool->LargeCount && pPool->LargeDeleted ) {
 		memset(pPool->Large, 0, pPool->LargeCapacity * sizeof(xmempoollarge));
 		pPool->LargeDeleted = 0;
 	}
-	return iFreed;
+	return iSmallFreed + (iLargeBefore - pPool->LargeCount);
+}
+
+
+
+/* 释放全部未标记块，并清除幸存块标记。 */
+XRT_API size_t xrtMemPoolSweep(xmempool* pPool)
+{
+	size_t iSmallFreed;
+	size_t iLargeBefore;
+
+	if ( !__xrtMemPoolCanMutate(pPool, "memory.sweep") ) return 0;
+	iSmallFreed = __xrtMemPoolCollectSmall(pPool, xrtPoolSweep);
+	iLargeBefore = pPool->LargeCount;
+	if ( iLargeBefore ) {
+		xmempoollarge* pEnd = pPool->Large + pPool->LargeCapacity;
+		for ( xmempoollarge* pEntry = pPool->Large; pEntry < pEnd; pEntry++ ) {
+			if ( pEntry->State != XRT_MEMPOOL_LARGE_USED ) continue;
+			if ( pEntry->Marked ) pEntry->Marked = 0;
+			else __xrtMemPoolLargeRelease(pPool, pEntry);
+		}
+	}
+	return __xrtMemPoolCollectEnd(pPool, iSmallFreed, iLargeBefore);
 }
 
 
@@ -298570,39 +298576,21 @@ XRT_API size_t xrtMemPoolSweep(xmempool* pPool)
 /* 释放全部已标记块。 */
 XRT_API size_t xrtMemPoolFreeMarked(xmempool* pPool)
 {
-	size_t iFreed = 0;
-	size_t iSmallFreed = 0;
+	size_t iSmallFreed;
+	size_t iLargeBefore;
 
-	if ( !__xrtMemPoolCanMutate(pPool, "memory.free_marked") ) {
-		return 0;
-	}
-	for ( size_t i = 0; i < pPool->ClassCount; i++ ) {
-		xpool* pClass = &pPool->Buckets[i].Pool;
-		size_t iClassFreed = xrtPoolFreeMarked(pClass);
-
-		iSmallFreed += iClassFreed;
-		iFreed += iClassFreed;
-		pPool->LiveBytes -= iClassFreed * pClass->ItemSize;
-	}
-	__xrtMemPoolPageRebuild(pPool);
-	for ( size_t i = 0; i < pPool->LargeCapacity; i++ ) {
-		xmempoollarge* pEntry = &pPool->Large[i];
-
-		if (
-			(pEntry->State == XRT_MEMPOOL_LARGE_USED) &&
-			(pEntry->Marked != 0)
-		) {
-			__xrtMemPoolLargeRelease(pPool, pEntry);
-			iFreed++;
+	if ( !__xrtMemPoolCanMutate(pPool, "memory.free_marked") ) return 0;
+	iSmallFreed = __xrtMemPoolCollectSmall(pPool, xrtPoolFreeMarked);
+	iLargeBefore = pPool->LargeCount;
+	if ( iLargeBefore ) {
+		xmempoollarge* pEnd = pPool->Large + pPool->LargeCapacity;
+		for ( xmempoollarge* pEntry = pPool->Large; pEntry < pEnd; pEntry++ ) {
+			if ( pEntry->State == XRT_MEMPOOL_LARGE_USED && pEntry->Marked ) {
+				__xrtMemPoolLargeRelease(pPool, pEntry);
+			}
 		}
 	}
-	pPool->LiveCount -= iSmallFreed;
-	pPool->FreeCount += iSmallFreed;
-	if ( (pPool->LargeCount == 0) && (pPool->LargeDeleted != 0) ) {
-		memset(pPool->Large, 0, pPool->LargeCapacity * sizeof(xmempoollarge));
-		pPool->LargeDeleted = 0;
-	}
-	return iFreed;
+	return __xrtMemPoolCollectEnd(pPool, iSmallFreed, iLargeBefore);
 }
 
 
@@ -298610,34 +298598,19 @@ XRT_API size_t xrtMemPoolFreeMarked(xmempool* pPool)
 /* 释放全部活动块，并保留每个已使用尺寸类的一个空页。 */
 XRT_API size_t xrtMemPoolReset(xmempool* pPool)
 {
-	size_t iFreed = 0;
-	size_t iSmallFreed = 0;
+	size_t iSmallFreed;
+	size_t iLargeBefore;
 
-	if ( !__xrtMemPoolCanMutate(pPool, "memory.reset") ) {
-		return 0;
-	}
-	for ( size_t i = 0; i < pPool->ClassCount; i++ ) {
-		xpool* pClass = &pPool->Buckets[i].Pool;
-		size_t iClassFreed = xrtPoolReset(pClass);
-
-		iSmallFreed += iClassFreed;
-		iFreed += iClassFreed;
-		pPool->LiveBytes -= iClassFreed * pClass->ItemSize;
-	}
-	__xrtMemPoolPageRebuild(pPool);
-	for ( size_t i = 0; i < pPool->LargeCapacity; i++ ) {
-		if ( pPool->Large[i].State == XRT_MEMPOOL_LARGE_USED ) {
-			__xrtMemPoolLargeRelease(pPool, &pPool->Large[i]);
-			iFreed++;
+	if ( !__xrtMemPoolCanMutate(pPool, "memory.reset") ) return 0;
+	iSmallFreed = __xrtMemPoolCollectSmall(pPool, xrtPoolReset);
+	iLargeBefore = pPool->LargeCount;
+	if ( iLargeBefore ) {
+		xmempoollarge* pEnd = pPool->Large + pPool->LargeCapacity;
+		for ( xmempoollarge* pEntry = pPool->Large; pEntry < pEnd; pEntry++ ) {
+			if ( pEntry->State == XRT_MEMPOOL_LARGE_USED ) __xrtMemPoolLargeRelease(pPool, pEntry);
 		}
 	}
-	if ( pPool->LargeCapacity != 0 ) {
-		memset(pPool->Large, 0, pPool->LargeCapacity * sizeof(xmempoollarge));
-		pPool->LargeDeleted = 0;
-	}
-	pPool->LiveCount -= iSmallFreed;
-	pPool->FreeCount += iSmallFreed;
-	return iFreed;
+	return __xrtMemPoolCollectEnd(pPool, iSmallFreed, iLargeBefore);
 }
 
 

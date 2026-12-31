@@ -182,6 +182,49 @@ static void testLocatedPage(void)
 
 
 
+/* 多个尺寸类交错分配、同时缩页后，检查页索引与独立大块的统计。 */
+static void testCollectIndex(void)
+{
+	xmempool Pool;
+	ptr Keep[3];
+	const size_t iCount = 3 * XRT_POOL_PAGE_CAPACITY;
+
+	testRequire(xrtMemPoolInit(&Pool, 32), "collect index init");
+	for ( size_t i = 0; i < iCount; i++ ) {
+		ptr a = xrtMemPoolAlloc(&Pool, 16);
+		ptr b = xrtMemPoolAlloc(&Pool, 32);
+		testRequire(a && b, "collect index alloc");
+		if ( !i ) {
+			Keep[0] = a;
+			Keep[1] = b;
+		}
+	}
+	Keep[2] = xrtMemPoolAlloc(&Pool, 1024);
+	testRequire(Keep[2] && xrtMemPoolAlloc(&Pool, 2048), "collect large alloc");
+	for ( size_t i = 0; i < 3; i++ ) {
+		testRequire(xrtMemPoolMark(&Pool, Keep[i]), "collect index mark");
+	}
+	testRequire(Pool.PageCount == 6 && xrtMemPoolSweep(&Pool) == 2 * iCount - 1, "collect index sweep");
+	testRequire(Pool.PageCount == 4 && Pool.LiveCount == 3 && Pool.LiveBytes == 16 + 32 + 1024,
+		"collect index totals");
+	for ( size_t i = 1; i < Pool.PageCount; i++ ) {
+		testRequire((uintptr_t)Pool.Pages[i - 1] < (uintptr_t)Pool.Pages[i], "collect index order");
+	}
+	testRequire(!xrtMemPoolFreeMarked(&Pool), "collect index stale marks");
+	for ( size_t i = 0; i < 3; i++ ) {
+		testRequire(xrtMemPoolOwns(&Pool, Keep[i]), "collect index lookup");
+	}
+	testRequire(xrtMemPoolMark(&Pool, Keep[0]) && xrtMemPoolMark(&Pool, Keep[2]), "collect remark");
+	testRequire(xrtMemPoolFreeMarked(&Pool) == 2 && Pool.PageCount == 3 &&
+		Pool.LiveBytes == 32 && !Pool.LargeCount && !Pool.LargeDeleted, "collect marked totals");
+	testRequire(xrtMemPoolReset(&Pool) == 1 && Pool.PageCount == 2 &&
+		!Pool.LiveBytes && Pool.AllocCount == Pool.FreeCount, "collect index reset");
+	testRequire(xrtMemPoolTrim(&Pool, 0) == 2 && !Pool.PageCount, "collect index trim");
+	xrtMemPoolUnit(&Pool);
+}
+
+
+
 /* 验证变长池尺寸类、大块、对齐、哈希登记、重分配和 GC。 */
 int main(void)
 {
@@ -207,6 +250,7 @@ int main(void)
 	int iForeign = 0;
 
 	testPageIndex();
+	testCollectIndex();
 	testLocatedPage();
 	testRequire(xrtMemPoolInit(&tPool, 100), "variable pool init failed");
 	p1 = xrtMemPoolAlloc(&tPool, 1);
