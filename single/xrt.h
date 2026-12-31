@@ -82239,18 +82239,6 @@ static size_t __xrtNetBlockWritable(const xnetblock* pBlock)
 
 
 
-/* 返回统计使用的块字节数。 */
-static size_t __xrtNetBlockBytes(const xnetblock* pBlock)
-{
-	if ( pBlock->Class == XRT_NET_BLOCK_FILE ) {
-		return 0;
-	}
-	return pBlock->Class == XRT_NET_BLOCK_REF ?
-		pBlock->ExternalSize : pBlock->Capacity;
-}
-
-
-
 /* 选择第一个能够容纳请求的缓存尺寸类。 */
 static uint32 __xrtNetBufClass(const xnetbufpool* pPool, size_t iMinimum)
 {
@@ -82289,24 +82277,6 @@ static bool __xrtNetBufPoolAddLive(xnetbufpool* pPool, size_t iBytes)
 		pPool->Info.PeakBytes = pPool->Info.LiveBytes;
 	}
 	return true;
-}
-
-
-
-/* 从池实时统计移除一个活动块。 */
-static void __xrtNetBufPoolRemoveLive(xnetbufpool* pPool, size_t iBytes)
-{
-	if ( pPool == NULL ) {
-		return;
-	}
-	if ( pPool->Info.LiveBlocks != 0 ) {
-		pPool->Info.LiveBlocks--;
-	}
-	if ( pPool->Info.LiveBytes >= iBytes ) {
-		pPool->Info.LiveBytes -= iBytes;
-	} else {
-		pPool->Info.LiveBytes = 0;
-	}
 }
 
 
@@ -82412,32 +82382,32 @@ static xnetblock* __xrtNetBlockAllocRef(xnetbufpool* pPool,
 }
 
 
-/* 释放块，匹配尺寸类在池预算内回到空闲链。 */
-static void __xrtNetBlockFreeImpl(xnetblock* pBlock)
+/* 块离链时先扣除实时统计，释放回调结束后再归还池租约。 */
+static void __xrtNetBlockFree(xnetblock* pBlock)
 {
-	xnetbufpool* pPool;
-	size_t iBytes;
+	xnetbufpool* pPool = pBlock->Pool;
 
-	if ( pBlock == NULL ) {
-		return;
+	if ( pPool != NULL ) {
+		if ( !__xrtNetBufPoolEnter(pPool, true) ) {
+			abort();
+		}
+		size_t iBytes = pBlock->Class == XRT_NET_BLOCK_FILE ? 0 :
+			(pBlock->Class == XRT_NET_BLOCK_REF ? pBlock->ExternalSize : pBlock->Capacity);
+		if ( pPool->Info.LiveBlocks ) {
+			pPool->Info.LiveBlocks--;
+		}
+		pPool->Info.LiveBytes = pPool->Info.LiveBytes >= iBytes ?
+			pPool->Info.LiveBytes - iBytes : 0;
 	}
-	pPool = pBlock->Pool;
-	iBytes = __xrtNetBlockBytes(pBlock);
-	__xrtNetBufPoolRemoveLive(pPool, iBytes);
-	if ( (pBlock->Class == XRT_NET_BLOCK_REF) ||
-		(pBlock->Class == XRT_NET_BLOCK_FILE) ) {
+	if ( pBlock->Release != NULL ) {
 		xnetreleaseproc pRelease = pBlock->Release;
 		ptr pContext = pBlock->ReleaseContext;
 		cbytes pData = pBlock->External;
 		size_t iSize = pBlock->ExternalSize;
 
 		xrtFree(pBlock);
-		if ( pRelease != NULL ) {
-			pRelease(pContext, pData, iSize);
-		}
-		return;
-	}
-	if ( (pPool != NULL) && (pBlock->Class < XNET_BUFFER_CLASS_COUNT) &&
+		pRelease(pContext, pData, iSize);
+	} else if ( (pPool != NULL) && (pBlock->Class < XNET_BUFFER_CLASS_COUNT) &&
 		(pBlock->Capacity <= pPool->Config.MaxCacheBytes) &&
 		(pPool->Cached[pBlock->Class] <
 		 pPool->Config.CacheLimit[pBlock->Class]) &&
@@ -82452,19 +82422,14 @@ static void __xrtNetBlockFreeImpl(xnetblock* pBlock)
 		pPool->Cached[iClass]++;
 		pPool->Info.CachedBlocks++;
 		pPool->Info.CachedBytes += pBlock->Capacity;
-		return;
+	} else {
+		xrtFree(pBlock);
 	}
-	xrtFree(pBlock);
+	if ( pPool != NULL ) {
+		__xrtNetBufPoolRelease(pPool);
+	}
 }
 
-static void __xrtNetBlockFree(xnetblock* pBlock)
-{
-	if (!pBlock) return;
-	xnetbufpool* pPool = pBlock->Pool;
-	if (!__xrtNetBufPoolEnter(pPool, true)) abort();
-	__xrtNetBlockFreeImpl(pBlock);
-	__xrtNetBufPoolRelease(pPool);
-}
 
 
 /* 将一个非空块挂到缓冲链尾部。 */
