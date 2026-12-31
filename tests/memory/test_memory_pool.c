@@ -127,6 +127,26 @@ static bool testMemPoolVisitMutation(
 
 
 
+/* 先遍历尺寸类，再从回调访问所属变长池，不能提前解除保护。 */
+static bool testClassVisit(ptr pMemory, size_t iIndex, ptr pUserData)
+{
+	xmempool* pPool = (xmempool*)pUserData;
+	xpoolpage* pPage = pPool->Pages[0];
+	(void)iIndex;
+
+	testRequire(!xrtMemPoolVisit(pPool, testMemPoolVisitStop, NULL), "nested owner visit");
+	testMemPoolRequireVisitError();
+	testRequire(!xrtPoolPageFree(pPage, pMemory), "nested visit lost page guard");
+	testMemPoolRequireVisitError();
+	xrtMemPoolUnit(pPool);
+	testMemPoolRequireVisitError();
+	xrtMemPoolDestroy(pPool);
+	testMemPoolRequireVisitError();
+	return false;
+}
+
+
+
 /* 跨过旧的 64 页边界，反复移除首、中、尾页，检查存活页仍能定位。 */
 static void testPageIndex(void)
 {
@@ -447,6 +467,8 @@ int main(void)
 	testRequire(pGuard != NULL, "memory pool visit guard create failed");
 	pGuardMemory = xrtMemPoolAlloc(pGuard, 16);
 	testRequire(pGuardMemory != NULL, "memory pool visit guard allocation failed");
+	testRequire(xrtPoolVisit((xpool*)pGuard->Pages[0]->Parent, testClassVisit, pGuard) == 1,
+		"size class visit count mismatch");
 	testRequire(
 		xrtMemPoolVisit(pGuard, testMemPoolVisitMutation, pGuard) == 1,
 		"memory pool visit guard count mismatch"

@@ -50,6 +50,19 @@ static bool __xrtMemPoolCanMutate(xmempool* pPool, cstr sOperation)
 
 
 
+/* 尺寸类也可单独遍历，外层池不得清除其访问保护或释放其存储。 */
+static bool __xrtMemPoolVisiting(const xmempool* pPool)
+{
+	if ( pPool->Flags & XRT_MEMPOOL_FLAG_VISITING ) return true;
+	if ( !pPool->PageCount ) return false;
+	for ( size_t i = 0; i < pPool->ClassCount; i++ ) {
+		if ( pPool->Buckets[i].Pool.Flags & XRT_POOL_FLAG_VISITING ) return true;
+	}
+	return false;
+}
+
+
+
 /* 同步变长池、尺寸类和全部小块页的访问保护状态。 */
 static void __xrtMemPoolSetVisiting(xmempool* pPool, bool bVisiting)
 {
@@ -460,7 +473,7 @@ XRT_API void xrtMemPoolUnit(xmempool* pPool)
 	if ( pPool == NULL ) {
 		return;
 	}
-	if ( (pPool->Flags & XRT_MEMPOOL_FLAG_VISITING) != 0 ) {
+	if ( __xrtMemPoolVisiting(pPool) ) {
 		__xrtPoolSetError(
 			XERR_STATE,
 			XPOOL_ERROR_VISIT_ACTIVE,
@@ -493,7 +506,7 @@ XRT_API void xrtMemPoolDestroy(xmempool* pPool)
 	if ( pPool == NULL ) {
 		return;
 	}
-	if ( (pPool->Flags & XRT_MEMPOOL_FLAG_VISITING) != 0 ) {
+	if ( __xrtMemPoolVisiting(pPool) ) {
 		__xrtPoolSetError(
 			XERR_STATE,
 			XPOOL_ERROR_VISIT_ACTIVE,
@@ -897,7 +910,7 @@ XRT_API size_t xrtMemPoolVisit(
 		__xrtErrorSetInvalidArgument();
 		return 0;
 	}
-	if ( (pPool->Flags & XRT_MEMPOOL_FLAG_VISITING) != 0 ) {
+	if ( __xrtMemPoolVisiting(pPool) ) {
 		__xrtPoolSetError(
 			XERR_STATE,
 			XPOOL_ERROR_VISIT_ACTIVE,
