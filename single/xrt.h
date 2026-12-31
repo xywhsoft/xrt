@@ -111295,8 +111295,8 @@ static void __xrtSetDropItem(xset* pSet, ptr pItem)
 
 
 
-/* 检查结构、桶数组及可选的地址范围记录。 */
-static bool __xrtSetOwnsCoreRange(
+/* 检查结构、桶数组及可选的地址范围记录。非空区间同时检查空指针与地址溢出。 */
+static inline bool __xrtSetOwnsCoreRange(
 	const xset* pSet,
 	const void* pMemory,
 	size_t iSize
@@ -111307,7 +111307,7 @@ static bool __xrtSetOwnsCoreRange(
 	uintptr_t iStart = (uintptr_t)pMemory;
 
 	if ( !iSize ) return false;
-	if ( !iStart || iSize > UINTPTR_MAX - iStart ) return true;
+	if ( !pMemory || iSize > UINTPTR_MAX - iStart ) return true;
 	if ( iStart < (uintptr_t)pSet + sizeof(*pSet) && (uintptr_t)pSet < iStart + iSize ) return true;
 	if ( !pSet->Buckets ) return false;
 	iBucketBytes = pSet->BucketCount * sizeof(xsetentry*);
@@ -111726,50 +111726,6 @@ static void __xrtSetLink(xset* pSet, xsetentry* pEntry)
 	}
 	pSet->Count++;
 	__xrtSetChange(pSet);
-}
-
-
-
-/* 返回已有条目，或失败原子地创建并提交一个新条目。 */
-static xsetentry* __xrtSetGetOrAddEntry(
-	xset* pSet,
-	const void* pItem,
-	bool* pNew
-)
-{
-	xsetentry** pNewBuckets;
-	xsetentry* pEntry;
-	uint64 iHash;
-	size_t iNewBucketCount;
-
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
-	if ( !__xrtSetFind(pSet, pItem, &pEntry, &iHash, NULL) ) return NULL;
-	if ( pEntry != NULL ) {
-		return pEntry;
-	}
-	if ( !__xrtSetPrepareInsert(pSet, &pNewBuckets, &iNewBucketCount) ) {
-		return NULL;
-	}
-	pEntry = __xrtSetAllocEntry(pSet, pItem, iHash);
-	if ( pEntry == NULL ) {
-		xrtFree(pNewBuckets);
-		return NULL;
-	}
-	if ( pNewBuckets != NULL ) {
-		__xrtSetRehash(pSet, pNewBuckets, iNewBucketCount);
-		xrtFree(pSet->Buckets);
-		pSet->Buckets = pNewBuckets;
-		pSet->BucketCount = iNewBucketCount;
-		pSet->Threshold = __xrtSetThreshold(iNewBucketCount);
-	}
-	__xrtSetLink(pSet, pEntry);
-	if ( pNew != NULL ) {
-		*pNew = true;
-	}
-
-	return pEntry;
 }
 
 
@@ -112284,7 +112240,10 @@ XRT_API const void* xrtSetGetOrAdd(
 	bool* pNew
 )
 {
+	xsetentry** pNewBuckets;
 	xsetentry* pEntry;
+	uint64 iHash;
+	size_t iNewBucketCount;
 
 	if ( pNew != NULL ) {
 		*pNew = false;
@@ -112292,14 +112251,34 @@ XRT_API const void* xrtSetGetOrAdd(
 	if ( !__xrtSetCanMutate(pSet) ) {
 		return NULL;
 	}
-	if (
-		(pItem == NULL) ||
-		__xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize)
-	) {
+	if ( __xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize) ) {
 		__xrtErrorSetInvalidArgument();
 		return NULL;
 	}
-	pEntry = __xrtSetGetOrAddEntry(pSet, pItem, pNew);
+	if ( !__xrtSetFind(pSet, pItem, &pEntry, &iHash, NULL) ) return NULL;
+	if ( pEntry != NULL ) {
+		return __xrtSetItem(pSet, pEntry);
+	}
+	if ( !__xrtSetPrepareInsert(pSet, &pNewBuckets, &iNewBucketCount) ) {
+		return NULL;
+	}
+	pEntry = __xrtSetAllocEntry(pSet, pItem, iHash);
+	if ( pEntry == NULL ) {
+		xrtFree(pNewBuckets);
+		return NULL;
+	}
+	if ( pNewBuckets != NULL ) {
+		__xrtSetRehash(pSet, pNewBuckets, iNewBucketCount);
+		xrtFree(pSet->Buckets);
+		pSet->Buckets = pNewBuckets;
+		pSet->BucketCount = iNewBucketCount;
+		pSet->Threshold = __xrtSetThreshold(iNewBucketCount);
+	}
+	__xrtSetLink(pSet, pEntry);
+	if ( pNew != NULL ) {
+		*pNew = true;
+	}
+
 	return __xrtSetItem(pSet, pEntry);
 }
 
@@ -112317,7 +112296,7 @@ XRT_API bool xrtSetAdd(xset* pSet, const void* pItem)
 static inline bool __xrtSetQuery(const xset* pSet, const void* pItem, xsetentry** ppEntry)
 {
 	if ( !__xrtSetReady(pSet) ) return false;
-	if ( !pItem || __xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize) ) {
+	if ( __xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize) ) {
 		if ( pSet->Hash == __xrtSetDefaultHash || __xrtKeyCanRead(pSet) )
 			__xrtErrorSetInvalidArgument();
 		return false;
@@ -112361,10 +112340,7 @@ XRT_API bool xrtSetRemove(xset* pSet, const void* pItem)
 	if ( !__xrtSetCanMutate(pSet) ) {
 		return false;
 	}
-	if (
-		(pItem == NULL) ||
-		__xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize)
-	) {
+	if ( __xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
@@ -112390,7 +112366,6 @@ static bool __xrtSetTakeTo(xset* pSet, const void* pItem, ptr pValue, bool bExte
 		return false;
 	}
 	if (
-		(pItem == NULL) ||
 		(pValue == NULL) ||
 		__xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize)
 	) {
@@ -112451,7 +112426,6 @@ bool __xrtSetMoveOut(
 		return false;
 	}
 	if (
-		(pItem == NULL) ||
 		(pValue == NULL) ||
 		(pMove == NULL) ||
 		__xrtSetOwnsCoreRange(pSet, pItem, pSet->ItemSize)

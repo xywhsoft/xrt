@@ -808,6 +808,18 @@ static void testSetErrors(void)
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_RANGE, "set layout overflow error mismatch");
 
 	testRequire(xrtSetInit(&tSet, sizeof(int)), "error set init failed");
+	int iOut = 17;
+	bNew = true;
+	xrtClearError();
+	testRequire(!xrtSetGetOrAdd(&tSet, NULL, &bNew) && !bNew &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "null insert key");
+	xrtClearError();
+	testRequire(!xrtSetGet(&tSet, NULL) && xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "null lookup key");
+	xrtClearError();
+	testRequire(!xrtSetRemove(&tSet, NULL) && xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "null remove key");
+	xrtClearError();
+	testRequire(!xrtSetTake(&tSet, NULL, &iOut) && iOut == 17 && !xrtSetCount(&tSet) &&
+		xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "null take key");
 	xrtClearError();
 	testRequire(!xrtSetSetKeyPolicy(&tSet, testSetItemHash, NULL, NULL), "set accepted incomplete key policy");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_ARGUMENT, "set incomplete policy error mismatch");
