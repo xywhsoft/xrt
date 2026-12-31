@@ -269,7 +269,7 @@ typedef struct xnetlineconfig {
 } xnetlineconfig;
 ```
 
-`xrtNetLineConfigInit` 默认使用 LF、8192 字节 payload 上限并从 payload 去除分隔符。Delimiter 是借用视图，没有固定长度上限，必须在 Framer 使用期间保持存活且内容不变。`MaxPayload` 只限制分隔符之前的字节；需要无界模式时显式设为 `SIZE_MAX`。
+`xrtNetLineConfigInit` 默认使用 LF、8192 字节 payload 上限并从 payload 去除分隔符。Delimiter 是借用视图，没有固定长度上限，必须在 Framer 使用期间保持存活且内容不变。`MaxPayload` 只限制分隔符之前的字节。设为 0 时只允许空行，设为 `SIZE_MAX` 时不限制行长。
 
 `xrtNetLineNext` 返回 `MORE` 后，调用方只能保留原输入前缀并在同一个 `xnetbuf` 尾部追加；消费、替换、换用另一缓冲或重排输入前应调用 `xrtNetLineReset`。Framer 保存块指针、块内偏移和未决候选位置，因此即使逐次追加大量单字节引用块，也不会为定位旧偏移反复遍历链头。分隔符跨缓冲块、自重叠和位于 payload 上限的情况都受支持；分隔符开始位置超过上限立即返回 `XNET_FRAME_ERROR` 和 `XNET_ERROR_FRAME_LIMIT`。
 
@@ -335,7 +335,7 @@ bool xrtNetLineInit(
 
 #### 错误
 
-- `xrt.net` / `XNET_ERROR_FRAME_CONFIG`（`XERR_ARGUMENT`） — 分隔符为空、上限为 0 或成员组合非法
+- `xrt.net` / `XNET_ERROR_FRAME_CONFIG`（`XERR_ARGUMENT`） — 搜索器或配置指针为空，或分隔符为空或无效
 
 #### 范例
 
@@ -413,8 +413,8 @@ xnetframestatus xrtNetLineNext(
 #### 错误
 
 - `XERR_ARGUMENT` — 指针为空
-- `xrt.net` / `XNET_ERROR_FRAME_STATE`（`XERR_STATE`） — 搜索器状态非法或违反 `MORE` 后的前缀保留契约
-- `xrt.net` / `XNET_ERROR_FRAME_LIMIT`（`XERR_RANGE`） — 行 payload 超过配置上限
+- `xrt.net` / `XNET_ERROR_FRAME_STATE`（`XERR_STATE`） — 搜索器状态非法、违反 `MORE` 后的前缀保留契约，或在找到完整帧之前遇到文件区间
+- `xrt.net` / `XNET_ERROR_FRAME_LIMIT`（`XERR_RANGE`） — 行 payload 超过配置上限。上限处若只有分隔符的部分前缀，仍返回 `XNET_FRAME_MORE`。一旦现有字节排除了所有合法起点，立即报告超限
 
 #### 范例
 

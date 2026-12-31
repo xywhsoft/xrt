@@ -8,61 +8,6 @@
 
 
 
-/* 从当前块内候选位置直接比较任意长度分隔符。 */
-static bool __xrtNetLineMatch(
-	const xnetblock* pBlock,
-	size_t iOffset,
-	xbytesview Delimiter
-)
-{
-	size_t iCompared = 0;
-
-	while ( iCompared < Delimiter.Size ) {
-		size_t iReadable;
-		size_t iChunk;
-
-		if ( pBlock == NULL ) {
-			return false;
-		}
-		iReadable = __xrtNetBlockReadable(pBlock);
-		if ( iOffset >= iReadable ) {
-			pBlock = pBlock->Next;
-			iOffset = 0;
-			continue;
-		}
-		iChunk = iReadable - iOffset;
-		if ( iChunk > (Delimiter.Size - iCompared) ) {
-			iChunk = Delimiter.Size - iCompared;
-		}
-		if ( memcmp(
-				__xrtNetBlockData(pBlock) + pBlock->Begin + iOffset,
-				Delimiter.Data + iCompared, iChunk
-			) != 0 ) {
-			return false;
-		}
-		iCompared += iChunk;
-		iOffset += iChunk;
-	}
-	return true;
-}
-
-
-
-/* 报告行 payload 超过配置硬上限，并重置搜索进度。 */
-static xnetframestatus __xrtNetLineLimit(xnetlineframer* pFramer)
-{
-	pFramer->Input = NULL;
-	pFramer->Cursor = NULL;
-	pFramer->CursorOffset = 0;
-	pFramer->Search = 0;
-	pFramer->PreviousSize = 0;
-	__xrtNetSetError(XERR_RANGE, XNET_ERROR_FRAME_LIMIT,
-		"line frame", "line payload exceeds configured limit", 0);
-	return XNET_FRAME_ERROR;
-}
-
-
-
 /* 初始化适合文本协议的安全默认配置。 */
 XRT_API void xrtNetLineConfigInit(xnetlineconfig* pConfig)
 {
@@ -147,7 +92,7 @@ XRT_API xnetframestatus xrtNetLineNext(
 		return XNET_FRAME_ERROR;
 	}
 	memset(pFrame, 0, sizeof(*pFrame));
-	iSize = xrtNetBufSize(pInput);
+	iSize = pInput->Size;
 	Delimiter = pFramer->Config.Delimiter;
 	if ( (pFramer->Input != NULL) &&
 		(pFramer->Input != pInput) &&
@@ -161,72 +106,110 @@ XRT_API xnetframestatus xrtNetLineNext(
 			"line frame", "line input prefix was consumed before reset", 0);
 		return XNET_FRAME_ERROR;
 	}
-	if ( pFramer->Input != pInput ) {
-		pFramer->Input = pInput;
-		pFramer->Cursor = pInput->Head;
-		pFramer->CursorOffset = 0;
-		pFramer->Search = 0;
+	if ( iSize == pFramer->PreviousSize ) {
+		return XNET_FRAME_MORE;
 	}
-	if ( (pFramer->Cursor == NULL) && (pFramer->Search == 0) ) {
-		pFramer->Cursor = pInput->Head;
-	}
-	while ( pFramer->Cursor != NULL ) {
-		xnetblock* pBlock = pFramer->Cursor;
-		size_t iReadable = __xrtNetBlockReadable(pBlock);
-		cbytes pBegin;
-		cbytes pFound;
-		size_t iAdvance;
 
-		if ( pFramer->CursorOffset >= iReadable ) {
-			if ( pBlock->Next == NULL ) {
-				break;
-			}
-			pFramer->Cursor = pBlock->Next;
-			pFramer->CursorOffset = 0;
-			continue;
-		}
-		pBegin = __xrtNetBlockData(pBlock) + pBlock->Begin;
-		pFound = (cbytes)memchr(
-			pBegin + pFramer->CursorOffset,
-			Delimiter.Data[0], iReadable - pFramer->CursorOffset
-		);
-		if ( pFound == NULL ) {
-			iAdvance = iReadable - pFramer->CursorOffset;
-			pFramer->CursorOffset = iReadable;
-			pFramer->Search += iAdvance;
-			continue;
-		}
-		iAdvance = (size_t)(pFound -
-			(pBegin + pFramer->CursorOffset));
-		pFramer->CursorOffset += iAdvance;
-		pFramer->Search += iAdvance;
-		if ( pFramer->Search > pFramer->Config.MaxPayload ) {
-			return __xrtNetLineLimit(pFramer);
-		}
-		if ( (iSize - pFramer->Search) < Delimiter.Size ) {
+	xnetblock* pBlock = pFramer->Cursor ? pFramer->Cursor : pInput->Head;
+	size_t iOffset = pFramer->CursorOffset;
+	size_t iSearch = pFramer->Search;
+	size_t iMatched = pFramer->PreviousSize - iSearch;
+
+	/* 尾块仍在原位增长时，未收齐的分隔符只需核对新增字节。 */
+	if ( iMatched && pBlock == pInput->Tail && iSize - iSearch < Delimiter.Size ) {
+		size_t iAdded = iSize - pFramer->PreviousSize;
+		cbytes pData = __xrtNetBlockData(pBlock) + pBlock->Begin + iOffset;
+		if ( (iAdded == 1) ? *pData == Delimiter.Data[iMatched] :
+			memcmp(pData, Delimiter.Data + iMatched, iAdded) == 0 ) {
+			pFramer->CursorOffset += iAdded;
 			pFramer->PreviousSize = iSize;
 			return XNET_FRAME_MORE;
 		}
-		if ( __xrtNetLineMatch(
-				pBlock, pFramer->CursorOffset, Delimiter
-			) ) {
-			size_t iFrameSize = pFramer->Search + Delimiter.Size;
+	}
 
-			pFrame->PayloadSize = pFramer->Config.IncludeDelimiter ?
-				iFrameSize : pFramer->Search;
-			pFrame->FrameSize = iFrameSize;
-			pFrame->Declared = (uint64)pFramer->Search;
+	while ( pBlock != NULL ) {
+		if ( pBlock->Class == XRT_NET_BLOCK_FILE ) {
 			xrtNetLineReset(pFramer);
+			__xrtNetSetError(XERR_STATE, XNET_ERROR_FRAME_STATE,
+				"line frame", "line input contains a file extent", 0);
+			return XNET_FRAME_ERROR;
+		}
+		size_t iSizeInBlock = pBlock->End - pBlock->Begin;
+		cbytes pData = __xrtNetBlockData(pBlock) + pBlock->Begin;
+
+		if ( !iMatched && iOffset < iSizeInBlock ) {
+			/* 起点可以恰好位于上限，之后的字节无需搜索。 */
+			size_t iLeft = pFramer->Config.MaxPayload - iSearch;
+			size_t iCount = iSizeInBlock - iOffset;
+			cbytes pStart = pData + iOffset;
+			if ( iCount > iLeft ) {
+				iCount = iLeft + 1;
+			}
+			cbytes pFound = (iCount == 1) ? (*pStart == *Delimiter.Data ? pStart : NULL) :
+				(cbytes)memchr(pStart, Delimiter.Data[0], iCount);
+			if ( pFound ) {
+				iSearch += (size_t)(pFound - pStart);
+				iOffset = (size_t)(pFound - pData) + 1;
+				iMatched = 1;
+			} else {
+				if ( iCount > iLeft ) {
+					goto Limit;
+				}
+				iSearch += iCount;
+				iOffset = iSizeInBlock;
+			}
+		}
+		if ( iOffset < iSizeInBlock && iMatched < Delimiter.Size ) {
+			size_t iChunk = iSizeInBlock - iOffset;
+			if ( iChunk > Delimiter.Size - iMatched ) {
+				iChunk = Delimiter.Size - iMatched;
+			}
+			if ( (iChunk == 1) ? pData[iOffset] != Delimiter.Data[iMatched] :
+				memcmp(pData + iOffset, Delimiter.Data + iMatched, iChunk) != 0 ) {
+				/* 已读部分等于分隔符前缀，在其中保留最长的可重叠后缀，不回扫块链。 */
+				size_t iSkip = 1;
+				while ( iSkip < iMatched && memcmp(Delimiter.Data + iSkip,
+						Delimiter.Data, iMatched - iSkip) != 0 ) {
+					iSkip++;
+				}
+				if ( iSkip > pFramer->Config.MaxPayload - iSearch ) {
+					goto Limit;
+				}
+				iSearch += iSkip;
+				iMatched -= iSkip;
+				continue;
+			}
+			iMatched += iChunk;
+			iOffset += iChunk;
+		}
+		if ( iMatched == Delimiter.Size ) {
+			size_t iFrameSize = iSearch + iMatched;
+			pFrame->PayloadSize = pFramer->Config.IncludeDelimiter ? iFrameSize : iSearch;
+			pFrame->FrameSize = iFrameSize;
+			pFrame->Declared = (uint64)iSearch;
+			if ( pFramer->Input ) {
+				xrtNetLineReset(pFramer);
+			}
 			return XNET_FRAME_READY;
 		}
-		pFramer->CursorOffset++;
-		pFramer->Search++;
+		if ( pBlock->Next == NULL ) {
+			break;
+		}
+		pBlock = pBlock->Next;
+		iOffset = 0;
 	}
+	pFramer->Input = pInput;
+	pFramer->Cursor = pBlock;
+	pFramer->CursorOffset = iOffset;
+	pFramer->Search = iSearch;
 	pFramer->PreviousSize = iSize;
-	if ( iSize > pFramer->Config.MaxPayload ) {
-		return __xrtNetLineLimit(pFramer);
-	}
 	return XNET_FRAME_MORE;
+
+Limit:
+	xrtNetLineReset(pFramer);
+	__xrtNetSetError(XERR_RANGE, XNET_ERROR_FRAME_LIMIT,
+		"line frame", "line payload exceeds configured limit", 0);
+	return XNET_FRAME_ERROR;
 }
 
 

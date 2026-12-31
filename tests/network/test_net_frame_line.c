@@ -1,4 +1,5 @@
 #include "../test.h"
+#include "../../src/internal/xrt_net_buffer.h"
 
 
 
@@ -170,6 +171,74 @@ static void testNetLineLimit(void)
 		(xrtErrorCode(xrtGetError()) == XNET_ERROR_FRAME_LIMIT),
 		"line framer accepted a delimiter after the payload limit");
 	xrtNetBufClear(&Buffer);
+
+	Config.Delimiter = (xbytesview){ (cbytes)"\r\n--", 4 };
+	testRequire(xrtNetLineInit(&Framer, &Config) && xrtNetBufAppend(&Buffer, "abc\r", 4) &&
+		xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_MORE &&
+		xrtNetBufAppendBorrow(&Buffer, "X", 1), "line partial limit setup failed");
+	xrtClearError();
+	testRequire(xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_ERROR &&
+		xrtErrorCode(xrtGetError()) == XNET_ERROR_FRAME_LIMIT && !Frame.FrameSize &&
+		!Framer.Input && !Framer.Cursor && xrtNetBufSize(&Buffer) == 5,
+		"line framer waited for an impossible delimiter past the limit");
+	xrtNetBufClear(&Buffer);
+
+	Config.MaxPayload = 0;
+	testRequire(xrtNetLineInit(&Framer, &Config) && xrtNetBufAppendBorrow(&Buffer, "\r\n", 2) &&
+		xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_MORE &&
+		xrtNetBufAppendBorrow(&Buffer, "--x", 3) &&
+		xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_READY &&
+		!Frame.PayloadSize && Frame.FrameSize == 4 && xrtNetFrameConsume(&Buffer, &Frame),
+		"zero payload limit rejected an empty line");
+	xrtClearError();
+	testRequire(xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_ERROR &&
+		xrtErrorCode(xrtGetError()) == XNET_ERROR_FRAME_LIMIT,
+		"zero payload limit accepted a nonempty line");
+	xrtNetBufClear(&Buffer);
+}
+
+
+
+/* 记录文件区间的实际释放次数。 */
+static void testLineFileRelease(ptr pContext, cbytes pData, size_t iSize)
+{
+	testRequire(pData && iSize == 1, "line file release mismatch");
+	(*(int*)pContext)++;
+}
+
+
+
+/* 描述符字节不能单独构成分隔符，也不能补全前一个内存块的分隔符。 */
+static void testNetLineFile(void)
+{
+	xnetlineconfig Config;
+	xnetlineframer Framer;
+	xnetframe Frame;
+	xnetbuf Buffer;
+	char Descriptor = '\n';
+	int Released = 0;
+
+	xrtNetLineConfigInit(&Config);
+	Config.Delimiter = (xbytesview){ (cbytes)"\r\n", 2 };
+	testRequire(xrtNetLineInit(&Framer, &Config) && xrtNetBufInit(&Buffer, NULL) &&
+		xrtNetBufAppendBorrow(&Buffer, "ok\r\n\r", 5) &&
+		__xrtNetBufAppendFile(&Buffer, &Descriptor, 1, testLineFileRelease, &Released) &&
+		xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_READY &&
+		Frame.FrameSize == 4 && xrtNetFrameConsume(&Buffer, &Frame),
+		"line framer lost a complete frame before a file");
+	xrtClearError();
+	testRequire(xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_ERROR &&
+		xrtErrorCode(xrtGetError()) == XNET_ERROR_FRAME_STATE && !Frame.FrameSize &&
+		xrtNetBufSize(&Buffer) == 2 && xrtNetBufConsume(&Buffer, 1) == 1,
+		"line delimiter crossed into a file");
+	xrtNetLineConfigInit(&Config);
+	xrtClearError();
+	testRequire(xrtNetLineInit(&Framer, &Config) &&
+		xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_ERROR &&
+		xrtErrorCode(xrtGetError()) == XNET_ERROR_FRAME_STATE && !Frame.FrameSize &&
+		!Released && xrtNetBufSize(&Buffer) == 1, "line exposed file descriptor bytes");
+	xrtNetBufClear(&Buffer);
+	testRequire(Released == 1, "line file release count mismatch");
 }
 
 
@@ -237,6 +306,7 @@ int main(void)
 	testNetLineFragmentedIncremental();
 	testNetLineDelimiter();
 	testNetLineLimit();
+	testNetLineFile();
 	testNetLineInvalid();
 	return 0;
 }
