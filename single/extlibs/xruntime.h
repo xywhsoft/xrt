@@ -25244,28 +25244,19 @@ XRT_API bool xrtTypedDictStoredKey(
 	xstrview* pStoredKey
 )
 {
-	xbytesview Stored;
+	xbytesview Stored = { NULL, 0 };
+	bool bFound;
 
-	if ( pStoredKey != NULL ) {
-		pStoredKey->Data = NULL;
-		pStoredKey->Size = 0u;
-	}
-	if ( (pStoredKey == NULL) ||
-		 !__xrtTypedDictCanRead(pDict, "stored-key") ||
-		 !__xrtTypedDictKeyValid(Key, "stored-key") ) {
-		if ( pStoredKey == NULL ) {
-			__xrtTypedDictError(XERR_ARGUMENT, XTYPED_DICT_ERROR_ARGUMENT,
-				"stored-key", "the stored key output is null");
-		}
+	if ( pStoredKey == NULL ) {
+		__xrtTypedDictError(XERR_ARGUMENT, XTYPED_DICT_ERROR_ARGUMENT,
+			"stored-key", "the stored key output is null");
 		return false;
 	}
-	if ( !xrtMapStoredKey(
-		&pDict->Storage, __xrtTypedDictKey(Key), &Stored
-	) ) {
-		return false;
-	}
+	bFound = __xrtTypedDictCanRead(pDict, "stored-key") &&
+		__xrtTypedDictKeyValid(Key, "stored-key") &&
+		xrtMapStoredKey(&pDict->Storage, __xrtTypedDictKey(Key), &Stored);
 	*pStoredKey = __xrtTypedDictTextKey(Stored);
-	return true;
+	return bFound;
 }
 
 
@@ -26439,14 +26430,15 @@ static bool xrtDynamicFieldsStoredName(
 			"the stored dynamic field name output is null");
 		return false;
 	}
+	if ( __xrtDynamicFieldNameValid(Name, "stored-name") ) {
+		pDict = __xrtDynamicFieldConstDict(pFields, "stored-name");
+		if ( pDict != NULL ) {
+			return xrtTypedDictStoredKey(pDict, Name, pStoredName);
+		}
+	}
 	pStoredName->Data = NULL;
 	pStoredName->Size = 0u;
-	if ( !__xrtDynamicFieldNameValid(Name, "stored-name") ) {
-		return false;
-	}
-	pDict = __xrtDynamicFieldConstDict(pFields, "stored-name");
-	return (pDict != NULL) &&
-		xrtTypedDictStoredKey(pDict, Name, pStoredName);
+	return false;
 }
 
 

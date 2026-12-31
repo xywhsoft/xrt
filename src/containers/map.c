@@ -1365,13 +1365,15 @@ XRT_API bool xrtMapStoredKey(
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	pStoredKey->Data = NULL;
-	pStoredKey->Size = 0;
+	/* 查询键可以借用输出区的字节，先读完再写回。未命中返回空视图。 */
 	pEntry = __xrtMapQuery(pMap, Key);
 	if ( pEntry == NULL ) {
+		pStoredKey->Data = NULL;
+		pStoredKey->Size = 0;
 		return false;
 	}
-	*pStoredKey = __xrtMapKey(pMap, pEntry);
+	pStoredKey->Data = (cbytes)pEntry + pMap->KeyOffset;
+	pStoredKey->Size = pEntry->KeySize;
 	return true;
 }
 

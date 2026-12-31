@@ -446,6 +446,12 @@ static void testMapKeyPolicy(void)
 		(Stored.Size == 5) && (memcmp(Stored.Data, "Alpha", 5) == 0) && (Stored.Data[5] == 0),
 		"custom map did not preserve canonical key"
 	);
+	union { char Key[6]; xbytesview View; } Alias = { "ALPHA" };
+	testRequire(xrtMapStoredKey(&tMap, (xbytesview){ (cbytes)Alias.Key, 5 }, &Alias.View) &&
+		Alias.View.Data == Stored.Data && Alias.View.Size == Stored.Size,
+		"stored key output clobbered query");
+	testRequire(!xrtMapStoredKey(&tMap, XRT_BYTES_LITERAL("absent"), &Alias.View) &&
+		!Alias.View.Data && !Alias.View.Size, "missing key did not clear view");
 
 	xrtClearError();
 	testRequire(

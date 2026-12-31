@@ -55,6 +55,10 @@ static void testDynamicFieldOperations(void)
 		(memcmp(StoredName.Data, "name", 4u) == 0),
 		"dynamic field moved insertion or stored name failed"
 	);
+	union { char Key[5]; xstrview View; } Alias = { "name" };
+	testRequire(xrtDynamicFieldsStoredName(pFields, (xstrview){ Alias.Key, 4 }, &Alias.View) &&
+		Alias.View.Data == StoredName.Data && Alias.View.Size == StoredName.Size,
+		"stored name output clobbered query");
 	pKeys = xrtDynamicFieldsKeys(pFields);
 	pValues = xrtDynamicFieldsValues(pFields);
 	pItems = xrtDynamicFieldsItems(pFields);

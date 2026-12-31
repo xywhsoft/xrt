@@ -515,14 +515,15 @@ static bool xrtDynamicFieldsStoredName(
 			"the stored dynamic field name output is null");
 		return false;
 	}
+	if ( __xrtDynamicFieldNameValid(Name, "stored-name") ) {
+		pDict = __xrtDynamicFieldConstDict(pFields, "stored-name");
+		if ( pDict != NULL ) {
+			return xrtTypedDictStoredKey(pDict, Name, pStoredName);
+		}
+	}
 	pStoredName->Data = NULL;
 	pStoredName->Size = 0u;
-	if ( !__xrtDynamicFieldNameValid(Name, "stored-name") ) {
-		return false;
-	}
-	pDict = __xrtDynamicFieldConstDict(pFields, "stored-name");
-	return (pDict != NULL) &&
-		xrtTypedDictStoredKey(pDict, Name, pStoredName);
+	return false;
 }
 
 
