@@ -1,10 +1,17 @@
 #include "../test.h"
-#include <stdatomic.h>
 #if defined(_WIN32)
 #include <windows.h>
+/* TinyCC x86 不提供 stdatomic 生成的 32 位原子读写符号。 */
+typedef LONG workerstate;
+#define workerStore(p, v) InterlockedExchange((p), (v))
+#define workerLoad(p) InterlockedCompareExchange((p), 0, 0)
 #else
 #include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
+typedef atomic_int workerstate;
+#define workerStore atomic_store
+#define workerLoad atomic_load
 #endif
 
 static size_t Drops;
@@ -99,7 +106,9 @@ static void testCycleAndClaims(void)
 	testRequire(xrtWeakInit(&Weak, pFields) &&
 		xrtDynamicFieldsSetRef(pFields, XRT_STR_LITERAL("self"), pValue), "cycle setup");
 	xrtValueRelease(pValue); xrtDynamicFieldsUnref(pFields);
-	xrtownershipref Refs[] = {xrtDynamicFieldsOwnership(pFields), xrtValueOwnership(pValue)};
+	xrtownershipref Refs[2];
+	Refs[0] = xrtDynamicFieldsOwnership(pFields);
+	Refs[1] = xrtValueOwnership(pValue);
 	xrtownershipscope Freeze = {0}; beginFreeze(&Freeze);
 	xrtownershipresult Result = {0};
 	testRequire(xrtOwnershipInspect(Refs, 2u, NULL, 0u, &Result) &&
@@ -230,7 +239,7 @@ typedef struct Worker {
 	xrtweak* Weak;
 	xvalue* Value;
 	int Mode;
-	atomic_int State;
+	workerstate State;
 } Worker;
 static void delay(void)
 {
@@ -247,7 +256,7 @@ static void* runWorker(void* pData)
 #endif
 {
 	Worker* pWorker = pData;
-	atomic_store(&pWorker->State, 1);
+	workerStore(&pWorker->State, 1);
 	if (pWorker->Mode == 1) testRequire(xrtDynamicFieldsSetRef(pWorker->Fields, XRT_STR_LITERAL("worker"), pWorker->Value), "worker set");
 	else if (pWorker->Mode == 2) {
 		xrtobject* pRef = xrtObjectRef(pWorker->Fields);
@@ -256,7 +265,7 @@ static void* runWorker(void* pData)
 		xrtobject* pRef = xrtWeakLock(pWorker->Weak);
 		testRequire(pRef != NULL, "worker weak lock"); xrtObjectUnref(pRef);
 	} else xrtObjectUnref(pWorker->Fields);
-	atomic_store(&pWorker->State, 2);
+	workerStore(&pWorker->State, 2);
 	return 0;
 }
 static void testFreezeExclusion(void)
@@ -267,7 +276,7 @@ static void testFreezeExclusion(void)
 		xrtweak Weak = {0};
 		testRequire(pFields && pValue && xrtWeakInit(&Weak, pFields), "freeze worker setup");
 		if (iMode == 4) testRequire(xrtObjectRef(pFields) != NULL, "unref worker extra owner");
-		Worker Task = {pFields, &Weak, pValue, iMode, ATOMIC_VAR_INIT(0)};
+		Worker Task = {pFields, &Weak, pValue, iMode, 0};
 		xrtownershipscope Freeze = {0}; beginFreeze(&Freeze);
 #if defined(_WIN32)
 		HANDLE Thread = CreateThread(NULL, 0, runWorker, &Task, 0, NULL);
@@ -276,16 +285,16 @@ static void testFreezeExclusion(void)
 		pthread_t Thread;
 		testRequire(pthread_create(&Thread, NULL, runWorker, &Task) == 0, "native thread create");
 #endif
-		for (int i = 0; i < 5000 && !atomic_load(&Task.State); i++) delay();
+		for (int i = 0; i < 5000 && !workerLoad(&Task.State); i++) delay();
 		for (int i = 0; i < 20; i++) delay();
-		testRequire(atomic_load(&Task.State) == 1 && xrtObjectRefCount(pFields) == (iMode == 4 ? 2u : 1u), "native mutation crossed freeze");
+		testRequire(workerLoad(&Task.State) == 1 && xrtObjectRefCount(pFields) == (iMode == 4 ? 2u : 1u), "native mutation crossed freeze");
 		endFreeze(&Freeze);
 #if defined(_WIN32)
 		testRequire(WaitForSingleObject(Thread, 5000) == WAIT_OBJECT_0, "native thread finish"); CloseHandle(Thread);
 #else
 		testRequire(pthread_join(Thread, NULL) == 0, "native thread finish");
 #endif
-		testRequire(atomic_load(&Task.State) == 2 && xrtObjectRefCount(pFields) == 1u, "native mutation failed after freeze");
+		testRequire(workerLoad(&Task.State) == 2 && xrtObjectRefCount(pFields) == 1u, "native mutation failed after freeze");
 		xrtValueRelease(pValue); xrtDynamicFieldsUnref(pFields); xrtWeakUnit(&Weak);
 	}
 }
