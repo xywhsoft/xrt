@@ -109913,7 +109913,9 @@ static inline bool __xrtMapProbe(
 			bool bEqual;
 
 			if ( (*pLink)->Hash != iHash ) continue;
-			Stored = __xrtMapKey(pMap, *pLink);
+			/* 桶链已确认条目非空，直接填充视图，避免 TinyCC 每次比较都按值返回结构体。 */
+			Stored.Data = (cbytes)*pLink + pMap->KeyOffset;
+			Stored.Size = (*pLink)->KeySize;
 			if ( bCustom ) {
 				bEqual = pMap->Equal(Key, Stored, pMap->KeyUserData);
 				if ( xrtGetError() != NULL ) return false;
