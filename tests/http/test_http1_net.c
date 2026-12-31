@@ -104,8 +104,43 @@ static void testHttp1NetIncremental(void)
 
 
 
+/* 分隔符的四个字节分属不同块，长度上限按 Header 计，不含后续报文。 */
+static void testHttp1NetBoundary(void)
+{
+	static const char Text[] = "GET / HTTP/1.1\r\nHost: t\r\n\r\n";
+	static const char Suffix[] = "next\r\n\r\n";
+	const size_t iHead = sizeof(Text) - 1;
+	xnetbuf Buffer;
+	xhttpfield Fields[2];
+	xhttp1head Head;
+	xhttp1limits Limits;
+	xhttp1errorinfo Error;
+
+	xrtHttp1LimitsInit(&Limits);
+	xrtHttp1HeadInit(&Head, Fields, 2);
+	testRequire(xrtNetBufInit(&Buffer, NULL), "HTTP/1 boundary init failed");
+	for ( size_t i = 0; i < iHead; i++ ) {
+		testRequire(xrtNetBufAppendBorrow(&Buffer, Text + i, 1), "HTTP/1 byte append failed");
+		if ( i + 1 < iHead ) {
+			testRequire(xrtHttp1RequestParseBuffer(&Buffer, &Head, &Limits, &Error) == XHTTP1_MORE &&
+				xrtNetBufSpanCount(&Buffer) == i + 1, "HTTP/1 partial header was merged");
+		}
+	}
+	Limits.MaxHead = iHead;
+	testRequire(xrtNetBufAppendBorrow(&Buffer, Suffix, sizeof(Suffix) - 1) &&
+		xrtHttp1RequestParseBuffer(&Buffer, &Head, &Limits, &Error) == XHTTP1_READY &&
+		Head.Bytes == iHead && xrtNetBufSpanCount(&Buffer) == 2, "HTTP/1 exact limit mismatch");
+	Limits.MaxHead--;
+	testRequire(xrtHttp1RequestParseBuffer(&Buffer, &Head, &Limits, &Error) == XHTTP1_ERROR &&
+		Error.Code == XHTTP1_ERROR_HEAD_TOO_LARGE, "HTTP/1 over-limit header accepted");
+	xrtNetBufClear(&Buffer);
+}
+
+
+
 int main(void)
 {
+	testHttp1NetBoundary();
 	testHttp1NetFragmented();
 	testHttp1NetIncremental();
 	return 0;

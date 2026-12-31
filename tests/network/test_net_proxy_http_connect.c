@@ -291,7 +291,7 @@ static void testHttpFragmentation(void)
 
 
 /* 100 等中间响应可以连续出现，但最终仍必须是 2xx。 */
-static void testHttpInterimResponse(void)
+static void testHttpInterimResponse(bool bSplit)
 {
 	static const char Response[] =
 		"HTTP/1.1 100 Continue\r\nX-Step: one\r\n\r\n"
@@ -307,8 +307,15 @@ static void testHttpInterimResponse(void)
 	xnetbuf Input;
 	char Suffix[4];
 
-	testRequire(xrtNetBufInit(&Input, NULL) &&
-		xrtNetBufAppend(&Input, Response, sizeof(Response) - 1u),
+	/* 每次只补一个字节，跨过 100 应答后重新从新链首扫描。 */
+	testRequire(xrtNetBufInit(&Input, NULL), "HTTP CONNECT interim init failed");
+	size_t iLast = bSplit ? sizeof(Response) - 2u - sizeof(Suffix) : 0;
+	for ( size_t i = 0; i < iLast; i++ ) {
+		testRequire(xrtNetBufAppendBorrow(&Input, Response + i, 1) &&
+			xrtNetProxyHandshakeStep(pHandshake, &Input) == XNET_PROXY_HANDSHAKE_READ,
+			"HTTP CONNECT fragmented interim response did not wait");
+	}
+	testRequire(xrtNetBufAppendBorrow(&Input, Response + iLast, sizeof(Response) - 1u - iLast),
 		"HTTP CONNECT interim input build failed");
 	testRequire(xrtNetProxyHandshakeStep(pHandshake, &Input) ==
 		XNET_PROXY_HANDSHAKE_READY,
@@ -477,7 +484,8 @@ int main(void)
 	testHttpIpv6Authority();
 	testHttpSuccessAndLeftover();
 	testHttpFragmentation();
-	testHttpInterimResponse();
+	testHttpInterimResponse(false);
+	testHttpInterimResponse(true);
 	testHttpInterimLimit();
 	testHttpFailures();
 	testHttpReceiveLimit();
