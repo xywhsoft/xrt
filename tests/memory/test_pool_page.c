@@ -37,6 +37,7 @@ int main(void)
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_AGAIN, "full page error kind mismatch");
 	xrtClearError();
 
+	testRequire(xrtPoolPageMark(&tPage, arrObject[10]), "mark before reuse failed");
 	testRequire(xrtPoolPageFree(&tPage, arrObject[10]), "page free failed");
 	testRequire(!xrtPoolPageOwns(&tPage, arrObject[10]), "freed slot still reported live");
 	testRequire(!xrtPoolPageFree(&tPage, arrObject[10]), "double free should fail");
@@ -55,6 +56,7 @@ int main(void)
 		xrtPoolPageAlloc(&tPage) == arrObject[10],
 		"released page slot was not reused"
 	);
+	testRequire(!xrtPoolPageFreeMarked(&tPage), "reused slot inherited a mark");
 	testRequire(
 		!xrtPoolPageFreeAt(&tPage, XRT_POOL_PAGE_CAPACITY),
 		"out-of-range page index should fail"

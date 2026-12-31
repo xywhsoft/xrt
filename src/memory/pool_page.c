@@ -404,8 +404,8 @@ XRT_API ptr xrtPoolPageAlloc(xpoolpage* pPage)
 		iIndex = pPage->NextIndex;
 		pPage->NextIndex++;
 	}
+	/* 初始化、重置和归还槽时均已清除标记。 */
 	__xrtPoolPageBitSet(pPage->Used, iIndex);
-	__xrtPoolPageBitClear(pPage->Marked, iIndex);
 	pPage->LiveCount++;
 	pMemory = pPage->Memory + (iIndex * pPage->Stride);
 	return pMemory;
