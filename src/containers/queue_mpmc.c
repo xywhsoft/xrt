@@ -403,7 +403,9 @@ XRT_API bool xrtMPMCQueueIsDrained(const xmpmcqueue* pQueue)
 
 
 
-__xrtQueueDefineDiscard(__xrtMPMCQueueDiscard, xmpmcqueue, xrtMPMCQueuePopBatch)
+__xrtQueueDefineDiscardRest(
+	__xrtMPMCQueueDiscardRest, xmpmcqueue, xrtMPMCQueueTryPop, xrtMPMCQueuePopBatch
+)
 
 
 
@@ -417,14 +419,12 @@ XRT_API size_t xrtMPMCQueueDrain(
 	size_t iCount = 0;
 	ptr pItem;
 
-	while ( xrtMPMCQueueTryPop(pQueue, &pItem) == XQUEUE_OK ) {
+	if ( xrtMPMCQueueTryPop(pQueue, &pItem) != XQUEUE_OK ) return 0;
+	if ( !pDrain ) return 1u + __xrtMPMCQueueDiscardRest(pQueue);
+	do {
 		iCount++;
-		if ( pDrain != NULL ) {
-			pDrain(pItem, pContext);
-		} else if ( iCount == XRT_INTERNAL_QUEUE_DISCARD_AFTER ) {
-			return iCount + __xrtMPMCQueueDiscard(pQueue);
-		}
-	}
+		pDrain(pItem, pContext);
+	} while ( xrtMPMCQueueTryPop(pQueue, &pItem) == XQUEUE_OK );
 	return iCount;
 }
 

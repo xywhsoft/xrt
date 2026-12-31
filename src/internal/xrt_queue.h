@@ -97,26 +97,6 @@ static inline bool __xrtQueueItemsValid(
 
 
 
-/* 无回调时先逐项弹出，避免短队列承担批量调用的开销。 */
-#define XRT_INTERNAL_QUEUE_DISCARD_AFTER 8u
-
-
-
-/* 为三种队列生成类型匹配的丢弃循环。部分成功后继续，直到空、关闭或出错。 */
-#define __xrtQueueDefineDiscard(Name, QueueType, PopBatch) \
-	static size_t Name(QueueType* pQueue) \
-	{ \
-		ptr pItems[32]; \
-		size_t iCount = 0; \
-		size_t iBatch; \
-		while ( (iBatch = PopBatch(pQueue, pItems, sizeof(pItems) / sizeof(pItems[0])).Count) != 0 ) { \
-			iCount += iBatch; \
-		} \
-		return iCount; \
-	}
-
-
-
 #if defined(XRT_FEATURE_QUEUE_SPSC) || defined(XRT_FEATURE_QUEUE_MPSC) || defined(XRT_FEATURE_QUEUE_MPMC)
 
 /* 按 32 位回绕计算游标差。并发读先取头游标，数量快照由调用方封顶。 */
@@ -193,6 +173,44 @@ static inline bool __xrtQueueSlotsValid(
 #define __xrtQueueSlotDiff(pSlot, iPosition, iOffset) \
 	((int32)(__xrtAtomic32LoadValue(&(pSlot)->Sequence.Value, XMEMORY_ACQUIRE) - \
 		((iPosition) + (iOffset))))
+
+
+
+/* TinyCC 逐项调用开销较高，少一项即可摊平批量弹出的成本。 */
+#if defined(__TINYC__)
+	#define XRT_INTERNAL_QUEUE_DISCARD_MIN 3u
+#else
+	#define XRT_INTERNAL_QUEUE_DISCARD_MIN 4u
+#endif
+
+
+
+/* 首次弹出成功后丢弃余项。按槽序号判断发布，观察到关闭后重查槽和头游标。
+ * 尾游标包含尚未发布的预留槽，只用来选择逐项或批量弹出。 */
+#define __xrtQueueDefineDiscardRest(Name, QueueType, TryPop, PopBatch) \
+	static size_t Name(QueueType* pQueue) \
+	{ \
+		ptr pItems[32]; \
+		size_t iCount = 0; \
+		size_t iBatch; \
+		for ( ;; ) { \
+			uint32 iHead = __xrtAtomic32LoadValue(&pQueue->Head.Position.Value, XMEMORY_RELAXED); \
+			const xqueueslot* pSlot = &pQueue->Slots[iHead & pQueue->Mask]; \
+			if ( __xrtQueueSlotDiff(pSlot, iHead, 1u) < 0 ) { \
+				if ( !__xrtAtomic32LoadValue(&pQueue->Closed.Value, XMEMORY_ACQUIRE) ) return iCount; \
+				if ( __xrtQueueSlotDiff(pSlot, iHead, 1u) < 0 && \
+					 __xrtAtomic32LoadValue(&pQueue->Head.Position.Value, XMEMORY_ACQUIRE) == iHead ) return iCount; \
+			} \
+			uint32 iTail = __xrtAtomic32LoadValue(&pQueue->Tail.Position.Value, XMEMORY_RELAXED); \
+			if ( (uint32)(iTail - iHead) >= XRT_INTERNAL_QUEUE_DISCARD_MIN ) break; \
+			if ( TryPop(pQueue, pItems) != XQUEUE_OK ) return iCount; \
+			iCount++; \
+		} \
+		while ( (iBatch = PopBatch(pQueue, pItems, sizeof(pItems) / sizeof(pItems[0])).Count) != 0 ) { \
+			iCount += iBatch; \
+		} \
+		return iCount; \
+	}
 
 
 
