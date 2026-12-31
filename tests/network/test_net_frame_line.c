@@ -109,6 +109,20 @@ static void testNetLineDelimiter(void)
 		"line overlapping delimiter mismatch");
 	xrtNetBufClear(&Buffer);
 
+	/* 尾块内补入的字节使旧候选失配，新候选随后跨两个追加块完成。 */
+	xnetwspan Write;
+	testRequire(xrtNetBufReserve(&Buffer, 4, &Write), "line pending tail reserve failed");
+	memcpy(Write.Data, "aba", 3);
+	testRequire(xrtNetBufCommit(&Buffer, 3) &&
+		xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_MORE &&
+		xrtNetBufAppend(&Buffer, "a", 1) &&
+		xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_MORE &&
+		xrtNetBufAppendBorrow(&Buffer, "b", 1) && xrtNetBufAppendBorrow(&Buffer, "ab", 2) &&
+		xrtNetLineNext(&Framer, &Buffer, &Frame) == XNET_FRAME_READY &&
+		Frame.Declared == 3 && Frame.FrameSize == 7 && Frame.PayloadSize == 7,
+		"line pending delimiter lost an overlapping candidate");
+	xrtNetBufClear(&Buffer);
+
 	Config.Delimiter.Data = (cbytes)sLongDelimiter;
 	Config.Delimiter.Size = sizeof(sLongDelimiter) - 1u;
 	Config.IncludeDelimiter = false;
