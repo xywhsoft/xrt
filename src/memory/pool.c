@@ -283,26 +283,28 @@ static void __xrtPoolDetachEmptyPage(xpool* pPool, xpoolpage* pPage)
 
 
 
-/* 根据所有页的槽状态重建可分配链和汇总计数。 */
-static void __xrtPoolRebuildState(xpool* pPool)
+/* 一个循环完成逐页回收和可分配链重建，保持原有的页复用顺序。 */
+static size_t __xrtPoolCollect(xpool* pPool, size_t (*pCollect)(xpoolpage*), cstr sOperation)
 {
-	xpoolpage* pPage = pPool->Pages;
+	size_t iFreed = 0;
 
+	if ( !__xrtPoolCanMutate(pPool, sOperation) ) return 0;
 	pPool->Available = NULL;
 	pPool->EmptyPages = 0;
 	pPool->LiveCount = 0;
-	while ( pPage != NULL ) {
+	for ( xpoolpage* pPage = pPool->Pages; pPage != NULL; pPage = pPage->Next ) {
+		iFreed += pCollect(pPage);
 		pPage->AvailablePrev = NULL;
 		pPage->AvailableNext = NULL;
 		pPool->LiveCount += pPage->LiveCount;
-		if ( pPage->LiveCount == 0 ) {
-			pPool->EmptyPages++;
-		}
-		if ( pPage->LiveCount < pPage->Capacity ) {
-			__xrtPoolAvailableAdd(pPool, pPage);
-		}
-		pPage = pPage->Next;
+		if ( !pPage->LiveCount ) pPool->EmptyPages++;
+		if ( pPage->LiveCount < pPage->Capacity ) __xrtPoolAvailableAdd(pPool, pPage);
 	}
+	pPool->FreeCount += iFreed;
+	if ( pPool->EmptyPages > pPool->RetainEmpty ) {
+		(void)xrtPoolTrim(pPool, pPool->RetainEmpty);
+	}
+	return iFreed;
 }
 
 
@@ -696,19 +698,7 @@ XRT_API bool xrtPoolMark(xpool* pPool, ptr pObject)
 /* 释放未标记对象，并清除幸存对象标记。 */
 XRT_API size_t xrtPoolSweep(xpool* pPool)
 {
-	size_t iFreed = 0;
-	xpoolpage* pPage;
-
-	if ( !__xrtPoolCanMutate(pPool, "pool.sweep") ) {
-		return 0;
-	}
-	for ( pPage = pPool->Pages; pPage != NULL; pPage = pPage->Next ) {
-		iFreed += xrtPoolPageSweep(pPage);
-	}
-	pPool->FreeCount += iFreed;
-	__xrtPoolRebuildState(pPool);
-	(void)xrtPoolTrim(pPool, pPool->RetainEmpty);
-	return iFreed;
+	return __xrtPoolCollect(pPool, xrtPoolPageSweep, "pool.sweep");
 }
 
 
@@ -716,19 +706,7 @@ XRT_API size_t xrtPoolSweep(xpool* pPool)
 /* 释放已标记对象。 */
 XRT_API size_t xrtPoolFreeMarked(xpool* pPool)
 {
-	size_t iFreed = 0;
-	xpoolpage* pPage;
-
-	if ( !__xrtPoolCanMutate(pPool, "pool.free_marked") ) {
-		return 0;
-	}
-	for ( pPage = pPool->Pages; pPage != NULL; pPage = pPage->Next ) {
-		iFreed += xrtPoolPageFreeMarked(pPage);
-	}
-	pPool->FreeCount += iFreed;
-	__xrtPoolRebuildState(pPool);
-	(void)xrtPoolTrim(pPool, pPool->RetainEmpty);
-	return iFreed;
+	return __xrtPoolCollect(pPool, xrtPoolPageFreeMarked, "pool.free_marked");
 }
 
 
@@ -736,19 +714,7 @@ XRT_API size_t xrtPoolFreeMarked(xpool* pPool)
 /* 释放全部活动对象，并按保留策略回收空页。 */
 XRT_API size_t xrtPoolReset(xpool* pPool)
 {
-	size_t iFreed = 0;
-	xpoolpage* pPage;
-
-	if ( !__xrtPoolCanMutate(pPool, "pool.reset") ) {
-		return 0;
-	}
-	for ( pPage = pPool->Pages; pPage != NULL; pPage = pPage->Next ) {
-		iFreed += xrtPoolPageReset(pPage);
-	}
-	pPool->FreeCount += iFreed;
-	__xrtPoolRebuildState(pPool);
-	(void)xrtPoolTrim(pPool, pPool->RetainEmpty);
-	return iFreed;
+	return __xrtPoolCollect(pPool, xrtPoolPageReset, "pool.reset");
 }
 
 

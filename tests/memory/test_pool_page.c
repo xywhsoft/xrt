@@ -4,6 +4,38 @@
 
 
 
+/* 跨位图字回收，检查旧空闲槽与新回收槽的复用顺序。 */
+static void testCollectOrder(void)
+{
+	const size_t Slots[] = { 0, 63, 64, 127, 128, 191, 192, 255 };
+	const size_t iCount = sizeof(Slots) / sizeof(Slots[0]);
+	xpoolpage Page;
+	ptr Objects[XRT_POOL_PAGE_CAPACITY];
+
+	testRequire(xrtPoolPageInit(&Page, 8), "collect init");
+	for ( size_t i = 0; i < XRT_POOL_PAGE_CAPACITY; i++ ) {
+		Objects[i] = xrtPoolPageAlloc(&Page);
+		testRequire(Objects[i] != NULL, "collect alloc");
+	}
+	testRequire(xrtPoolPageFreeAt(&Page, 9), "collect previous hole");
+	for ( size_t i = 0; i < iCount; i++ ) {
+		testRequire(xrtPoolPageMark(&Page, Objects[Slots[i]]), "collect mark");
+	}
+	testRequire(xrtPoolPageFreeMarked(&Page) == iCount, "collect marked count");
+	for ( size_t i = iCount; i > 0; i-- ) {
+		ptr p = xrtPoolPageAlloc(&Page);
+		testRequire(p == Objects[Slots[i - 1]], "collect slot order");
+		testRequire(xrtPoolPageMark(&Page, p), "collect remark");
+	}
+	testRequire(xrtPoolPageAlloc(&Page) == Objects[9], "collect previous slot order");
+	testRequire(xrtPoolPageSweep(&Page) == XRT_POOL_PAGE_CAPACITY - iCount, "collect sweep");
+	testRequire(!xrtPoolPageFreeMarked(&Page), "collect stale marks");
+	testRequire(xrtPoolPageSweep(&Page) == iCount && !Page.NextIndex, "collect all");
+	xrtPoolPageUnit(&Page);
+}
+
+
+
 /* 验证单页容量、复用、索引、安全释放、标记回收和显式对齐。 */
 int main(void)
 {
@@ -16,6 +48,7 @@ int main(void)
 	int iForeign = 0;
 	size_t iIndex;
 
+	testCollectOrder();
 	testRequire(xrtPoolPageInit(&tPage, 1), "default page init failed");
 	testRequire(
 		tPage.Memory != tPage.Allocation,

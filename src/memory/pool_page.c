@@ -574,28 +574,73 @@ XRT_API bool xrtPoolPageMark(xpoolpage* pPage, ptr pMemory)
 
 
 
+/* 按位图批量选出待回收的槽，两种回收方式都会消耗本轮标记。 */
+static size_t __xrtPoolPageCollect(xpoolpage* pPage, bool bFreeMarked)
+{
+	uint64 Drop[XRT_POOL_PAGE_CAPACITY / 64u];
+	uint64 iKept = 0;
+	size_t iWords;
+	size_t iTop;
+
+	if ( !__xrtPoolPageCanMutate(pPage, bFreeMarked ? "page.free_marked" : "page.sweep") ||
+		 !pPage->LiveCount ) return 0;
+
+	/* 一个位图字内的槽全留或全收时，直接处理，不必重建空闲栈。 */
+	if ( pPage->NextIndex <= 64u &&
+		 (!pPage->Marked[0] || pPage->Marked[0] == pPage->Used[0]) ) {
+		bool bDrop = (pPage->Marked[0] != 0) == bFreeMarked;
+		pPage->Marked[0] = 0;
+		if ( !bDrop ) return 0;
+		pPage->Used[0] = 0;
+		size_t iFreed = pPage->LiveCount;
+		pPage->LiveCount = pPage->FreeCount = pPage->NextIndex = 0;
+		return iFreed;
+	}
+
+	iWords = (pPage->NextIndex + 63u) / 64u;
+	for ( size_t i = 0; i < iWords; i++ ) {
+		uint64 iUsed = pPage->Used[i];
+		uint64 iMarked = pPage->Marked[i];
+		uint64 iKeep = iUsed & (bFreeMarked ? ~iMarked : iMarked);
+
+		Drop[i] = iUsed ^ iKeep;
+		pPage->Used[i] = iKeep;
+		pPage->Marked[i] = 0;
+		iKept |= iKeep;
+	}
+	if ( !iKept ) {
+		size_t iFreed = pPage->LiveCount;
+		pPage->LiveCount = pPage->FreeCount = pPage->NextIndex = 0;
+		return iFreed;
+	}
+
+	/* 按槽号递增压栈，保持逐槽释放时的复用顺序。 */
+	iTop = pPage->FreeCount;
+	for ( size_t i = 0; i < iWords; i++ ) {
+		uint64 iBits = Drop[i];
+#if defined(__GNUC__) || defined(__clang__)
+		while ( iBits && iTop < pPage->NextIndex ) {
+			pPage->FreeList[iTop++] = (uint8)(i * 64u + __builtin_ctzll(iBits));
+			iBits &= iBits - 1u;
+		}
+#else
+		for ( size_t j = i * 64u; iBits && iTop < pPage->NextIndex; j++, iBits >>= 1 ) {
+			if ( iBits & 1u ) pPage->FreeList[iTop++] = (uint8)j;
+		}
+#endif
+	}
+	size_t iFreed = iTop - pPage->FreeCount;
+	pPage->FreeCount = (uint16)iTop;
+	pPage->LiveCount -= (uint16)iFreed;
+	return iFreed;
+}
+
+
+
 /* 释放未标记槽，并清除幸存槽的标记。 */
 XRT_API size_t xrtPoolPageSweep(xpoolpage* pPage)
 {
-	size_t iFreed = 0;
-	size_t iLimit;
-
-	if ( !__xrtPoolPageCanMutate(pPage, "page.sweep") ) {
-		return 0;
-	}
-	iLimit = pPage->NextIndex;
-	for ( size_t i = 0; i < iLimit; i++ ) {
-		if ( !__xrtPoolPageBitGet(pPage->Used, i) ) {
-			continue;
-		}
-		if ( __xrtPoolPageBitGet(pPage->Marked, i) ) {
-			__xrtPoolPageBitClear(pPage->Marked, i);
-		} else {
-			__xrtPoolPageReleaseIndex(pPage, i);
-			iFreed++;
-		}
-	}
-	return iFreed;
+	return __xrtPoolPageCollect(pPage, false);
 }
 
 
@@ -603,23 +648,7 @@ XRT_API size_t xrtPoolPageSweep(xpoolpage* pPage)
 /* 释放已标记槽。 */
 XRT_API size_t xrtPoolPageFreeMarked(xpoolpage* pPage)
 {
-	size_t iFreed = 0;
-	size_t iLimit;
-
-	if ( !__xrtPoolPageCanMutate(pPage, "page.free_marked") ) {
-		return 0;
-	}
-	iLimit = pPage->NextIndex;
-	for ( size_t i = 0; i < iLimit; i++ ) {
-		if (
-			__xrtPoolPageBitGet(pPage->Used, i) &&
-			__xrtPoolPageBitGet(pPage->Marked, i)
-		) {
-			__xrtPoolPageReleaseIndex(pPage, i);
-			iFreed++;
-		}
-	}
-	return iFreed;
+	return __xrtPoolPageCollect(pPage, true);
 }
 
 
