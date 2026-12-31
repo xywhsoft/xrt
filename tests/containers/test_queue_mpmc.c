@@ -418,6 +418,19 @@ static void testMPMCWrap(void)
 		"wrap MPMC second pop batch mismatch"
 	);
 
+	/* 让无回调排空跨越零点，检查每个槽都已清空并可供下一圈复用。 */
+	tQueue.Head.Position.Value = tQueue.Tail.Position.Value = iBase;
+	for ( uint32 i = 0; i < 4u; i++ ) {
+		pStorage[(iBase + i) & 3u].Sequence.Value = iBase + i;
+	}
+	testRequire(xrtMPMCQueuePushBatch(&tQueue, pInput, 4u).Count == 4u, "wrap MPMC refill failed");
+	testRequire(xrtMPMCQueueDrain(&tQueue, NULL, NULL) == 4u, "wrap MPMC discard failed");
+	testRequire(tQueue.Head.Position.Value == iBase + 4u, "wrap MPMC discard head mismatch");
+	for ( uint32 i = 0; i < 4u; i++ ) {
+		xqueueslot* pSlot = &pStorage[(iBase + i) & 3u];
+		testRequire(!pSlot->Item && pSlot->Sequence.Value == iBase + i + 4u, "wrap MPMC slot not released");
+	}
+
 	/* 再以单元素路径覆盖多个完整环周期。 */
 	for ( uintptr_t i = 7u; i <= 22u; i++ ) {
 		testRequire(xrtMPMCQueueTryPush(&tQueue, (ptr)i) == XQUEUE_OK, "wrap MPMC push failed");

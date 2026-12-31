@@ -132,8 +132,27 @@ static int testMPMCConsumer(ptr pData)
 
 
 
+/* 多个消费者同时丢弃，按实际领取数汇总，关闭且无人可领取后退出。 */
+static int testMPMCDiscard(ptr pData)
+{
+	testmpmcshared* pShared = (testmpmcshared*)pData;
+
+	while ( !xrtMPMCQueueIsDrained(pShared->Queue) ) {
+		size_t iCount = xrtMPMCQueueDrain(pShared->Queue, NULL, NULL);
+		if ( iCount ) {
+			xrtAtomic32FetchAdd(&pShared->Consumed, (uint32)iCount, XMEMORY_RELAXED);
+		} else {
+			if ( xrtAtomic32Load(&pShared->Failure, XMEMORY_RELAXED) ) return 1;
+			xrtAtomicPause();
+		}
+	}
+	return 0;
+}
+
+
+
 /* 运行一次指定容量和规模的四生产者四消费者竞争测试。 */
-static void testMPMCRun(size_t iCapacity, size_t iItemsPerProducer)
+static void testMPMCRun(size_t iCapacity, size_t iItemsPerProducer, bool bDiscard)
 {
 	xmpmcqueue tQueue;
 	testmpmcshared tShared;
@@ -145,10 +164,13 @@ static void testMPMCRun(size_t iCapacity, size_t iItemsPerProducer)
 	tShared.Queue = &tQueue;
 	tShared.ItemsPerProducer = iItemsPerProducer;
 	tShared.TotalItems = TEST_MPMC_PRODUCERS * iItemsPerProducer;
-	tShared.Seen = (xatomic32*)xrtMalloc(tShared.TotalItems * sizeof(xatomic32));
-	testRequire(tShared.Seen != NULL, "threaded MPMC seen table allocation failed");
-	for ( size_t i = 0; i < tShared.TotalItems; i++ ) {
-		xrtAtomic32Init(&tShared.Seen[i], 0u);
+	tShared.Seen = NULL;
+	if ( !bDiscard ) {
+		tShared.Seen = (xatomic32*)xrtMalloc(tShared.TotalItems * sizeof(xatomic32));
+		testRequire(tShared.Seen != NULL, "threaded MPMC seen table allocation failed");
+		for ( size_t i = 0; i < tShared.TotalItems; i++ ) {
+			xrtAtomic32Init(&tShared.Seen[i], 0u);
+		}
 	}
 	xrtAtomic32Init(&tShared.Consumed, 0u);
 	xrtAtomic32Init(&tShared.Failure, 0u);
@@ -156,7 +178,7 @@ static void testMPMCRun(size_t iCapacity, size_t iItemsPerProducer)
 	memset(pConsumerThread, 0, sizeof(pConsumerThread));
 
 	for ( uint32 i = 0u; i < TEST_MPMC_CONSUMERS; i++ ) {
-		pConsumerThread[i].Proc = testMPMCConsumer;
+		pConsumerThread[i].Proc = bDiscard ? testMPMCDiscard : testMPMCConsumer;
 		pConsumerThread[i].Data = &tShared;
 	}
 	testThreadsStart(pConsumerThread, TEST_MPMC_CONSUMERS);
@@ -186,7 +208,7 @@ static void testMPMCRun(size_t iCapacity, size_t iItemsPerProducer)
 		xrtAtomic32Load(&tShared.Consumed, XMEMORY_RELAXED) == tShared.TotalItems,
 		"threaded MPMC consumed count mismatch"
 	);
-	for ( size_t i = 0; i < tShared.TotalItems; i++ ) {
+	for ( size_t i = 0; !bDiscard && i < tShared.TotalItems; i++ ) {
 		testRequire(
 			xrtAtomic32Load(&tShared.Seen[i], XMEMORY_RELAXED) == 1u,
 			"threaded MPMC lost item"
@@ -203,8 +225,9 @@ static void testMPMCRun(size_t iCapacity, size_t iItemsPerProducer)
 /* 验证常规批量吞吐和容量为二时的极端槽位复用竞争。 */
 int main(void)
 {
-	testMPMCRun(64u, 100000u);
-	testMPMCRun(2u, 25000u);
+	testMPMCRun(64u, 100000u, false);
+	testMPMCRun(2u, 25000u, false);
+	testMPMCRun(128u, 25000u, true);
 	printf("[PASS] queue_mpmc_threads\n");
 	return 0;
 }
