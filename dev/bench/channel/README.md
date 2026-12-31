@@ -26,6 +26,8 @@ gcc -std=c11 -O2 -Wall -Wextra -Werror `
 	dev/bench/channel/bench_channel_select.c `
 	-o out/bench_channel_select.exe
 out/bench_channel_select.exe 1000000 500000
+# 可选第三个参数指定就绪通道数。每个通道、消息环和输出交错存放，跨线程传输仍用双通道。
+out/bench_channel_select.exe 2000 50000 256
 
 gcc -std=c11 -O2 -Wall -Wextra -Werror `
 	dev/bench/channel/bench_channel_coroutine.c `

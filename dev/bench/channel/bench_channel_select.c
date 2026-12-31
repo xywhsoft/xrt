@@ -60,78 +60,58 @@ static int32 benchChannelSelectProducer(ptr pData)
 
 
 
-/* 测量两个始终就绪接收 case 的轮转选择成本。 */
-static bool benchChannelSelectReady(uint32 iCount)
+/* 默认使用双通道和独立输出。指定宽度时把各自的环和接收输出嵌入同一数组。 */
+static bool benchChannelSelectReady(uint32 iCount, uint32 iWidth)
 {
-	xchannel tFirst;
-	xchannel tSecond;
+	typedef struct {
+		xchannel Channel;
+		ptr Ring[1];
+		ptr Output;
+	} benchrow;
+	xchannel arrChannel[2];
+	ptr arrOutput[2] = { NULL, NULL };
 	xchannelcase arrCase[2];
+	size_t iCases = iWidth ? iWidth : 2u;
+	benchrow* pRows = iWidth ? (benchrow*)calloc(iCases, sizeof(benchrow)) : NULL;
+	xchannelcase* pCases = iWidth ? (xchannelcase*)calloc(iCases, sizeof(xchannelcase)) : arrCase;
+	size_t iReady = 0;
+	bool bSuccess = false;
 	xbenchtimer tTimer;
 	uint64 iElapsed;
-	ptr pFirst = NULL;
-	ptr pSecond = NULL;
 
-	if ( !xrtChannelInit(&tFirst, 1u) ) {
-		return false;
+	if ( iWidth && (!pRows || !pCases) ) goto cleanup;
+	for ( size_t i = 0; i < iCases; i++ ) {
+		xchannel* pChannel = iWidth ? &pRows[i].Channel : &arrChannel[i];
+		if ( iWidth ? !xrtChannelInitBuffer(pChannel, pRows[i].Ring, 1u) :
+			!xrtChannelInit(pChannel, 1u) ) goto cleanup;
+		pCases[i] = xrtChannelCaseRecv(pChannel, iWidth ? &pRows[i].Output : &arrOutput[i]);
+		iReady++;
+		if ( xrtChannelTrySend(pChannel, (ptr)(uintptr_t)(i + 1u)) != XCHANNEL_OK ) goto cleanup;
 	}
-	if ( !xrtChannelInit(&tSecond, 1u) ) {
-		(void)xrtChannelUnit(&tFirst);
-		return false;
-	}
-	if (
-		(xrtChannelTrySend(
-			&tFirst,
-			(ptr)(uintptr_t)1u
-		) != XCHANNEL_OK) ||
-		(xrtChannelTrySend(
-			&tSecond,
-			(ptr)(uintptr_t)2u
-		) != XCHANNEL_OK)
-	) {
-		(void)xrtChannelUnit(&tFirst);
-		(void)xrtChannelUnit(&tSecond);
-		return false;
-	}
-	arrCase[0] = xrtChannelCaseRecv(&tFirst, &pFirst);
-	arrCase[1] = xrtChannelCaseRecv(&tSecond, &pSecond);
 
 	xbenchTimerStart(&tTimer);
 	for ( uint32 i = 0; i < iCount; i++ ) {
-		xchannelselectresult tResult = xrtChannelSelectTry(
-			arrCase,
-			2u
-		);
-		xchannel* pChannel;
-		ptr pItem;
+		xchannelselectresult tResult = xrtChannelSelectTry(pCases, iCases);
 
-		if (
-			(tResult.Wait != XWAIT_OK) ||
-			(tResult.Index >= 2u)
-		) {
-			(void)xrtChannelUnit(&tFirst);
-			(void)xrtChannelUnit(&tSecond);
-			return false;
-		}
-		pChannel = tResult.Index == 0 ? &tFirst : &tSecond;
-		pItem = tResult.Index == 0 ? pFirst : pSecond;
-		if ( xrtChannelTrySend(pChannel, pItem) != XCHANNEL_OK ) {
-			(void)xrtChannelUnit(&tFirst);
-			(void)xrtChannelUnit(&tSecond);
-			return false;
-		}
+		if ( tResult.Wait != XWAIT_OK || tResult.Index >= iCases ) goto cleanup;
+		xchannelcase* pChosen = &pCases[tResult.Index];
+		if ( xrtChannelTrySend(pChosen->Channel, *pChosen->Output) != XCHANNEL_OK ) goto cleanup;
 	}
 	xbenchTimerStop(&tTimer);
 	iElapsed = xbenchTimerElapsedNs(&tTimer);
-
+	if ( iWidth ) xbenchPrintMetricU64("select_interleaved_cases", iCases);
 	xbenchPrintMetricU64("select_ready_count", iCount);
 	xbenchPrintMetricU64("select_ready_elapsed_ns", iElapsed);
-	xbenchPrintMetricDouble(
-		"select_ready_items_per_sec",
-		xbenchSafeRate(iCount, iElapsed)
-	);
-	return
-		xrtChannelUnit(&tFirst) &&
-		xrtChannelUnit(&tSecond);
+	xbenchPrintMetricDouble("select_ready_items_per_sec", xbenchSafeRate(iCount, iElapsed));
+	bSuccess = true;
+
+cleanup:
+	while ( iReady ) {
+		if ( !xrtChannelUnit(pCases[--iReady].Channel) ) bSuccess = false;
+	}
+	if ( iWidth ) free(pCases);
+	free(pRows);
+	return bSuccess;
 }
 
 
@@ -262,7 +242,7 @@ int main(int argc, char** argv)
 		sizeof(xrt_channel_select_waiter) *
 		XRT_CHANNEL_SELECT_INLINE_CASES
 	);
-	if ( !benchChannelSelectReady(iReadyCount) ) {
+	if ( !benchChannelSelectReady(iReadyCount, xbenchArgU32(argc, argv, 3, 0u)) ) {
 		return 2;
 	}
 	if ( !benchChannelSelectTransfer(iTransferCount) ) {
