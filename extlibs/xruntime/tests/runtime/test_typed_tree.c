@@ -223,9 +223,27 @@ static void testTypedTreeComposition(void)
 
 
 
+/* 键的复制和查找应先于新增标志写回。 */
+static void testTypedTreeKeyOutput(void)
+{
+	xtypedtree Tree;
+	bool Key = true;
+	ptr pValue;
+
+	testRequire(xrtTypedTreeInit(&Tree, xrtTypeBool(), xrtTypeInt64()), "bool tree init");
+	pValue = xrtTypedTreeGetOrAdd(&Tree, &Key, &Key);
+	testRequire(pValue && Key && xrtTypedTreeGet(&Tree, &Key) == pValue, "typed tree key changed");
+	testRequire(xrtTypedTreeGetOrAdd(&Tree, &Key, &Key) == pValue && !Key &&
+		xrtTypedTreeCount(&Tree) == 1, "typed tree duplicate flag overwrote key");
+	xrtTypedTreeUnit(&Tree);
+}
+
+
+
 /* 运行类型树常规测试。 */
 int main(void)
 {
+	testTypedTreeKeyOutput();
 	testTypedTreeBasic();
 	testTypedTreeComposition();
 	xrtClearError();

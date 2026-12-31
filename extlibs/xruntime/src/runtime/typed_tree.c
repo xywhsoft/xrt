@@ -732,16 +732,17 @@ XRT_API ptr xrtTypedTreeGetOrAdd(
 	bool* pNew
 )
 {
-	if ( pNew != NULL ) {
-		*pNew = false;
+	bool bNew = false;
+	ptr pValue = NULL;
+
+	if ( __xrtTypedTreeCanMutate(pTree, "get-or-add") &&
+		 __xrtTypedTreeSourceValid(pTree, pKey, true, "get-or-add") ) {
+		pValue = __xrtTypedTreeInsert(
+			pTree, pKey, NULL, XRT_TYPED_TREE_INIT_DEFAULT, &bNew, "get-or-add"
+		);
 	}
-	if ( !__xrtTypedTreeCanMutate(pTree, "get-or-add") ||
-		 !__xrtTypedTreeSourceValid(pTree, pKey, true, "get-or-add") ) {
-		return NULL;
-	}
-	return __xrtTypedTreeInsert(
-		pTree, pKey, NULL, XRT_TYPED_TREE_INIT_DEFAULT, pNew, "get-or-add"
-	);
+	if ( pNew != NULL ) *pNew = bNew;
+	return pValue;
 }
 
 

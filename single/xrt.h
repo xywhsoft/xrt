@@ -50551,6 +50551,14 @@ void __xrtPoolSetVisiting(xpool* pPool, bool bVisiting);
 
 
 
+#if defined(XRT_FEATURE_AVL)
+	/* 把独立节点挂到空链接上，按查找时记录的父链接恢复平衡。 */
+	void __xrtAVLLink(xavl* pTree, xavlnode** ppSlot, xavlnode* pNode,
+		xavlnode*** pPath, size_t iDepth);
+#endif
+
+
+
 #if defined(XRT_FEATURE_AVL_TREE)
 
 
@@ -105522,6 +105530,19 @@ XRT_API void xrtAVLClear(xavl* pTree)
 
 
 
+/* 挂接独立叶节点并更新 AVL 摘要。 */
+void __xrtAVLLink(xavl* pTree, xavlnode** ppSlot, xavlnode* pNode,
+	xavlnode*** pPath, size_t iDepth)
+{
+	pNode->Height = 1;
+	*ppSlot = pNode;
+	__xrtAVLRebalance(pPath, iDepth);
+	pTree->Count++;
+	__xrtAVLChanged(pTree);
+}
+
+
+
 /* 插入外部节点；重复键返回已有节点且不修改候选节点。 */
 XRT_API xavlnode* xrtAVLInsert(
 	xavl* pTree,
@@ -105535,19 +105556,17 @@ XRT_API xavlnode* xrtAVLInsert(
 	xavlnode** ppNode;
 	xavlnode** pPath[XRT_AVL_HEIGHT_MAX];
 	size_t iDepth = 0;
+	xavlnode* pActual = NULL;
 
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
 	if ( !__xrtAVLValid(pTree) || (pNode == NULL) || (pCompare == NULL) ) {
 		if ( (pNode == NULL) || (pCompare == NULL) ) {
 			__xrtErrorSetInvalidArgument();
 		}
-		return NULL;
+		goto done;
 	}
 	if ( pTree->Count == SIZE_MAX ) {
 		__xrtErrorSetSizeOverflow();
-		return NULL;
+		goto done;
 	}
 
 	/* 一次查找同时形成自底向上再平衡所需的父链接路径。 */
@@ -105557,7 +105576,7 @@ XRT_API xavlnode* xrtAVLInsert(
 
 		if ( iDepth >= XRT_AVL_HEIGHT_MAX ) {
 			__xrtErrorSetInvalidState();
-			return NULL;
+			goto done;
 		}
 		pPath[iDepth++] = ppNode;
 		iOrder = pCompare(pKey, *ppNode, pUserData);
@@ -105566,27 +105585,23 @@ XRT_API xavlnode* xrtAVLInsert(
 		} else if ( iOrder > 0 ) {
 			ppNode = &(*ppNode)->Right;
 		} else {
-			return *ppNode;
+			pActual = *ppNode;
+			goto done;
 		}
 	}
 
 	/* 新键只接受独立节点，避免把已挂树节点再次链接成环。 */
 	if ( (pNode->Left != NULL) || (pNode->Right != NULL) || (pNode->Height != 0) ) {
 		__xrtErrorSetInvalidState();
-		return NULL;
+		goto done;
 	}
 
-	pNode->Left = NULL;
-	pNode->Right = NULL;
-	pNode->Height = 1;
-	*ppNode = pNode;
-	__xrtAVLRebalance(pPath, iDepth);
-	pTree->Count++;
-	__xrtAVLChanged(pTree);
-	if ( pNew != NULL ) {
-		*pNew = true;
-	}
+	__xrtAVLLink(pTree, ppNode, pNode, pPath, iDepth);
+	if ( pNew != NULL ) *pNew = true;
 	return pNode;
+done:
+	if ( pNew != NULL ) *pNew = false;
+	return pActual;
 }
 
 
@@ -107827,13 +107842,6 @@ ptr __xrtAVLTreeAddMissing(
 		pTree,
 		&bNew
 	);
-	if ( pActual == NULL ) {
-		if ( pRollback != NULL ) {
-			pRollback(pItem, pRollbackUserData);
-		}
-		xrtPoolFree(&pTree->Pool, pNode);
-		return NULL;
-	}
 	if ( !bNew ) {
 		if ( pRollback != NULL ) {
 			pRollback(pItem, pRollbackUserData);
@@ -108104,58 +108112,61 @@ XRT_API ptr xrtAVLTreeAdd(
 	bool* pNew
 )
 {
-	xavlnode* pNode;
-	xavlnode* pActual;
+	xavlnode** pPath[XRT_AVL_HEIGHT_MAX];
+	size_t iDepth = 0;
+	xavlnode** ppSlot;
+	xavlnode* pNode = NULL;
 	bool bNew = false;
 
-	if ( pNew != NULL ) {
-		*pNew = false;
-	}
 	if ( !__xrtAVLTreeCanMutate(pTree) || (pItem == NULL) ) {
 		if ( pItem == NULL ) {
 			__xrtErrorSetInvalidArgument();
 		}
-		return NULL;
+		goto done;
 	}
 	if (
 		__xrtAVLTreeOwnsRange(pTree, pItem, pTree->ItemSize) ||
 		(pTree->Compare(pKey, pItem, pTree->UserData) != 0)
 	) {
 		__xrtErrorSetInvalidArgument();
-		return NULL;
+		goto done;
 	}
 
-	/* 重复键命中不分配，也不受后续 OOM 影响。 */
-	pActual = xrtAVLFind(&pTree->Base, pKey, __xrtAVLTreeCompare, pTree);
-	if ( pActual != NULL ) {
-		return __xrtAVLTreeItem(pTree, pActual);
+	/* 重复键不分配，复制插入可直接复用查找路径。 */
+	ppSlot = &pTree->Base.Root;
+	while ( (pNode = *ppSlot) != NULL ) {
+		int iOrder = pTree->Compare(
+			pKey, (cbytes)pNode + pTree->ItemOffset, pTree->UserData
+		);
+
+		if ( iOrder == 0 ) goto done;
+		if ( iDepth >= XRT_AVL_HEIGHT_MAX ) {
+			__xrtErrorSetInvalidState();
+			pNode = NULL;
+			goto done;
+		}
+		pPath[iDepth++] = ppSlot;
+		ppSlot = iOrder < 0 ? &pNode->Left : &pNode->Right;
 	}
 
+	if ( pTree->Base.Count == SIZE_MAX ) {
+		__xrtErrorSetSizeOverflow();
+		goto done;
+	}
+	/* 保存的父链接在池扩容期间也不能被重入修改。 */
+	pTree->Flags |= XRT_AVL_TREE_FLAG_BUSY;
 	pNode = (xavlnode*)xrtPoolAlloc(&pTree->Pool);
-	if ( pNode == NULL ) {
-		return NULL;
+	pTree->Flags &= ~XRT_AVL_TREE_FLAG_BUSY;
+	if ( pNode != NULL ) {
+		pNode->Left = NULL;
+		pNode->Right = NULL;
+		memcpy(__xrtAVLTreeItem(pTree, pNode), pItem, pTree->ItemSize);
+		__xrtAVLLink(&pTree->Base, ppSlot, pNode, pPath, iDepth);
+		bNew = true;
 	}
-	xrtAVLNodeInit(pNode);
-	memcpy(__xrtAVLTreeItem(pTree, pNode), pItem, pTree->ItemSize);
-	pActual = xrtAVLInsert(
-		&pTree->Base,
-		pNode,
-		pKey,
-		__xrtAVLTreeCompare,
-		pTree,
-		&bNew
-	);
-	if ( pActual == NULL ) {
-		xrtPoolFree(&pTree->Pool, pNode);
-		return NULL;
-	}
-	if ( !bNew ) {
-		xrtPoolFree(&pTree->Pool, pNode);
-	}
-	if ( pNew != NULL ) {
-		*pNew = bNew;
-	}
-	return __xrtAVLTreeItem(pTree, pActual);
+done:
+	if ( pNew != NULL ) *pNew = bNew;
+	return __xrtAVLTreeItem(pTree, pNode);
 }
 
 

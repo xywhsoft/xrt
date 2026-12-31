@@ -5,6 +5,14 @@
 
 
 
+#if defined(XRT_FEATURE_AVL)
+	/* 把独立节点挂到空链接上，按查找时记录的父链接恢复平衡。 */
+	void __xrtAVLLink(xavl* pTree, xavlnode** ppSlot, xavlnode* pNode,
+		xavlnode*** pPath, size_t iDepth);
+#endif
+
+
+
 #if defined(XRT_FEATURE_AVL_TREE)
 	#include "xrt_pool.h"
 

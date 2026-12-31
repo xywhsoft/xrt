@@ -420,9 +420,37 @@ static void testAVLStress(void)
 
 
 
+/* 用布尔键查询仅包含 0 和 1 的树。 */
+static int testAVLBoolCompare(const void* pKey, const xavlnode* pNode, ptr pData)
+{
+	(void)pData;
+	return *(const bool*)pKey - testAVLConstNode(pNode)->Key;
+}
+
+
+
+/* 新增标志与查询键共用存储时，应先完成比较再写回。 */
+static void testAVLKeyOutput(void)
+{
+	xavl Tree;
+	testavlnode Zero = { 0 }, One = { 0 };
+	bool Key = true;
+
+	One.Key = 1;
+	testRequire(xrtAVLInit(&Tree) &&
+		xrtAVLInsert(&Tree, &Zero.Link, &Zero.Key, testAVLCompare, NULL, NULL) &&
+		xrtAVLInsert(&Tree, &One.Link, &Key, testAVLBoolCompare, NULL, &Key) == &One.Link &&
+		Key && Tree.Count == 2, "AVL insertion flag overwrote key");
+	testRequire(xrtAVLInsert(&Tree, &One.Link, &Key, testAVLBoolCompare, NULL, &Key) == &One.Link &&
+		!Key && Tree.Count == 2, "AVL duplicate flag overwrote key");
+}
+
+
+
 /* 运行侵入式 AVL 完整合同测试。 */
 int main(void)
 {
+	testAVLKeyOutput();
 	testAVLBasic();
 	testAVLIteration();
 	testAVLRemovalPaths();

@@ -557,9 +557,39 @@ static void testAVLTreeAlignmentAndCreate(void)
 
 
 
+/* 统计布尔对象比较次数。 */
+static int testAVLTreeBoolCompare(const void* pKey, const void* pItem, ptr pData)
+{
+	(*(size_t*)pData)++;
+	return *(const bool*)pKey - *(const bool*)pItem;
+}
+
+
+
+/* 复制前不得写回标志，缺失时只需一次对象校验和一次树查找。 */
+static void testAVLTreeKeyOutput(void)
+{
+	xavltree Tree;
+	size_t Count = 0;
+	bool Zero = false, Key = true;
+	bool* pStored;
+
+	testRequire(xrtAVLTreeInit(&Tree, sizeof(bool), testAVLTreeBoolCompare, &Count) &&
+		xrtAVLTreeAdd(&Tree, &Zero, &Zero, NULL), "owned AVL setup failed");
+	Count = 0;
+	pStored = xrtAVLTreeAdd(&Tree, &Key, &Key, &Key);
+	testRequire(pStored && *pStored && Key && Count == 2, "owned AVL copy or comparison count");
+	testRequire(xrtAVLTreeAdd(&Tree, &Key, &Key, &Key) == pStored && !Key &&
+		*pStored && xrtAVLTreeCount(&Tree) == 2, "owned AVL duplicate flag overwrote key");
+	xrtAVLTreeUnit(&Tree);
+}
+
+
+
 /* 运行拥有型 AVL 完整合同测试。 */
 int main(void)
 {
+	testAVLTreeKeyOutput();
 	testAVLTreeBasic();
 	testAVLTreeIteration();
 	testAVLTreeDropReentry();
