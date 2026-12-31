@@ -134774,11 +134774,16 @@ XRT_API xqueuebatchresult xrtSPSCQueuePushBatch(
 
 
 
+/* 尾游标发布后才能访问槽位。观察到关闭时必须再次读取，以免遗漏最后一批。 */
+#define __xrtSPSCQueueAvailable(Queue, Head) \
+	((uint32)(__xrtAtomic32LoadValue(&(Queue)->Tail.Position.Value, XMEMORY_ACQUIRE) - (Head)))
+
+
+
 /* 尝试弹出一个指针值，空值通过结果状态消除歧义。 */
 XRT_API xqueueresult xrtSPSCQueueTryPop(xspscqueue* pQueue, ptr* pItem)
 {
 	uint32 iHead;
-	uint32 iTail;
 	uint32 iAvailable;
 
 	if ( pItem == NULL ) {
@@ -134802,34 +134807,21 @@ XRT_API xqueueresult xrtSPSCQueueTryPop(xspscqueue* pQueue, ptr* pItem)
 	}
 
 	iHead = __xrtAtomic32LoadValue(&pQueue->Head.Position.Value, XMEMORY_RELAXED);
-	iTail = __xrtAtomic32LoadValue(&pQueue->Tail.Position.Value, XMEMORY_ACQUIRE);
-	iAvailable = (uint32)(iTail - iHead);
-	if ( iAvailable > pQueue->Capacity ) {
-		__xrtErrorSetInvalidState();
-		return XQUEUE_ERROR;
-	}
-	if ( iAvailable == 0 ) {
-		if (
-			__xrtAtomic32LoadValue(&pQueue->Closed.Value, XMEMORY_ACQUIRE) == 0u
-		) {
+	iAvailable = __xrtSPSCQueueAvailable(pQueue, iHead);
+	if ( !iAvailable ) {
+		if ( !__xrtAtomic32LoadValue(&pQueue->Closed.Value, XMEMORY_ACQUIRE) ) {
 			*pItem = NULL;
 			return XQUEUE_EMPTY;
 		}
-
-		/* 关闭由生产者在最后一次发布后执行，取得关闭状态后必须重读尾游标。 */
-		iTail = __xrtAtomic32LoadValue(
-			&pQueue->Tail.Position.Value,
-			XMEMORY_ACQUIRE
-		);
-		iAvailable = (uint32)(iTail - iHead);
-		if ( iAvailable > pQueue->Capacity ) {
-			__xrtErrorSetInvalidState();
-			return XQUEUE_ERROR;
-		}
-		if ( iAvailable == 0 ) {
+		iAvailable = __xrtSPSCQueueAvailable(pQueue, iHead);
+		if ( !iAvailable ) {
 			*pItem = NULL;
 			return XQUEUE_CLOSED;
 		}
+	}
+	if ( iAvailable > pQueue->Capacity ) {
+		__xrtErrorSetInvalidState();
+		return XQUEUE_ERROR;
 	}
 	*pItem = pQueue->Items[iHead & pQueue->Mask];
 	pQueue->Items[iHead & pQueue->Mask] = NULL;
@@ -134851,8 +134843,7 @@ XRT_API xqueuebatchresult xrtSPSCQueuePopBatch(
 )
 {
 	uint32 iHead;
-	uint32 iTail;
-	size_t iAvailable;
+	uint32 iAvailable;
 	size_t iPopped;
 
 	if ( !__xrtSPSCQueueValid(pQueue) ) {
@@ -134867,32 +134858,17 @@ XRT_API xqueuebatchresult xrtSPSCQueuePopBatch(
 	}
 
 	iHead = __xrtAtomic32LoadValue(&pQueue->Head.Position.Value, XMEMORY_RELAXED);
-	iTail = __xrtAtomic32LoadValue(&pQueue->Tail.Position.Value, XMEMORY_ACQUIRE);
-	iAvailable = (uint32)(iTail - iHead);
+	iAvailable = __xrtSPSCQueueAvailable(pQueue, iHead);
+	if ( !iAvailable ) {
+		if ( !__xrtAtomic32LoadValue(&pQueue->Closed.Value, XMEMORY_ACQUIRE) ) {
+			return __xrtQueueBatchResult(XQUEUE_EMPTY, 0);
+		}
+		iAvailable = __xrtSPSCQueueAvailable(pQueue, iHead);
+		if ( !iAvailable ) return __xrtQueueBatchResult(XQUEUE_CLOSED, 0);
+	}
 	if ( iAvailable > pQueue->Capacity ) {
 		__xrtErrorSetInvalidState();
 		return __xrtQueueBatchResult(XQUEUE_ERROR, 0);
-	}
-	if ( iAvailable == 0 ) {
-		if (
-			__xrtAtomic32LoadValue(&pQueue->Closed.Value, XMEMORY_ACQUIRE) == 0u
-		) {
-			return __xrtQueueBatchResult(XQUEUE_EMPTY, 0);
-		}
-
-		/* 与单元素弹出相同，关闭发布后重新确认最后一批元素。 */
-		iTail = __xrtAtomic32LoadValue(
-			&pQueue->Tail.Position.Value,
-			XMEMORY_ACQUIRE
-		);
-		iAvailable = (uint32)(iTail - iHead);
-		if ( iAvailable > pQueue->Capacity ) {
-			__xrtErrorSetInvalidState();
-			return __xrtQueueBatchResult(XQUEUE_ERROR, 0);
-		}
-		if ( iAvailable == 0 ) {
-			return __xrtQueueBatchResult(XQUEUE_CLOSED, 0);
-		}
 	}
 	iPopped = iCapacity < iAvailable ? iCapacity : iAvailable;
 	if (
@@ -134978,10 +134954,6 @@ XRT_API bool xrtSPSCQueueIsDrained(const xspscqueue* pQueue)
 
 
 
-__xrtQueueDefineDiscard(__xrtSPSCQueueDiscard, xspscqueue, xrtSPSCQueuePopBatch)
-
-
-
 /* 排空当前可见元素；回调为空时直接丢弃指针值。 */
 XRT_API size_t xrtSPSCQueueDrain(
 	xspscqueue* pQueue,
@@ -134990,15 +134962,41 @@ XRT_API size_t xrtSPSCQueueDrain(
 )
 {
 	size_t iCount = 0;
-	ptr pItem;
+	uint32 iHead, iAvailable;
 
-	while ( xrtSPSCQueueTryPop(pQueue, &pItem) == XQUEUE_OK ) {
-		iCount++;
-		if ( pDrain != NULL ) {
+	if ( pDrain ) {
+		ptr pItem;
+		while ( xrtSPSCQueueTryPop(pQueue, &pItem) == XQUEUE_OK ) {
+			iCount++;
 			pDrain(pItem, pContext);
-		} else if ( iCount == XRT_INTERNAL_QUEUE_DISCARD_AFTER ) {
-			return iCount + __xrtSPSCQueueDiscard(pQueue);
 		}
+		return iCount;
+	}
+	if ( !__xrtSPSCQueueValid(pQueue) ) return 0;
+
+	/* 丢弃时直接清零已发布区间。整段清空后再允许生产者复用。 */
+	iHead = __xrtAtomic32LoadValue(&pQueue->Head.Position.Value, XMEMORY_RELAXED);
+	for ( ;; ) {
+		iAvailable = __xrtSPSCQueueAvailable(pQueue, iHead);
+		if ( !iAvailable ) {
+			if ( !__xrtAtomic32LoadValue(&pQueue->Closed.Value, XMEMORY_ACQUIRE) ) break;
+			iAvailable = __xrtSPSCQueueAvailable(pQueue, iHead);
+			if ( !iAvailable ) break;
+		}
+		if ( iAvailable > pQueue->Capacity ) {
+			__xrtErrorSetInvalidState();
+			break;
+		}
+		size_t iStart = iHead & pQueue->Mask;
+		size_t iFirst = pQueue->Capacity - iStart;
+		if ( iFirst > iAvailable ) iFirst = iAvailable;
+		memset(pQueue->Items + iStart, 0, iFirst * sizeof(ptr));
+		if ( iFirst < iAvailable ) {
+			memset(pQueue->Items, 0, (iAvailable - iFirst) * sizeof(ptr));
+		}
+		iHead += iAvailable;
+		iCount += iAvailable;
+		__xrtAtomic32StoreValue(&pQueue->Head.Position.Value, iHead, XMEMORY_RELEASE);
 	}
 	return iCount;
 }
@@ -135023,6 +135021,7 @@ XRT_API bool xrtSPSCQueueReset(xspscqueue* pQueue)
 	return true;
 }
 
+#undef __xrtSPSCQueueAvailable
 #undef XRT_SPSC_COPY_MIN
 
 #endif

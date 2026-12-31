@@ -314,6 +314,11 @@ static void testSPSCCorruptCursor(void)
 	);
 	tQueue.Head.Position.Value = 0u;
 	tQueue.Tail.Position.Value = 5u;
+	xrtClearError();
+	pStorage[0] = pInput[0];
+	testRequire(!xrtSPSCQueueDrain(&tQueue, NULL, NULL) && pStorage[0] == pInput[0] &&
+		!tQueue.Head.Position.Value && xrtErrorKind(xrtGetError()) == XERR_STATE,
+		"corrupt-cursor SPSC discard changed state");
 
 	xrtClearError();
 	testRequire(
@@ -510,6 +515,32 @@ static void testSPSCBatchSpans(void)
 
 
 
+/* 丢弃跨环、跨游标回绕的区间，外部环内未发布的槽不能被清空。 */
+static void testSPSCDiscardSpans(void)
+{
+	xspscqueue Queue;
+	ptr Cells[64], Input[64];
+	testRequire(xrtSPSCQueueInitBuffer(&Queue, Cells, 64), "discard init");
+	for ( size_t i = 0; i < 64; i++ ) Input[i] = i % 5 ? &Input[i] : NULL;
+	for ( size_t n = 0; n <= 64; n++ ) {
+		uint32 iHead = UINT32_MAX - 10u;
+		Queue.Head.Position.Value = Queue.Tail.Position.Value = iHead;
+		for ( size_t i = 0; i < 64; i++ ) Cells[i] = &Queue;
+		testRequire(xrtSPSCQueuePushBatch(&Queue, Input, n).Count == n, "discard fill");
+		if ( n & 1u ) xrtSPSCQueueClose(&Queue);
+		testRequire(xrtSPSCQueueDrain(&Queue, NULL, NULL) == n &&
+			Queue.Head.Position.Value == (uint32)(iHead + n) &&
+			!xrtSPSCQueueCount(&Queue), "discard count");
+		for ( size_t i = 0; i < 64; i++ ) {
+			testRequire(Cells[(iHead + i) & 63u] == (i < n ? NULL : &Queue), "discard range");
+		}
+		testRequire(xrtSPSCQueueReset(&Queue), "discard reset");
+	}
+	xrtSPSCQueueUnit(&Queue);
+}
+
+
+
 /* 数组末端可以紧邻外部环，但最后一个指针跨进环时不能提交任何元素。 */
 static void testSPSCBatchBoundary(void)
 {
@@ -551,6 +582,7 @@ int main(void)
 	testSPSCInvalid();
 	testSPSCWrap();
 	testSPSCBatchSpans();
+	testSPSCDiscardSpans();
 	testSPSCBatchBoundary();
 	printf("[PASS] queue_spsc\n");
 	return 0;

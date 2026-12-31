@@ -168,6 +168,24 @@ int main(void)
 	);
 	testRequire(iExpected == TEST_SPSC_ITEMS + 1u, "threaded SPSC item count mismatch");
 	testRequire(xrtSPSCQueueIsDrained(&tQueue), "threaded SPSC did not drain");
+
+	/* 生产者循环复用槽位，消费者直接丢弃，关闭后仍要计入最后一次发布。 */
+	testRequire(xrtSPSCQueueReset(&tQueue), "threaded SPSC discard reset failed");
+	size_t iDiscarded = 0;
+	testThreadsStart(&tProducer, 1u);
+	while ( !xrtSPSCQueueIsDrained(&tQueue) ) {
+		size_t iBatch = xrtSPSCQueueDrain(&tQueue, NULL, NULL);
+		iDiscarded += iBatch;
+		if ( !iBatch ) {
+			testRequire(!xrtAtomic32Load(&tState.Failure, XMEMORY_RELAXED), "discard producer failed");
+			xrtAtomicPause();
+		}
+	}
+	testThreadsJoin(&tProducer, 1u);
+	testRequire(!tProducer.Result && iDiscarded == TEST_SPSC_ITEMS, "threaded SPSC discard count");
+	for ( size_t i = 0; i < tQueue.Capacity; i++ ) {
+		testRequire(!tQueue.Items[i], "threaded SPSC discard uncleared slot");
+	}
 	xrtSPSCQueueUnit(&tQueue);
 	testSPSCClosePublication();
 	printf("[PASS] queue_spsc_threads\n");
