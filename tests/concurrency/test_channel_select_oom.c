@@ -37,6 +37,40 @@ static void testChannelSelectOomFree(ptr pContext, ptr pMemory)
 
 
 
+/* 交错布局下乱序输出紧邻消息环，扩大一个环后必须拒绝跨通道覆盖。 */
+static void testChannelSelectInterleaved(void)
+{
+	struct {
+		xchannel Channel;
+		ptr Items[2];
+	} rows[16];
+	xchannelcase cases[16];
+
+	for ( size_t i = 0; i < 16; i++ ) {
+		testRequire(xrtChannelInitBuffer(&rows[i].Channel, rows[i].Items, 1u),
+			"interleaved channel init failed");
+		cases[i] = xrtChannelCaseRecv(&rows[i].Channel, &rows[(i * 5 + 3) % 16].Items[1]);
+	}
+	testRequire(xrtChannelTrySend(&rows[0].Channel, rows) == XCHANNEL_OK &&
+		xrtChannelSelectTry(cases, 16).Wait == XWAIT_OK && rows[3].Items[1] == rows,
+		"interleaved select failed under OOM");
+
+	testRequire(xrtChannelUnit(&rows[7].Channel) &&
+		xrtChannelInitBuffer(&rows[7].Channel, rows[7].Items, 2u) &&
+		xrtChannelTrySend(&rows[0].Channel, rows) == XCHANNEL_OK, "overlap setup failed");
+	for ( size_t i = 0; i < 16; i++ ) {
+		xrtClearError();
+		testRequire(xrtChannelSelectTry(cases, 16).Wait == XWAIT_ERROR &&
+			xrtErrorKind(xrtGetError()) == XERR_ARGUMENT && xrtChannelCount(&rows[0].Channel) == 1u,
+			"interleaved alias consumed a ready case");
+	}
+	for ( size_t i = 0; i < 16; i++ ) {
+		testRequire(xrtChannelUnit(&rows[i].Channel), "interleaved channel unit failed");
+	}
+}
+
+
+
 /* 验证立即成功零分配，并验证阻塞装配 OOM 不留下注册。 */
 int main(void)
 {
@@ -127,6 +161,7 @@ int main(void)
 			"select OOM blocked unit failed"
 		);
 	}
+	testChannelSelectInterleaved();
 	printf("[PASS] channel select OOM\n");
 	return 0;
 }

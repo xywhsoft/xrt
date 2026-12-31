@@ -137188,6 +137188,41 @@ static xwaitresult __xrtChannelSelectStopReason(
 
 
 
+/* 输出可能嵌在同一结构体数组中。地址差的最大公约数给出所有输出共有的步长，
+ * case 可乱序、重复或穿插发送。步长小于等于指针大小时没有可跳过的空隙。 */
+static uintptr_t __xrtChannelSelectStride(
+	const xchannelcase* pCases, size_t iCount, uintptr_t iFirst, uintptr_t iLimit
+)
+{
+	uintptr_t iStride = iLimit - iFirst - sizeof(ptr);
+
+	for ( size_t j = 0; j < iCount && iStride > sizeof(ptr); j++ ) {
+		if ( pCases[j].Operation != XCHANNEL_OP_RECV ) continue;
+		uintptr_t iDelta = (uintptr_t)pCases[j].Output - iFirst;
+		while ( iDelta ) {
+			uintptr_t iRest = iStride % iDelta;
+			iStride = iDelta;
+			iDelta = iRest;
+		}
+	}
+	return iStride;
+}
+
+
+
+/* 仅当整个区间落在两个可能的输出之间或总范围外时才跳过精查。 */
+static inline bool __xrtChannelSelectInGap(
+	uintptr_t iBase, size_t iBytes, uintptr_t iFirst, uintptr_t iLimit, uintptr_t iStride
+)
+{
+	if ( iBase >= iLimit || iBase + iBytes <= iFirst ) return true;
+	if ( iBase < iFirst || iBytes >= iStride ) return false;
+	uintptr_t iOffset = (iBase - iFirst) % iStride;
+	return iOffset >= sizeof(ptr) && iBytes <= iStride - iOffset;
+}
+
+
+
 /* 检查全部 case 和跨 Channel 别名，最后校验轮转起点以复用它的锁。 */
 static bool __xrtChannelSelectValidate(
 	const xchannelcase* pCases,
@@ -137196,52 +137231,43 @@ static bool __xrtChannelSelectValidate(
 	xrt_channel_impl** ppFirst
 )
 {
-	size_t iCaseBytes;
-	uintptr_t iFirst = UINTPTR_MAX, iLimit = 0;
+	size_t iCaseBytes, i;
+	uintptr_t iCases = (uintptr_t)pCases;
+	uintptr_t iFirst = UINTPTR_MAX, iLimit = 0, iStride = 0;
 
 	if (
 		(pCases == NULL) ||
 		(iCount == 0) ||
 		(iCount > ((size_t)XRT_CHANNEL_SELECT_MAX_INDEX + 1u)) ||
-		(((uintptr_t)pCases & (sizeof(ptr) - 1u)) != 0) ||
+		((iCases & (sizeof(ptr) - 1u)) != 0) ||
 		(iCount > (SIZE_MAX / sizeof(xchannelcase)))
-	) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
+	) goto invalid;
 	iCaseBytes = iCount * sizeof(xchannelcase);
-	if ( (uintptr_t)pCases > (UINTPTR_MAX - iCaseBytes) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
+	if ( iCases > UINTPTR_MAX - iCaseBytes ) goto invalid;
 
-	/* 先校验描述符，并汇总全部接收输出的半开地址区间。 */
-	for ( size_t i = 0; i < iCount; i++ ) {
+	/* 输出、描述符和消息环均按指针大小对齐，检查输出起点即可判断是否重叠。 */
+	for ( i = 0; i < iCount; i++ ) {
 		const xchannelcase* pCase = &pCases[i];
+		uintptr_t iChannel = (uintptr_t)pCase->Channel;
 		uintptr_t iOutput;
 
-		if ( !pCase->Channel ||
+		if ( !iChannel ||
 			(pCase->Operation != XCHANNEL_OP_RECV && pCase->Operation != XCHANNEL_OP_SEND) ||
-			__xrtRangesOverlap(pCase->Channel, sizeof(xchannel), pCases, iCaseBytes) ) {
-			__xrtErrorSetInvalidArgument();
-			return false;
-		}
+			(iChannel < iCases + iCaseBytes && iChannel + sizeof(xchannel) > iCases) ) goto invalid;
 		if ( pCase->Operation == XCHANNEL_OP_SEND ) continue;
 		iOutput = (uintptr_t)pCase->Output;
 		if ( !iOutput ||
 			(iOutput & (sizeof(ptr) - 1u)) != 0 ||
 			iOutput > UINTPTR_MAX - sizeof(ptr) ||
-			__xrtRangesOverlap(pCase->Output, sizeof(ptr), pCases, iCaseBytes) ) {
-			__xrtErrorSetInvalidArgument();
-			return false;
-		}
+			iOutput - iCases < iCaseBytes ) goto invalid;
 		if ( iOutput < iFirst ) iFirst = iOutput;
 		if ( iOutput + sizeof(ptr) > iLimit ) iLimit = iOutput + sizeof(ptr);
 	}
 
 	/* 从起点的前一项倒序检查。始终只持有一个锁，分散的输出仍在锁外复核。 */
+	if ( iCount == 2u && iLimit ) iStride = iLimit - iFirst - sizeof(ptr);
 	*pStart = __xrtChannelSelectStartIndex(iCount);
-	size_t i = *pStart;
+	i = *pStart;
 	for ( size_t n = iCount; n; --n ) {
 		if ( !i ) i = iCount;
 		xchannel* pChannel = pCases[--i].Channel;
@@ -137255,16 +137281,14 @@ static bool __xrtChannelSelectValidate(
 		if ( !pImpl ) return false;
 		iItems = (uintptr_t)pImpl->Items;
 		iItemBytes = pImpl->Capacity * sizeof(ptr);
-		if ( iItemBytes &&
-			__xrtRangesOverlap(pImpl->Items, iItemBytes, pCases, iCaseBytes) ) {
+		if ( iItems < iCases + iCaseBytes && iItems + iItemBytes > iCases ) {
 			__xrtChannelUnlock(pImpl);
-			__xrtErrorSetInvalidArgument();
-			return false;
+			goto invalid;
 		}
 
 		/* 对象、消息环和输出都已排除地址回绕。纯发送时 iLimit 为零。 */
-		if ( (iChannel >= iLimit || iChannel + sizeof(xchannel) <= iFirst) &&
-			(iItems >= iLimit || iItems + iItemBytes <= iFirst) ) {
+		if ( __xrtChannelSelectInGap(iChannel, sizeof(xchannel), iFirst, iLimit, iStride) &&
+			__xrtChannelSelectInGap(iItems, iItemBytes, iFirst, iLimit, iStride) ) {
 			if ( n == 1u ) {
 				*ppFirst = pImpl;
 				return true;
@@ -137273,19 +137297,24 @@ static bool __xrtChannelSelectValidate(
 			continue;
 		}
 		__xrtChannelUnlock(pImpl);
+		/* 仅在后面还有通道要检查时，在锁外计算一次公共步长。 */
+		if ( !iStride && n > 1 ) {
+			iStride = __xrtChannelSelectStride(pCases, iCount, iFirst, iLimit);
+		}
 		for ( size_t j = 0; j < iCount; j++ ) {
 			uintptr_t iOutput;
 
 			if ( pCases[j].Operation != XCHANNEL_OP_RECV ) continue;
 			iOutput = (uintptr_t)pCases[j].Output;
 			if ( (iOutput < iChannel + sizeof(xchannel) && iOutput + sizeof(ptr) > iChannel) ||
-				(iOutput < iItems + iItemBytes && iOutput + sizeof(ptr) > iItems) ) {
-				__xrtErrorSetInvalidArgument();
-				return false;
-			}
+				(iOutput - iItems < iItemBytes) ) goto invalid;
 		}
 	}
 	return true;
+
+invalid:
+	__xrtErrorSetInvalidArgument();
+	return false;
 }
 
 
