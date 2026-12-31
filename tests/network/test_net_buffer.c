@@ -33,6 +33,8 @@ static void testNetBufReentrantRelease(
 
 	testRequire((pData != NULL) && (iSize == 3),
 		"reentrant buffer release arguments mismatch");
+	testRequire(xrtNetBufEmpty(pTest->Buffer) && !pTest->Buffer->Head && !pTest->Buffer->Tail &&
+		!pTest->Buffer->Blocks && !pTest->Buffer->Reserved, "release saw stale chain");
 	pTest->Released++;
 	testRequire(xrtNetBufAppend(pTest->Buffer, "next", 4),
 		"reentrant buffer append failed");
@@ -222,6 +224,14 @@ static void testNetBufReleaseAppend(void)
 	) == sizeof(sOutput), "reentrant append peek failed");
 	testRequire(memcmp(sOutput, "next", sizeof(sOutput)) == 0,
 		"reentrant append contents mismatch");
+
+	/* Clear 也必须先分离旧链，再通知外部引用。 */
+	testRequire(xrtNetBufAppendRef(&Buffer, sOld, 3, testNetBufReentrantRelease, &Test),
+		"clear reentrant reference setup failed");
+	xrtNetBufClear(&Buffer);
+	testRequire(Test.Released == 2 && xrtNetBufSpanCount(&Buffer) == 1 &&
+		xrtNetBufRead(&Buffer, sOutput, sizeof(sOutput)) == 4 && !memcmp(sOutput, "next", 4),
+		"clear discarded a callback append");
 	xrtNetBufClear(&Buffer);
 }
 
@@ -295,9 +305,11 @@ static void testNetBufConsumeReservedTail(void)
 
 	testRequire(xrtNetBufInit(&Buffer, NULL),
 		"reserved-tail buffer init failed");
-	testRequire(xrtNetBufAppend(&Buffer, "old", 3),
-		"reserved-tail prefix append failed");
-	testRequire(xrtNetBufReserve(&Buffer, 3, &Write),
+	testRequire(xrtNetBufReserve(&Buffer, 6, &Write),
+		"reserved-tail prefix reserve failed");
+	memcpy(Write.Data, "old", 3);
+	testRequire(xrtNetBufCommit(&Buffer, 3) &&
+		xrtNetBufReserve(&Buffer, 3, &Write) && !Buffer.ReservedNew,
 		"existing tail reservation failed");
 	testRequire(Write.Size >= 3,
 		"existing tail reservation is too small");

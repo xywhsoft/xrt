@@ -548,22 +548,21 @@ XRT_API void xrtNetBufClear(xnetbuf* pBuffer)
 	if ( pBuffer == NULL ) {
 		return;
 	}
-	if ( (pBuffer->Reserved != NULL) && pBuffer->ReservedNew ) {
-		__xrtNetBlockFree(pBuffer->Reserved);
+	if ( pBuffer->Reserved != NULL ) {
+		(void)xrtNetBufCancel(pBuffer);
 	}
-	pBuffer->Reserved = NULL;
-	pBuffer->ReservedNew = false;
 	pBlock = pBuffer->Head;
+	if ( pBlock == NULL ) {
+		return;
+	}
+	/* 先摘下旧链，释放回调向同一缓冲追加的内容属于新链。 */
+	pBuffer->Head = pBuffer->Tail = NULL;
+	pBuffer->Size = pBuffer->Blocks = 0;
 	while ( pBlock != NULL ) {
 		xnetblock* pNext = pBlock->Next;
-
 		__xrtNetBlockFree(pBlock);
 		pBlock = pNext;
 	}
-	pBuffer->Head = NULL;
-	pBuffer->Tail = NULL;
-	pBuffer->Size = 0;
-	pBuffer->Blocks = 0;
 }
 
 
@@ -587,8 +586,7 @@ XRT_API bool xrtNetBufEmpty(const xnetbuf* pBuffer)
 /* 返回缓冲当前非空 Span 数。 */
 XRT_API size_t xrtNetBufSpanCount(const xnetbuf* pBuffer)
 {
-	return ((pBuffer != NULL) && (pBuffer->Size != 0)) ?
-		pBuffer->Blocks : 0;
+	return pBuffer != NULL ? pBuffer->Blocks : 0;
 }
 
 
@@ -1207,20 +1205,18 @@ XRT_API size_t xrtNetBufConsume(xnetbuf* pBuffer, size_t iSize)
 		}
 		iRemaining -= iReadable;
 		pBuffer->Size -= iReadable;
-		if ( pBlock == pBuffer->Reserved ) {
-			/* 内核仍借用尾部写区，只清空已提交前缀。 */
-			pBlock->Begin = pBlock->End;
-			break;
-		}
 		pBuffer->Head = pBlock->Next;
 		pBuffer->Blocks--;
 		if ( pBuffer->Head == NULL ) {
 			pBuffer->Tail = NULL;
 		}
+		if ( pBlock == pBuffer->Reserved ) {
+			/* 写区地址不变。读空的尾块转为独立预留，提交时重连，取消时释放。 */
+			pBlock->Begin = pBlock->End;
+			pBuffer->ReservedNew = true;
+			break;
+		}
 		__xrtNetBlockFree(pBlock);
-	}
-	if ( pBuffer->Head == NULL ) {
-		pBuffer->Tail = NULL;
 	}
 	return iConsumed;
 }

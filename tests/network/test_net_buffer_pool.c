@@ -40,6 +40,24 @@ static void testNetBufReserve(void)
 	testRequire(xrtNetBufCommit(&Buffer, 2),
 		"tail reservation commit failed");
 	xrtNetBufClear(&Buffer);
+
+	/* 消费已提交前缀后，取消复用的尾块不能留下挡住下一次读取的空块。 */
+	for ( size_t i = 0; i < 2; i++ ) {
+		xnetbufpoolinfo Info;
+		char sData[3];
+
+		testRequire(xrtNetBufAppend(&Buffer, "old", 3) && xrtNetBufReserve(&Buffer, 1, &Write) &&
+			!Buffer.ReservedNew && xrtNetBufConsume(&Buffer, 3) == 3, "tail cancel setup failed");
+		testRequire(i ? xrtNetBufCommit(&Buffer, 0) : xrtNetBufCancel(&Buffer),
+			"consumed tail cancel failed");
+		xrtNetBufPoolGet(pPool, &Info);
+		testRequire(!Info.LiveBlocks && !Info.LiveBytes, "cancel retained an empty block");
+		testRequire(xrtNetBufAppendBorrow(&Buffer, "new", 3) && xrtNetBufSpanCount(&Buffer) == 1 &&
+			xrtNetBufFront(&Buffer, &Read) && Read.Size == 3 &&
+			xrtNetBufRead(&Buffer, sData, 3) == 3 && !memcmp(sData, "new", 3) &&
+			xrtNetBufRead(&Buffer, sData, 3) == 0, "cancel left a duplicate read");
+	}
+	xrtNetBufClear(&Buffer);
 	testRequire(xrtNetBufPoolDestroy(pPool),
 		"default buffer pool destroy failed");
 }
