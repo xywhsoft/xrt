@@ -84,6 +84,7 @@ int main(void)
 	uint32 pLast[TEST_MPSC_PRODUCERS] = { 0 };
 	ptr pItems[TEST_MPSC_POP_BATCH];
 	size_t iReceived = 0;
+	bool bAllPublished = false;
 
 	testRequire(xrtMPSCQueueInit(&tQueue, 256u), "threaded MPSC init failed");
 	tShared.Queue = &tQueue;
@@ -112,11 +113,9 @@ int main(void)
 				xrtAtomic32Load(&tShared.Failure, XMEMORY_RELAXED) == 0u,
 				"threaded MPSC producer reported failure"
 			);
-			testRequire(
-				(xrtAtomic32Load(&tShared.Completed, XMEMORY_ACQUIRE) < TEST_MPSC_PRODUCERS) ||
-				(iReceived == TEST_MPSC_TOTAL_ITEMS),
-				"threaded MPSC lost published items"
-			);
+			/* 本次空读后仍可能发布最后一批。只有在确认全部完成后再读到空，才能判定丢失。 */
+			testRequire(!bAllPublished, "threaded MPSC lost published items");
+			bAllPublished = xrtAtomic32Load(&tShared.Completed, XMEMORY_ACQUIRE) == TEST_MPSC_PRODUCERS;
 			xrtAtomicPause();
 			continue;
 		}
