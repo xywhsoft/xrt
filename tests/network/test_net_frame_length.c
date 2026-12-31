@@ -65,6 +65,46 @@ static void testNetLengthFlexible(void)
 
 
 
+/* 逐字节分块覆盖所有长度字段宽度和两种字节序，字段前还有偏移。 */
+static void testNetLengthSplit(void)
+{
+	xnetlengthconfig Config;
+	xnetlengthframer Framer;
+	xnetframe Frame;
+	xnetbuf Buffer;
+	uint8 Field[8];
+
+	testRequire(xrtNetBufInit(&Buffer, NULL), "length split buffer init failed");
+	xrtNetLengthConfigInit(&Config);
+	Config.LengthOffset = 2;
+	for ( size_t n = 1; n <= 8; n++ ) {
+		uint64 iValue = UINT64_C(0x0102030405060708) >> ((8 - n) * 8);
+		Config.LengthSize = n;
+		Config.Strip = n + 2;
+		Config.Adjustment = 3 - (int64)iValue;
+		for ( int i = 0; i < 2; i++ ) {
+			Config.Order = i ? XNET_FRAME_LITTLE_ENDIAN : XNET_FRAME_BIG_ENDIAN;
+			testRequire(xrtNetLengthInit(&Framer, &Config) &&
+				xrtNetBufAppendBorrow(&Buffer, "hdr", 3) &&
+				xrtNetBufConsume(&Buffer, 1) == 1, "length split header failed");
+			for ( size_t j = 0; j < n; j++ ) {
+				Field[j] = (uint8)(i ? n - j : j + 1);
+				testRequire(xrtNetBufAppendBorrow(&Buffer, Field + j, 1) &&
+					xrtNetLengthNext(&Framer, &Buffer, &Frame) == XNET_FRAME_MORE &&
+					!Frame.FrameSize, "length split accepted partial input");
+			}
+			testRequire(xrtNetBufAppendBorrow(&Buffer, "abc", 3) &&
+				xrtNetLengthNext(&Framer, &Buffer, &Frame) == XNET_FRAME_READY &&
+				Frame.Declared == iValue && Frame.FrameSize == n + 5 &&
+				Frame.PayloadOffset == Config.Strip && Frame.PayloadSize == 3,
+				"length split field mismatch");
+			xrtNetBufClear(&Buffer);
+		}
+	}
+}
+
+
+
 /* 验证帧上限、声明溢出、负长度和 strip 边界。 */
 static void testNetLengthEdges(void)
 {
@@ -121,6 +161,20 @@ static void testNetLengthEdges(void)
 	xrtNetBufClear(&Buffer);
 
 	xrtNetLengthConfigInit(&Config);
+	Config.Strip = 0;
+	testRequire(xrtNetLengthInit(&Framer, &Config), "length state setup failed");
+	Framer.Config.LengthSize = 0;
+	xrtClearError();
+	testRequire(xrtNetLengthNext(&Framer, &Buffer, &Frame) == XNET_FRAME_ERROR &&
+		xrtErrorCode(xrtGetError()) == XNET_ERROR_FRAME_STATE,
+		"length framer accepted a damaged zero-width field");
+	Framer.Config.LengthOffset = SIZE_MAX;
+	Framer.Config.LengthSize = 1;
+	xrtClearError();
+	testRequire(xrtNetLengthNext(&Framer, &Buffer, &Frame) == XNET_FRAME_ERROR &&
+		xrtErrorCode(xrtGetError()) == XNET_ERROR_FRAME_STATE,
+		"length framer accepted a wrapped field end");
+
 	Config.Strip = Config.MaxFrame + 1u;
 	xrtClearError();
 	testRequire(!xrtNetLengthInit(&Framer, &Config) &&
@@ -141,6 +195,7 @@ int main(void)
 {
 	testNetLengthDefault();
 	testNetLengthFlexible();
+	testNetLengthSplit();
 	testNetLengthEdges();
 	return 0;
 }

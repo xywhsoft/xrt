@@ -103,7 +103,7 @@ typedef enum xnetframeorder {
 
 | 值 | 语义 |
 |---|---|
-| `XNET_FRAME_BIG_ENDIAN` | XNETFRAMEBIGENDIAN |
+| `XNET_FRAME_BIG_ENDIAN` | 大端字节序 |
 | `XNET_FRAME_LITTLE_ENDIAN` | 小端字节序 |
 
 
@@ -543,7 +543,7 @@ xnetframestatus xrtNetLengthNext(
 
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
-| `pFramer` | 输入/输出 | 已初始化 | 目标搜索器 |
+| `pFramer` | 输入 | 已初始化 | 只读的长度帧解析器 |
 | `pInput` | 输入 | 非空 | 输入缓冲 |
 | `pFrame` | 输出 | 非空 | 接收帧描述 |
 
@@ -558,8 +558,9 @@ xnetframestatus xrtNetLengthNext(
 #### 错误
 
 - `XERR_ARGUMENT` — 指针为空
-- `xrt.net` / `XNET_ERROR_FRAME_STATE`（`XERR_STATE`） — 搜索器状态非法或长度字段越出输入
-- `xrt.net` / `XNET_ERROR_FRAME_LENGTH`（`XERR_RANGE` / `XERR_VALUE`） — 声明长度溢出、超过上限或调整后非法
+- `xrt.net` / `XNET_ERROR_FRAME_STATE`（`XERR_STATE`） — 搜索器状态非法，或长度字段及其前缀包含文件区间等不可读数据
+- `xrt.net` / `XNET_ERROR_FRAME_LENGTH`（`XERR_RANGE` / `XERR_VALUE`） — 声明长度溢出或调整后帧边界非法
+- `xrt.net` / `XNET_ERROR_FRAME_LIMIT`（`XERR_RANGE`） — 帧总长超过 `MaxFrame`
 
 #### 范例
 
