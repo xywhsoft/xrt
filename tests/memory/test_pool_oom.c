@@ -98,8 +98,30 @@ int main(void)
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_MEMORY, "variable pool OOM error kind mismatch");
 	xrtClearError();
 
-	/* 表压缩失败必须保留旧登记表、统计和全部活动块。 */
+	/* 大页绕过小块缓存，索引有余量时只需一次分配。失败后保留已有槽。 */
 	__testPoolAllocator.Fail = false;
+	testRequire(xrtPoolInitLayout(&tPool, 65537, 128, 1), "packed page layout");
+	ptr pFirst = xrtPoolAlloc(&tPool);
+	testRequire(pFirst && !((uintptr_t)pFirst & 127u), "packed page alignment");
+	__testPoolAllocator.Fail = true;
+	testRequire(!xrtPoolAlloc(&tPool) && tPool.PageCount == 1 &&
+		xrtPoolOwns(&tPool, pFirst), "failed page allocation changed pool");
+	xrtClearError();
+	__testPoolAllocator.Fail = false;
+	size_t iCalls = __testPoolAllocator.AllocCalls;
+	testRequire(xrtPoolAlloc(&tPool) && __testPoolAllocator.AllocCalls == iCalls + 1 &&
+		!xrtPoolOwns(&tPool, tPool.Pages) && !xrtPoolOwns(&tPool, tPool.Pages->Memory - 1),
+		"packed page allocation or ownership");
+	xrtPoolUnit(&tPool);
+
+	/* 槽区本身可表示，但再加上页头会溢出。 */
+	testRequire(xrtPoolInitLayout(&tPool, SIZE_MAX - 1, 1, 1) &&
+		!xrtPoolAlloc(&tPool) && xrtErrorKind(xrtGetError()) == XERR_RANGE &&
+		!tPool.PageCount, "packed page size overflow");
+	xrtPoolUnit(&tPool);
+	xrtClearError();
+
+	/* 表压缩失败必须保留旧登记表、统计和全部活动块。 */
 	testRequire(xrtMemPoolInit(&tStablePool, 16), "stable variable pool init failed");
 	for ( size_t i = 0; i < 47; i++ ) {
 		arrLarge[i] = xrtMemPoolAlloc(&tStablePool, 17);

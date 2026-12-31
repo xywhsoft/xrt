@@ -50510,6 +50510,9 @@ static inline bool __xrtPoolAlignAfter(
 /* 设置带稳定域、操作和错误代码的内存池错误。 */
 void __xrtPoolSetError(xerrkind Kind, int32 iCode, cstr sOperation, cstr sMessage);
 
+/* pPage 为空时为固定池合并分配页头和槽区。 */
+xpoolpage* __xrtPoolPageBuild(xpoolpage* pPage, size_t iItemSize, size_t iAlignment, size_t iCapacity);
+
 #endif
 
 
@@ -106123,17 +106126,23 @@ static void __xrtPoolPageBitClear(uint64* pBits, size_t iIndex)
 
 
 
-/* 将任意指针转换为页内精确槽索引，不读取指针前后的内存。 */
-static bool __xrtPoolPageLocate(
-	const xpoolpage* pPage,
-	const void* pMemory,
-	bool bRequireLive,
-	size_t* pIndex
-)
+/* 页布局已经验证，指针必须恰好落在一个已发放过的槽起点。 */
+static size_t __xrtPoolPageSlot(const xpoolpage* pPage, const void* pMemory)
 {
-	uintptr_t iBase;
-	uintptr_t iValue;
-	size_t iOffset;
+	uintptr_t iBase = (uintptr_t)pPage->Memory;
+	uintptr_t iOffset = (uintptr_t)pMemory - iBase;
+	size_t iIndex;
+
+	if ( (uintptr_t)pMemory < iBase || iOffset >= pPage->MemorySize ) return SIZE_MAX;
+	iIndex = (size_t)iOffset / pPage->Stride;
+	return iIndex < pPage->NextIndex && iIndex * pPage->Stride == iOffset ? iIndex : SIZE_MAX;
+}
+
+
+
+/* 查询活动槽，不读取待查指针前后的内存。 */
+static bool __xrtPoolPageLocate(const xpoolpage* pPage, const void* pMemory, size_t* pIndex)
+{
 	size_t iIndex;
 
 	if (
@@ -106148,25 +106157,9 @@ static bool __xrtPoolPageLocate(
 	) {
 		return false;
 	}
-	iBase = (uintptr_t)pPage->Memory;
-	iValue = (uintptr_t)pMemory;
-	if ( (iValue < iBase) || ((iValue - iBase) >= pPage->MemorySize) ) {
-		return false;
-	}
-	iOffset = (size_t)(iValue - iBase);
-	if ( (iOffset % pPage->Stride) != 0 ) {
-		return false;
-	}
-	iIndex = iOffset / pPage->Stride;
-	if ( iIndex >= pPage->NextIndex ) {
-		return false;
-	}
-	if ( bRequireLive && !__xrtPoolPageBitGet(pPage->Used, iIndex) ) {
-		return false;
-	}
-	if ( pIndex != NULL ) {
-		*pIndex = iIndex;
-	}
+	iIndex = __xrtPoolPageSlot(pPage, pMemory);
+	if ( iIndex == SIZE_MAX || !__xrtPoolPageBitGet(pPage->Used, iIndex) ) return false;
+	if ( pIndex ) *pIndex = iIndex;
 	return true;
 }
 
@@ -106212,52 +106205,38 @@ XRT_API bool xrtPoolPageInitAligned(xpoolpage* pPage, size_t iItemSize, size_t i
 
 
 
-/* 使用显式对齐和槽数初始化一个空页。 */
-XRT_API bool xrtPoolPageInitLayout(
+/* 固定池传入空页指针，页头与槽区一次分配；独立页沿用调用方的页头。 */
+xpoolpage* __xrtPoolPageBuild(
 	xpoolpage* pPage,
 	size_t iItemSize,
 	size_t iAlignment,
 	size_t iCapacity
 )
 {
+	size_t iPrefix = pPage ? 0 : sizeof(xpoolpage);
 	size_t iStride;
 	size_t iMemorySize;
 	size_t iAllocationSize;
 	ptr pAllocation;
 	ptr pMemory;
 
-	if ( pPage == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
+	if ( !__xrtPoolPageLayout(iItemSize, iAlignment, iCapacity, &iStride, &iMemorySize) ||
+		 !__xrtPoolAlignedAllocationSize(iMemorySize, iAlignment, &iAllocationSize) ) {
+		return NULL;
 	}
-	memset(pPage, 0, sizeof(*pPage));
-	if (
-		!__xrtPoolPageLayout(
-			iItemSize,
-			iAlignment,
-			iCapacity,
-			&iStride,
-			&iMemorySize
-		)
-	) {
-		return false;
+	if ( iAllocationSize > SIZE_MAX - iPrefix ) {
+		__xrtErrorSetSizeOverflow();
+		return NULL;
 	}
-	if (
-		!__xrtPoolAlignedAllocationSize(
-			iMemorySize,
-			iAlignment,
-			&iAllocationSize
-		)
-	) {
-		return false;
-	}
-	pAllocation = xrtMalloc(iAllocationSize);
-	if ( pAllocation == NULL ) {
-		return false;
-	}
-	if ( !__xrtPoolAlignAfter(pAllocation, iAlignment, &pMemory) ) {
+	pAllocation = xrtMalloc(iPrefix + iAllocationSize);
+	if ( !pAllocation ) return NULL;
+	if ( !__xrtPoolAlignAfter((bytes)pAllocation + iPrefix, iAlignment, &pMemory) ) {
 		xrtFree(pAllocation);
-		return false;
+		return NULL;
+	}
+	if ( !pPage ) {
+		pPage = (xpoolpage*)pAllocation;
+		memset(pPage, 0, sizeof(*pPage));
 	}
 	pPage->Allocation = pAllocation;
 	pPage->Memory = (bytes)pMemory;
@@ -106267,7 +106246,25 @@ XRT_API bool xrtPoolPageInitLayout(
 	pPage->MemorySize = iMemorySize;
 	pPage->Capacity = (uint16)iCapacity;
 	pPage->Flags = XRT_POOL_PAGE_FLAG_READY;
-	return true;
+	return pPage;
+}
+
+
+
+/* 使用显式对齐和槽数初始化一个空页。 */
+XRT_API bool xrtPoolPageInitLayout(
+	xpoolpage* pPage,
+	size_t iItemSize,
+	size_t iAlignment,
+	size_t iCapacity
+)
+{
+	if ( pPage == NULL ) {
+		__xrtErrorSetInvalidArgument();
+		return false;
+	}
+	memset(pPage, 0, sizeof(*pPage));
+	return __xrtPoolPageBuild(pPage, iItemSize, iAlignment, iCapacity) != NULL;
 }
 
 
@@ -106328,7 +106325,8 @@ XRT_API void xrtPoolPageUnit(xpoolpage* pPage)
 		);
 		return;
 	}
-	if ( (pPage->Flags & XRT_POOL_PAGE_FLAG_READY) != 0 ) {
+	/* 合并分配的池页由 Destroy 释放整块内存。 */
+	if ( (pPage->Flags & XRT_POOL_PAGE_FLAG_READY) && pPage->Allocation != pPage ) {
 		xrtFree(pPage->Allocation);
 	}
 	memset(pPage, 0, sizeof(*pPage));
@@ -106416,7 +106414,8 @@ XRT_API bool xrtPoolPageFree(xpoolpage* pPage, ptr pMemory)
 	if ( !__xrtPoolPageCanMutate(pPage, "page.free") ) {
 		return false;
 	}
-	if ( !__xrtPoolPageLocate(pPage, pMemory, false, &iIndex) ) {
+	iIndex = __xrtPoolPageSlot(pPage, pMemory);
+	if ( iIndex == SIZE_MAX ) {
 		__xrtPoolSetError(
 			XERR_ARGUMENT,
 			XPOOL_ERROR_INVALID_POINTER,
@@ -106501,7 +106500,7 @@ XRT_API bool xrtPoolPageIndex(const xpoolpage* pPage, const void* pMemory, size_
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( !__xrtPoolPageLocate(pPage, pMemory, true, pIndex) ) {
+	if ( !__xrtPoolPageLocate(pPage, pMemory, pIndex) ) {
 		__xrtPoolSetError(
 			XERR_ARGUMENT,
 			XPOOL_ERROR_INVALID_POINTER,
@@ -106518,7 +106517,7 @@ XRT_API bool xrtPoolPageIndex(const xpoolpage* pPage, const void* pMemory, size_
 /* 判断指针当前是否属于该页的活动槽。 */
 XRT_API bool xrtPoolPageOwns(const xpoolpage* pPage, const void* pMemory)
 {
-	return __xrtPoolPageLocate(pPage, pMemory, true, NULL);
+	return __xrtPoolPageLocate(pPage, pMemory, NULL);
 }
 
 
@@ -106536,7 +106535,7 @@ XRT_API bool xrtPoolPageMark(xpoolpage* pPage, ptr pMemory)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( !__xrtPoolPageLocate(pPage, pMemory, true, &iIndex) ) {
+	if ( !__xrtPoolPageLocate(pPage, pMemory, &iIndex) ) {
 		__xrtPoolSetError(
 			XERR_ARGUMENT,
 			XPOOL_ERROR_INVALID_POINTER,
@@ -106820,7 +106819,7 @@ static bool __xrtPoolIndexReserve(xpool* pPool, size_t iNeed)
 
 
 
-/* 插入和归属查找共用地址上界。 */
+/* 页头和槽区在同一块内存中，直接比较页头地址即可得到相同的顺序。 */
 static size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintptr_t iAddress)
 {
 	size_t iLeft = 0;
@@ -106829,7 +106828,7 @@ static size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintp
 	while ( iLeft < iRight ) {
 		size_t iMiddle = iLeft + ((iRight - iLeft) / 2);
 
-		if ( (uintptr_t)pIndex[iMiddle]->Memory <= iAddress ) {
+		if ( (uintptr_t)pIndex[iMiddle] <= iAddress ) {
 			iLeft = iMiddle + 1;
 		} else {
 			iRight = iMiddle;
@@ -106844,10 +106843,10 @@ static size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintp
 void __xrtPoolIndexInsert(xpoolpage** pIndex, size_t iCount, xpoolpage* pPage)
 {
 	size_t iPosition = iCount;
-	uintptr_t iBase = (uintptr_t)pPage->Memory;
+	uintptr_t iBase = (uintptr_t)pPage;
 
-	if ( iPosition && (uintptr_t)pIndex[iPosition - 1]->Memory > iBase ) {
-		iPosition = iBase < (uintptr_t)pIndex[0]->Memory ? 0 :
+	if ( iPosition && (uintptr_t)pIndex[iPosition - 1] > iBase ) {
+		iPosition = iBase < (uintptr_t)pIndex[0] ? 0 :
 			__xrtPoolUpperBound(pIndex, iCount, iBase);
 	}
 	if ( iPosition < iCount ) {
@@ -106884,7 +106883,8 @@ static xpoolpage* __xrtPoolAddPage(xpool* pPool)
 	if ( !__xrtPoolIndexReserve(pPool, pPool->PageCount + 1) ) {
 		return NULL;
 	}
-	pPage = xrtPoolPageCreateLayout(
+	pPage = __xrtPoolPageBuild(
+		NULL,
 		pPool->ItemSize,
 		pPool->Alignment,
 		pPool->PageCapacity
@@ -106989,7 +106989,7 @@ xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const voi
 
 	/* 首档索引最多八页。直接累计靠前的页数，避免随机查询逐层跳转。 */
 	if ( iCount <= 8 ) {
-		for ( size_t i = 0; i < iCount; ++i ) iEnd += (uintptr_t)pIndex[i]->Memory <= iValue;
+		for ( size_t i = 0; i < iCount; ++i ) iEnd += (uintptr_t)pIndex[i] <= iValue;
 	} else {
 		iEnd = __xrtPoolUpperBound(pIndex, iCount, iValue);
 	}
@@ -106998,14 +106998,6 @@ xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const voi
 	if ( iValue - (uintptr_t)pPage->Memory >= pPage->MemorySize ) return NULL;
 	if ( pPosition ) *pPosition = iEnd - 1;
 	return pPage;
-}
-
-
-
-static xpoolpage* __xrtPoolFindPage(const xpool* pPool, const void* pMemory, size_t* pPosition)
-{
-	if ( !pPool || !(pPool->Flags & XRT_POOL_FLAG_READY) || !pMemory ) return NULL;
-	return __xrtPoolIndexFind(pPool->Index, pPool->PageCount, pMemory, pPosition);
 }
 
 
@@ -107274,7 +107266,7 @@ bool __xrtPoolFreeObject(xpool* pPool, ptr pObject, xpoolpage* pPage)
 	/* 上层已定位时，仅退还整页需要再取得尺寸类中的位置。 */
 	if ( !pPage || pPage->Parent != pPool ||
 		 (pPage->LiveCount == 1 && pPool->EmptyPages >= pPool->RetainEmpty) ) {
-		pPage = __xrtPoolFindPage(pPool, pObject, &iPosition);
+		pPage = __xrtPoolIndexFind(pPool->Index, pPool->PageCount, pObject, &iPosition);
 	}
 	if ( pPage == NULL ) {
 		__xrtPoolSetError(
@@ -107317,7 +107309,8 @@ XRT_API bool xrtPoolFree(xpool* pPool, ptr pObject)
 /* 判断指针当前是否属于该池的活动对象。 */
 XRT_API bool xrtPoolOwns(const xpool* pPool, const void* pObject)
 {
-	xpoolpage* pPage = __xrtPoolFindPage(pPool, pObject, NULL);
+	if ( !pPool || !(pPool->Flags & XRT_POOL_FLAG_READY) || !pObject ) return false;
+	xpoolpage* pPage = __xrtPoolIndexFind(pPool->Index, pPool->PageCount, pObject, NULL);
 
 	return (pPage != NULL) && xrtPoolPageOwns(pPage, pObject);
 }
@@ -107337,7 +107330,7 @@ XRT_API bool xrtPoolMark(xpool* pPool, ptr pObject)
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	pPage = __xrtPoolFindPage(pPool, pObject, NULL);
+	pPage = __xrtPoolIndexFind(pPool->Index, pPool->PageCount, pObject, NULL);
 	if ( pPage == NULL ) {
 		__xrtPoolSetError(
 			XERR_ARGUMENT,

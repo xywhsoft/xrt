@@ -55,6 +55,9 @@ static inline bool __xrtPoolAlignAfter(
 /* 设置带稳定域、操作和错误代码的内存池错误。 */
 void __xrtPoolSetError(xerrkind Kind, int32 iCode, cstr sOperation, cstr sMessage);
 
+/* pPage 为空时为固定池合并分配页头和槽区。 */
+xpoolpage* __xrtPoolPageBuild(xpoolpage* pPage, size_t iItemSize, size_t iAlignment, size_t iCapacity);
+
 #endif
 
 

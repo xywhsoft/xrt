@@ -889,7 +889,7 @@ void xrtPoolPageGetInfo(const xpoolpage* pPage, xpoolpageinfo* pInfo)
 
 ### `xpool`
 
-`Pages` 是全部页链，`Available` 是可分配页链，`Index` 是按槽区地址排序的安全查找索引。`ItemSize`、`Alignment`、`PageCapacity`、`PageCount`、`EmptyPages`、`LiveCount`、`PeakCount`、`AllocCount`、`FreeCount` 和 `RetainEmpty` 提供布局、统计与保留策略。`IndexCapacity` 和 `Flags` 是内部状态。
+`Pages` 是全部页链，`Available` 是可分配页链，`Index` 是按槽区地址排序的安全查找索引。固定池将每个内部页的页头和对齐槽区放在同一块内存中，因此按页头地址和按槽区地址排序的结果相同。`ItemSize`、`Alignment`、`PageCapacity`、`PageCount`、`EmptyPages`、`LiveCount`、`PeakCount`、`AllocCount`、`FreeCount` 和 `RetainEmpty` 提供布局、统计与保留策略。`IndexCapacity` 和 `Flags` 是内部状态。
 
 
 ### `xpoolinfo`
