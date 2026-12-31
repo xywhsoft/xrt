@@ -381,7 +381,8 @@ static void testNetBufFileExtentBoundary(void)
 	size_t iReleased = 0;
 
 	testRequire(xrtNetBufInit(&Buffer, NULL) &&
-		xrtNetBufAppend(&Buffer, "ab", 2) &&
+		xrtNetBufAppendBorrow(&Buffer, "a", 1) &&
+		xrtNetBufAppendBorrow(&Buffer, "b", 1) &&
 		__xrtNetBufAppendFile(
 			&Buffer,
 			&Descriptor,
@@ -397,8 +398,17 @@ static void testNetBufFileExtentBoundary(void)
 		sizeof(sOutput)
 	) == 2) && (memcmp(sOutput, "ab", 2) == 0),
 		"buffer peek crossed a file extent");
-	testRequire(xrtNetBufFind(&Buffer, 'c', 0) == XRT_NPOS,
-		"buffer find crossed a file extent");
+	testRequire(xrtNetBufFind(&Buffer, 'c', 0) == XRT_NPOS &&
+		xrtNetBufFind(&Buffer, 'c', 6) == XRT_NPOS &&
+		xrtNetBufPeek(&Buffer, 6, sOutput, 2) == 0,
+		"buffer byte offset skipped a file extent");
+	xrtClearError();
+	testRequire(!xrtNetBufPullup(&Buffer, 3, &Span) && !Span.Data && !Span.Size &&
+		xrtErrorKind(xrtGetError()) == XERR_STATE && xrtNetBufSize(&Buffer) == 8 &&
+		xrtNetBufSpanCount(&Buffer) == 4, "failed pullup changed the file boundary");
+	xrtClearError();
+	testRequire(xrtNetBufPullup(&Buffer, 2, &Span) && Span.Size == 2 &&
+		!memcmp(Span.Data, "ab", 2), "pullup rejected the exact memory prefix");
 	testRequire(xrtNetBufConsume(&Buffer, 2) == 2,
 		"file extent prefix consume failed");
 	testRequire(!xrtNetBufFront(&Buffer, &Span) &&

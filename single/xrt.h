@@ -82684,31 +82684,6 @@ XRT_API size_t xrtNetBufSpanCount(const xnetbuf* pBuffer)
 
 
 
-/* 返回队首文件区间前可以由字节 API 访问的内存字节数。 */
-static size_t __xrtNetBufMemoryPrefix(const xnetbuf* pBuffer)
-{
-	xnetblock* pBlock;
-	size_t iSize = 0;
-
-	if ( pBuffer == NULL ) {
-		return 0;
-	}
-	pBlock = pBuffer->Head;
-	while ( (pBlock != NULL) &&
-		(pBlock->Class != XRT_NET_BLOCK_FILE) ) {
-		size_t iReadable = __xrtNetBlockReadable(pBlock);
-
-		if ( iReadable > (SIZE_MAX - iSize) ) {
-			return SIZE_MAX;
-		}
-		iSize += iReadable;
-		pBlock = pBlock->Next;
-	}
-	return iSize;
-}
-
-
-
 /* 获取缓冲链前若干只读 Span。 */
 XRT_API size_t xrtNetBufSpans(const xnetbuf* pBuffer,
 	xnetspan* pSpans, size_t iCapacity)
@@ -82762,13 +82737,8 @@ XRT_API bool xrtNetBufFront(const xnetbuf* pBuffer, xnetspan* pSpan)
 /* 原子追加一份数据副本。 */
 XRT_API bool xrtNetBufAppend(xnetbuf* pBuffer, const void* pData, size_t iSize)
 {
-	xnetblock* pNewHead = NULL;
-	xnetblock* pNewTail = NULL;
-	xnetblock* pBlock;
-	cbytes pRead = (cbytes)pData;
+	xnetblock* pBlock = NULL;
 	size_t iTailWrite;
-	size_t iRemaining;
-	size_t iNewBlocks = 0;
 
 	if ( !__xrtNetBufMutable(pBuffer, "append-buffer") ) {
 		return false;
@@ -82785,56 +82755,24 @@ XRT_API bool xrtNetBufAppend(xnetbuf* pBuffer, const void* pData, size_t iSize)
 		return false;
 	}
 	iTailWrite = __xrtNetBlockWritable(pBuffer->Tail);
-	if ( iTailWrite > iSize ) {
-		iTailWrite = iSize;
-	}
-	iRemaining = iSize - iTailWrite;
-	while ( iRemaining != 0 ) {
-		size_t iChunk;
-
+	if ( iTailWrite < iSize ) {
+		/* 分配器保证容量足够。先复制溢出部分，分配失败时原尾块保持不变。 */
+		size_t iRemaining = iSize - iTailWrite;
 		pBlock = __xrtNetBlockAlloc(pBuffer->Pool, iRemaining);
 		if ( pBlock == NULL ) {
-			while ( pNewHead != NULL ) {
-				xnetblock* pNext = pNewHead->Next;
-
-				__xrtNetBlockFree(pNewHead);
-				pNewHead = pNext;
-			}
 			return false;
 		}
-		iChunk = iRemaining < pBlock->Capacity ? iRemaining : pBlock->Capacity;
-		pBlock->End = iChunk;
-		if ( pNewTail != NULL ) {
-			pNewTail->Next = pBlock;
-		} else {
-			pNewHead = pBlock;
-		}
-		pNewTail = pBlock;
-		iNewBlocks++;
-		iRemaining -= iChunk;
+		memcpy(pBlock->Data, (cbytes)pData + iTailWrite, iRemaining);
+		pBlock->End = iRemaining;
+	} else {
+		iTailWrite = iSize;
 	}
-
 	if ( iTailWrite != 0 ) {
-		memmove(pBuffer->Tail->Data + pBuffer->Tail->End, pRead, iTailWrite);
+		memmove(pBuffer->Tail->Data + pBuffer->Tail->End, pData, iTailWrite);
 		pBuffer->Tail->End += iTailWrite;
-		pRead += iTailWrite;
 	}
-	pBlock = pNewHead;
-	while ( pBlock != NULL ) {
-		size_t iChunk = pBlock->End;
-
-		memmove(pBlock->Data, pRead, iChunk);
-		pRead += iChunk;
-		pBlock = pBlock->Next;
-	}
-	if ( pNewHead != NULL ) {
-		if ( pBuffer->Tail != NULL ) {
-			pBuffer->Tail->Next = pNewHead;
-		} else {
-			pBuffer->Head = pNewHead;
-		}
-		pBuffer->Tail = pNewTail;
-		pBuffer->Blocks += iNewBlocks;
+	if ( pBlock != NULL ) {
+		__xrtNetBufLink(pBuffer, pBlock);
 	}
 	pBuffer->Size += iSize;
 	return true;
@@ -83155,10 +83093,10 @@ XRT_API bool xrtNetBufCommit(xnetbuf* pBuffer, size_t iSize)
 	pBlock->End += iSize;
 	if ( pBuffer->ReservedNew ) {
 		__xrtNetBufLink(pBuffer, pBlock);
+		pBuffer->ReservedNew = false;
 	}
 	pBuffer->Size += iSize;
 	pBuffer->Reserved = NULL;
-	pBuffer->ReservedNew = false;
 	return true;
 }
 
@@ -83232,7 +83170,6 @@ XRT_API size_t xrtNetBufPeek(const xnetbuf* pBuffer,
 {
 	xnetblock* pBlock;
 	bytes pWrite = (bytes)pOutput;
-	size_t iPosition = 0;
 	size_t iCopied = 0;
 
 	if ( (pBuffer == NULL) || ((pOutput == NULL) && (iSize != 0)) ) {
@@ -83243,28 +83180,24 @@ XRT_API size_t xrtNetBufPeek(const xnetbuf* pBuffer,
 		return 0;
 	}
 	pBlock = pBuffer->Head;
-	while ( (pBlock != NULL) && (iCopied < iSize) ) {
-		size_t iReadable = __xrtNetBlockReadable(pBlock);
-		size_t iBegin;
-		size_t iChunk;
-
-		if ( pBlock->Class == XRT_NET_BLOCK_FILE ) {
+	while ( (iCopied < iSize) && (pBlock != NULL) ) {
+		if ( (pBlock->Class == XRT_NET_BLOCK_FILE) || (pBlock->Begin > pBlock->End) ) {
 			break;
 		}
-		if ( (iPosition + iReadable) <= iOffset ) {
-			iPosition += iReadable;
-			pBlock = pBlock->Next;
-			continue;
+		size_t iReadable = pBlock->End - pBlock->Begin;
+
+		if ( iOffset >= iReadable ) {
+			iOffset -= iReadable;
+		} else {
+			size_t iChunk = iReadable - iOffset;
+			if ( iChunk > (iSize - iCopied) ) {
+				iChunk = iSize - iCopied;
+			}
+			memcpy(pWrite + iCopied,
+				__xrtNetBlockData(pBlock) + pBlock->Begin + iOffset, iChunk);
+			iCopied += iChunk;
+			iOffset = 0;
 		}
-		iBegin = iOffset > iPosition ? iOffset - iPosition : 0;
-		iChunk = iReadable - iBegin;
-		if ( iChunk > (iSize - iCopied) ) {
-			iChunk = iSize - iCopied;
-		}
-		memcpy(pWrite + iCopied,
-			__xrtNetBlockData(pBlock) + pBlock->Begin + iBegin, iChunk);
-		iCopied += iChunk;
-		iPosition += iReadable;
 		pBlock = pBlock->Next;
 	}
 	return iCopied;
@@ -83397,33 +83330,30 @@ XRT_API size_t xrtNetBufFind(const xnetbuf* pBuffer,
 	uint8 iByte, size_t iOffset)
 {
 	xnetblock* pBlock;
-	size_t iPosition = 0;
+	size_t iPosition = iOffset;
 
-	if ( pBuffer == NULL ) {
+	if ( (pBuffer == NULL) || (iOffset >= pBuffer->Size) ) {
 		return XRT_NPOS;
 	}
 	pBlock = pBuffer->Head;
 	while ( pBlock != NULL ) {
-		size_t iReadable = __xrtNetBlockReadable(pBlock);
-		size_t iBegin;
-		cbytes pFound;
-
-		if ( pBlock->Class == XRT_NET_BLOCK_FILE ) {
+		if ( (pBlock->Class == XRT_NET_BLOCK_FILE) || (pBlock->Begin > pBlock->End) ) {
 			break;
 		}
-		if ( (iPosition + iReadable) <= iOffset ) {
+		size_t iReadable = pBlock->End - pBlock->Begin;
+
+		if ( iOffset >= iReadable ) {
+			iOffset -= iReadable;
+		} else {
+			cbytes pData = __xrtNetBlockData(pBlock) + pBlock->Begin + iOffset;
+			iReadable -= iOffset;
+			iOffset = 0;
+			cbytes pFound = (cbytes)memchr(pData, iByte, iReadable);
+			if ( pFound != NULL ) {
+				return iPosition + (size_t)(pFound - pData);
+			}
 			iPosition += iReadable;
-			pBlock = pBlock->Next;
-			continue;
 		}
-		iBegin = iOffset > iPosition ? iOffset - iPosition : 0;
-		pFound = (cbytes)memchr(__xrtNetBlockData(pBlock) +
-			pBlock->Begin + iBegin, iByte, iReadable - iBegin);
-		if ( pFound != NULL ) {
-			return iPosition + (size_t)(pFound -
-				(__xrtNetBlockData(pBlock) + pBlock->Begin));
-		}
-		iPosition += iReadable;
 		pBlock = pBlock->Next;
 	}
 	return XRT_NPOS;
@@ -83454,7 +83384,18 @@ XRT_API bool xrtNetBufPullup(xnetbuf* pBuffer,
 		pSpan->Size = 0;
 		return true;
 	}
-	if ( __xrtNetBufMemoryPrefix(pBuffer) < iSize ) {
+	/* 只检查所需前缀，不能跨过文件区间或为其分配内存。 */
+	size_t iRemaining = iSize;
+	pBlock = pBuffer->Head;
+	while ( (pBlock != NULL) && (pBlock->Class != XRT_NET_BLOCK_FILE) ) {
+		size_t iReadable = __xrtNetBlockReadable(pBlock);
+		if ( iReadable >= iRemaining ) {
+			break;
+		}
+		iRemaining -= iReadable;
+		pBlock = pBlock->Next;
+	}
+	if ( (pBlock == NULL) || (pBlock->Class == XRT_NET_BLOCK_FILE) ) {
 		pSpan->Data = NULL;
 		pSpan->Size = 0;
 		__xrtNetSetError(
@@ -83466,8 +83407,8 @@ XRT_API bool xrtNetBufPullup(xnetbuf* pBuffer,
 		);
 		return false;
 	}
-	if ( __xrtNetBlockReadable(pBuffer->Head) >= iSize ) {
-		pSpan->Data = __xrtNetBlockData(pBuffer->Head) + pBuffer->Head->Begin;
+	if ( pBlock == pBuffer->Head ) {
+		pSpan->Data = __xrtNetBlockData(pBlock) + pBlock->Begin;
 		pSpan->Size = iSize;
 		return true;
 	}

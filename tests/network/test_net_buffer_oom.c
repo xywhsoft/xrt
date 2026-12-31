@@ -54,6 +54,7 @@ int main(void)
 	xallocator Allocator;
 	xnetbuf Buffer;
 	xnetspan Span;
+	xnetwspan Write;
 	char sOutput[16] = { 0 };
 	char aLarge[4096];
 	char aLeft[800];
@@ -67,8 +68,11 @@ int main(void)
 		"network OOM allocator install failed");
 	testRequire(xrtNetBufInit(&Buffer, NULL),
 		"network OOM buffer init failed");
-	testRequire(xrtNetBufAppend(&Buffer, "base", 4),
-		"network OOM baseline append failed");
+	/* 留下四字节尾部空间，跨块追加失败时不能提前写入。 */
+	testRequire(xrtNetBufReserve(&Buffer, 8, &Write) && Write.Size == 8,
+		"network OOM baseline reserve failed");
+	memcpy(Write.Data, "base", 4);
+	testRequire(xrtNetBufCommit(&Buffer, 4), "network OOM baseline commit failed");
 
 	memset(aLarge, 'x', sizeof(aLarge));
 	State.FailAt = State.Calls + 1;
@@ -82,6 +86,9 @@ int main(void)
 		"network buffer append OOM error mismatch");
 
 	State.FailAt = SIZE_MAX;
+	testRequire(xrtNetBufAppend(&Buffer, "123456", 6) && xrtNetBufSpanCount(&Buffer) == 2 &&
+		xrtNetBufRead(&Buffer, sOutput, sizeof(sOutput)) == 10 &&
+		!memcmp(sOutput, "base123456", 10), "retry after split append failure changed data");
 	xrtNetBufClear(&Buffer);
 	memset(aLeft, 'L', sizeof(aLeft));
 	memset(aRight, 'R', sizeof(aRight));
