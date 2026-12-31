@@ -50,6 +50,25 @@ int main(void)
 		xrtAVLTreeUnit(&tTree);
 		return 4;
 	}
+	/* 跨过首档八页的索引容量，逐页核对页头、槽尾及跨界区间。 */
+	for ( int i = 0; i < 2305; ++i ) {
+		tItem.Key = i;
+		if ( !xrtAVLTreeAdd(&tTree, &tItem.Key, &tItem, NULL) ) return 5;
+	}
+	xpool* pPool = &tTree.Pool;
+	if ( pPool->PageCount <= 8 ||
+		 !__xrtAVLTreeOwnsRange(&tTree, pPool->Index + pPool->IndexCapacity - 1, 1) ||
+		 __xrtAVLTreeOwnsRange(&tTree, &tItem, sizeof(tItem)) ) return 6;
+	for ( size_t i = 0; i < pPool->PageCount; ++i ) {
+		xpoolpage* pPage = pPool->Index[i];
+		if ( !__xrtAVLTreeOwnsRange(&tTree, pPage, 1) ||
+			 !__xrtAVLTreeOwnsRange(&tTree, (ptr)((uintptr_t)pPage - 1), 2) ||
+			 !__xrtAVLTreeOwnsRange(&tTree, pPage->Memory + pPage->MemorySize - 1, 1) ||
+			 __xrtAVLTreeOwnsRange(&tTree, pPage, 0) ) return 7;
+	}
+	xrtAVLTreeClear(&tTree);
+	xrtPoolTrim(pPool, 0);
+	if ( pPool->PageCount || !xrtAVLTreeAdd(&tTree, &tItem.Key, &tItem, NULL) ) return 8;
 	xrtAVLTreeUnit(&tTree);
 	return 0;
 }

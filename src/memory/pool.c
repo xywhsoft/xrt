@@ -168,7 +168,7 @@ static bool __xrtPoolIndexReserve(xpool* pPool, size_t iNeed)
 
 
 /* 页头和槽区在同一块内存中，直接比较页头地址即可得到相同的顺序。 */
-static size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintptr_t iAddress)
+size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintptr_t iAddress)
 {
 	size_t iLeft = 0;
 	size_t iRight = iCount;

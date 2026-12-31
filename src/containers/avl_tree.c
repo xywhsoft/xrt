@@ -70,7 +70,8 @@ bool __xrtAVLTreeOwnsRange(
 )
 {
 	const xpool* pPool = &pTree->Pool;
-	xpoolpage* pPage;
+	const xpoolpage* pPage;
+	size_t iEnd;
 
 	if ( !__xrtRangeValid(pMemory, iSize) ||
 		 __xrtRangesOverlap(pMemory, iSize, pTree, sizeof(xavltree)) ) {
@@ -89,21 +90,14 @@ bool __xrtAVLTreeOwnsRange(
 			return false;
 		}
 	}
-	for ( pPage = pTree->Pool.Pages; pPage != NULL; pPage = pPage->Next ) {
-		if (
-			__xrtRangesOverlap(pMemory, iSize, pPage, sizeof(xpoolpage)) ||
-			__xrtRangesOverlap(
-				pMemory,
-				iSize,
-				pPage->Memory,
-				pPage->MemorySize
-			)
-		) {
-			return true;
-		}
-	}
+	if ( !pPool->PageCount || !iSize ) return false;
+	if ( !pPool->Index || pPool->PageCount > pPool->IndexCapacity ) return true;
 
-	return false;
+	/* 页头和槽区连续且各页不交叠，只需检查起点在区间末端之前的最后一页。 */
+	iEnd = __xrtPoolUpperBound(pPool->Index, pPool->PageCount, (uintptr_t)pMemory + iSize - 1);
+	if ( !iEnd ) return false;
+	pPage = pPool->Index[iEnd - 1];
+	return (uintptr_t)pMemory < (uintptr_t)pPage->Memory + pPage->MemorySize;
 }
 
 

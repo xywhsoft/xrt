@@ -65,6 +65,7 @@ xpoolpage* __xrtPoolPageBuild(xpoolpage* pPage, size_t iItemSize, size_t iAlignm
 #if defined(XRT_FEATURE_POOL)
 
 /* 固定池和变长池共享按页基址排序的索引，容量及页数由各自的池维护。 */
+size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintptr_t iAddress);
 void __xrtPoolIndexInsert(xpoolpage** pIndex, size_t iCount, xpoolpage* pPage);
 void __xrtPoolIndexRemove(xpoolpage** pIndex, size_t iCount, size_t iPosition);
 xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const void* pMemory, size_t* pPosition);

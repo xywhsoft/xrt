@@ -50520,6 +50520,7 @@ xpoolpage* __xrtPoolPageBuild(xpoolpage* pPage, size_t iItemSize, size_t iAlignm
 #if defined(XRT_FEATURE_POOL)
 
 /* 固定池和变长池共享按页基址排序的索引，容量及页数由各自的池维护。 */
+size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintptr_t iAddress);
 void __xrtPoolIndexInsert(xpoolpage** pIndex, size_t iCount, xpoolpage* pPage);
 void __xrtPoolIndexRemove(xpoolpage** pIndex, size_t iCount, size_t iPosition);
 xpoolpage* __xrtPoolIndexFind(xpoolpage* const* pIndex, size_t iCount, const void* pMemory, size_t* pPosition);
@@ -106820,7 +106821,7 @@ static bool __xrtPoolIndexReserve(xpool* pPool, size_t iNeed)
 
 
 /* 页头和槽区在同一块内存中，直接比较页头地址即可得到相同的顺序。 */
-static size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintptr_t iAddress)
+size_t __xrtPoolUpperBound(xpoolpage* const* pIndex, size_t iCount, uintptr_t iAddress)
 {
 	size_t iLeft = 0;
 	size_t iRight = iCount;
@@ -107612,7 +107613,8 @@ bool __xrtAVLTreeOwnsRange(
 )
 {
 	const xpool* pPool = &pTree->Pool;
-	xpoolpage* pPage;
+	const xpoolpage* pPage;
+	size_t iEnd;
 
 	if ( !__xrtRangeValid(pMemory, iSize) ||
 		 __xrtRangesOverlap(pMemory, iSize, pTree, sizeof(xavltree)) ) {
@@ -107631,21 +107633,14 @@ bool __xrtAVLTreeOwnsRange(
 			return false;
 		}
 	}
-	for ( pPage = pTree->Pool.Pages; pPage != NULL; pPage = pPage->Next ) {
-		if (
-			__xrtRangesOverlap(pMemory, iSize, pPage, sizeof(xpoolpage)) ||
-			__xrtRangesOverlap(
-				pMemory,
-				iSize,
-				pPage->Memory,
-				pPage->MemorySize
-			)
-		) {
-			return true;
-		}
-	}
+	if ( !pPool->PageCount || !iSize ) return false;
+	if ( !pPool->Index || pPool->PageCount > pPool->IndexCapacity ) return true;
 
-	return false;
+	/* 页头和槽区连续且各页不交叠，只需检查起点在区间末端之前的最后一页。 */
+	iEnd = __xrtPoolUpperBound(pPool->Index, pPool->PageCount, (uintptr_t)pMemory + iSize - 1);
+	if ( !iEnd ) return false;
+	pPage = pPool->Index[iEnd - 1];
+	return (uintptr_t)pMemory < (uintptr_t)pPage->Memory + pPage->MemorySize;
 }
 
 
