@@ -253227,26 +253227,26 @@ XRT_API str xrtNetHostNameString(void)
 
 #if defined(XRT_FEATURE_NET_FRAME)
 
-/* 验证帧的 payload 与总长度都位于当前输入内部。 */
-static bool __xrtNetFrameValidate(
+/* 校验 payload 与帧边界，返回完整帧长度，失败返回 0。 */
+static size_t __xrtNetFrameSize(
 	const xnetbuf* pInput,
 	const xnetframe* pFrame
 )
 {
 	if ( (pInput == NULL) || (pFrame == NULL) ) {
 		__xrtErrorSetInvalidArgument();
-		return false;
+		return 0;
 	}
 	if ( (pFrame->FrameSize == 0) ||
 		 (pFrame->PayloadOffset > pFrame->FrameSize) ||
 		 (pFrame->PayloadSize >
 			(pFrame->FrameSize - pFrame->PayloadOffset)) ||
-		 (pFrame->FrameSize > xrtNetBufSize(pInput)) ) {
+		 (pFrame->FrameSize > pInput->Size) ) {
 		__xrtNetSetError(XERR_STATE, XNET_ERROR_FRAME_STATE,
 			"frame", "frame is outside the current input", 0);
-		return false;
+		return 0;
 	}
-	return true;
+	return pFrame->FrameSize;
 }
 
 
@@ -253265,7 +253265,7 @@ XRT_API size_t xrtNetFrameCopy(
 		__xrtErrorSetInvalidArgument();
 		return 0;
 	}
-	if ( !__xrtNetFrameValidate(pInput, pFrame) ) {
+	if ( !__xrtNetFrameSize(pInput, pFrame) ) {
 		return 0;
 	}
 	iCopy = pFrame->PayloadSize;
@@ -253288,11 +253288,9 @@ XRT_API bool xrtNetFrameConsume(
 	const xnetframe* pFrame
 )
 {
-	if ( !__xrtNetFrameValidate(pInput, pFrame) ) {
-		return false;
-	}
-	return xrtNetBufConsume(pInput, pFrame->FrameSize) ==
-		pFrame->FrameSize;
+	/* 释放块时，回调可能已经复用帧描述所在的内存。 */
+	size_t iSize = __xrtNetFrameSize(pInput, pFrame);
+	return iSize && xrtNetBufConsume(pInput, iSize) == iSize;
 }
 
 #endif
