@@ -297849,34 +297849,20 @@ static size_t __xrtMemPoolPointerHash(const void* pMemory)
 
 
 
-/* 在指定大块表中找到插入位置。 */
-static size_t __xrtMemPoolLargeSlot(
+/* 新分配的地址不与任何活动块重复，可直接复用遇到的首个墓碑。 */
+static xmempoollarge* __xrtMemPoolLargeSlot(
 	xmempoollarge* pTable,
 	size_t iCapacity,
-	const void* pMemory,
-	bool* pFound
+	const void* pMemory
 )
 {
 	size_t iMask = iCapacity - 1;
 	size_t iSlot = __xrtMemPoolPointerHash(pMemory) & iMask;
-	size_t iDeleted = XRT_NPOS;
 
-	for ( ;; ) {
-		xmempoollarge* pEntry = &pTable[iSlot];
-
-		if ( pEntry->State == XRT_MEMPOOL_LARGE_EMPTY ) {
-			*pFound = false;
-			return iDeleted != XRT_NPOS ? iDeleted : iSlot;
-		}
-		if ( (pEntry->State == XRT_MEMPOOL_LARGE_USED) && (pEntry->User == pMemory) ) {
-			*pFound = true;
-			return iSlot;
-		}
-		if ( (pEntry->State == XRT_MEMPOOL_LARGE_DELETED) && (iDeleted == XRT_NPOS) ) {
-			iDeleted = iSlot;
-		}
+	while ( pTable[iSlot].State == XRT_MEMPOOL_LARGE_USED ) {
 		iSlot = (iSlot + 1) & iMask;
 	}
+	return &pTable[iSlot];
 }
 
 
@@ -297896,15 +297882,9 @@ static bool __xrtMemPoolLargeRehash(xmempool* pPool, size_t iCapacity)
 	}
 	for ( size_t i = 0; i < pPool->LargeCapacity; i++ ) {
 		xmempoollarge* pOld = &pPool->Large[i];
-		bool bFound;
-		size_t iSlot;
-
-		if ( pOld->State != XRT_MEMPOOL_LARGE_USED ) {
-			continue;
+		if ( pOld->State == XRT_MEMPOOL_LARGE_USED ) {
+			*__xrtMemPoolLargeSlot(pTable, iCapacity, pOld->User) = *pOld;
 		}
-		iSlot = __xrtMemPoolLargeSlot(pTable, iCapacity, pOld->User, &bFound);
-		(void)bFound;
-		pTable[iSlot] = *pOld;
 	}
 	xrtFree(pPool->Large);
 	pPool->Large = pTable;
@@ -297923,10 +297903,11 @@ static bool __xrtMemPoolLargeReserve(xmempool* pPool)
 
 	if ( pPool->LargeCapacity != 0 ) {
 		iLimit = pPool->LargeCapacity - (pPool->LargeCapacity / 4);
-		if ( (pPool->LargeCount + pPool->LargeDeleted + 1) < iLimit ) {
-			return true;
-		}
-		if ( (pPool->LargeCount + 1) < iLimit ) {
+		if ( pPool->LargeCount + 1 < iLimit ) {
+			/* 允许少量墓碑留待复用，避免临近扩容时每次替换都重建。
+			   活动项仍少于 3/4，加上墓碑也少于 13/16，探测必能遇到空位。 */
+			if ( pPool->LargeCount + pPool->LargeDeleted + 1 < iLimit ||
+				 pPool->LargeDeleted <= pPool->LargeCapacity / 16 ) return true;
 			return __xrtMemPoolLargeRehash(pPool, pPool->LargeCapacity);
 		}
 	}
@@ -297943,14 +297924,19 @@ static bool __xrtMemPoolLargeReserve(xmempool* pPool)
 /* 查找活动的大块登记项。 */
 static xmempoollarge* __xrtMemPoolLargeFind(const xmempool* pPool, const void* pMemory)
 {
-	bool bFound;
+	size_t iMask;
 	size_t iSlot;
 
-	if ( (pPool->LargeCapacity == 0) || (pMemory == NULL) ) {
-		return NULL;
+	if ( !pPool->LargeCount || !pMemory ) return NULL;
+	iMask = pPool->LargeCapacity - 1;
+	iSlot = __xrtMemPoolPointerHash(pMemory) & iMask;
+	for ( ;; ) {
+		xmempoollarge* pEntry = &pPool->Large[iSlot];
+		if ( pEntry->State == XRT_MEMPOOL_LARGE_EMPTY ) return NULL;
+		/* 注销时已清空 User，查找可直接越过墓碑。 */
+		if ( pEntry->User == pMemory ) return pEntry;
+		iSlot = (iSlot + 1) & iMask;
 	}
-	iSlot = __xrtMemPoolLargeSlot(pPool->Large, pPool->LargeCapacity, pMemory, &bFound);
-	return bFound ? &pPool->Large[iSlot] : NULL;
 }
 
 
@@ -297964,16 +297950,8 @@ static void __xrtMemPoolLargeInsert(
 	size_t iAlignment
 )
 {
-	bool bFound;
-	size_t iSlot = __xrtMemPoolLargeSlot(
-		pPool->Large,
-		pPool->LargeCapacity,
-		pUser,
-		&bFound
-	);
-	xmempoollarge* pEntry = &pPool->Large[iSlot];
+	xmempoollarge* pEntry = __xrtMemPoolLargeSlot(pPool->Large, pPool->LargeCapacity, pUser);
 
-	(void)bFound;
 	if ( pEntry->State == XRT_MEMPOOL_LARGE_DELETED ) {
 		pPool->LargeDeleted--;
 	}

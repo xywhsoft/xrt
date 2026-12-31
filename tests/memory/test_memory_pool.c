@@ -413,6 +413,17 @@ int main(void)
 		testRequire(arrCompact[i] != NULL, "compact registry allocation failed");
 	}
 	testRequire(tCompact.LargeCapacity == 16, "compact registry initial capacity mismatch");
+	/* 距扩容只差一项时，替换一个块不应触发同容量整表重建。 */
+	uintptr_t iTable = (uintptr_t)tCompact.Large;
+	testRequire(xrtMemPoolFree(&tCompact, arrCompact[0]), "registry replacement free");
+	arrCompact[0] = xrtMemPoolAlloc(&tCompact, 81);
+	testRequire(arrCompact[0] && (uintptr_t)tCompact.Large == iTable &&
+		tCompact.LargeCount == 11 && tCompact.LargeCapacity == 16,
+		"registry replacement rebuilt table");
+	for ( size_t i = 0; i < 11; i++ ) {
+		testRequire(xrtMemPoolSize(&tCompact, arrCompact[i]) == (i ? 17u : 81u),
+			"registry replacement lookup");
+	}
 	for ( size_t i = 0; i < 8; i++ ) {
 		testRequire(xrtMemPoolFree(&tCompact, arrCompact[i]), "compact registry free failed");
 	}
