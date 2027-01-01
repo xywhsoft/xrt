@@ -986,6 +986,7 @@ static void testMapAlignmentAndErrors(void)
 
 	pCreated = xrtMapCreate(sizeof(uint64));
 	testRequire(pCreated != NULL, "map create failed");
+	size_t iRemaining = SIZE_MAX - pCreated->ValueOffset;
 	xrtMapDestroy(pCreated);
 
 	testRequire(!xrtMapInit(&tMap, 0), "zero-sized map should fail");
@@ -993,6 +994,12 @@ static void testMapAlignmentAndErrors(void)
 	xrtClearError();
 	testRequire(!xrtMapInitAligned(&tMap, SIZE_MAX, 16), "overflowing map layout should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_RANGE, "map layout overflow error mismatch");
+
+	xrtClearError();
+	testRequire(!xrtMapInit(&tMap, iRemaining) && xrtErrorKind(xrtGetError()) == XERR_RANGE,
+		"map layout did not reserve the key terminator");
+	testRequire(xrtMapInit(&tMap, iRemaining - 1u), "map rejected exact-fit empty key layout");
+	xrtMapUnit(&tMap);
 
 	testRequire(xrtMapInit(&tMap, sizeof(int)), "error map init failed");
 	xrtClearError();

@@ -109523,7 +109523,7 @@ bool __xrtMapValid(const xmap* pMap)
 		(pMap->Alignment == 0) ||
 		((pMap->Alignment & (pMap->Alignment - 1u)) != 0) ||
 		((pMap->ValueOffset & (pMap->Alignment - 1u)) != 0) ||
-		(pMap->ValueSize > (SIZE_MAX - pMap->ValueOffset)) ||
+		(pMap->ValueSize >= (SIZE_MAX - pMap->ValueOffset)) ||
 		(pMap->KeyOffset != (pMap->ValueOffset + pMap->ValueSize)) ||
 		(pMap->Hash == NULL) ||
 		(pMap->Equal == NULL) ||
@@ -110409,7 +110409,8 @@ static bool __xrtMapInit(xmap* pMap, size_t iValueSize, size_t iAlignment)
 		return false;
 	}
 	iValueOffset = (sizeof(xmapentry) + (iAlignment - 1u)) & ~(iAlignment - 1u);
-	if ( iValueSize > (SIZE_MAX - iValueOffset) ) {
+	/* 即使是空键，条目也要为键尾的零字节留出空间。 */
+	if ( iValueSize >= (SIZE_MAX - iValueOffset) ) {
 		__xrtErrorSetSizeOverflow();
 		return false;
 	}
