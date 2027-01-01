@@ -867,6 +867,9 @@ static void testMapAliases(void)
 		xrtMapHas(&tBox.Map, XRT_BYTES_LITERAL("large")),
 		"map metadata alias removed target"
 	);
+	testRequire(xrtMapTake(&tBox.Map, XRT_BYTES_LITERAL("large"), tBox.Tail) &&
+		!memcmp(tBox.Tail, arrLargeValue, sizeof(arrLargeValue)),
+		"map take rejected output next to map metadata");
 	xrtMapUnit(&tBox.Map);
 
 	testRequire(xrtMapInit(&tMap, sizeof(int)), "map entry alias init failed");

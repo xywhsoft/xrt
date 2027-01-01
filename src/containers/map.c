@@ -79,51 +79,40 @@ bool __xrtMapValid(const xmap* pMap)
 		return false;
 	}
 	if (
-		((pMap->Flags & XRT_MAP_FLAG_READY) == 0) ||
-		((pMap->Flags & ~XRT_MAP_FLAGS) != 0) ||
+		((pMap->Flags & (XRT_MAP_FLAG_READY | ~XRT_MAP_FLAGS)) != XRT_MAP_FLAG_READY) ||
 		((pMap->Flags & XRT_MAP_BOUNDS_FLAGS) != __xrtMapBoundsFlag(pMap, pMap->BucketCount)) ||
 		(pMap->ValueSize == 0) ||
 		(pMap->ValueOffset < sizeof(xmapentry)) ||
 		(pMap->Alignment == 0) ||
-		((pMap->Alignment & (pMap->Alignment - 1u)) != 0) ||
-		((pMap->ValueOffset & (pMap->Alignment - 1u)) != 0) ||
+		(((pMap->Alignment | pMap->ValueOffset) & (pMap->Alignment - 1u)) != 0) ||
 		(pMap->ValueSize >= (SIZE_MAX - pMap->ValueOffset)) ||
 		(pMap->KeyOffset != (pMap->ValueOffset + pMap->ValueSize)) ||
 		(pMap->Hash == NULL) ||
 		(pMap->Equal == NULL) ||
 		(pMap->Version == 0)
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
+	) goto Invalid;
 	if ( pMap->BucketCount == 0 ) {
 		if (
 			(pMap->Buckets != NULL) ||
 			(pMap->Threshold != 0) ||
 			(pMap->Count != 0)
-		) {
-			__xrtErrorSetInvalidState();
-			return false;
-		}
+		) goto Invalid;
 	} else if (
 		(pMap->Buckets == NULL) ||
 		(pMap->BucketCount < XRT_MAP_BUCKETS_MIN) ||
 		((pMap->BucketCount & (pMap->BucketCount - 1u)) != 0) ||
 		(pMap->Threshold != __xrtMapThreshold(pMap->BucketCount)) ||
 		(pMap->Count > pMap->Threshold)
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
+	) goto Invalid;
 	if (
 		((pMap->Count == 0) && ((pMap->First != NULL) || (pMap->Last != NULL))) ||
 		((pMap->Count != 0) && ((pMap->First == NULL) || (pMap->Last == NULL)))
-	) {
-		__xrtErrorSetInvalidState();
-		return false;
-	}
+	) goto Invalid;
 
 	return true;
+Invalid:
+	__xrtErrorSetInvalidState();
+	return false;
 }
 
 
@@ -205,32 +194,19 @@ static bool __xrtMapKeyValid(xbytesview Key)
 
 
 /* 检查结构、桶数组及可选的地址范围记录。 */
-static bool __xrtMapOwnsCoreRange(
-	const xmap* pMap,
-	const void* pMemory,
-	size_t iSize
-)
+static bool __xrtMapOwnsCoreRange(const xmap* pMap, const void* pMemory, size_t iSize)
 {
-	size_t iBucketBytes;
+	uintptr_t iStart = (uintptr_t)pMemory;
+	if ( !iSize ) return false;
+	if ( !pMemory || iSize > UINTPTR_MAX - iStart ) return true;
 
-	if ( !__xrtRangeValid(pMemory, iSize) ||
-		 __xrtRangesOverlap(pMemory, iSize, pMap, sizeof(xmap)) ) {
-		return true;
-	}
-	iBucketBytes = pMap->BucketCount * sizeof(xmapentry*) + __xrtMapTailSize(pMap->Flags);
-	if (
-		(pMap->Buckets != NULL) &&
-		__xrtRangesOverlap(
-			pMemory,
-			iSize,
-			pMap->Buckets,
-			iBucketBytes
-		)
-	) {
-		return true;
-	}
-
-	return false;
+	uintptr_t iEnd = iStart + iSize;
+	if ( (uintptr_t)pMap < iEnd &&
+		 (iStart < (uintptr_t)pMap || iStart - (uintptr_t)pMap < sizeof(*pMap)) ) return true;
+	uintptr_t iBuckets = (uintptr_t)pMap->Buckets;
+	if ( !pMap->Buckets || iBuckets >= iEnd ) return false;
+	return iStart < iBuckets || iStart - iBuckets <
+		pMap->BucketCount * sizeof(*pMap->Buckets) + __xrtMapTailSize(pMap->Flags);
 }
 
 
