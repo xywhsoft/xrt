@@ -1275,17 +1275,96 @@ XRT_API size_t xrtNetBufFind(const xnetbuf* pBuffer,
 
 
 
+/* 在改变链或分配内存之前，确认整个前缀都可以按字节读取。 */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+__attribute__((noinline))
+#endif
+static bool __xrtNetBufMergePrefix(xnetbuf* pBuffer, size_t iSize, xnetspan* pSpan)
+{
+	size_t iRemaining = iSize;
+	for ( xnetblock* p = pBuffer->Head; ; p = p->Next ) {
+		if ( !p || p->Class == XRT_NET_BLOCK_FILE || p->Begin >= p->End ) {
+			pSpan->Data = NULL;
+			pSpan->Size = 0;
+			__xrtNetSetError(XERR_STATE, XNET_ERROR_BUFFER_STATE,
+				"pullup-buffer", "buffer prefix contains a file extent", 0);
+			return false;
+		}
+		size_t iReadable = p->End - p->Begin;
+		if ( iReadable >= iRemaining ) {
+			break;
+		}
+		iRemaining -= iReadable;
+	}
+	xnetblock* pBlock;
+	xnetblock* pFirst = pBuffer->Head;
+	pBlock = __xrtNetBlockAlloc(pBuffer->Pool, iSize);
+	if ( pBlock == NULL ) {
+		return false;
+	}
+	pBuffer->Blocks++;
+
+	/* 前缀已经验证，复制时直接摘下耗尽的块，保留末块未读部分。 */
+	xnetblock* pLast = NULL;
+	xnetblock* pSource = pFirst;
+	iRemaining = iSize - (pBlock->End - pBlock->Begin);
+	bytes pWrite = pBlock->Data + pBlock->End;
+	while ( iRemaining ) {
+		size_t iChunk = pSource->End - pSource->Begin;
+		cbytes pData = __xrtNetBlockData(pSource) + pSource->Begin;
+		if ( iChunk > iRemaining ) {
+			memcpy(pWrite, pData, iRemaining);
+			pSource->Begin += iRemaining;
+			break;
+		}
+		memcpy(pWrite, pData, iChunk);
+		pWrite += iChunk;
+		iRemaining -= iChunk;
+		pLast = pSource;
+		pSource = pSource->Next;
+		pBuffer->Blocks--;
+	}
+	pBlock->End = pBlock->Begin + iSize;
+	pBlock->Next = pSource;
+	pBuffer->Head = pBlock;
+	if ( !pSource ) {
+		pBuffer->Tail = pBlock;
+	}
+	if ( pLast ) {
+		/* 先发布完整前缀。回调可能清空缓冲，池还可能立即复用同一地址。 */
+		uintptr_t iAddress = (uintptr_t)pBlock;
+		size_t iEnd = pBlock->End;
+		pBlock->PullupEnd = iEnd;
+		pLast->Next = NULL;
+		__xrtNetBlockFreeChain(pFirst);
+		pBlock = pBuffer->Head;
+		if ( !pBlock || (uintptr_t)pBlock != iAddress ||
+			 pBlock->Class >= XRT_NET_BLOCK_REF || pBlock->PullupEnd != iEnd ||
+			 pBlock->Begin != iEnd - iSize ) {
+			pSpan->Data = NULL;
+			pSpan->Size = 0;
+			__xrtNetSetError(XERR_STATE, XNET_ERROR_BUFFER_STATE,
+				"pullup-buffer", "release callback changed the buffer prefix", 0);
+			return false;
+		}
+		pBlock->PullupEnd = 0;
+	}
+	pSpan->Data = pBlock->Data + pBlock->Begin;
+	pSpan->Size = iSize;
+	return true;
+}
+
+
+
 /* 确保给定长度的缓冲前缀连续。 */
 XRT_API bool xrtNetBufPullup(xnetbuf* pBuffer,
 	size_t iSize, xnetspan* pSpan)
 {
-	xnetblock* pBlock;
-
 	if ( (pBuffer == NULL) || (pSpan == NULL) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( !__xrtNetBufMutable(pBuffer, "pullup-buffer") ) {
+	if ( pBuffer->Reserved && !__xrtNetBufMutable(pBuffer, "pullup-buffer") ) {
 		return false;
 	}
 	if ( iSize > pBuffer->Size ) {
@@ -1298,56 +1377,14 @@ XRT_API bool xrtNetBufPullup(xnetbuf* pBuffer,
 		pSpan->Size = 0;
 		return true;
 	}
-	/* 只检查所需前缀，不能跨过文件区间或为其分配内存。 */
-	size_t iRemaining = iSize;
-	pBlock = pBuffer->Head;
-	while ( (pBlock != NULL) && (pBlock->Class != XRT_NET_BLOCK_FILE) ) {
-		size_t iReadable = __xrtNetBlockReadable(pBlock);
-		if ( iReadable >= iRemaining ) {
-			break;
-		}
-		iRemaining -= iReadable;
-		pBlock = pBlock->Next;
-	}
-	if ( (pBlock == NULL) || (pBlock->Class == XRT_NET_BLOCK_FILE) ) {
-		pSpan->Data = NULL;
-		pSpan->Size = 0;
-		__xrtNetSetError(
-			XERR_STATE,
-			XNET_ERROR_BUFFER_STATE,
-			"pullup-buffer",
-			"buffer prefix contains a file extent",
-			0
-		);
-		return false;
-	}
-	if ( pBlock == pBuffer->Head ) {
-		pSpan->Data = __xrtNetBlockData(pBlock) + pBlock->Begin;
+	xnetblock* pHead = pBuffer->Head;
+	if ( pHead && pHead->Class != XRT_NET_BLOCK_FILE &&
+		 pHead->End >= pHead->Begin && pHead->End - pHead->Begin >= iSize ) {
+		pSpan->Data = __xrtNetBlockData(pHead) + pHead->Begin;
 		pSpan->Size = iSize;
 		return true;
 	}
-	pBlock = __xrtNetBlockAlloc(pBuffer->Pool, iSize);
-	if ( pBlock == NULL ) {
-		return false;
-	}
-	if ( xrtNetBufPeek(pBuffer, 0, pBlock->Data, iSize) != iSize ) {
-		__xrtNetBlockFree(pBlock);
-		__xrtNetSetError(XERR_INTERNAL, XNET_ERROR_BUFFER_STATE,
-			"pullup-buffer", "buffer prefix copy violated chain size", 0);
-		return false;
-	}
-	pBlock->End = iSize;
-	(void)xrtNetBufConsume(pBuffer, iSize);
-	pBlock->Next = pBuffer->Head;
-	pBuffer->Head = pBlock;
-	if ( pBuffer->Tail == NULL ) {
-		pBuffer->Tail = pBlock;
-	}
-	pBuffer->Size += iSize;
-	pBuffer->Blocks++;
-	pSpan->Data = pBlock->Data;
-	pSpan->Size = iSize;
-	return true;
+	return __xrtNetBufMergePrefix(pBuffer, iSize, pSpan);
 }
 
 #endif

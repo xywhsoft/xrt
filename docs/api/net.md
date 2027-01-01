@@ -3129,7 +3129,7 @@ if ( !xrtNetBufAppend(&BufB, "!", 1u) ||
 
 ### `xrtNetBufPullup`
 
-确保指定长度的内存前缀连续。
+确保指定长度的内存前缀连续。合并分块时会先接好完整前缀，再按原顺序释放耗尽的块。释放回调可以向尾部追加数据。若回调移除或替换了前缀，函数保留回调的修改，清空输出视图并返回 `false`。
 
 ```c
 bool xrtNetBufPullup(xnetbuf* pBuffer, size_t iSize, xnetspan* pSpan);
@@ -3154,7 +3154,7 @@ bool xrtNetBufPullup(xnetbuf* pBuffer, size_t iSize, xnetspan* pSpan);
 
 - `XERR_ARGUMENT` — 空指针
 - `XERR_RANGE` + `XNET_ERROR_BUFFER` — `iSize` 超过缓冲现有数据
-- `XERR_STATE` + `XNET_ERROR_BUFFER_STATE` — 预留期间操作
+- `XERR_STATE` + `XNET_ERROR_BUFFER_STATE` — 存在写预留、前缀含文件区间或释放回调使前缀失效
 - 溢出/分配失败 — 首块扩容失败
 
 #### 范例

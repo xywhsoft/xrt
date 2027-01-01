@@ -33,7 +33,10 @@ struct xnetblock {
 	size_t Begin;
 	size_t End;
 	size_t Capacity;
-	size_t ExternalSize;
+	union {
+		size_t ExternalSize;
+		size_t PullupEnd; /* 拥有块合并前缀时的末端，重新分配时清零。 */
+	};
 	uint32 Class;
 	uint32 Flags;
 	uint8 Data[1];

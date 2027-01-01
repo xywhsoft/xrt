@@ -301,6 +301,52 @@ static void testNetBufPullup(void)
 
 
 
+/* 合并时释放旧块，回调应看到完整输入，也可能立即改变这个输入。 */
+static void testNetBufPullupRelease(ptr pContext, cbytes pData, size_t iSize)
+{
+	xnetbuf* pBuffer = (xnetbuf*)pContext;
+	char sInput[6];
+
+	testRequire(iSize == 2 && xrtNetBufPeek(pBuffer, 0, sInput, sizeof(sInput)) == 6 &&
+		!memcmp(sInput, pData, 2) && !memcmp(sInput + 2, "cdef", 4),
+		"pullup release saw a detached prefix");
+	if ( pData[0] == 'a' ) {
+		testRequire(xrtNetBufAppend(pBuffer, "!", 1), "pullup callback append failed");
+	} else {
+		/* 清空后，同一池可能把刚释放的首块用于新数据。 */
+		xrtNetBufClear(pBuffer);
+		testRequire(xrtNetBufAppend(pBuffer, "new!", 4), "pullup callback refill failed");
+	}
+}
+
+
+
+/* 保留尾部追加，拒绝已被回调替换的前缀。 */
+static void testNetBufPullupReentrant(void)
+{
+	xnetbufpool* pPool = xrtNetBufPoolCreate(NULL);
+	xnetbuf Buffer;
+	xnetspan Span;
+	char sOutput[8];
+
+	testRequire(pPool && xrtNetBufInit(&Buffer, pPool) &&
+		xrtNetBufAppendRef(&Buffer, "ab", 2, testNetBufPullupRelease, &Buffer) &&
+		xrtNetBufAppendBorrow(&Buffer, "cdef", 4) && xrtNetBufPullup(&Buffer, 4, &Span) &&
+		Span.Size == 4 && !memcmp(Span.Data, "abcd", 4) &&
+		xrtNetBufRead(&Buffer, sOutput, sizeof(sOutput)) == 7 && !memcmp(sOutput, "abcdef!", 7),
+		"pullup lost a callback append");
+	testRequire(xrtNetBufAppendRef(&Buffer, "xy", 2, testNetBufPullupRelease, &Buffer) &&
+		xrtNetBufAppendBorrow(&Buffer, "cdef", 4), "pullup refill setup failed");
+	xrtClearError();
+	testRequire(!xrtNetBufPullup(&Buffer, 4, &Span) && !Span.Data && !Span.Size &&
+		xrtErrorCode(xrtGetError()) == XNET_ERROR_BUFFER_STATE &&
+		xrtNetBufRead(&Buffer, sOutput, sizeof(sOutput)) == 4 && !memcmp(sOutput, "new!", 4),
+		"pullup returned a replaced prefix");
+	testRequire(xrtNetBufPoolDestroy(pPool), "pullup retained a pool lease");
+}
+
+
+
 /* Move 必须转移块所有权而不复制，并保持源缓冲可继续使用。 */
 static void testNetBufMove(void)
 {
@@ -489,6 +535,7 @@ int main(void)
 	testNetBufReleaseAppend();
 	testNetBufReleasePrepend();
 	testNetBufPullup();
+	testNetBufPullupReentrant();
 	testNetBufMove();
 	testNetBufConsumeReservedTail();
 	testNetBufConsumeBeforeNewTailCommit();
