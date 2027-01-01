@@ -125,6 +125,17 @@ XRT_API bool xrtOwnershipMutationBegin(xrtownershipscope* pScope)
 	}
 }
 
+/* 冻结期间才保存调用者的地址，ScopeEnd 负责清除。避免 GCC 内联后误报悬空指针。 */
+#if defined(__GNUC__) && (__GNUC__ >= 12) && !defined(__clang__)
+__attribute__((noinline))
+static void __xrtOwnershipPublishFreeze(xrtownershipscope* pScope)
+{
+	__xrtOwnershipFrozen = pScope;
+}
+#else
+	#define __xrtOwnershipPublishFreeze(pScope) (__xrtOwnershipFrozen = (pScope))
+#endif
+
 XRT_API bool xrtOwnershipFreezeTryBegin(xrtownershipscope* pScope)
 {
 	size_t iAcquired = 0;
@@ -140,13 +151,15 @@ XRT_API bool xrtOwnershipFreezeTryBegin(xrtownershipscope* pScope)
 		if (pLane->State.Mutators != 0) goto Busy;
 	}
 	pScope->Self = pScope; pScope->Thread = __xrtCurrentThreadId();
-	pScope->Mode = XRT_OWNERSHIP_FROZEN; __xrtOwnershipFrozen = pScope;
+	pScope->Mode = XRT_OWNERSHIP_FROZEN;
+	__xrtOwnershipPublishFreeze(pScope);
 	__xrtOwnershipUnlockLanes(iAcquired);
 	return true;
 Busy:
 	__xrtOwnershipUnlockLanes(iAcquired);
 	return false;
 }
+#undef __xrtOwnershipPublishFreeze
 
 XRT_API bool xrtOwnershipScopeEnd(xrtownershipscope* pScope)
 {
