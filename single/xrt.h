@@ -83441,13 +83441,21 @@ static bool __xrtNetBufMergePrefix(xnetbuf* pBuffer, size_t iSize, xnetspan* pSp
 		}
 		iRemaining -= iReadable;
 	}
+
+	/* 首块可写时保留已有字节，容量不足才分配新块。 */
 	xnetblock* pBlock;
 	xnetblock* pFirst = pBuffer->Head;
-	pBlock = __xrtNetBlockAlloc(pBuffer->Pool, iSize);
-	if ( pBlock == NULL ) {
-		return false;
+	size_t iHead = pFirst->End - pFirst->Begin;
+	if ( __xrtNetBlockWritable(pFirst) >= iSize - iHead ) {
+		pBlock = pFirst;
+		pFirst = pFirst->Next;
+	} else {
+		pBlock = __xrtNetBlockAlloc(pBuffer->Pool, iSize);
+		if ( pBlock == NULL ) {
+			return false;
+		}
+		pBuffer->Blocks++;
 	}
-	pBuffer->Blocks++;
 
 	/* 前缀已经验证，复制时直接摘下耗尽的块，保留末块未读部分。 */
 	xnetblock* pLast = NULL;
@@ -83505,22 +83513,22 @@ static bool __xrtNetBufMergePrefix(xnetbuf* pBuffer, size_t iSize, xnetspan* pSp
 XRT_API bool xrtNetBufPullup(xnetbuf* pBuffer,
 	size_t iSize, xnetspan* pSpan)
 {
-	if ( (pBuffer == NULL) || (pSpan == NULL) ) {
+	if ( pSpan == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( pBuffer->Reserved && !__xrtNetBufMutable(pBuffer, "pullup-buffer") ) {
-		return false;
-	}
-	if ( iSize > pBuffer->Size ) {
-		__xrtNetSetError(XERR_RANGE, XNET_ERROR_BUFFER,
-			"pullup-buffer", "requested prefix exceeds buffered data", 0);
+	if ( !__xrtNetBufMutable(pBuffer, "pullup-buffer") ) {
 		return false;
 	}
 	if ( iSize == 0 ) {
 		pSpan->Data = NULL;
 		pSpan->Size = 0;
 		return true;
+	}
+	if ( iSize > pBuffer->Size ) {
+		__xrtNetSetError(XERR_RANGE, XNET_ERROR_BUFFER,
+			"pullup-buffer", "requested prefix exceeds buffered data", 0);
+		return false;
 	}
 	xnetblock* pHead = pBuffer->Head;
 	if ( pHead && pHead->Class != XRT_NET_BLOCK_FILE &&

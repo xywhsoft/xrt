@@ -3854,7 +3854,7 @@ size_t xrtNetBufFind(const xnetbuf* pBuffer, uint8 iByte, size_t iOffset);
 size_t xrtNetBufConsume(xnetbuf* pBuffer, size_t iSize);
 ```
 
-`Move` 只重连块链，不复制负载；源缓冲恢复为空但保留自己的池配置。`Pullup` 在首块足够时零复制返回，否则只复制指定前缀，适合解析固定协议头。`Peek` 不消费，`Read` 复制并消费，`Find` 跨块查找，`Consume` 返回实际消费量并允许请求超过剩余数据。
+`Move` 只重连块链，不复制负载；源缓冲恢复为空但保留自己的池配置。`Pullup` 在首块已有完整前缀时零复制返回。若首块为拥有块且尾部空间足够，只补入缺少的字节。否则分配新块并复制指定前缀。`Peek` 不消费，`Read` 复制并消费，`Find` 跨块查找，`Consume` 返回实际消费量并允许请求超过剩余数据。
 
 `Read` 和 `Consume` 会先移除本次消费的完整前缀，再按原顺序调用已耗尽块的释放回调。回调看到的是剩余数据。回调向同一缓冲写入的新数据不会被本次操作继续消费。
 

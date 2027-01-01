@@ -90,6 +90,19 @@ int main(void)
 		xrtNetBufRead(&Buffer, sOutput, sizeof(sOutput)) == 10 &&
 		!memcmp(sOutput, "base123456", 10), "retry after split append failure changed data");
 	xrtNetBufClear(&Buffer);
+	/* 复用有读偏移的首块，合并到尾块中间时不应请求新内存。 */
+	testRequire(xrtNetBufReserve(&Buffer, 12, &Write), "pullup head reserve failed");
+	memcpy(Write.Data, "xxhead", 6);
+	testRequire(xrtNetBufCommit(&Buffer, 6) && xrtNetBufConsume(&Buffer, 2) == 2 &&
+		xrtNetBufAppendBorrow(&Buffer, "123", 3) && xrtNetBufAppendBorrow(&Buffer, "456tail", 7),
+		"pullup head setup failed");
+	State.FailAt = State.Calls + 1;
+	testRequire(xrtNetBufPullup(&Buffer, 10, &Span) && Span.Size == 10 &&
+		!memcmp(Span.Data, "head123456", 10) && State.Calls < State.FailAt &&
+		xrtNetBufSpanCount(&Buffer) == 2 && xrtNetBufRead(&Buffer, sOutput, sizeof(sOutput)) == 14 &&
+		!memcmp(sOutput, "head123456tail", 14), "pullup failed to reuse head capacity");
+	State.FailAt = SIZE_MAX;
+
 	memset(aLeft, 'L', sizeof(aLeft));
 	memset(aRight, 'R', sizeof(aRight));
 	testRequire(xrtNetBufAppendBorrow(&Buffer, aLeft, sizeof(aLeft)) &&
