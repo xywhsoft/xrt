@@ -2539,7 +2539,7 @@ void xrtNetBufPoolGet(const xnetbufpool* pPool, xnetbufpoolinfo* pInfo);
 | 参数 | 方向 | 约束 | 说明 |
 |---|---|---|---|
 | `pPool` | 输入 | 非空 | — |
-| `pInfo` | 输出 | 非空 | 实时/峰值块数与容量、缓存块数与容量、分配/复用/动态大块/外部引用计数；`LiveBytes` 对拥有块统计容量、对引用块统计逻辑长度 |
+| `pInfo` | 输出 | 非空 | 实时/峰值块数与容量、缓存块数与容量、分配/复用/动态大块/外部引用计数；`LiveBytes` 对拥有块统计容量、对引用块统计逻辑长度，文件区间只计块数 |
 
 #### 返回值
 
@@ -3793,7 +3793,7 @@ void xrtNetBufPoolGet(const xnetbufpool* pPool, xnetbufpoolinfo* pInfo);
 
 `Destroy` 在仍有实时块时返回 `false` 和 `XNET_ERROR_POOL_BUSY`，不会留下块中的悬空池指针。块即使被 `Move` 到另一个缓冲，也仍计入原池实时统计。`Trim` 只释放缓存块，不影响实时数据。
 
-`xnetbufpoolinfo` 提供实时/峰值块数和容量、缓存块数和容量、底层分配、复用、动态大块和外部引用计数。`LiveBytes` 对拥有块统计容量，对引用块统计逻辑引用长度，用于诊断实际压力和在途数据。
+`xnetbufpoolinfo` 提供实时/峰值块数和容量、缓存块数和容量、底层分配、复用、动态大块和外部引用计数。`LiveBytes` 对拥有块统计容量，对引用块统计逻辑引用长度。发送文件的区间只计入块数，其文件长度不计入 `LiveBytes` 或 `PeakBytes`。
 
 ### 生命周期与查询
 

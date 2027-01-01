@@ -451,6 +451,35 @@ static void testNetBufConsumeBeforeNewTailCommit(void)
 
 
 
+/* 文件区间计入逻辑长度和块租约，不应增加池的实时或峰值内存。 */
+static void testNetBufFilePool(void)
+{
+	xnetbufpool* pPool = xrtNetBufPoolCreate(NULL);
+	xnetbuf Data, File;
+	xnetbufpoolinfo Info;
+	size_t iReleased = 0;
+	char Descriptor = 0;
+
+	testRequire(pPool && xrtNetBufInit(&Data, pPool) && xrtNetBufInit(&File, pPool) &&
+		xrtNetBufAppendBorrow(&Data, "x", 1) &&
+		__xrtNetBufAppendFile(&File, &Descriptor, 4096, testNetBufRelease, &iReleased),
+		"pooled file setup failed");
+	xrtNetBufPoolGet(pPool, &Info);
+	testRequire(Info.LiveBlocks == 2 && Info.RefCount == 2 && Info.LiveBytes == 1 &&
+		Info.PeakBytes == 1 && xrtNetBufSize(&File) == 4096, "file inflated pool bytes");
+	xrtNetBufClear(&File);
+	testRequire(__xrtNetBufAppendFile(&File, &Descriptor, SIZE_MAX, testNetBufRelease, &iReleased) &&
+		xrtNetBufConsume(&File, SIZE_MAX - 1) == SIZE_MAX - 1 && xrtNetBufSize(&File) == 1,
+		"file length overflowed unrelated pool bytes");
+	xrtNetBufClear(&File);
+	xrtNetBufClear(&Data);
+	xrtNetBufPoolGet(pPool, &Info);
+	testRequire(iReleased == 2 && !Info.LiveBlocks && !Info.LiveBytes && Info.PeakBytes == 1 &&
+		xrtNetBufPoolDestroy(pPool), "pooled file cleanup failed");
+}
+
+
+
 /* 文件区间只能由发送文件路径解释，所有字节 API 必须停在其边界。 */
 static void testNetBufFileExtentBoundary(void)
 {
@@ -539,6 +568,7 @@ int main(void)
 	testNetBufMove();
 	testNetBufConsumeReservedTail();
 	testNetBufConsumeBeforeNewTailCommit();
+	testNetBufFilePool();
 	testNetBufFileExtentBoundary();
 	return 0;
 }

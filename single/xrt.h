@@ -82345,46 +82345,6 @@ static xnetblock* __xrtNetBlockAlloc(xnetbufpool* pPool, size_t iMinimum)
 }
 
 
-/* 分配一个只引用外部数据的轻量块头。 */
-static xnetblock* __xrtNetBlockAllocRefImpl(xnetbufpool* pPool,
-	const void* pData, size_t iSize, xnetreleaseproc pRelease, ptr pContext)
-{
-	xnetblock* pBlock;
-
-	pBlock = (xnetblock*)xrtMalloc(offsetof(xnetblock, Data));
-	if ( pBlock == NULL ) {
-		return NULL;
-	}
-	memset(pBlock, 0, offsetof(xnetblock, Data));
-	pBlock->Pool = pPool;
-	pBlock->External = (cbytes)pData;
-	pBlock->Release = pRelease;
-	pBlock->ReleaseContext = pContext;
-	pBlock->End = iSize;
-	pBlock->ExternalSize = iSize;
-	pBlock->Class = XRT_NET_BLOCK_REF;
-	if ( !__xrtNetBufPoolAddLive(pPool, iSize) ) {
-		xrtFree(pBlock);
-		return NULL;
-	}
-	if ( pPool != NULL ) {
-		pPool->Info.AllocCount++;
-		pPool->Info.RefCount++;
-	}
-	return pBlock;
-}
-
-static xnetblock* __xrtNetBlockAllocRef(xnetbufpool* pPool,
-	const void* pData, size_t iSize, xnetreleaseproc pRelease, ptr pContext)
-{
-	if (!__xrtNetBufPoolAcquire(pPool)) return NULL;
-	xnetblock* pBlock = __xrtNetBlockAllocRefImpl(pPool, pData, iSize, pRelease, pContext);
-	if (pBlock) __xrtNetBufPoolLeave(pPool);
-	else __xrtNetBufPoolRelease(pPool);
-	return pBlock;
-}
-
-
 /* 块离链时先扣除实时统计，释放回调结束后再归还池租约。 */
 static void __xrtNetBlockFree(xnetblock* pBlock)
 {
@@ -82853,29 +82813,51 @@ XRT_API bool xrtNetBufPrepend(
 
 
 
-/* 追加一个外部引用块并按成功结果转移释放责任。 */
+/* 外部数据和文件区间共用块头。文件只持有描述符，不占用载荷内存。 */
 static bool __xrtNetBufAppendRef(xnetbuf* pBuffer, const void* pData,
-	size_t iSize, xnetreleaseproc pRelease, ptr pContext, uint32 iOrigin)
+	size_t iSize, xnetreleaseproc pRelease, ptr pContext, uint32 iOrigin, uint32 iClass)
 {
-	xnetblock* pBlock;
+	bool bFile = iClass == XRT_NET_BLOCK_FILE;
 
-	if ( !__xrtNetBufMutable(pBuffer, "append-buffer-reference") ) {
+	if ( !__xrtNetBufMutable(pBuffer, bFile ? "append-buffer-file" : "append-buffer-reference") ) {
 		return false;
 	}
-	if ( (pData == NULL) || (iSize == 0) ) {
+	if ( !pData || !iSize || (bFile && !pRelease) ) {
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	if ( pBuffer->Size > (SIZE_MAX - iSize) ) {
+	if ( pBuffer->Size > SIZE_MAX - iSize ) {
 		__xrtErrorSetSizeOverflow();
 		return false;
 	}
-	pBlock = __xrtNetBlockAllocRef(pBuffer->Pool,
-		pData, iSize, pRelease, pContext);
-	if ( pBlock == NULL ) {
+	xnetbufpool* pPool = pBuffer->Pool;
+	if ( pPool && !__xrtNetBufPoolAcquire(pPool) ) {
 		return false;
 	}
+	xnetblock* pBlock = (xnetblock*)xrtMalloc(offsetof(xnetblock, Data));
+	if ( !pBlock || (pPool && !__xrtNetBufPoolAddLive(pPool, bFile ? 0 : iSize)) ) {
+		if ( pBlock ) {
+			xrtFree(pBlock);
+		}
+		if ( pPool ) {
+			__xrtNetBufPoolRelease(pPool);
+		}
+		return false;
+	}
+	memset(pBlock, 0, offsetof(xnetblock, Data));
+	pBlock->Pool = pPool;
+	pBlock->External = (cbytes)pData;
+	pBlock->Release = pRelease;
+	pBlock->ReleaseContext = pContext;
+	pBlock->End = iSize;
+	pBlock->ExternalSize = iSize;
+	pBlock->Class = iClass;
 	pBlock->Flags = iOrigin;
+	if ( pPool ) {
+		pPool->Info.AllocCount++;
+		pPool->Info.RefCount++;
+		__xrtNetBufPoolLeave(pPool);
+	}
 	__xrtNetBufLink(pBuffer, pBlock);
 	pBuffer->Size += iSize;
 	return true;
@@ -82887,7 +82869,7 @@ static bool __xrtNetBufAppendRef(xnetbuf* pBuffer, const void* pData,
 XRT_API bool xrtNetBufAppendBorrow(xnetbuf* pBuffer,
 	const void* pData, size_t iSize)
 {
-	return __xrtNetBufAppendRef(pBuffer, pData, iSize, NULL, NULL, 0);
+	return __xrtNetBufAppendRef(pBuffer, pData, iSize, NULL, NULL, 0, XRT_NET_BLOCK_REF);
 }
 
 
@@ -82896,7 +82878,7 @@ XRT_API bool xrtNetBufAppendBorrow(xnetbuf* pBuffer,
 XRT_API bool xrtNetBufAppendTake(xnetbuf* pBuffer, ptr pData, size_t iSize)
 {
 	return __xrtNetBufAppendRef(pBuffer, pData, iSize,
-		__xrtNetBufFreeTaken, NULL, XRT_NET_BLOCK_OWN_TAKE);
+		__xrtNetBufFreeTaken, NULL, XRT_NET_BLOCK_OWN_TAKE, XRT_NET_BLOCK_REF);
 }
 
 
@@ -82909,7 +82891,7 @@ XRT_API bool xrtNetBufAppendRef(xnetbuf* pBuffer, const void* pData,
 		__xrtErrorSetInvalidArgument();
 		return false;
 	}
-	return __xrtNetBufAppendRef(pBuffer, pData, iSize, pRelease, pContext, 0);
+	return __xrtNetBufAppendRef(pBuffer, pData, iSize, pRelease, pContext, 0, XRT_NET_BLOCK_REF);
 }
 
 bool __xrtNetBufAppendNative(xnetbuf* pBuffer, const void* pData, size_t iSize,
@@ -82919,7 +82901,7 @@ bool __xrtNetBufAppendNative(xnetbuf* pBuffer, const void* pData, size_t iSize,
 		iOrigin != XRT_NET_BLOCK_OWN_TCP_REFS)) {
 		__xrtErrorSetInvalidArgument(); return false;
 	}
-	return __xrtNetBufAppendRef(pBuffer, pData, iSize, pRelease, pContext, iOrigin);
+	return __xrtNetBufAppendRef(pBuffer, pData, iSize, pRelease, pContext, iOrigin, XRT_NET_BLOCK_REF);
 }
 static void __xrtNetBufBytesRelease(ptr pContext, cbytes pData, size_t iSize)
 { (void)pData; (void)iSize; xrtNetBytesDestroy(pContext); }
@@ -82931,7 +82913,7 @@ XRT_API bool xrtNetBufAppendBytes(xnetbuf* pBuffer, xnetbytes* pBytes, size_t iO
 	if (!iSize) return true;
 	if (!xrtNetBytesRef(pBytes)) return false;
 	if (__xrtNetBufAppendRef(pBuffer, pBytes->View.Data + iOffset, iSize,
-		__xrtNetBufBytesRelease, pBytes, XRT_NET_BLOCK_OWN_BYTES)) return true;
+		__xrtNetBufBytesRelease, pBytes, XRT_NET_BLOCK_OWN_BYTES, XRT_NET_BLOCK_REF)) return true;
 	xrtNetBytesDestroy(pBytes); return false;
 }
 
@@ -82998,40 +82980,8 @@ bool __xrtNetBufAppendFile(
 	ptr pContext
 )
 {
-	xnetblock* pBlock;
-
-	if ( !__xrtNetBufMutable(pBuffer, "append-buffer-file") ) {
-		return false;
-	}
-	if ( (pDescriptor == NULL) || (iSize == 0) || (pRelease == NULL) ) {
-		__xrtErrorSetInvalidArgument();
-		return false;
-	}
-	if ( pBuffer->Size > (SIZE_MAX - iSize) ) {
-		__xrtErrorSetSizeOverflow();
-		return false;
-	}
-	pBlock = __xrtNetBlockAllocRef(
-		pBuffer->Pool,
-		pDescriptor,
-		iSize,
-		pRelease,
-		pContext
-	);
-	if ( pBlock == NULL ) {
-		return false;
-	}
-	/* Reclassification changes accounting bytes, not the physical block lease. */
-	if (!__xrtNetBufPoolEnter(pBlock->Pool, true)) abort();
-	if (pBlock->Pool) {
-		if (pBlock->Pool->Info.LiveBytes < iSize) abort();
-		pBlock->Pool->Info.LiveBytes -= iSize;
-	}
-	pBlock->Class = XRT_NET_BLOCK_FILE;
-	__xrtNetBufPoolLeave(pBlock->Pool);
-	__xrtNetBufLink(pBuffer, pBlock);
-	pBuffer->Size += iSize;
-	return true;
+	return __xrtNetBufAppendRef(pBuffer, pDescriptor, iSize,
+		pRelease, pContext, 0, XRT_NET_BLOCK_FILE);
 }
 
 
