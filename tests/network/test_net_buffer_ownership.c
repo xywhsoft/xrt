@@ -79,6 +79,7 @@ typedef struct ReleaseCase { xnetbufpool* pool; unsigned calls; } ReleaseCase;
 static void release_probe(ptr context, cbytes data, size_t size)
 {
 	ReleaseCase* test = context; CHECK(data && size == 3); ++test->calls;
+	CHECK(test->pool->Leases == test->pool->Info.LiveBlocks + 1);
 	CHECK(!xrtNetBufPoolDestroy(test->pool)); xrtClearError();
 	xrtownershipscope freeze = {0}; CHECK(xrtOwnershipFreezeTryBegin(&freeze));
 	xrtownershipref ref = xrtNetBufPoolOwnership(test->pool); size_t unchanged = 123;
@@ -96,7 +97,20 @@ static void callbacks(void)
 	CHECK(!__xrtNetBufOwnershipWalk(&buffer, NULL, NULL, NULL, NULL) && !test.calls);
 	CHECK(xrtOwnershipScopeEnd(&freeze));
 	xrtNetBufClear(&buffer); CHECK(test.calls == 1 && count(xrtNetBufPoolOwnership(test.pool)) == 1);
-	CHECK(xrtNetBufPoolDestroy(test.pool)); balanced(&before);
+	/* 跨越单批上限、回调和池边界，部分读取后仅尾块保留租约。 */
+	xnetbufpool* other = xrtNetBufPoolCreate(NULL);
+	xnetbuf tail; char data[71];
+	CHECK(other && xrtNetBufInit(&tail, other));
+	for (unsigned i = 0; i < 34; ++i) {
+		CHECK(xrtNetBufAppendBorrow(&buffer, "a", 1) && xrtNetBufAppendBorrow(&tail, "b", 1));
+	}
+	CHECK(xrtNetBufAppendRef(&buffer, "abc", 3, release_probe, &test));
+	CHECK(xrtNetBufAppend(&buffer, "!", 1) && xrtNetBufMove(&buffer, &tail));
+	CHECK(xrtNetBufRead(&buffer, data, sizeof(data)) == sizeof(data) && test.calls == 2);
+	CHECK(!memcmp(data + 34, "abc!b", 5) && buffer.Size == 1 && buffer.Blocks == 1);
+	CHECK(count(xrtNetBufPoolOwnership(test.pool)) == 1 && count(xrtNetBufPoolOwnership(other)) == 2);
+	xrtNetBufClear(&buffer);
+	CHECK(xrtNetBufPoolDestroy(other) && xrtNetBufPoolDestroy(test.pool)); balanced(&before);
 }
 static void failures(void)
 {

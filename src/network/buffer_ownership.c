@@ -5,23 +5,24 @@
 /* These counters are independent: References is physical creator/lease/pin
  * ownership, Leases is outstanding block release work, Active is only a call
  * borrow. Pool payload operations remain thread-affine as before. */
-static bool __xrtNetPoolActiveAdd(xnetbufpool* pPool)
+/* 通常没有嵌套，首次直接尝试 0→1 或 1→0。重入时使用 CAS 返回的实际值。 */
+static bool __xrtNetPoolActiveChange(xnetbufpool* pPool, int32 iDelta)
 {
-	int32 iActive = __xrtAtomicRefLoad(&pPool->OwnershipActive);
-	while (iActive < INT32_MAX) {
-		int32 iPrevious = __xrtAtomicRefCompareExchange(&pPool->OwnershipActive, iActive + 1, iActive);
+	int32 iActive = iDelta > 0 ? 0 : 1;
+	for (;;) {
+		int32 iPrevious = __xrtAtomicRefCompareExchange(&pPool->OwnershipActive, iActive + iDelta, iActive);
 		if (iPrevious == iActive) return true;
+		if (iDelta > 0 ? iPrevious == INT32_MAX : iPrevious <= 0) return false;
 		iActive = iPrevious;
 	}
-	return false;
 }
-bool __xrtNetBufPoolEnter(xnetbufpool* pPool, bool bTerminal)
+bool __xrtNetBufPoolEnterTerminal(xnetbufpool* pPool)
 {
 	if (!pPool) return true;
 	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
 	bool bEntered = pPool->CreatorOwned && !pPool->Retired && !pPool->OwnershipCleared &&
-		(bTerminal || !pPool->OwnershipClaim) && __xrtNetPoolActiveAdd(pPool);
+		__xrtNetPoolActiveChange(pPool, 1);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (!bEntered) __xrtErrorSetInvalidState();
 	return bEntered;
@@ -31,7 +32,7 @@ void __xrtNetBufPoolLeave(xnetbufpool* pPool)
 	if (!pPool) return;
 	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
-	if (xrtRefRelease(&pPool->OwnershipActive) < 0) abort();
+	if (!__xrtNetPoolActiveChange(pPool, -1)) abort();
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 }
 bool __xrtNetBufPoolAcquire(xnetbufpool* pPool)
@@ -40,7 +41,7 @@ bool __xrtNetBufPoolAcquire(xnetbufpool* pPool)
 	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
 	bool bEntered = pPool->CreatorOwned && !pPool->Retired && !pPool->OwnershipCleared &&
-		!pPool->OwnershipClaim && __xrtNetPoolActiveAdd(pPool);
+		!pPool->OwnershipClaim && __xrtNetPoolActiveChange(pPool, 1);
 	bool bHeld = bEntered && pPool->Leases < SIZE_MAX && xrtRefRetain(&pPool->References) >= 0;
 	#if defined(XRT_FEATURE_NET_ENGINE)
 		if (bHeld && !pPool->Leases && pPool->ParentEngine) {
@@ -51,7 +52,7 @@ bool __xrtNetBufPoolAcquire(xnetbufpool* pPool)
 		}
 	#endif
 	if (bHeld) ++pPool->Leases;
-	else if (bEntered && xrtRefRelease(&pPool->OwnershipActive) < 0) abort();
+	else if (bEntered && !__xrtNetPoolActiveChange(pPool, -1)) abort();
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (!bHeld) { if (bEntered) __xrtErrorSetSizeOverflow(); else __xrtErrorSetInvalidState(); }
 	return bHeld;
@@ -72,20 +73,29 @@ void __xrtNetBufPoolDrop(const void* pData)
 	}
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 }
-void __xrtNetBufPoolRelease(xnetbufpool* pPool)
+void __xrtNetBufPoolRelease(xnetbufpool* pPool, size_t iCount)
 {
 	if (!pPool) return;
 	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
-	if (!pPool->Leases || !pPool->CreatorOwned) abort();
-	--pPool->Leases;
+	if (!iCount || iCount > pPool->Leases || !pPool->CreatorOwned) abort();
+	pPool->Leases -= iCount;
 	#if defined(XRT_FEATURE_NET_ENGINE)
 		xnetengine* pParent = NULL;
 		if (!pPool->Leases && pPool->ParentHeld) {
 			pParent = pPool->ParentEngine; pPool->ParentHeld = false;
 		}
 	#endif
-	if (xrtRefRelease(&pPool->OwnershipActive) < 0 || xrtRefRelease(&pPool->References) <= 0) abort();
+	/* 已核实本批租约及创建者引用，可一次扣除整批计数。 */
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		if (__atomic_sub_fetch(&pPool->OwnershipActive, 1, __ATOMIC_SEQ_CST) < 0 ||
+			__atomic_sub_fetch(&pPool->References, (int32)iCount, __ATOMIC_SEQ_CST) <= 0) abort();
+	#else
+		do {
+			if (xrtRefRelease(&pPool->References) <= 0) abort();
+		} while (--iCount);
+		if (!__xrtNetPoolActiveChange(pPool, -1)) abort();
+	#endif
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	/* Last pool access precedes the parent release: that release can allow a
 	 * concurrent Engine retirement to consume the creator and free this pool. */

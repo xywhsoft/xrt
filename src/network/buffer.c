@@ -195,67 +195,65 @@ static xnetblock* __xrtNetBlockAlloc(xnetbufpool* pPool, size_t iMinimum)
 	if (!__xrtNetBufPoolAcquire(pPool)) return NULL;
 	xnetblock* pBlock = __xrtNetBlockAllocImpl(pPool, iMinimum);
 	if (pBlock) __xrtNetBufPoolLeave(pPool);
-	else __xrtNetBufPoolRelease(pPool);
+	else __xrtNetBufPoolRelease(pPool, 1);
 	return pBlock;
 }
 
 
-/* 块离链时先扣除实时统计，释放回调结束后再归还池租约。 */
-static void __xrtNetBlockFree(xnetblock* pBlock)
-{
-	xnetbufpool* pPool = pBlock->Pool;
-
-	if ( pPool != NULL ) {
-		if ( !__xrtNetBufPoolEnter(pPool, true) ) {
-			abort();
-		}
-		size_t iBytes = pBlock->Class == XRT_NET_BLOCK_FILE ? 0 :
-			(pBlock->Class == XRT_NET_BLOCK_REF ? pBlock->ExternalSize : pBlock->Capacity);
-		if ( pPool->Info.LiveBlocks ) {
-			pPool->Info.LiveBlocks--;
-		}
-		pPool->Info.LiveBytes = pPool->Info.LiveBytes >= iBytes ?
-			pPool->Info.LiveBytes - iBytes : 0;
-	}
-	if ( pBlock->Release != NULL ) {
-		xnetreleaseproc pRelease = pBlock->Release;
-		ptr pContext = pBlock->ReleaseContext;
-		cbytes pData = pBlock->External;
-		size_t iSize = pBlock->ExternalSize;
-
-		xrtFree(pBlock);
-		pRelease(pContext, pData, iSize);
-	} else if ( (pPool != NULL) && (pBlock->Class < XNET_BUFFER_CLASS_COUNT) &&
-		(pBlock->Capacity <= pPool->Config.MaxCacheBytes) &&
-		(pPool->Cached[pBlock->Class] <
-		 pPool->Config.CacheLimit[pBlock->Class]) &&
-		(pPool->Info.CachedBytes <=
-		 (pPool->Config.MaxCacheBytes - pBlock->Capacity)) ) {
-		uint32 iClass = pBlock->Class;
-
-		pBlock->Next = pPool->Free[iClass];
-		pBlock->Begin = 0;
-		pBlock->End = 0;
-		pPool->Free[iClass] = pBlock;
-		pPool->Cached[iClass]++;
-		pPool->Info.CachedBlocks++;
-		pPool->Info.CachedBytes += pBlock->Capacity;
-	} else {
-		xrtFree(pBlock);
-	}
-	if ( pPool != NULL ) {
-		__xrtNetBufPoolRelease(pPool);
-	}
-}
-
-
-
-/* 只释放已摘下的链，回调可以操作原缓冲。 */
+/* 按原顺序回收已摘下的块。同池连续块共用活动登记，回调前先结清上一批。 */
 static void __xrtNetBlockFreeChain(xnetblock* pBlock)
 {
-	while ( pBlock != NULL ) {
+	size_t iCount = 0;
+	while ( pBlock ) {
+		xnetbufpool* pPool = pBlock->Pool;
 		xnetblock* pNext = pBlock->Next;
-		__xrtNetBlockFree(pBlock);
+
+		if ( pPool ) {
+			if ( !iCount && !__xrtNetBufPoolEnterTerminal(pPool) ) {
+				abort();
+			}
+			size_t iBytes = pBlock->Class == XRT_NET_BLOCK_FILE ? 0 :
+				(pBlock->Class == XRT_NET_BLOCK_REF ? pBlock->ExternalSize : pBlock->Capacity);
+			if ( pPool->Info.LiveBlocks ) {
+				pPool->Info.LiveBlocks--;
+			}
+			pPool->Info.LiveBytes = pPool->Info.LiveBytes >= iBytes ?
+				pPool->Info.LiveBytes - iBytes : 0;
+		}
+		if ( pBlock->Release != NULL ) {
+			xnetreleaseproc pRelease = pBlock->Release;
+			ptr pContext = pBlock->ReleaseContext;
+			cbytes pData = pBlock->External;
+			size_t iSize = pBlock->ExternalSize;
+
+			xrtFree(pBlock);
+			pRelease(pContext, pData, iSize);
+		} else if ( (pPool != NULL) && (pBlock->Class < XNET_BUFFER_CLASS_COUNT) &&
+			(pBlock->Capacity <= pPool->Config.MaxCacheBytes) &&
+			(pPool->Cached[pBlock->Class] <
+			 pPool->Config.CacheLimit[pBlock->Class]) &&
+			(pPool->Info.CachedBytes <=
+			 (pPool->Config.MaxCacheBytes - pBlock->Capacity)) ) {
+			uint32 iClass = pBlock->Class;
+
+			pBlock->Next = pPool->Free[iClass];
+			pBlock->Begin = 0;
+			pBlock->End = 0;
+			pPool->Free[iClass] = pBlock;
+			pPool->Cached[iClass]++;
+			pPool->Info.CachedBlocks++;
+			pPool->Info.CachedBytes += pBlock->Capacity;
+		} else {
+			xrtFree(pBlock);
+		}
+		/* 每批最多归还 32 个租约，限制单次所有权变更的工作量。 */
+		if ( pPool ) {
+			iCount++;
+			if ( !pNext || pNext->Pool != pPool || pNext->Release || iCount == 32 ) {
+				__xrtNetBufPoolRelease(pPool, iCount);
+				iCount = 0;
+			}
+		}
 		pBlock = pNext;
 	}
 }
@@ -406,7 +404,7 @@ static size_t __xrtNetBufPoolTrim(xnetbufpool* pPool, size_t iRetainBytes)
 XRT_API size_t xrtNetBufPoolTrim(xnetbufpool* pPool, size_t iRetainBytes)
 {
 	if (!pPool) { __xrtErrorSetInvalidArgument(); return 0; }
-	if (!__xrtNetBufPoolEnter(pPool, true)) return 0;
+	if (!__xrtNetBufPoolEnterTerminal(pPool)) return 0;
 	size_t iFreed = __xrtNetBufPoolTrim(pPool, iRetainBytes);
 	__xrtNetBufPoolLeave(pPool);
 	return iFreed;
@@ -695,7 +693,7 @@ static bool __xrtNetBufAppendRef(xnetbuf* pBuffer, const void* pData,
 			xrtFree(pBlock);
 		}
 		if ( pPool ) {
-			__xrtNetBufPoolRelease(pPool);
+			__xrtNetBufPoolRelease(pPool, 1);
 		}
 		return false;
 	}
@@ -948,7 +946,7 @@ XRT_API bool xrtNetBufCancel(xnetbuf* pBuffer)
 		return false;
 	}
 	if ( pBuffer->ReservedNew ) {
-		__xrtNetBlockFree(pBuffer->Reserved);
+		__xrtNetBlockFreeChain(pBuffer->Reserved);
 	}
 	pBuffer->Reserved = NULL;
 	pBuffer->ReservedNew = false;
@@ -1042,7 +1040,7 @@ XRT_API size_t xrtNetBufPeek(const xnetbuf* pBuffer,
 
 
 
-/* 读取和消费共用一次遍历。首个带回调的块及其后续块延迟到消费完成后按序释放。 */
+/* 无池且无回调的块可直接释放，其余块在消费结束后按序回收。 */
 static size_t __xrtNetBufDrain(
 	xnetbuf* pBuffer, size_t iSize, bytes pOutput, bool bWipe
 )
@@ -1085,8 +1083,8 @@ static size_t __xrtNetBufDrain(
 			pBuffer->ReservedNew = true;
 			break;
 		}
-		if ( !pFirst && !pBlock->Release ) {
-			__xrtNetBlockFree(pBlock);
+		if ( !pFirst && !pBlock->Release && !pBlock->Pool ) {
+			xrtFree(pBlock);
 		} else {
 			if ( !pFirst ) {
 				pFirst = pBlock;
@@ -1110,10 +1108,10 @@ XRT_API size_t xrtNetBufConsume(xnetbuf* pBuffer, size_t iSize)
 		__xrtErrorSetInvalidArgument();
 		return 0;
 	}
-	if ( !pBuffer->Head || !iSize ) {
+	xnetblock* pHead = pBuffer->Head;
+	if ( !pHead || !iSize ) {
 		return 0;
 	}
-	xnetblock* pHead = pBuffer->Head;
 	if ( iSize < pHead->End - pHead->Begin ) {
 		pHead->Begin += iSize;
 		pBuffer->Size -= iSize;
@@ -1179,7 +1177,8 @@ XRT_API size_t xrtNetBufRead(xnetbuf* pBuffer, void* pOutput, size_t iSize)
 		return 0;
 	}
 	if ( iSize < pHead->End - pHead->Begin ) {
-		memcpy(pOutput, __xrtNetBlockData(pHead) + pHead->Begin, iSize);
+		cbytes pData = pHead->Class == XRT_NET_BLOCK_REF ? pHead->External : pHead->Data;
+		memcpy(pOutput, pData + pHead->Begin, iSize);
 		pHead->Begin += iSize;
 		pBuffer->Size -= iSize;
 		return iSize;

@@ -78,9 +78,9 @@ struct xnetbytes {
  * Acquire adds a REAL block lease and opens an allocation entry; success
  * leaves the lease in place. Release consumes it at the last pool access. */
 bool __xrtNetBufPoolAcquire(xnetbufpool* pPool);
-bool __xrtNetBufPoolEnter(xnetbufpool* pPool, bool bTerminal);
+bool __xrtNetBufPoolEnterTerminal(xnetbufpool* pPool);
 void __xrtNetBufPoolLeave(xnetbufpool* pPool);
-void __xrtNetBufPoolRelease(xnetbufpool* pPool);
+void __xrtNetBufPoolRelease(xnetbufpool* pPool, size_t iCount);
 void __xrtNetBufPoolDrop(const void* pData);
 typedef bool (*__xrt_net_block_trace)(const xnetblock*, const void*, xrtownershipvisitor, ptr);
 bool __xrtNetBufOwnershipWalk(const xnetbuf* pBuffer, __xrt_net_block_trace pNative,

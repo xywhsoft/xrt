@@ -49097,9 +49097,9 @@ struct xnetbytes {
  * Acquire adds a REAL block lease and opens an allocation entry; success
  * leaves the lease in place. Release consumes it at the last pool access. */
 bool __xrtNetBufPoolAcquire(xnetbufpool* pPool);
-bool __xrtNetBufPoolEnter(xnetbufpool* pPool, bool bTerminal);
+bool __xrtNetBufPoolEnterTerminal(xnetbufpool* pPool);
 void __xrtNetBufPoolLeave(xnetbufpool* pPool);
-void __xrtNetBufPoolRelease(xnetbufpool* pPool);
+void __xrtNetBufPoolRelease(xnetbufpool* pPool, size_t iCount);
 void __xrtNetBufPoolDrop(const void* pData);
 typedef bool (*__xrt_net_block_trace)(const xnetblock*, const void*, xrtownershipvisitor, ptr);
 bool __xrtNetBufOwnershipWalk(const xnetbuf* pBuffer, __xrt_net_block_trace pNative,
@@ -82340,67 +82340,65 @@ static xnetblock* __xrtNetBlockAlloc(xnetbufpool* pPool, size_t iMinimum)
 	if (!__xrtNetBufPoolAcquire(pPool)) return NULL;
 	xnetblock* pBlock = __xrtNetBlockAllocImpl(pPool, iMinimum);
 	if (pBlock) __xrtNetBufPoolLeave(pPool);
-	else __xrtNetBufPoolRelease(pPool);
+	else __xrtNetBufPoolRelease(pPool, 1);
 	return pBlock;
 }
 
 
-/* 块离链时先扣除实时统计，释放回调结束后再归还池租约。 */
-static void __xrtNetBlockFree(xnetblock* pBlock)
-{
-	xnetbufpool* pPool = pBlock->Pool;
-
-	if ( pPool != NULL ) {
-		if ( !__xrtNetBufPoolEnter(pPool, true) ) {
-			abort();
-		}
-		size_t iBytes = pBlock->Class == XRT_NET_BLOCK_FILE ? 0 :
-			(pBlock->Class == XRT_NET_BLOCK_REF ? pBlock->ExternalSize : pBlock->Capacity);
-		if ( pPool->Info.LiveBlocks ) {
-			pPool->Info.LiveBlocks--;
-		}
-		pPool->Info.LiveBytes = pPool->Info.LiveBytes >= iBytes ?
-			pPool->Info.LiveBytes - iBytes : 0;
-	}
-	if ( pBlock->Release != NULL ) {
-		xnetreleaseproc pRelease = pBlock->Release;
-		ptr pContext = pBlock->ReleaseContext;
-		cbytes pData = pBlock->External;
-		size_t iSize = pBlock->ExternalSize;
-
-		xrtFree(pBlock);
-		pRelease(pContext, pData, iSize);
-	} else if ( (pPool != NULL) && (pBlock->Class < XNET_BUFFER_CLASS_COUNT) &&
-		(pBlock->Capacity <= pPool->Config.MaxCacheBytes) &&
-		(pPool->Cached[pBlock->Class] <
-		 pPool->Config.CacheLimit[pBlock->Class]) &&
-		(pPool->Info.CachedBytes <=
-		 (pPool->Config.MaxCacheBytes - pBlock->Capacity)) ) {
-		uint32 iClass = pBlock->Class;
-
-		pBlock->Next = pPool->Free[iClass];
-		pBlock->Begin = 0;
-		pBlock->End = 0;
-		pPool->Free[iClass] = pBlock;
-		pPool->Cached[iClass]++;
-		pPool->Info.CachedBlocks++;
-		pPool->Info.CachedBytes += pBlock->Capacity;
-	} else {
-		xrtFree(pBlock);
-	}
-	if ( pPool != NULL ) {
-		__xrtNetBufPoolRelease(pPool);
-	}
-}
-
-
-
-/* 只释放已摘下的链，回调可以操作原缓冲。 */
+/* 按原顺序回收已摘下的块。同池连续块共用活动登记，回调前先结清上一批。 */
 static void __xrtNetBlockFreeChain(xnetblock* pBlock)
 {
-	while ( pBlock != NULL ) {
+	size_t iCount = 0;
+	while ( pBlock ) {
+		xnetbufpool* pPool = pBlock->Pool;
 		xnetblock* pNext = pBlock->Next;
-		__xrtNetBlockFree(pBlock);
+
+		if ( pPool ) {
+			if ( !iCount && !__xrtNetBufPoolEnterTerminal(pPool) ) {
+				abort();
+			}
+			size_t iBytes = pBlock->Class == XRT_NET_BLOCK_FILE ? 0 :
+				(pBlock->Class == XRT_NET_BLOCK_REF ? pBlock->ExternalSize : pBlock->Capacity);
+			if ( pPool->Info.LiveBlocks ) {
+				pPool->Info.LiveBlocks--;
+			}
+			pPool->Info.LiveBytes = pPool->Info.LiveBytes >= iBytes ?
+				pPool->Info.LiveBytes - iBytes : 0;
+		}
+		if ( pBlock->Release != NULL ) {
+			xnetreleaseproc pRelease = pBlock->Release;
+			ptr pContext = pBlock->ReleaseContext;
+			cbytes pData = pBlock->External;
+			size_t iSize = pBlock->ExternalSize;
+
+			xrtFree(pBlock);
+			pRelease(pContext, pData, iSize);
+		} else if ( (pPool != NULL) && (pBlock->Class < XNET_BUFFER_CLASS_COUNT) &&
+			(pBlock->Capacity <= pPool->Config.MaxCacheBytes) &&
+			(pPool->Cached[pBlock->Class] <
+			 pPool->Config.CacheLimit[pBlock->Class]) &&
+			(pPool->Info.CachedBytes <=
+			 (pPool->Config.MaxCacheBytes - pBlock->Capacity)) ) {
+			uint32 iClass = pBlock->Class;
+
+			pBlock->Next = pPool->Free[iClass];
+			pBlock->Begin = 0;
+			pBlock->End = 0;
+			pPool->Free[iClass] = pBlock;
+			pPool->Cached[iClass]++;
+			pPool->Info.CachedBlocks++;
+			pPool->Info.CachedBytes += pBlock->Capacity;
+		} else {
+			xrtFree(pBlock);
+		}
+		/* 每批最多归还 32 个租约，限制单次所有权变更的工作量。 */
+		if ( pPool ) {
+			iCount++;
+			if ( !pNext || pNext->Pool != pPool || pNext->Release || iCount == 32 ) {
+				__xrtNetBufPoolRelease(pPool, iCount);
+				iCount = 0;
+			}
+		}
 		pBlock = pNext;
 	}
 }
@@ -82551,7 +82549,7 @@ static size_t __xrtNetBufPoolTrim(xnetbufpool* pPool, size_t iRetainBytes)
 XRT_API size_t xrtNetBufPoolTrim(xnetbufpool* pPool, size_t iRetainBytes)
 {
 	if (!pPool) { __xrtErrorSetInvalidArgument(); return 0; }
-	if (!__xrtNetBufPoolEnter(pPool, true)) return 0;
+	if (!__xrtNetBufPoolEnterTerminal(pPool)) return 0;
 	size_t iFreed = __xrtNetBufPoolTrim(pPool, iRetainBytes);
 	__xrtNetBufPoolLeave(pPool);
 	return iFreed;
@@ -82840,7 +82838,7 @@ static bool __xrtNetBufAppendRef(xnetbuf* pBuffer, const void* pData,
 			xrtFree(pBlock);
 		}
 		if ( pPool ) {
-			__xrtNetBufPoolRelease(pPool);
+			__xrtNetBufPoolRelease(pPool, 1);
 		}
 		return false;
 	}
@@ -83093,7 +83091,7 @@ XRT_API bool xrtNetBufCancel(xnetbuf* pBuffer)
 		return false;
 	}
 	if ( pBuffer->ReservedNew ) {
-		__xrtNetBlockFree(pBuffer->Reserved);
+		__xrtNetBlockFreeChain(pBuffer->Reserved);
 	}
 	pBuffer->Reserved = NULL;
 	pBuffer->ReservedNew = false;
@@ -83187,7 +83185,7 @@ XRT_API size_t xrtNetBufPeek(const xnetbuf* pBuffer,
 
 
 
-/* 读取和消费共用一次遍历。首个带回调的块及其后续块延迟到消费完成后按序释放。 */
+/* 无池且无回调的块可直接释放，其余块在消费结束后按序回收。 */
 static size_t __xrtNetBufDrain(
 	xnetbuf* pBuffer, size_t iSize, bytes pOutput, bool bWipe
 )
@@ -83230,8 +83228,8 @@ static size_t __xrtNetBufDrain(
 			pBuffer->ReservedNew = true;
 			break;
 		}
-		if ( !pFirst && !pBlock->Release ) {
-			__xrtNetBlockFree(pBlock);
+		if ( !pFirst && !pBlock->Release && !pBlock->Pool ) {
+			xrtFree(pBlock);
 		} else {
 			if ( !pFirst ) {
 				pFirst = pBlock;
@@ -83255,10 +83253,10 @@ XRT_API size_t xrtNetBufConsume(xnetbuf* pBuffer, size_t iSize)
 		__xrtErrorSetInvalidArgument();
 		return 0;
 	}
-	if ( !pBuffer->Head || !iSize ) {
+	xnetblock* pHead = pBuffer->Head;
+	if ( !pHead || !iSize ) {
 		return 0;
 	}
-	xnetblock* pHead = pBuffer->Head;
 	if ( iSize < pHead->End - pHead->Begin ) {
 		pHead->Begin += iSize;
 		pBuffer->Size -= iSize;
@@ -83324,7 +83322,8 @@ XRT_API size_t xrtNetBufRead(xnetbuf* pBuffer, void* pOutput, size_t iSize)
 		return 0;
 	}
 	if ( iSize < pHead->End - pHead->Begin ) {
-		memcpy(pOutput, __xrtNetBlockData(pHead) + pHead->Begin, iSize);
+		cbytes pData = pHead->Class == XRT_NET_BLOCK_REF ? pHead->External : pHead->Data;
+		memcpy(pOutput, pData + pHead->Begin, iSize);
 		pHead->Begin += iSize;
 		pBuffer->Size -= iSize;
 		return iSize;
@@ -83505,23 +83504,24 @@ XRT_API bool xrtNetBufPullup(xnetbuf* pBuffer,
 /* These counters are independent: References is physical creator/lease/pin
  * ownership, Leases is outstanding block release work, Active is only a call
  * borrow. Pool payload operations remain thread-affine as before. */
-static bool __xrtNetPoolActiveAdd(xnetbufpool* pPool)
+/* 通常没有嵌套，首次直接尝试 0→1 或 1→0。重入时使用 CAS 返回的实际值。 */
+static bool __xrtNetPoolActiveChange(xnetbufpool* pPool, int32 iDelta)
 {
-	int32 iActive = __xrtAtomicRefLoad(&pPool->OwnershipActive);
-	while (iActive < INT32_MAX) {
-		int32 iPrevious = __xrtAtomicRefCompareExchange(&pPool->OwnershipActive, iActive + 1, iActive);
+	int32 iActive = iDelta > 0 ? 0 : 1;
+	for (;;) {
+		int32 iPrevious = __xrtAtomicRefCompareExchange(&pPool->OwnershipActive, iActive + iDelta, iActive);
 		if (iPrevious == iActive) return true;
+		if (iDelta > 0 ? iPrevious == INT32_MAX : iPrevious <= 0) return false;
 		iActive = iPrevious;
 	}
-	return false;
 }
-bool __xrtNetBufPoolEnter(xnetbufpool* pPool, bool bTerminal)
+bool __xrtNetBufPoolEnterTerminal(xnetbufpool* pPool)
 {
 	if (!pPool) return true;
 	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
 	bool bEntered = pPool->CreatorOwned && !pPool->Retired && !pPool->OwnershipCleared &&
-		(bTerminal || !pPool->OwnershipClaim) && __xrtNetPoolActiveAdd(pPool);
+		__xrtNetPoolActiveChange(pPool, 1);
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (!bEntered) __xrtErrorSetInvalidState();
 	return bEntered;
@@ -83531,7 +83531,7 @@ void __xrtNetBufPoolLeave(xnetbufpool* pPool)
 	if (!pPool) return;
 	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
-	if (xrtRefRelease(&pPool->OwnershipActive) < 0) abort();
+	if (!__xrtNetPoolActiveChange(pPool, -1)) abort();
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 }
 bool __xrtNetBufPoolAcquire(xnetbufpool* pPool)
@@ -83540,7 +83540,7 @@ bool __xrtNetBufPoolAcquire(xnetbufpool* pPool)
 	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) return false;
 	bool bEntered = pPool->CreatorOwned && !pPool->Retired && !pPool->OwnershipCleared &&
-		!pPool->OwnershipClaim && __xrtNetPoolActiveAdd(pPool);
+		!pPool->OwnershipClaim && __xrtNetPoolActiveChange(pPool, 1);
 	bool bHeld = bEntered && pPool->Leases < SIZE_MAX && xrtRefRetain(&pPool->References) >= 0;
 	#if defined(XRT_FEATURE_NET_ENGINE)
 		if (bHeld && !pPool->Leases && pPool->ParentEngine) {
@@ -83551,7 +83551,7 @@ bool __xrtNetBufPoolAcquire(xnetbufpool* pPool)
 		}
 	#endif
 	if (bHeld) ++pPool->Leases;
-	else if (bEntered && xrtRefRelease(&pPool->OwnershipActive) < 0) abort();
+	else if (bEntered && !__xrtNetPoolActiveChange(pPool, -1)) abort();
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	if (!bHeld) { if (bEntered) __xrtErrorSetSizeOverflow(); else __xrtErrorSetInvalidState(); }
 	return bHeld;
@@ -83572,20 +83572,29 @@ void __xrtNetBufPoolDrop(const void* pData)
 	}
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 }
-void __xrtNetBufPoolRelease(xnetbufpool* pPool)
+void __xrtNetBufPoolRelease(xnetbufpool* pPool, size_t iCount)
 {
 	if (!pPool) return;
 	xrtownershipscope Mutation = {0};
 	if (!xrtOwnershipMutationBegin(&Mutation)) abort();
-	if (!pPool->Leases || !pPool->CreatorOwned) abort();
-	--pPool->Leases;
+	if (!iCount || iCount > pPool->Leases || !pPool->CreatorOwned) abort();
+	pPool->Leases -= iCount;
 	#if defined(XRT_FEATURE_NET_ENGINE)
 		xnetengine* pParent = NULL;
 		if (!pPool->Leases && pPool->ParentHeld) {
 			pParent = pPool->ParentEngine; pPool->ParentHeld = false;
 		}
 	#endif
-	if (xrtRefRelease(&pPool->OwnershipActive) < 0 || xrtRefRelease(&pPool->References) <= 0) abort();
+	/* 已核实本批租约及创建者引用，可一次扣除整批计数。 */
+	#if (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)
+		if (__atomic_sub_fetch(&pPool->OwnershipActive, 1, __ATOMIC_SEQ_CST) < 0 ||
+			__atomic_sub_fetch(&pPool->References, (int32)iCount, __ATOMIC_SEQ_CST) <= 0) abort();
+	#else
+		do {
+			if (xrtRefRelease(&pPool->References) <= 0) abort();
+		} while (--iCount);
+		if (!__xrtNetPoolActiveChange(pPool, -1)) abort();
+	#endif
 	if (!xrtOwnershipScopeEnd(&Mutation)) abort();
 	/* Last pool access precedes the parent release: that release can allow a
 	 * concurrent Engine retirement to consume the creator and free this pool. */
