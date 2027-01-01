@@ -237,6 +237,43 @@ static void testNetBufReleaseAppend(void)
 
 
 
+/* 跨块消费时，回调看到的应是整个请求完成后的后缀。 */
+static void testNetBufPrefixRelease(ptr pContext, cbytes pData, size_t iSize)
+{
+	xnetbuf* pBuffer = (xnetbuf*)pContext;
+	xnetspan Span;
+
+	testRequire(iSize == 2 && !memcmp(pData, "ab", 2) &&
+		xrtNetBufFront(pBuffer, &Span) && Span.Size == 2 && !memcmp(Span.Data, "ef", 2) &&
+		xrtNetBufPrepend(pBuffer, "X", 1), "release saw a partially consumed prefix");
+}
+
+
+
+/* 外层 Read 或 Consume 不能继续消费释放回调新写入的数据。 */
+static void testNetBufReleasePrepend(void)
+{
+	xnetbuf Buffer;
+	char sOutput[4];
+
+	testRequire(xrtNetBufInit(&Buffer, NULL), "prefix buffer init failed");
+	for ( int i = 0; i < 2; i++ ) {
+		testRequire(xrtNetBufAppendRef(&Buffer, "ab", 2, testNetBufPrefixRelease, &Buffer) &&
+			xrtNetBufAppendBorrow(&Buffer, "cdef", 4), "prefix buffer setup failed");
+		if ( i ) {
+			testRequire(xrtNetBufRead(&Buffer, sOutput, 4) == 4 && !memcmp(sOutput, "abcd", 4),
+				"release changed read result");
+		} else {
+			testRequire(xrtNetBufConsume(&Buffer, 4) == 4, "prefix consume failed");
+		}
+		testRequire(xrtNetBufRead(&Buffer, sOutput, sizeof(sOutput)) == 3 &&
+			!memcmp(sOutput, "Xef", 3) && xrtNetBufEmpty(&Buffer),
+			"outer consume removed callback data");
+	}
+}
+
+
+
 /* Pullup 必须只复制分散前缀并保持完整逻辑内容。 */
 static void testNetBufPullup(void)
 {
@@ -450,6 +487,7 @@ int main(void)
 	testNetBufPrepend();
 	testNetBufOwnership();
 	testNetBufReleaseAppend();
+	testNetBufReleasePrepend();
 	testNetBufPullup();
 	testNetBufMove();
 	testNetBufConsumeReservedTail();

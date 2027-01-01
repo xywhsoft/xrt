@@ -82432,6 +82432,18 @@ static void __xrtNetBlockFree(xnetblock* pBlock)
 
 
 
+/* 只释放已摘下的链，回调可以操作原缓冲。 */
+static void __xrtNetBlockFreeChain(xnetblock* pBlock)
+{
+	while ( pBlock != NULL ) {
+		xnetblock* pNext = pBlock->Next;
+		__xrtNetBlockFree(pBlock);
+		pBlock = pNext;
+	}
+}
+
+
+
 /* 将一个非空块挂到缓冲链尾部。 */
 static void __xrtNetBufLink(xnetbuf* pBuffer, xnetblock* pBlock)
 {
@@ -82647,28 +82659,31 @@ XRT_API bool xrtNetBufInit(xnetbuf* pBuffer, xnetbufpool* pPool)
 
 
 
+/* 已确认没有写预留，先摘下整条链再释放。 */
+static size_t __xrtNetBufDiscardAll(xnetbuf* pBuffer)
+{
+	xnetblock* pBlock = pBuffer->Head;
+	size_t iSize = pBuffer->Size;
+
+	pBuffer->Head = pBuffer->Tail = NULL;
+	pBuffer->Size = pBuffer->Blocks = 0;
+	__xrtNetBlockFreeChain(pBlock);
+	return iSize;
+}
+
+
+
 /* 释放缓冲链全部块和未提交预留。 */
 XRT_API void xrtNetBufClear(xnetbuf* pBuffer)
 {
-	xnetblock* pBlock;
-
 	if ( pBuffer == NULL ) {
 		return;
 	}
 	if ( pBuffer->Reserved != NULL ) {
 		(void)xrtNetBufCancel(pBuffer);
 	}
-	pBlock = pBuffer->Head;
-	if ( pBlock == NULL ) {
-		return;
-	}
-	/* 先摘下旧链，释放回调向同一缓冲追加的内容属于新链。 */
-	pBuffer->Head = pBuffer->Tail = NULL;
-	pBuffer->Size = pBuffer->Blocks = 0;
-	while ( pBlock != NULL ) {
-		xnetblock* pNext = pBlock->Next;
-		__xrtNetBlockFree(pBlock);
-		pBlock = pNext;
+	if ( pBuffer->Head != NULL ) {
+		(void)__xrtNetBufDiscardAll(pBuffer);
 	}
 }
 
@@ -83219,76 +83234,99 @@ XRT_API size_t xrtNetBufPeek(const xnetbuf* pBuffer,
 
 
 
-/* 消费缓冲链前若干字节。 */
-XRT_API size_t xrtNetBufConsume(xnetbuf* pBuffer, size_t iSize)
+/* 读取和消费共用一次遍历。首个带回调的块及其后续块延迟到消费完成后按序释放。 */
+static size_t __xrtNetBufDrain(
+	xnetbuf* pBuffer, size_t iSize, bytes pOutput, bool bWipe
+)
 {
-	size_t iConsumed;
-	size_t iRemaining;
+	xnetblock* pFirst = NULL;
+	xnetblock* pLast = NULL;
+	size_t iConsumed = 0;
 
-	if ( pBuffer == NULL ) {
-		__xrtErrorSetInvalidArgument();
-		return 0;
-	}
-	iConsumed = iSize < pBuffer->Size ? iSize : pBuffer->Size;
-	iRemaining = iConsumed;
-	while ( (pBuffer->Head != NULL) && (iRemaining != 0) ) {
+	while ( (pBuffer->Head != NULL) && (iConsumed < iSize) ) {
 		xnetblock* pBlock = pBuffer->Head;
-		size_t iReadable = __xrtNetBlockReadable(pBlock);
-
-		if ( iReadable == 0 ) {
+		if ( (pBlock->Begin >= pBlock->End) ||
+			 (pOutput && pBlock->Class == XRT_NET_BLOCK_FILE) ) {
 			break;
 		}
-		if ( iRemaining < iReadable ) {
-			pBlock->Begin += iRemaining;
-			pBuffer->Size -= iRemaining;
+		size_t iReadable = pBlock->End - pBlock->Begin;
+		size_t iChunk = iSize - iConsumed;
+		if ( iChunk > iReadable ) {
+			iChunk = iReadable;
+		}
+		if ( pOutput ) {
+			memcpy(pOutput + iConsumed, __xrtNetBlockData(pBlock) + pBlock->Begin, iChunk);
+		} else if ( bWipe && pBlock->Class != XRT_NET_BLOCK_REF &&
+					pBlock->Class != XRT_NET_BLOCK_FILE ) {
+			xrtSecureZero(pBlock->Data + pBlock->Begin, iChunk);
+		}
+		iConsumed += iChunk;
+		pBuffer->Size -= iChunk;
+		if ( iChunk < iReadable ) {
+			pBlock->Begin += iChunk;
 			break;
 		}
-		iRemaining -= iReadable;
-		pBuffer->Size -= iReadable;
 		pBuffer->Head = pBlock->Next;
 		pBuffer->Blocks--;
-		if ( pBuffer->Head == NULL ) {
+		if ( !pBuffer->Head ) {
 			pBuffer->Tail = NULL;
 		}
 		if ( pBlock == pBuffer->Reserved ) {
-			/* 写区地址不变。读空的尾块转为独立预留，提交时重连，取消时释放。 */
+			/* 保持预留地址，提交时重连已读空的尾块。 */
 			pBlock->Begin = pBlock->End;
 			pBuffer->ReservedNew = true;
 			break;
 		}
-		__xrtNetBlockFree(pBlock);
+		if ( !pFirst && !pBlock->Release ) {
+			__xrtNetBlockFree(pBlock);
+		} else {
+			if ( !pFirst ) {
+				pFirst = pBlock;
+			}
+			pLast = pBlock;
+		}
+	}
+	if ( pLast != NULL ) {
+		pLast->Next = NULL;
+		__xrtNetBlockFreeChain(pFirst);
 	}
 	return iConsumed;
 }
 
 
 
-/* 清零拥有块中即将消费的可读前缀，避免认证材料残留在缓存块中。 */
-size_t __xrtNetBufConsumeSecure(xnetbuf* pBuffer, size_t iSize)
+/* 消费缓冲链前若干字节。 */
+XRT_API size_t xrtNetBufConsume(xnetbuf* pBuffer, size_t iSize)
 {
-	xnetblock* pBlock;
-	size_t iRemaining;
-	size_t iConsumed;
-
 	if ( pBuffer == NULL ) {
 		__xrtErrorSetInvalidArgument();
 		return 0;
 	}
-	iConsumed = iSize < pBuffer->Size ? iSize : pBuffer->Size;
-	iRemaining = iConsumed;
-	pBlock = pBuffer->Head;
-	while ( (pBlock != NULL) && (iRemaining != 0) ) {
-		size_t iReadable = __xrtNetBlockReadable(pBlock);
-		size_t iWipe = iRemaining < iReadable ? iRemaining : iReadable;
-
-		if ( (pBlock->Class != XRT_NET_BLOCK_REF) &&
-			(pBlock->Class != XRT_NET_BLOCK_FILE) && (iWipe != 0) ) {
-			xrtSecureZero(pBlock->Data + pBlock->Begin, iWipe);
-		}
-		iRemaining -= iWipe;
-		pBlock = pBlock->Next;
+	if ( !pBuffer->Head || !iSize ) {
+		return 0;
 	}
-	return xrtNetBufConsume(pBuffer, iConsumed);
+	xnetblock* pHead = pBuffer->Head;
+	if ( iSize < pHead->End - pHead->Begin ) {
+		pHead->Begin += iSize;
+		pBuffer->Size -= iSize;
+		return iSize;
+	}
+	if ( iSize >= pBuffer->Size && !pBuffer->Reserved ) {
+		return __xrtNetBufDiscardAll(pBuffer);
+	}
+	return __xrtNetBufDrain(pBuffer, iSize, NULL, false);
+}
+
+
+
+/* 清零即将消费的拥有块前缀，不修改外部数据。 */
+size_t __xrtNetBufConsumeSecure(xnetbuf* pBuffer, size_t iSize)
+{
+	if ( pBuffer == NULL ) {
+		__xrtErrorSetInvalidArgument();
+		return 0;
+	}
+	return __xrtNetBufDrain(pBuffer, iSize, NULL, true);
 }
 
 
@@ -83324,17 +83362,21 @@ void __xrtNetBufClearSecure(xnetbuf* pBuffer)
 /* 复制并消费缓冲链前若干字节。 */
 XRT_API size_t xrtNetBufRead(xnetbuf* pBuffer, void* pOutput, size_t iSize)
 {
-	size_t iRead;
-
-	if ( pBuffer == NULL ) {
+	if ( (pBuffer == NULL) || ((pOutput == NULL) && (iSize != 0)) ) {
 		__xrtErrorSetInvalidArgument();
 		return 0;
 	}
-	iRead = xrtNetBufPeek(pBuffer, 0, pOutput, iSize);
-	if ( iRead != 0 ) {
-		(void)xrtNetBufConsume(pBuffer, iRead);
+	xnetblock* pHead = pBuffer->Head;
+	if ( !pHead || !iSize || pHead->Class == XRT_NET_BLOCK_FILE ) {
+		return 0;
 	}
-	return iRead;
+	if ( iSize < pHead->End - pHead->Begin ) {
+		memcpy(pOutput, __xrtNetBlockData(pHead) + pHead->Begin, iSize);
+		pHead->Begin += iSize;
+		pBuffer->Size -= iSize;
+		return iSize;
+	}
+	return __xrtNetBufDrain(pBuffer, iSize, (bytes)pOutput, false);
 }
 
 
