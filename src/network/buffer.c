@@ -1178,7 +1178,34 @@ XRT_API size_t xrtNetBufRead(xnetbuf* pBuffer, void* pOutput, size_t iSize)
 	}
 	if ( iSize < pHead->End - pHead->Begin ) {
 		cbytes pData = pHead->Class == XRT_NET_BLOCK_REF ? pHead->External : pHead->Data;
-		memcpy(pOutput, pData + pHead->Begin, iSize);
+		#if defined(__MINGW64__) && defined(__x86_64__) && !defined(__clang__) && \
+			defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+			/* MinGW GCC 可内联定长复制。最后一段对齐到请求末端，允许重复写入，避免越界。 */
+			cbytes pSource = pData + pHead->Begin;
+			bytes pTarget = (bytes)pOutput;
+			if ( iSize >= 16 ) {
+				if ( iSize > 256 ) {
+					memcpy(pTarget, pSource, iSize);
+				} else {
+					for ( size_t i = 0; i < iSize - 16; i += 16 ) {
+						memcpy(pTarget + i, pSource + i, 16);
+					}
+					memcpy(pTarget + (iSize - 16), pSource + (iSize - 16), 16);
+				}
+			} else if ( iSize >= 8 ) {
+				memcpy(pTarget, pSource, 8);
+				memcpy(pTarget + (iSize - 8), pSource + (iSize - 8), 8);
+			} else if ( iSize >= 4 ) {
+				memcpy(pTarget, pSource, 4);
+				memcpy(pTarget + (iSize - 4), pSource + (iSize - 4), 4);
+			} else {
+				pTarget[0] = pSource[0];
+				pTarget[iSize / 2] = pSource[iSize / 2];
+				pTarget[iSize - 1] = pSource[iSize - 1];
+			}
+		#else
+			memcpy(pOutput, pData + pHead->Begin, iSize);
+		#endif
 		pHead->Begin += iSize;
 		pBuffer->Size -= iSize;
 		return iSize;

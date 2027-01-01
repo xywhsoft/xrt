@@ -39,8 +39,15 @@ int main(void)
 				(size_t)(testNetBufRandom(&iRandom) % 512u);
 			size_t iActual = iConsume < iModelSize ? iConsume : iModelSize;
 
-			testRequire(xrtNetBufConsume(&Buffer, iConsume) == iActual,
-				"buffer stress consume count mismatch");
+			if ( i & 1u ) {
+				arrCheck[iActual] = 0xA5;
+				testRequire(xrtNetBufRead(&Buffer, arrCheck, iConsume) == iActual &&
+					!memcmp(arrCheck, arrModel, iActual) && arrCheck[iActual] == 0xA5,
+					"buffer stress read mismatch");
+			} else {
+				testRequire(xrtNetBufConsume(&Buffer, iConsume) == iActual,
+					"buffer stress consume count mismatch");
+			}
 			if ( iActual != 0 ) {
 				memmove(arrModel, arrModel + iActual, iModelSize - iActual);
 				iModelSize -= iActual;
