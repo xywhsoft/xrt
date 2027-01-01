@@ -110143,7 +110143,7 @@ ptr __xrtMapSetOrInit(
 {
 	xmapentry* pEntry;
 	ptr pStored;
-	uint64 iHash;
+	uint64 iHash = 0;
 	bool bReplaced;
 
 	if ( pNew != NULL ) {
@@ -110326,7 +110326,7 @@ static bool __xrtMapSetValue(
 {
 	xmapentry* pEntry;
 	ptr pStored;
-	uint64 iHash;
+	uint64 iHash = 0;
 
 	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return false;
 	pStored = __xrtMapValue(pMap, pEntry);
@@ -112016,7 +112016,7 @@ static bool __xrtSetMergeAtomic(xset* pTarget, const xset* pSource)
 	while ( pSourceEntry != NULL ) {
 		const void* pItem = __xrtSetItem(pSource, pSourceEntry);
 		xsetentry* pEntry;
-		uint64 iHash;
+		uint64 iHash = 0;
 
 		if ( !__xrtSetFind(pTarget, pItem, &pEntry, &iHash, NULL) ) {
 			__xrtSetReleaseStaged(pTarget, pStagedFirst);
@@ -112322,7 +112322,7 @@ XRT_API const void* xrtSetGetOrAdd(
 {
 	xsetentry** pNewBuckets;
 	xsetentry* pEntry = NULL;
-	uint64 iHash;
+	uint64 iHash = 0;
 	size_t iNewBucketCount;
 	bool bNew = false;
 

@@ -707,7 +707,7 @@ ptr __xrtMapSetOrInit(
 {
 	xmapentry* pEntry;
 	ptr pStored;
-	uint64 iHash;
+	uint64 iHash = 0;
 	bool bReplaced;
 
 	if ( pNew != NULL ) {
@@ -890,7 +890,7 @@ static bool __xrtMapSetValue(
 {
 	xmapentry* pEntry;
 	ptr pStored;
-	uint64 iHash;
+	uint64 iHash = 0;
 
 	if ( !__xrtMapLookup(pMap, Key, &pEntry, &iHash, NULL) ) return false;
 	pStored = __xrtMapValue(pMap, pEntry);
