@@ -973,6 +973,7 @@ static void testMapAlignmentAndErrors(void)
 	bool bNew = true;
 
 	testRequire(xrtMapInitAligned(&tMap, 64, 64), "aligned map init failed");
+	size_t iMaxAligned = SIZE_MAX - tMap.ValueOffset - (tMap.Alignment - 1u) - 1u;
 	pValue = xrtMapGetOrAdd(&tMap, XRT_BYTES_LITERAL("aligned"), &bNew);
 	testRequire(
 		(pValue != NULL) && bNew && (((uintptr_t)pValue & 63u) == 0),
@@ -1002,6 +1003,12 @@ static void testMapAlignmentAndErrors(void)
 	testRequire(!xrtMapInit(&tMap, iRemaining) && xrtErrorKind(xrtGetError()) == XERR_RANGE,
 		"map layout did not reserve the key terminator");
 	testRequire(xrtMapInit(&tMap, iRemaining - 1u), "map rejected exact-fit empty key layout");
+	xrtMapUnit(&tMap);
+
+	xrtClearError();
+	testRequire(!xrtMapInitAligned(&tMap, iMaxAligned + 1u, 64) &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE, "map ignored alignment padding");
+	testRequire(xrtMapInitAligned(&tMap, iMaxAligned, 64), "map rejected exact-fit aligned layout");
 	xrtMapUnit(&tMap);
 
 	testRequire(xrtMapInit(&tMap, sizeof(int)), "error map init failed");

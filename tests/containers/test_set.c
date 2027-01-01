@@ -788,6 +788,7 @@ static void testSetErrors(void)
 	bool bNew = true;
 
 	testRequire(xrtSetInitAligned(&tSet, 64, 64), "aligned set init failed");
+	size_t iMaxAligned = SIZE_MAX - tSet.ItemOffset - (tSet.Alignment - 1u);
 	pStored = xrtSetGetOrAdd(&tSet, (unsigned char[64]){ 1 }, &bNew);
 	testRequire(
 		(pStored != NULL) && bNew && (((uintptr_t)pStored & 63u) == 0),
@@ -806,6 +807,12 @@ static void testSetErrors(void)
 	xrtClearError();
 	testRequire(!xrtSetInitAligned(&tSet, SIZE_MAX, 16), "overflowing set layout should fail");
 	testRequire(xrtErrorKind(xrtGetError()) == XERR_RANGE, "set layout overflow error mismatch");
+
+	xrtClearError();
+	testRequire(!xrtSetInitAligned(&tSet, iMaxAligned + 1u, 64) &&
+		xrtErrorKind(xrtGetError()) == XERR_RANGE, "set ignored alignment padding");
+	testRequire(xrtSetInitAligned(&tSet, iMaxAligned, 64), "set rejected exact-fit aligned layout");
+	xrtSetUnit(&tSet);
 
 	testRequire(xrtSetInit(&tSet, sizeof(int)), "error set init failed");
 	int iOut = 17;

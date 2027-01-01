@@ -949,8 +949,9 @@ static bool __xrtMapInit(xmap* pMap, size_t iValueSize, size_t iAlignment)
 		return false;
 	}
 	iValueOffset = (sizeof(xmapentry) + (iAlignment - 1u)) & ~(iAlignment - 1u);
-	/* 即使是空键，条目也要为键尾的零字节留出空间。 */
-	if ( iValueSize >= (SIZE_MAX - iValueOffset) ) {
+	/* 偏移已对齐，剩余空间可安全扣除手工对齐余量，空键也要保留尾零。 */
+	size_t iExtra = iAlignment > XRT_MAP_ALIGNMENT_DEFAULT ? iAlignment - 1u : 0;
+	if ( iValueSize >= (SIZE_MAX - iValueOffset - iExtra) ) {
 		__xrtErrorSetSizeOverflow();
 		return false;
 	}

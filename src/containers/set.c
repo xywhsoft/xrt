@@ -712,7 +712,9 @@ static bool __xrtSetInit(xset* pSet, size_t iItemSize, size_t iAlignment)
 	}
 	iItemOffset = (iHeader + (iAlignment - 1u)) &
 		~(iAlignment - 1u);
-	if ( iItemSize > (SIZE_MAX - iItemOffset) ) {
+	/* 偏移已对齐，剩余空间可安全扣除手工对齐余量。 */
+	size_t iExtra = iAlignment > XRT_SET_ALIGNMENT_DEFAULT ? iAlignment - 1u : 0;
+	if ( iItemSize > (SIZE_MAX - iItemOffset - iExtra) ) {
 		__xrtErrorSetSizeOverflow();
 		return false;
 	}
