@@ -21,7 +21,7 @@ int main(void)
 {
 	static uint8 arrModel[131072];
 	uint8 arrInput[384];
-	uint8 arrCheck[512];
+	uint8 arrCheck[1026];
 	xnetbufpool* pPool = xrtNetBufPoolCreate(NULL);
 	xnetbuf Buffer;
 	xnetbufpoolinfo Info;
@@ -146,6 +146,21 @@ int main(void)
 	}
 
 	xrtNetBufClear(&Buffer);
+	/* 逐个验证首块内的读取长度，覆盖 512 字节切换点和不同起始对齐。 */
+	for ( i = 0; i < 2 * sizeof(arrCheck); i++ ) {
+		arrModel[i] = (uint8)testNetBufRandom(&iRandom);
+	}
+	for ( i = 0; i < sizeof(arrCheck); i++ ) {
+		cbytes pInput = arrModel + i;
+		uint8 iGuard = (uint8)~pInput[i];
+		arrCheck[i] = iGuard;
+		testRequire(xrtNetBufAppendBorrow(&Buffer, pInput, sizeof(arrCheck)) &&
+			xrtNetBufRead(&Buffer, arrCheck, i) == i &&
+			!memcmp(arrCheck, pInput, i) && arrCheck[i] == iGuard &&
+			xrtNetBufSize(&Buffer) == sizeof(arrCheck) - i,
+			"buffer partial read mismatch");
+		xrtNetBufClear(&Buffer);
+	}
 	xrtNetBufPoolGet(pPool, &Info);
 	testRequire((Info.LiveBlocks == 0) && (Info.LiveBytes == 0),
 		"buffer stress leaked live pool blocks");

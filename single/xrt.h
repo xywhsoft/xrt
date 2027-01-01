@@ -83186,6 +83186,12 @@ XRT_API size_t xrtNetBufPeek(const xnetbuf* pBuffer,
 
 
 /* 无池且无回调的块可直接释放，其余块在消费结束后按序回收。 */
+#if defined(__MINGW64__) && defined(__x86_64__) && !defined(__clang__) && \
+	defined(__GNUC__) && (__GNUC__ >= 8) && defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+	/* 跨块处理单独编译，让首块读取和消费只保存必要的寄存器。 */
+	#define XRT_INTERNAL_NET_BUFFER_INLINE_READ
+	__attribute__((noinline))
+#endif
 static size_t __xrtNetBufDrain(
 	xnetbuf* pBuffer, size_t iSize, bytes pOutput, bool bWipe
 )
@@ -83323,20 +83329,19 @@ XRT_API size_t xrtNetBufRead(xnetbuf* pBuffer, void* pOutput, size_t iSize)
 	}
 	if ( iSize < pHead->End - pHead->Begin ) {
 		cbytes pData = pHead->Class == XRT_NET_BLOCK_REF ? pHead->External : pHead->Data;
-		#if defined(__MINGW64__) && defined(__x86_64__) && !defined(__clang__) && \
-			defined(__OPTIMIZE__) && !defined(__OPTIMIZE_SIZE__)
+		#if defined(XRT_INTERNAL_NET_BUFFER_INLINE_READ)
 			/* MinGW GCC 可内联定长复制。最后一段对齐到请求末端，允许重复写入，避免越界。 */
 			cbytes pSource = pData + pHead->Begin;
 			bytes pTarget = (bytes)pOutput;
-			if ( iSize >= 16 ) {
-				if ( iSize > 256 ) {
-					memcpy(pTarget, pSource, iSize);
-				} else {
-					for ( size_t i = 0; i < iSize - 16; i += 16 ) {
-						memcpy(pTarget + i, pSource + i, 16);
-					}
-					memcpy(pTarget + (iSize - 16), pSource + (iSize - 16), 16);
+			if ( iSize > 512 ) {
+				memcpy(pTarget, pSource, iSize);
+			} else if ( iSize >= 16 ) {
+				memcpy(pTarget, pSource, 16);
+				#pragma GCC unroll 2
+				for ( size_t i = 32; i < iSize; i += 16 ) {
+					memcpy(pTarget + (i - 16), pSource + (i - 16), 16);
 				}
+				memcpy(pTarget + (iSize - 16), pSource + (iSize - 16), 16);
 			} else if ( iSize >= 8 ) {
 				memcpy(pTarget, pSource, 8);
 				memcpy(pTarget + (iSize - 8), pSource + (iSize - 8), 8);
@@ -83357,6 +83362,7 @@ XRT_API size_t xrtNetBufRead(xnetbuf* pBuffer, void* pOutput, size_t iSize)
 	}
 	return __xrtNetBufDrain(pBuffer, iSize, (bytes)pOutput, false);
 }
+#undef XRT_INTERNAL_NET_BUFFER_INLINE_READ
 
 
 
